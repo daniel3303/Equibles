@@ -1,4 +1,5 @@
 using Equibles.Fred.Data.Models;
+using Equibles.Fred.HostedService.Bcrp;
 using Equibles.Fred.HostedService.Services;
 
 namespace Equibles.UnitTests.Fred;
@@ -154,8 +155,10 @@ public class CuratedSeriesRegistryTests
     public void AllCategories_HaveAtLeastOneSeries()
     {
         var allCategories = Enum.GetValues<FredSeriesCategory>();
+        // Commodities are the BCRP's registered series, which its own lane imports.
         var representedCategories = CuratedSeriesRegistry
             .Series.Select(s => s.Category)
+            .Concat(BcrpSeriesSources.Registered.Select(s => s.Category))
             .Distinct()
             .ToHashSet();
 

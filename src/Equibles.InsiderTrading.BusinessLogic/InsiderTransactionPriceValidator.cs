@@ -77,7 +77,7 @@ public class InsiderTransactionPriceValidator
             return true;
 
         // No close on file (delisted, brand-new IPO, foreign listing not in
-        // the Yahoo feed). Can't validate — don't penalize.
+        // the price feed). Can't validate — don't penalize.
         if (!close.HasValue || close.Value <= 0m)
             return true;
 

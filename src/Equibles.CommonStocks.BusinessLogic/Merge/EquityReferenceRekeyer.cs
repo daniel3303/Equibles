@@ -77,6 +77,27 @@ public sealed class EquityReferenceRekeyer
         CancellationToken cancellationToken
     ) => RekeyCore(reference, from, to, 0, cancellationToken);
 
+    /// <summary>Moves a key inside a uuid list column, which the search for single-key columns cannot see.</summary>
+    public async Task ReplaceInList(
+        EquityColumnReference reference,
+        Guid from,
+        Guid to,
+        CancellationToken cancellationToken
+    )
+    {
+        var (table, column) = reference;
+        if (!_catalog.HasColumn(table, column))
+            return;
+        var moved = await Execute(
+            $"UPDATE {Quote(table)} SET {Quote(column)} = array_replace({Quote(column)}, @from, @to) WHERE @from = ANY({Quote(column)})",
+            cancellationToken,
+            ("from", from),
+            ("to", to)
+        );
+        if (moved > 0)
+            _report.Change(table, column).Moved += moved;
+    }
+
     /// <summary>Re-inserts rows lifted out for insert-time identity triggers, now owned by the survivor.</summary>
     public async Task Reattach(Guid to, CancellationToken cancellationToken)
     {
@@ -141,6 +162,16 @@ public sealed class EquityReferenceRekeyer
             );
             return;
         }
+        if (rule?.DropRetired == true)
+        {
+            await Execute(
+                $"DELETE FROM {Quote(table)} WHERE {Quote(column)} = @key",
+                cancellationToken,
+                ("key", from)
+            );
+            _report.Change(table, column).Dropped += count;
+            return;
+        }
         if (rule?.RefuseAnyRow == true)
         {
             Refuse($"{table}.{column} holds {count} rows that never follow a merge.");
@@ -173,6 +204,7 @@ public sealed class EquityReferenceRekeyer
         }
 
         var key = _catalog.PrimaryKey(table);
+        var keptRetired = 0;
         var duplicates = await Duplicates(table, column, key, from, to, cancellationToken);
         if (duplicates == null)
             return;
@@ -185,27 +217,51 @@ public sealed class EquityReferenceRekeyer
                 );
                 return;
             }
+            // Two retired rows on one survivor row (two unique indexes): keeping the first retired row drops the
+            // survivor's, so the second would follow a row already gone.
+            if (
+                rule.PreferRetiredWhere != null
+                && duplicates
+                    .Values.Where(survivor => survivor != null)
+                    .GroupBy(survivor => survivor)
+                    .Any(group => group.Count() > 1)
+            )
+            {
+                Refuse($"{table}: two retired rows duplicate one survivor row.");
+                return;
+            }
             foreach (var (retired, survivor) in duplicates)
             {
+                var keepRetired = await PrefersRetired(
+                    table,
+                    key,
+                    rule,
+                    retired,
+                    survivor,
+                    cancellationToken
+                );
                 if (
                     !await DropDuplicate(
                         table,
                         key,
                         rule,
-                        retired,
-                        survivor,
+                        keepRetired ? survivor : retired,
+                        keepRetired ? retired : survivor,
                         depth,
                         cancellationToken
                     )
                 )
                     return;
+                if (keepRetired)
+                    keptRetired++;
             }
         }
 
+        var droppedRetired = duplicates.Count - keptRetired;
         var change = _report.Change(table, column);
         change.DroppedDuplicates += duplicates.Count;
-        change.Moved += count - duplicates.Count;
-        if (count == duplicates.Count)
+        change.Moved += count - droppedRetired;
+        if (count == droppedRetired)
             return;
         if (rule?.Reinsert == true && depth == 0)
         {
@@ -291,6 +347,30 @@ public sealed class EquityReferenceRekeyer
             }
         }
         return result;
+    }
+
+    // Whether the rule keeps the retired row over the survivor's: it meets the rule's condition and the survivor's row does
+    // not. Rows without a uuid key always keep the survivor's.
+    private async Task<bool> PrefersRetired(
+        string table,
+        string key,
+        EquityReferenceRule rule,
+        string retired,
+        string survivor,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            rule.PreferRetiredWhere == null
+            || survivor == null
+            || key == null
+            || _catalog.ColumnType(table, key) != "uuid"
+        )
+            return false;
+        var sql =
+            $"SELECT count(*) FROM {Quote(table)} WHERE {Quote(key)}::text = @row AND ({rule.PreferRetiredWhere})";
+        return await Scalar(sql, cancellationToken, ("row", retired)) == 1
+            && await Scalar(sql, cancellationToken, ("row", survivor)) == 0;
     }
 
     private async Task<bool> DropDuplicate(

@@ -1,4 +1,5 @@
 #nullable enable
+using System.Collections.Concurrent;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Worker;
@@ -42,6 +43,25 @@ public class BaseScraperWorkerStartupCycleTests
 
         worker.DoWorkCalls.Should().Be(0);
         worker.Recorded.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_FreshCompletion_WaitsOutTheSkipThroughWaitForNextCycle()
+    {
+        // A lane that works between cycles (FRED's release checks) keeps working through the skip.
+        using var worker = NewWorker(
+            skip: true,
+            completedAt: DateTimeOffset.UtcNow.AddMinutes(-10),
+            sleepInterval: TimeSpan.FromHours(1)
+        );
+
+        await worker.StartAsync(CancellationToken.None);
+        await WaitUntil(() => !worker.Waits.IsEmpty);
+        await worker.StopAsync(CancellationToken.None);
+
+        worker.Waits.TryPeek(out var skipped).Should().BeTrue();
+        skipped.Should().BeCloseTo(TimeSpan.FromMinutes(50), TimeSpan.FromMinutes(1));
+        worker.DoWorkCalls.Should().Be(0);
     }
 
     [Fact]
@@ -243,6 +263,7 @@ public class BaseScraperWorkerStartupCycleTests
         public int DoWorkCalls;
         public int ReadCalls;
         public DateTimeOffset? Recorded;
+        public readonly ConcurrentQueue<TimeSpan> Waits = new();
 
         public StartupCycleTestWorker(
             ILogger logger,
@@ -268,6 +289,12 @@ public class BaseScraperWorkerStartupCycleTests
         public void CallRequestRetrySoon() => RequestRetrySoon();
 
         public void CallRequestImmediateContinuation() => RequestImmediateContinuation();
+
+        protected override Task WaitForNextCycle(TimeSpan interval, CancellationToken stoppingToken)
+        {
+            Waits.Enqueue(interval);
+            return base.WaitForNextCycle(interval, stoppingToken);
+        }
 
         protected override Task DoWork(CancellationToken stoppingToken)
         {

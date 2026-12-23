@@ -551,6 +551,7 @@ public class Realtime13FIngestionCrashSafetyTests : IAsyncLifetime
             CancellationToken.None,
             maxFilings: 1
         );
+        first.HoldingsMayHaveChanged.Should().BeTrue();
         first.FilingsImported.Should().Be(1);
         first.HasMoreFilings.Should().BeTrue();
         first
@@ -570,6 +571,7 @@ public class Realtime13FIngestionCrashSafetyTests : IAsyncLifetime
             CancellationToken.None,
             maxFilings: 1
         );
+        second.HoldingsMayHaveChanged.Should().BeTrue();
         second.FilingsImported.Should().Be(1);
         second.HasMoreFilings.Should().BeFalse();
         using (var verify = FreshContext())
@@ -627,6 +629,7 @@ public class Realtime13FIngestionCrashSafetyTests : IAsyncLifetime
             maxFilings: 1
         );
         firstPass.HasMoreFilings.Should().BeTrue();
+        firstPass.HoldingsMayHaveChanged.Should().BeFalse();
         firstPass.FilingsImported.Should().Be(0);
         firstPass.EarliestFailedDate.Should().Be(first.DateFiled);
         var secondPass = await ingestion.IngestRecentFilings(
@@ -637,6 +640,7 @@ public class Realtime13FIngestionCrashSafetyTests : IAsyncLifetime
             maxFilings: 1
         );
         secondPass.HasMoreFilings.Should().BeFalse();
+        secondPass.HoldingsMayHaveChanged.Should().BeFalse();
         secondPass.FilingsImported.Should().Be(0);
         secondPass.EarliestFailedDate.Should().BeNull();
         using var verify = FreshContext();

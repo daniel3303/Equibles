@@ -4,6 +4,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
 using Equibles.Holdings.BusinessLogic.Intelligence.Benchmarks;
+using Equibles.Sec.Data.Helpers;
 using Equibles.Sec.Data.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -262,8 +263,30 @@ public class NportSeriesHolderBenchmarkProvider : IHolderBenchmarkProvider
             })
             .ToListAsync(cancellationToken);
 
+        var boundCusipByIsin = await BoundCusipsByIsin(
+            holdings
+                .Where(holding =>
+                    !NportCusip.IsFiled(holding.Cusip)
+                    && CusipOf(holding.Cusip, holding.Isin) == null
+                )
+                .Select(holding => holding.Isin?.Trim().ToUpperInvariant())
+                .Where(isin => isin is { Length: 12 })
+                .Distinct()
+                .ToList(),
+            cancellationToken
+        );
+        // A line with no real CUSIP whose ISIN carries none either (a foreign-domiciled US
+        // listing) takes the CUSIP of the US-listed security with that ISIN.
+        string ResolvedCusip(string cusip, string isin) =>
+            CusipOf(cusip, isin)
+            ?? (
+                !NportCusip.IsFiled(cusip) && isin is { } raw
+                    ? boundCusipByIsin.GetValueOrDefault(raw.Trim().ToUpperInvariant())
+                    : null
+            );
+
         var cusips = holdings
-            .Select(holding => CusipOf(holding.Cusip, holding.Isin))
+            .Select(holding => ResolvedCusip(holding.Cusip, holding.Isin))
             .Where(cusip => cusip != null)
             .Distinct()
             .ToList();
@@ -288,7 +311,7 @@ public class NportSeriesHolderBenchmarkProvider : IHolderBenchmarkProvider
                 // Only resolved names weigh: no 13F book can hold an unresolved one, so keeping it
                 // would floor every book's active share at its weight. Coverage records the gap.
                 if (
-                    CusipOf(holding.Cusip, holding.Isin) is not { } cusip
+                    ResolvedCusip(holding.Cusip, holding.Isin) is not { } cusip
                     || !issuersByCusip.TryGetValue(cusip, out var target)
                 )
                     continue;
@@ -312,6 +335,35 @@ public class NportSeriesHolderBenchmarkProvider : IHolderBenchmarkProvider
             );
         }
         return benchmarks;
+    }
+
+    // The CUSIP of each US-listed security carrying one of the ISINs. An ISIN two securities with
+    // different CUSIPs share is ambiguous and binds none.
+    private async Task<Dictionary<string, string>> BoundCusipsByIsin(
+        List<string> isins,
+        CancellationToken cancellationToken
+    )
+    {
+        if (isins.Count == 0)
+            return [];
+        var rows = await _issuerRepository
+            .GetSecurities()
+            .Where(security =>
+                isins.Contains(security.Isin)
+                && security.Cusip != null
+                && security.Listings.Any(listing => listing.MarketCountryCode == "US")
+            )
+            .Select(security => new { security.Isin, security.Cusip })
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        return rows.GroupBy(row => row.Isin.Trim().ToUpperInvariant())
+            .Where(group =>
+                group.Select(row => row.Cusip.Trim().ToUpperInvariant()).Distinct().Count() == 1
+            )
+            .ToDictionary(
+                group => group.Key,
+                group => group.First().Cusip.Trim().ToUpperInvariant()
+            );
     }
 
     // A filed CUSIP, or the CUSIP a US or Canadian ISIN carries; a masked all-zero CUSIP is none.

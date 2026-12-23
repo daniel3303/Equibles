@@ -1,5 +1,7 @@
+using System.Globalization;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.CommonStocks.Repositories.Extensions;
@@ -210,6 +212,7 @@ public static class CommonStockRepositoryExtensions
                 return (null, NotFound(ticker));
             var ownerIds = await repository
                 .GetRetiredUsTickerOwnerIds(spelling)
+                .OrderBy(id => id)
                 .Take(2)
                 .ToListAsync();
             if (ownerIds.Count > 1)
@@ -223,7 +226,101 @@ public static class CommonStockRepositoryExtensions
         return (null, NotFound(ticker));
     }
 
-    internal static string NotFound(string ticker) => $"Stock '{ticker}' not found.";
+    /// <summary>
+    /// <see cref="ResolveByTicker"/>, plus a company that left the US market read under its own main
+    /// line, with the ticker a listing-scoped read takes. Any other retired ticker stays not found: a
+    /// retired sibling (a warrant, a unit, a closed fund series) and a former ticker of a company that
+    /// still trades look the same once retired, and a retired fund line no longer keeps its read to
+    /// that one series, so either would answer with another security's data.
+    /// </summary>
+    public static async Task<(
+        EquityIssuer Stock,
+        string ReadTicker,
+        string Error
+    )> ResolveByTickerForHistory(this EquityIssuerRepository repository, string ticker)
+    {
+        var (stock, error) = await repository.ResolveByTicker(ticker);
+        if (stock != null)
+            return (stock, ticker, null);
+        var (former, formerError) = await repository.ResolveByTickerIncludingDelisted(ticker);
+        if (former == null)
+            return (null, null, formerError ?? error);
+        var main = former.Presentation?.Listing;
+        var delistedMainLine =
+            main is { MarketCountryCode: "US", Active: false, WasReferenceListed: false }
+            && SecondaryTickerPolicy.ResolveListedTicker(former, ticker) == main.Ticker;
+        return delistedMainLine ? (former, main.Ticker, null) : (null, null, error);
+    }
+
+    /// <summary>
+    /// What a bare ticker no current US issuer answers held before, read from retired US listings under the
+    /// literal and the dash-folded spelling: the one former issuer's new US ticker or its delisting, or a note that
+    /// several former issuers held it. A venue symbol, or a ticker nothing retired carried, returns None.
+    /// </summary>
+    public static async Task<RetiredUsTickerInfo> DescribeRetiredUsTicker(
+        this EquityIssuerRepository repository,
+        string ticker
+    )
+    {
+        if (EquityListingSymbol.TryParse(ticker, out _, out _))
+            return RetiredUsTickerInfo.None;
+        var normalized = TickerNormalizer.Normalize(ticker);
+        if (normalized == null)
+            return RetiredUsTickerInfo.None;
+
+        var shown = ticker.Trim();
+        string[] spellings = [normalized, normalized.Replace('.', '-')];
+        foreach (var spelling in spellings.Distinct(StringComparer.Ordinal))
+        {
+            var ownerIds = await repository
+                .GetRetiredUsTickerOwnerIds(spelling)
+                .Take(2)
+                .ToListAsync();
+            if (ownerIds.Count > 1)
+                return new RetiredUsTickerInfo(
+                    true,
+                    $"US ticker '{shown}' was held by more than one company that no longer trades under it."
+                );
+            if (ownerIds.Count == 0)
+                continue;
+
+            var former = await repository
+                .GetAll()
+                .Where(candidate => candidate.Id == ownerIds[0])
+                .Select(candidate => new
+                {
+                    candidate.Name,
+                    Presentation = candidate.Presentation.Listing,
+                    DelistedOn = candidate
+                        .Securities.SelectMany(security => security.Listings)
+                        .Where(listing =>
+                            listing.MarketCountryCode == "US"
+                            && listing.Ticker == spelling
+                            && listing.DelistedOn != null
+                        )
+                        .OrderByDescending(listing => listing.DelistedOn)
+                        .Select(listing => listing.DelistedOn)
+                        .FirstOrDefault(),
+                })
+                .FirstAsync();
+            var current = former.Presentation;
+            if (current is { MarketCountryCode: "US", Active: true } && current.Ticker != spelling)
+                return new RetiredUsTickerInfo(
+                    true,
+                    $"US listing '{shown}' is now listed as '{current.Ticker}' ({former.Name})."
+                );
+            var on = former.DelistedOn is { } date
+                ? $" on {date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}"
+                : "";
+            return new RetiredUsTickerInfo(
+                true,
+                $"US listing '{shown}' ({former.Name}) was delisted{on}."
+            );
+        }
+        return RetiredUsTickerInfo.None;
+    }
+
+    public static string NotFound(string ticker) => $"Stock '{ticker}' not found.";
 
     private static string Ambiguous(string ticker) => $"Listed security '{ticker}' is ambiguous.";
 
@@ -240,15 +337,16 @@ public static class CommonStockRepositoryExtensions
         var literal = normalized;
         var folded = TickerNormalizer.NormalizeDashListed(normalized) ?? literal;
 
-        async Task<List<EquityIssuer>> FindOwners(string listedTicker)
+        // Keep the index-led two-owner bound, but load those owners and their listings in the
+        // same statement. A second round trip both cost latency and raced a presentation change.
+        Task<List<EquityIssuer>> FindOwners(string listedTicker)
         {
-            var ownerIds = await repository.GetUsTickerOwnerIds(listedTicker).Take(2).ToListAsync();
-            return ownerIds.Count == 0
-                ? []
-                : await repository
-                    .GetCurrentUsDirectory()
-                    .Where(candidate => ownerIds.Contains(candidate.Id))
-                    .ToListAsync();
+            var ownerIds = repository.GetUsTickerOwnerIds(listedTicker).OrderBy(id => id).Take(2);
+            return repository
+                .GetCurrentUsDirectory()
+                .Where(candidate => ownerIds.Contains(candidate.Id))
+                .AsSingleQuery()
+                .ToListAsync();
         }
 
         var authoritativeOwners = await FindOwners(literal);

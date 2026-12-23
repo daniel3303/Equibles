@@ -86,7 +86,11 @@ public class HoldingsComparisonCoverageTests
         activity.LikeForLike.Should().BeNull();
 
         var history = await Tools(db).GetInstitutionalOwnershipHistory("AAPL");
-        history.Should().Contain("| +10.0% |").And.NotContain("unavailable (");
+        // 100 to 1,010 or 1,000 to 110 in the totals, beside the one filer present in both quarters.
+        history
+            .Should()
+            .Contain(missingPrior ? "| +910.0% | +10.0% |" : "| -89.0% | +10.0% |")
+            .And.NotContain("unavailable (");
         history
             .Should()
             .Contain(

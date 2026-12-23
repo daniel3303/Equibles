@@ -2,7 +2,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data.Models;
+using Equibles.Prices.Data.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.IntegrationTests.CommonStocks;
@@ -52,6 +52,51 @@ public class NativeDirectoryWriteTests(ParadeDbFixture fixture) : ParadeDbMcpTes
     }
 
     [Fact]
+    public async Task HistoricalSeeder_SeedingARetiredIssuersCusip_NamesItAsTheChangedCusip()
+    {
+        const string cusip = "037833100";
+        var settlement = new DateOnly(2020, 6, 30);
+        var sweep = new DateTime(2026, 9, 12, 1, 0, 0, DateTimeKind.Utc);
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "OLD",
+            Name: "Issuer",
+            Cik: "123",
+            Active: false,
+            DelistedOn: settlement
+        );
+        var evidence = new EquityListingRetirementEvidence
+        {
+            EquityIssuerId = issuer.Id,
+            ListedTicker = "OLD",
+            DelistedOn = settlement,
+            HistoricalCusipBackfillCandidateOn = settlement,
+            HistoricalCusipBackfillCandidates = [cusip],
+            HistoricalCusipBackfillSweepStartedAt = sweep,
+        };
+        DbContext.AddRange(issuer, evidence);
+        await DbContext.SaveChangesAsync();
+        var bus = NSubstitute.Substitute.For<MassTransit.IBus>();
+        var manager = new Equibles.CommonStocks.BusinessLogic.EquityIdentityManager(
+            new EquityIssuerRepository(DbContext),
+            bus
+        );
+
+        var result = await manager.SeedDelistedListingCusip(evidence.Id, cusip, settlement, sweep);
+
+        result
+            .Should()
+            .Be(Equibles.CommonStocks.BusinessLogic.DelistedListingCusipSeedResult.Seeded);
+        await NSubstitute
+            .SubstituteExtensions.Received(bus, 1)
+            .Publish(
+                NSubstitute.Arg.Is<Equibles.Messaging.Contracts.CommonStocks.StockCusipChanged>(e =>
+                    e.CommonStockId == issuer.Id && e.ChangedCusips.SequenceEqual(new[] { cusip })
+                ),
+                NSubstitute.Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
     public async Task RetainedSecurityCusip_CannotBeClaimedAfterPresentationChanges()
     {
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
@@ -88,7 +133,7 @@ public class NativeDirectoryWriteTests(ParadeDbFixture fixture) : ParadeDbMcpTes
         cusipOwner.Id.Should().Be(securityId);
         cusipOwner.EquityIssuerId.Should().Be(issuer.Id);
         (
-            await new Equibles.Sec.Repositories.NportFilingRepository(DbContext).HasCusipIdentity(
+            await new Equibles.Sec.Repositories.NportFilingRepository(DbContext).HasListingIdentity(
                 issuer,
                 "OLD"
             )
@@ -96,7 +141,7 @@ public class NativeDirectoryWriteTests(ParadeDbFixture fixture) : ParadeDbMcpTes
             .Should()
             .BeTrue();
         (
-            await new Equibles.Sec.Repositories.NportFilingRepository(DbContext).HasCusipIdentity(
+            await new Equibles.Sec.Repositories.NportFilingRepository(DbContext).HasListingIdentity(
                 issuer,
                 "NEW"
             )
@@ -316,13 +361,13 @@ public class NativeDirectoryWriteTests(ParadeDbFixture fixture) : ParadeDbMcpTes
             .Should()
             .Be(expectedSymbolRows);
         (
-            await new Equibles.Yahoo.Repositories.EquityDailyStockPriceRepository(DbContext)
+            await new Equibles.Prices.Repositories.EquityDailyStockPriceRepository(DbContext)
                 .GetUsSeries(issuer.Id, "SAME")
                 .CountAsync()
         )
             .Should()
             .Be(expectedSymbolRows);
-        var prices = await new Equibles.Yahoo.HostedService.Services.YahooStockPriceProvider(
+        var prices = await new Equibles.Prices.Repositories.StoredStockPriceProvider(
             DbContext
         ).GetClosingPrices([(issuer.Id, (string)null, date)]);
         prices[(issuer.Id, null, date)].Should().Be(10m);

@@ -26,11 +26,14 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<Holdings13DGRealtimeWorker>();
         services.AddHostedService<BeneficialOwnershipDetailSyncWorker>();
         services.AddHostedService<Holdings13DGCoverageWorker>();
+        services.AddHostedService<Schedule13DGClassTitleReplayWorker>();
         services.AddHostedService<AumSnapshotDrainWorker>();
         services.AddHostedService<HolderIntelligenceDrainWorker>();
         services.AddHostedService<FundOwnershipDrainWorker>();
         services.AddHostedService<AumSnapshotRebuildWorker>();
         services.AddHostedService<FundScoringWorker>();
+        services.AddHostedService<HolderListChangeWorker>();
+        services.AddHostedService<Stock13FQuarterSummaryWorker>();
 
         return services;
     }

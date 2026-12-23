@@ -30,6 +30,7 @@ public class ReportedStatementsCaptureWorker : BaseScraperWorker
     // Start shortly after the other SEC sweeps have booted so they claim their initial watermark,
     // then this bulk capture drains aggressively alongside them.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(1);
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public ReportedStatementsCaptureWorker(
         ILogger<ReportedStatementsCaptureWorker> logger,
@@ -64,9 +65,10 @@ public class ReportedStatementsCaptureWorker : BaseScraperWorker
         // Only XBRL filings have a FilingSummary / R-files; newest first so fresh quarters get
         // their as-reported statements soonest while the historical drain catches up behind them.
         var batch = await documentRepository
-            .GetByXbrlStatus(XbrlCaptureStatus.Captured)
+            .GetLiveDocuments()
             .Where(d =>
-                d.ReportedStatementsStatus == XbrlCaptureStatus.NotChecked
+                d.XbrlStatus == XbrlCaptureStatus.Captured
+                && d.ReportedStatementsStatus == XbrlCaptureStatus.NotChecked
                 && d.ReportedStatementsCaptureAttempts
                     < Document.MaxReportedStatementsCaptureAttempts
             )

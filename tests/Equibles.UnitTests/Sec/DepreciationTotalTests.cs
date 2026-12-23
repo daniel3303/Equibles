@@ -21,23 +21,55 @@ public class DepreciationTotalTests
     private static readonly Guid RespelledPlainTotal = Guid.NewGuid();
     private static readonly Guid Depreciation = Guid.NewGuid();
     private static readonly Guid Amortization = Guid.NewGuid();
+    private static readonly Guid ImpairmentLine = Guid.NewGuid();
+    private static readonly Guid ImpairmentAddBack = Guid.NewGuid();
+    private static readonly Guid IfrsExpenseTotal = Guid.NewGuid();
+    private static readonly Guid IfrsAddBackTotal = Guid.NewGuid();
+    private static readonly Guid IfrsDepreciationAddBack = Guid.NewGuid();
+    private static readonly Guid IfrsDepreciationExpense = Guid.NewGuid();
+    private static readonly Guid IfrsAmortisationAddBack = Guid.NewGuid();
+    private static readonly Guid IfrsAmortisationExpense = Guid.NewGuid();
+    private static readonly Guid IfrsAmortizationExpenseUs = Guid.NewGuid();
 
     private static readonly DepreciationTotal.Concepts Concepts = new([
         (DepletionTotal, FactTaxonomy.UsGaap, "DepreciationDepletionAndAmortization"),
         (AccretionTotal, FactTaxonomy.UsGaap, "DepreciationAmortizationAndAccretionNet"),
         (PlainTotal, FactTaxonomy.UsGaap, "DepreciationAndAmortization"),
         (RespelledPlainTotal, FactTaxonomy.UsGaap, "DepreciationAndAmortization"),
+        (IfrsExpenseTotal, FactTaxonomy.IfrsFull, "DepreciationAndAmortisationExpense"),
+        (
+            IfrsAddBackTotal,
+            FactTaxonomy.IfrsFull,
+            "AdjustmentsForDepreciationAndAmortisationExpense"
+        ),
         (Depreciation, FactTaxonomy.UsGaap, "Depreciation"),
         (Amortization, FactTaxonomy.UsGaap, "AmortizationOfIntangibleAssets"),
+        (
+            ImpairmentLine,
+            FactTaxonomy.IfrsFull,
+            "DepreciationAmortisationAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss"
+        ),
+        (
+            ImpairmentAddBack,
+            FactTaxonomy.IfrsFull,
+            "AdjustmentsForDepreciationAndAmortisationExpenseAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss"
+        ),
+        (IfrsDepreciationAddBack, FactTaxonomy.IfrsFull, "AdjustmentsForDepreciationExpense"),
+        (IfrsDepreciationExpense, FactTaxonomy.IfrsFull, "DepreciationExpense"),
+        (IfrsAmortisationAddBack, FactTaxonomy.IfrsFull, "AdjustmentsForAmortisationExpense"),
+        (IfrsAmortisationExpense, FactTaxonomy.IfrsFull, "AmortisationExpense"),
+        (IfrsAmortizationExpenseUs, FactTaxonomy.IfrsFull, "AmortizationExpense"),
     ]);
 
-    // The alias's own order: the depletion total, the accretion-net total, then the plain total.
+    // The alias's own order: US GAAP totals, then the IFRS expense total before the cash-flow add-back.
     private static readonly Dictionary<Guid, int> FamilyPriority = new()
     {
         [DepletionTotal] = 0,
         [AccretionTotal] = 1,
         [PlainTotal] = 2,
         [RespelledPlainTotal] = 2,
+        [IfrsExpenseTotal] = 3,
+        [IfrsAddBackTotal] = 4,
     };
 
     private const string Constructed = "0000000000-00-000000";
@@ -46,6 +78,7 @@ public class DepreciationTotalTests
     private const string McDonaldsHalfYearReport = "0000063908-26-000073";
     private const string MicrosoftAnnual = "0001193125-26-323660";
     private const string MicrosoftFirstQuarterReport = "0001193125-26-436133";
+    private const string WoltersKluwerAnnual = "724500TEM53I0U077B74-20251231-NL";
 
     // The fiscal year is the year the period ends in unless the test states another.
     private static FinancialFact Fact(
@@ -335,6 +368,303 @@ public class DepreciationTotalTests
         priority.Should().NotContainKey(DepreciationTotal.ConceptId);
     }
 
+    private const string SpotifyAnnual = "0001628280-26-006874";
+    private const string WppAnnual = "0001628280-26-019643";
+
+    [Fact]
+    public void Fold_IfrsAddBacksOfBothParts_SumsThem()
+    {
+        // Spotify's 20-F FY2025 adds back 79M of depreciation and 23M of amortisation and tags no total.
+        var (facts, _) = DepreciationTotal.Fold(
+            [],
+            [
+                Fact(
+                    IfrsDepreciationAddBack,
+                    79m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    SpotifyAnnual,
+                    "2026-02-10"
+                ),
+                Fact(
+                    IfrsAmortisationAddBack,
+                    23m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    SpotifyAnnual,
+                    "2026-02-10"
+                ),
+            ],
+            Concepts,
+            FamilyPriority
+        );
+
+        Millions(facts, DepreciationTotal.ConceptId).Should().Equal(102m);
+        facts.Should().OnlyContain(fact => DepreciationTotal.IsSum(fact));
+    }
+
+    [Fact]
+    public void Fold_IfrsExpensesBesideTheirAddBacks_PairsLikeWithLike()
+    {
+        // Constructed: one filing tags both parts as expenses and as add-backs, the add-backs higher
+        // (capitalised depreciation). The sum adds the add-backs, never one part's expense to the
+        // other's add-back.
+        var (facts, _) = DepreciationTotal.Fold(
+            [],
+            [
+                Fact(
+                    IfrsDepreciationExpense,
+                    600m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-01"
+                ),
+                Fact(
+                    IfrsDepreciationAddBack,
+                    680m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-01"
+                ),
+                Fact(
+                    IfrsAmortisationExpense,
+                    8m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-01"
+                ),
+                Fact(
+                    IfrsAmortisationAddBack,
+                    9m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-01"
+                ),
+            ],
+            Concepts,
+            FamilyPriority
+        );
+
+        Millions(facts, DepreciationTotal.ConceptId).Should().Equal(689m);
+    }
+
+    [Fact]
+    public void Fold_IfrsDepreciationAlone_ReadsNothing()
+    {
+        // WPP's 20-F FY2025 adds back 142M of depreciation beside no amortisation part and no total:
+        // one part is no total, so the year has no figure.
+        var (facts, _) = DepreciationTotal.Fold(
+            [],
+            [
+                Fact(
+                    IfrsDepreciationAddBack,
+                    142m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    WppAnnual,
+                    "2026-03-18"
+                ),
+            ],
+            Concepts,
+            FamilyPriority
+        );
+
+        facts.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Fold_IfrsExpenseSliceBesideLargerAddBackTotal_DropsTheSlice()
+    {
+        // Ero Copper FY2025: 1.54M on the income statement beside 115.71M on the cash-flow add-back.
+        var (facts, priority) = DepreciationTotal.Fold(
+            [
+                Fact(
+                    IfrsExpenseTotal,
+                    1.54m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-03-06"
+                ),
+                Fact(
+                    IfrsAddBackTotal,
+                    115.71m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-03-06"
+                ),
+            ],
+            [],
+            Concepts,
+            FamilyPriority
+        );
+
+        Millions(facts, IfrsExpenseTotal).Should().BeEmpty();
+        FinancialFactSeriesShaper.PickBestFact(facts, priority).Value.Should().Be(115_710_000m);
+    }
+
+    [Fact]
+    public void Fold_IfrsAddBackSmallerThanExpenseTotal_KeepsTheExpenseTotal()
+    {
+        // Bradesco FY2025: 7,063.27M expense total beside a smaller 2,445.48M cash-flow add-back.
+        var (facts, priority) = DepreciationTotal.Fold(
+            [
+                Fact(
+                    IfrsExpenseTotal,
+                    7_063.27m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-03-10"
+                ),
+                Fact(
+                    IfrsAddBackTotal,
+                    2_445.48m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-03-10"
+                ),
+            ],
+            [],
+            Concepts,
+            FamilyPriority
+        );
+
+        Millions(facts, IfrsAddBackTotal).Should().BeEmpty();
+        FinancialFactSeriesShaper.PickBestFact(facts, priority).Value.Should().Be(7_063_270_000m);
+    }
+
+    [Fact]
+    public void Fold_IfrsExpenseNegativeBesidePositiveAddBack_ReadsThePositiveAddBack()
+    {
+        // Sabesp FY2025: -2,208.76M expense beside +2,208.76M cash-flow add-back.
+        var (facts, priority) = DepreciationTotal.Fold(
+            [
+                Fact(
+                    IfrsExpenseTotal,
+                    -2_208.76m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-28"
+                ),
+                Fact(
+                    IfrsAddBackTotal,
+                    2_208.76m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-28"
+                ),
+            ],
+            [],
+            Concepts,
+            FamilyPriority
+        );
+
+        Millions(facts, IfrsExpenseTotal).Should().BeEmpty();
+        FinancialFactSeriesShaper.PickBestFact(facts, priority).Value.Should().Be(2_208_760_000m);
+    }
+
+    [Fact]
+    public void Fold_IfrsMixedAddBackAndExpenseParts_SumsNothing()
+    {
+        // Patria FY2025 tags its cash-flow depreciation add-back (46.35M) beside an income-statement
+        // amortisation expense (39.71M); mixing kinds can double-count amortisation already inside
+        // the add-back, and StatesBothParts refuses mixed kinds too.
+        var (facts, _) = DepreciationTotal.Fold(
+            [],
+            [
+                Fact(
+                    IfrsDepreciationAddBack,
+                    46.35m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-03-20"
+                ),
+                Fact(
+                    IfrsAmortisationExpense,
+                    39.71m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-03-20"
+                ),
+            ],
+            Concepts,
+            FamilyPriority
+        );
+
+        facts.Should().BeEmpty();
+        DepreciationTotal
+            .StatesBothParts(part =>
+                part.Taxonomy == FactTaxonomy.IfrsFull
+                && part.Tag is "AdjustmentsForDepreciationExpense" or "AmortisationExpense"
+            )
+            .Should()
+            .BeFalse();
+        DepreciationTotal
+            .StatesBothParts(part =>
+                part.Taxonomy == FactTaxonomy.IfrsFull
+                && part.Tag is "DepreciationExpense" or "AmortizationExpense"
+            )
+            .Should()
+            .BeTrue();
+    }
+
+    [Fact]
+    public void Fold_ZeroAddBackBesidePositiveExpenseParts_SumsThePositiveExpenses()
+    {
+        var (facts, _) = DepreciationTotal.Fold(
+            [],
+            [
+                Fact(
+                    IfrsDepreciationAddBack,
+                    0m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-01"
+                ),
+                Fact(
+                    IfrsAmortisationAddBack,
+                    10m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-01"
+                ),
+                Fact(
+                    IfrsDepreciationExpense,
+                    60m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-01"
+                ),
+                Fact(
+                    IfrsAmortizationExpenseUs,
+                    15m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-01"
+                ),
+            ],
+            Concepts,
+            FamilyPriority
+        );
+
+        Millions(facts, DepreciationTotal.ConceptId).Should().Equal(75m);
+    }
+
     [Fact]
     public void ForStatement_TotalBesideASlice_DropsTheSliceFromTheStatement()
     {
@@ -385,5 +715,160 @@ public class DepreciationTotalTests
         var statement = DepreciationTotal.ForStatement([slice, segment], 2025, folded, Concepts);
 
         statement.Should().ContainSingle().Which.Should().BeSameAs(segment);
+    }
+
+    // Wolters Kluwer's FY2025 report tags its charge only as the cash-flow add-back that includes
+    // impairment: 477M.
+    private static FinancialFact WoltersKluwerYear(Guid concept, decimal millions) =>
+        Fact(concept, millions, "2025-01-01", "2025-12-31", WoltersKluwerAnnual, "2026-03-18");
+
+    [Fact]
+    public void Fold_OnlyALineWithImpairment_ReadsItAsIncludingImpairment()
+    {
+        var (facts, priority) = DepreciationTotal.Fold(
+            [],
+            [WoltersKluwerYear(ImpairmentAddBack, 477m)],
+            Concepts,
+            FamilyPriority
+        );
+
+        var picked = FinancialFactSeriesShaper.PickBestFact(facts, priority);
+        picked.Value.Should().Be(477_000_000m);
+        DepreciationTotal.IsImpairmentInclusive(picked).Should().BeTrue();
+        DepreciationTotal.MarkerFor(picked).Should().Be(DepreciationTotal.ImpairmentMarker);
+        DepreciationTotal.NoteFor(picked).Should().Be(DepreciationTotal.ImpairmentNote);
+    }
+
+    [Fact]
+    public void Fold_TotalBesideALineWithImpairment_KeepsTheTotal()
+    {
+        var (facts, _) = DepreciationTotal.Fold(
+            [WoltersKluwerYear(PlainTotal, 420m)],
+            [WoltersKluwerYear(ImpairmentAddBack, 477m)],
+            Concepts,
+            FamilyPriority
+        );
+
+        facts.Should().ContainSingle().Which.FinancialConceptId.Should().Be(PlainTotal);
+    }
+
+    [Fact]
+    public void Fold_PartsBesideALineWithImpairment_ReadsTheSum()
+    {
+        var (facts, _) = DepreciationTotal.Fold(
+            [],
+            [
+                WoltersKluwerYear(Depreciation, 300m),
+                WoltersKluwerYear(Amortization, 150m),
+                WoltersKluwerYear(ImpairmentAddBack, 477m),
+            ],
+            Concepts,
+            FamilyPriority
+        );
+
+        facts
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .Match<FinancialFact>(f => DepreciationTotal.IsSum(f) && f.Value == 450_000_000m);
+    }
+
+    [Fact]
+    public void Fold_StatementLineBesideTheAddBack_ReadsTheStatementLine()
+    {
+        var (facts, _) = DepreciationTotal.Fold(
+            [],
+            [WoltersKluwerYear(ImpairmentAddBack, 477m), WoltersKluwerYear(ImpairmentLine, 481m)],
+            Concepts,
+            FamilyPriority
+        );
+
+        facts.Should().ContainSingle().Which.Value.Should().Be(481_000_000m);
+    }
+
+    [Fact]
+    public void ForStatement_LineWithImpairment_JoinsItsYearOnly()
+    {
+        var (folded, _) = DepreciationTotal.Fold(
+            [],
+            [
+                WoltersKluwerYear(ImpairmentAddBack, 477m),
+                Fact(
+                    ImpairmentAddBack,
+                    455m,
+                    "2024-01-01",
+                    "2024-12-31",
+                    WoltersKluwerAnnual,
+                    "2026-03-18"
+                ),
+            ],
+            Concepts,
+            FamilyPriority
+        );
+
+        var statement = DepreciationTotal.ForStatement([], 2025, folded, Concepts);
+
+        statement.Should().ContainSingle().Which.Value.Should().Be(477_000_000m);
+    }
+
+    // Legrand's FY2025 report states the charge only in four lines of its own, 409.1M in all
+    // (ReportedDepreciationParts).
+    private static FinancialFact LegrandReportedSum() =>
+        Fact(
+            DepreciationTotal.ImpairmentInclusiveSumConceptId,
+            409.1m,
+            "2025-01-01",
+            "2025-12-31",
+            "969500XXRPGD7HCAFA90-20251231-FR",
+            "2026-04-09"
+        );
+
+    [Fact]
+    public void Fold_ReportedSumInAYearNothingStates_ReadsItAsASumWithImpairment()
+    {
+        var (facts, priority) = DepreciationTotal.Fold(
+            [],
+            [],
+            Concepts,
+            FamilyPriority,
+            [LegrandReportedSum()]
+        );
+
+        var picked = FinancialFactSeriesShaper.PickBestFact(facts, priority);
+        picked.Value.Should().Be(409_100_000m);
+        DepreciationTotal.IsSum(picked).Should().BeTrue();
+        DepreciationTotal.IsImpairmentInclusive(picked).Should().BeTrue();
+        DepreciationTotal.IsStandIn(picked).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Fold_ReportedSumInAYearTheAliasStates_KeepsTheTotal()
+    {
+        // Constructed: a total tagged for the year the lines state.
+        var total = Fact(PlainTotal, 400m, "2025-01-01", "2025-12-31", Constructed, "2026-04-09");
+
+        var (facts, _) = DepreciationTotal.Fold(
+            [total],
+            [],
+            Concepts,
+            FamilyPriority,
+            [LegrandReportedSum()]
+        );
+
+        facts.Should().ContainSingle().Which.Should().BeSameAs(total);
+    }
+
+    [Fact]
+    public void Fold_ReportedSumBesideATaggedLineWithImpairment_ReadsTheTaggedLine()
+    {
+        var (facts, _) = DepreciationTotal.Fold(
+            [],
+            [WoltersKluwerYear(ImpairmentAddBack, 477m)],
+            Concepts,
+            FamilyPriority,
+            [LegrandReportedSum()]
+        );
+
+        facts.Should().ContainSingle().Which.Value.Should().Be(477_000_000m);
     }
 }

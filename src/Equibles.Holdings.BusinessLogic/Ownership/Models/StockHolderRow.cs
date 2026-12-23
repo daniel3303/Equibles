@@ -15,6 +15,13 @@ public sealed class StockHolderRow
     /// <summary>The canonical CIK of a 13F, 13D, 13G or insider filer; null for a fund series.</summary>
     public string Cik { get; init; }
 
+    /// <summary>
+    /// The stored <see cref="InstitutionalHolder.Cik"/> spelling for an institutional holder row
+    /// (preserving leading zeros when stored that way), used for canonical institution links; null
+    /// for non-institutional rows.
+    /// </summary>
+    public string StoredHolderCik { get; init; }
+
     public Guid? InstitutionalHolderId { get; init; }
 
     /// <summary>

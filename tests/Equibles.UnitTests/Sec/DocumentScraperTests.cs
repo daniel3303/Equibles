@@ -20,6 +20,7 @@ using Equibles.Sec.Repositories;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -84,6 +85,59 @@ public class DocumentScraperTests
                 default,
                 default
             );
+    }
+
+    // The directory sync reads the ended fund series under the scrape's token, so a host stop
+    // cancels those reads instead of running them to completion.
+    [Fact]
+    public async Task ScrapeDocuments_CallerToken_ReachesTheDirectorySync()
+    {
+        var harness = new Harness();
+        await using var dbContext = harness.CreateDbContext();
+        using var source = new CancellationTokenSource();
+
+        await harness.BuildScraper(dbContext).ScrapeDocuments(source.Token);
+
+        await harness.CompanySync.Received(1).SyncCompaniesFromSecApi(source.Token);
+    }
+
+    // An event-driven cycle reports a failed directory sync and carries on; a host stop during the
+    // sync is not a failure, so the scrape stops instead of reporting it and walking filings.
+    [Fact]
+    public async Task ScrapeDocuments_HostStopsDuringEventDrivenDirectorySync_StopsWithoutReportingIt()
+    {
+        DocumentScraper.ResetCompanySyncThrottleForTests();
+        var harness = new Harness();
+        await using var dbContext = harness.CreateDbContext();
+        using var stopping = new CancellationTokenSource();
+        var lifetime = Substitute.For<IHostApplicationLifetime>();
+        lifetime.ApplicationStopping.Returns(stopping.Token);
+        harness
+            .CompanySync.SyncCompaniesFromSecApi(stopping.Token)
+            .Returns<Task>(_ =>
+            {
+                stopping.Cancel();
+                throw new OperationCanceledException(stopping.Token);
+            });
+        var scraper = harness.BuildScraper(
+            dbContext,
+            new DocumentScraperOptions { UseEventDrivenDiscovery = true, DocumentTypesToSync = [] },
+            hostLifetime: lifetime
+        );
+
+        try
+        {
+            var scrape = () => scraper.ScrapeDocuments(stopping.Token);
+
+            await scrape.Should().ThrowAsync<OperationCanceledException>();
+            await harness
+                .Discovery.DidNotReceiveWithAnyArgs()
+                .DiscoverCompaniesWithNewFilings(default, default);
+        }
+        finally
+        {
+            DocumentScraper.ResetCompanySyncThrottleForTests();
+        }
     }
 
     // SEC's directory file answering 503 once stopped every event-driven cycle before it looked
@@ -632,6 +686,146 @@ public class DocumentScraperTests
             );
     }
 
+    // A fund trust's first sweep read its reports for over an hour while a CEO change 8-K filed meanwhile
+    // waited, because the feed was polled only between companies.
+    [Fact]
+    public async Task ScrapeDocuments_FilingFlaggedMidSweep_IsStoredBeforeTheSweepsNextFiling()
+    {
+        DocumentScraper.ResetCompanySyncThrottleForTests();
+        var harness = new Harness();
+        await using var dbContext = harness.CreateDbContext();
+        SeedCompany(dbContext, ticker: "TRST", cik: "0000111111");
+        EquityIssuer nvda = SeedCompany(dbContext, ticker: "NVDA", cik: "0000222222");
+        dbContext
+            .Set<CompanyFilingSyncState>()
+            .Add(
+                new CompanyFilingSyncState
+                {
+                    EquityIssuerId = nvda.Id,
+                    LastSyncedAt = DateTime.UtcNow,
+                }
+            );
+        dbContext.SaveChanges();
+
+        harness
+            .SecEdgarClient.GetCompanyFilings("0000111111", "10-K", null)
+            .Returns([
+                BuildFiling("0000111111", "TRUST-1", "10-K"),
+                BuildFiling("0000111111", "TRUST-2", "10-K"),
+            ]);
+        harness
+            .SecEdgarClient.GetCompanyFilings("0000222222", "10-K", null)
+            .Returns([Recent(BuildFiling("0000222222", "NVDA-1", "10-K"))]);
+        var stored = new List<string>();
+        harness
+            .SecEdgarClient.GetDocumentContent(Arg.Any<FilingData>())
+            .Returns(call =>
+            {
+                stored.Add(call.Arg<FilingData>().AccessionNumber);
+                return "<html>filing</html>";
+            });
+        harness.Normalizer.Normalize(Arg.Any<string>()).Returns(call => call.Arg<string>());
+        harness.Converter.Convert(Arg.Any<string>()).Returns("# Document");
+        harness
+            .Discovery.DiscoverCompaniesWithNewFilings(default, default)
+            .ReturnsForAnyArgs(new List<EquityIssuer>());
+        // Before the sweep, before its first filing, then the 8-K arrives before its second.
+        var polls = new Queue<List<EquityIssuer>>([
+            [],
+            [],
+            [nvda],
+        ]);
+        harness
+            .Discovery.DiscoverCompaniesFromRecentFeed(default, default)
+            .ReturnsForAnyArgs(_ => polls.Count > 0 ? polls.Dequeue() : []);
+
+        try
+        {
+            await harness
+                .BuildScraper(
+                    dbContext,
+                    new DocumentScraperOptions
+                    {
+                        UseEventDrivenDiscovery = true,
+                        DocumentTypesToSync = [DocumentType.TenK],
+                    }
+                )
+                .ScrapeDocuments();
+        }
+        finally
+        {
+            DocumentScraper.ResetCompanySyncThrottleForTests();
+        }
+
+        stored.Should().Equal("TRUST-1", "NVDA-1", "TRUST-2");
+    }
+
+    // A discovered fund trust's never-read reports waited in front of today's filing; the recent one now goes
+    // first and the backlog follows in a full pass, which alone marks the company synced.
+    [Fact]
+    public async Task ScrapeDocuments_DiscoveredCompanyWithABacklog_StoresItsRecentFilingFirst()
+    {
+        DocumentScraper.ResetCompanySyncThrottleForTests();
+        var harness = new Harness();
+        await using var dbContext = harness.CreateDbContext();
+        EquityIssuer trust = SeedCompany(dbContext, ticker: "TRST", cik: "0000111111");
+        harness
+            .SecEdgarClient.GetCompanyFilings("0000111111", "10-K", null)
+            .Returns([
+                BuildFiling("0000111111", "OLD-1", "10-K"),
+                Recent(BuildFiling("0000111111", "TODAY-1", "10-K")),
+            ]);
+        var stored = new List<string>();
+        var stampedWhenStored = new List<bool>();
+        harness
+            .SecEdgarClient.GetDocumentContent(Arg.Any<FilingData>())
+            .Returns(call =>
+            {
+                stored.Add(call.Arg<FilingData>().AccessionNumber);
+                stampedWhenStored.Add(dbContext.Set<CompanyFilingSyncState>().Any());
+                return "<html>filing</html>";
+            });
+        harness
+            .Persistence.Exists(
+                Arg.Any<EquityIssuer>(),
+                Arg.Any<DocumentType>(),
+                Arg.Any<DateOnly>(),
+                Arg.Any<DateOnly>(),
+                Arg.Any<string>()
+            )
+            .Returns(call => stored.Contains(call.ArgAt<string>(4)));
+        harness.Normalizer.Normalize(Arg.Any<string>()).Returns(call => call.Arg<string>());
+        harness.Converter.Convert(Arg.Any<string>()).Returns("# Document");
+        harness
+            .Discovery.DiscoverCompaniesWithNewFilings(default, default)
+            .ReturnsForAnyArgs(new List<EquityIssuer> { trust });
+        harness
+            .Discovery.DiscoverCompaniesFromRecentFeed(default, default)
+            .ReturnsForAnyArgs(new List<EquityIssuer>());
+
+        try
+        {
+            await harness
+                .BuildScraper(
+                    dbContext,
+                    new DocumentScraperOptions
+                    {
+                        UseEventDrivenDiscovery = true,
+                        DocumentTypesToSync = [DocumentType.TenK],
+                    }
+                )
+                .ScrapeDocuments();
+        }
+        finally
+        {
+            DocumentScraper.ResetCompanySyncThrottleForTests();
+        }
+
+        stored.Should().Equal("TODAY-1", "OLD-1");
+        stampedWhenStored.Should().Equal(false, false);
+        dbContext.Set<CompanyFilingSyncState>().Should().ContainSingle();
+    }
+
     [Fact]
     public async Task ScrapeDocuments_FilingHasUnknownFormType_SkipsWithoutPersisting()
     {
@@ -1076,6 +1270,12 @@ public class DocumentScraperTests
             DocumentUrl = $"https://sec.gov/{accession}.htm",
         };
 
+    private static FilingData Recent(FilingData filing)
+    {
+        filing.FilingDate = DateOnly.FromDateTime(DateTime.UtcNow);
+        return filing;
+    }
+
     private static EquityIssuer SeedCompany(
         EquiblesFinancialDbContext dbContext,
         string ticker,
@@ -1151,7 +1351,8 @@ public class DocumentScraperTests
         public DocumentScraper BuildScraper(
             EquiblesFinancialDbContext dbContext,
             DocumentScraperOptions options = null,
-            WorkerOptions workerOptions = null
+            WorkerOptions workerOptions = null,
+            IHostApplicationLifetime hostLifetime = null
         )
         {
             // Wire a real ServiceCollection so DocumentScraper's per-call CreateAsyncScope
@@ -1217,7 +1418,8 @@ public class DocumentScraperTests
                 ),
                 Options.Create(workerOptions ?? new WorkerOptions()),
                 Substitute.For<ILogger<DocumentScraper>>(),
-                errorReporter
+                errorReporter,
+                hostLifetime
             );
         }
     }

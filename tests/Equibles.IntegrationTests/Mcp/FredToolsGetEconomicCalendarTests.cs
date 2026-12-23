@@ -1,7 +1,9 @@
 using Equibles.Fred.Data.Models;
+using Equibles.Fred.Mcp.Captures;
 using Equibles.Fred.Mcp.Tools;
 using Equibles.Fred.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Mcp;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -302,8 +304,51 @@ public class FredToolsGetEconomicCalendarTests : ParadeDbMcpTestBase
     [Fact]
     public async Task GetEconomicCalendar_EmptyRange_ReturnsNoDataMessage()
     {
-        var result = await Sut().GetEconomicCalendar("2026-09-01", "2026-09-30");
+        var result = await Sut().GetEconomicCalendar("2026-06-02", "2026-06-04");
 
-        result.Should().Contain("No economic releases between 2026-09-01 and 2026-09-30.");
+        result.Should().Contain("No economic releases between 2026-06-02 and 2026-06-04.");
+        result.Should().NotContain("Stored schedule runs to");
+    }
+
+    // One release scheduled further ahead must not hide that another's dates end, and a Low one is
+    // not worth a line.
+    [Fact]
+    public async Task GetEconomicCalendar_WindowPastTheStoredSchedule_NamesWhereEachScheduleEnds()
+    {
+        FredRelease Canadian(string name, IndicatorSource source) =>
+            new()
+            {
+                CountryCode = "CA",
+                Source = source,
+                SourceKey = name,
+                Name = name,
+                Importance = FredReleaseImportance.High,
+            };
+        var labour = Canadian("Labour Force Survey", IndicatorSource.StatisticsCanada);
+        var rate = Canadian("Interest rate announcement", IndicatorSource.BankOfCanada);
+        DbContext.Set<FredRelease>().AddRange(labour, rate);
+        DbContext
+            .Set<FredReleaseDate>()
+            .AddRange(
+                new FredReleaseDate { FredReleaseId = labour.Id, Date = new(2026, 9, 4) },
+                new FredReleaseDate { FredReleaseId = rate.Id, Date = new(2026, 12, 9) }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var empty = await Sut().GetEconomicCalendar("2026-10-01", "2026-10-31");
+        var partial = await Sut().GetEconomicCalendar("2026-08-01", "2026-08-31", country: "US");
+
+        empty
+            .Should()
+            .Contain("No economic releases are stored between 2026-10-01 and 2026-10-31.")
+            .And.Contain(
+                "Stored schedule runs to: CA Labour Force Survey 2026-09-04; US Employment Situation 2026-06-05; US Consumer Price Index 2026-08-12. Later dates of these releases are not stored"
+            );
+        partial
+            .Should()
+            .Contain("| 2026-08-12 | US | Consumer Price Index |")
+            .And.Contain("US Consumer Price Index 2026-08-12")
+            .And.NotContain("CA ")
+            .And.NotContain("US Secured Overnight Financing Rate Data 2026-06-11");
     }
 }

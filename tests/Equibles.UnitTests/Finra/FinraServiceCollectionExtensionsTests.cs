@@ -51,7 +51,7 @@ public class FinraServiceCollectionExtensionsTests
         // no obvious error trail (the worker logs and continues, no
         // 401 surfaces to the operator dashboard).
         //
-        // Mirror the Cboe/Cftc/Yahoo/Fred Integrations-assembly-scan
+        // Mirror the Cboe/Cftc/Fred Integrations-assembly-scan
         // pin pattern.
         var services = new ServiceCollection();
 

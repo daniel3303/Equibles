@@ -14,11 +14,11 @@ namespace Equibles.UnitTests.CorporateActions;
 public class StockSplitCaptureManagerTests
 {
     [Theory]
-    [InlineData(StockSplitSource.Yahoo, StockSplitSource.External, true)]
-    [InlineData(StockSplitSource.External, StockSplitSource.Yahoo, false)]
+    [InlineData(StockSplitSource.ChartFeed, StockSplitSource.External, true)]
+    [InlineData(StockSplitSource.External, StockSplitSource.ChartFeed, false)]
     [InlineData(StockSplitSource.SecFiling, StockSplitSource.External, false)]
     [InlineData(StockSplitSource.Manual, StockSplitSource.SecFiling, false)]
-    [InlineData(StockSplitSource.Yahoo, StockSplitSource.Manual, true)]
+    [InlineData(StockSplitSource.ChartFeed, StockSplitSource.Manual, true)]
     public async Task Capture_SourcePrecedence_PreservesAuthoritativeRatio(
         StockSplitSource storedSource,
         StockSplitSource incomingSource,
@@ -130,7 +130,7 @@ public class StockSplitCaptureManagerTests
             EffectiveDate = new DateOnly(2024, 2, 1),
             Numerator = numerator,
             Denominator = 1m,
-            Source = StockSplitSource.Yahoo,
+            Source = StockSplitSource.ChartFeed,
         };
 
     [Fact]
@@ -178,7 +178,7 @@ public class StockSplitCaptureManagerTests
                 EffectiveDate = new DateOnly(2024, 2, 1),
                 Numerator = 2m,
                 Denominator = 1m,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             }
         );
         await context.SaveChangesAsync();
@@ -216,7 +216,7 @@ public class StockSplitCaptureManagerTests
                 EffectiveDate = new DateOnly(2024, 2, 1),
                 Numerator = 2m,
                 Denominator = 1m,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
                 PriceAdjustmentAppliedTime = DateTime.UtcNow,
             }
         );
@@ -258,7 +258,7 @@ public class StockSplitCaptureManagerTests
         DateOnly date,
         decimal numerator = 1m,
         decimal denominator = 50m,
-        StockSplitSource source = StockSplitSource.Yahoo
+        StockSplitSource source = StockSplitSource.ChartFeed
     ) =>
         new()
         {
@@ -426,7 +426,7 @@ public class StockSplitCaptureManagerTests
                     EffectiveDate = date,
                     Numerator = 1m,
                     Denominator = 50m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                     PriceAdjustmentAppliedTime = DateTime.UtcNow,
                 }
             );
@@ -477,7 +477,7 @@ public class StockSplitCaptureManagerTests
                 EffectiveDate = Day,
                 Numerator = 1m,
                 Denominator = 50m,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             }
         );
         context.Add(
@@ -489,7 +489,7 @@ public class StockSplitCaptureManagerTests
                 EffectiveDate = Day.AddDays(1),
                 Numerator = 1m,
                 Denominator = 50m,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             }
         );
         await context.SaveChangesAsync();

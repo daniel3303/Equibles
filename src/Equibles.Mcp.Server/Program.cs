@@ -15,6 +15,7 @@ using Equibles.Finra.Mcp.Extensions;
 using Equibles.Fred.Data.Extensions;
 using Equibles.Fred.Mcp.Extensions;
 using Equibles.GovernmentContracts.Mcp.Extensions;
+using Equibles.Holdings.BusinessLogic.Extensions;
 using Equibles.Holdings.Data.Extensions;
 using Equibles.Holdings.Mcp.Extensions;
 using Equibles.InsiderTrading.Data.Extensions;
@@ -24,11 +25,11 @@ using Equibles.Mcp.Extensions;
 using Equibles.Mcp.Middleware;
 using Equibles.Media.Data.Extensions;
 using Equibles.Messaging.Extensions;
+using Equibles.Prices.Data.Extensions;
+using Equibles.Prices.Mcp.Extensions;
 using Equibles.Sec.Data.Extensions;
 using Equibles.Sec.FinancialFacts.Mcp.Extensions;
 using Equibles.Sec.Mcp.Extensions;
-using Equibles.Yahoo.Data.Extensions;
-using Equibles.Yahoo.Mcp.Extensions;
 using ModelContextProtocol.AspNetCore;
 using Serilog;
 using Serilog.Events;
@@ -150,6 +151,8 @@ public partial class Program
         );
 
         builder.Services.AddSingleton<IApiKeyValidator, SimpleApiKeyValidator>();
+        // The holder list tools' first read after a start would otherwise compile its code and queries.
+        builder.Services.AddHolderListStartupRead();
     }
 
     public static void ConfigurePipeline(WebApplication app)

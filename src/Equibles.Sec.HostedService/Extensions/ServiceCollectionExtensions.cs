@@ -45,8 +45,11 @@ public static class ServiceCollectionExtensions
         services.AddScoped<AsFiledHtmlBackfillService>();
         services.AddScoped<XbrlDocumentSetRecaptureService>();
         services.AddScoped<DocumentNormalizationBackfillService>();
+        services.AddScoped<FilingTableLossCheckService>();
+        services.AddScoped<FilingTextReplacementService>();
         services.AddScoped<DocumentImageService>();
         services.AddScoped<FilingItemsBackfillService>();
+        services.AddScoped<InsiderTradingPlanReadService>();
         services.AddScoped<ChunkTickerConvergenceService>();
         services.AddScoped<IDocumentScraper, DocumentScraper>();
         services.AddScoped<IFilingDiscoveryService, FilingDiscoveryService>();
@@ -61,17 +64,23 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<AsFiledHtmlBackfillWorker>();
         services.AddHostedService<XbrlDocumentSetRecaptureWorker>();
         services.AddHostedService<DocumentNormalizationBackfillWorker>();
+        services.AddHostedService<FilingTableLossCheckWorker>();
+        services.AddHostedService<FilingTextReplacementWorker>();
         services.AddHostedService<FilingItemsBackfillWorker>();
         services.AddHostedService<InsiderFilingReprocessWorker>();
         services.AddHostedService<Form144FilerCikBackfillWorker>();
+        services.AddHostedService<InsiderTradingPlanWorker>();
         services.AddHostedService<NportFilingReprocessWorker>();
         services.AddHostedService<NCenFilingReprocessWorker>();
         services.AddHostedService<NportRealtimeWorker>();
+        services.AddHostedService<CrowdfundingOfferingWorker>();
+        services.AddHostedService<FormDMarketWideWorker>();
         services.AddHostedService<NCenDataSetWorker>();
         services.AddHostedService<FundSeriesRefreshWorker>();
         services.AddHostedService<IssuerRegistrantProfileRefreshWorker>();
         services.AddHostedService<ChunkTickerConvergenceWorker>();
         services.AddHostedService<EsefReportScraperWorker>();
+        services.AddHostedService<EsefTaxonomyAnchorWorker>();
 
         return services;
     }

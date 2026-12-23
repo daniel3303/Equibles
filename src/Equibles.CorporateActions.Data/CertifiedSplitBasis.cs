@@ -38,11 +38,14 @@ public static class CertifiedSplitBasis
             .ToList();
     }
 
-    public static bool HasMaterialRatio(StockSplit split)
+    public static bool HasMaterialRatio(StockSplit split) =>
+        HasMaterialRatio(split.Numerator, split.Denominator);
+
+    public static bool HasMaterialRatio(decimal numerator, decimal denominator)
     {
-        if (split.Numerator <= 0m || split.Denominator <= 0m)
+        if (numerator <= 0m || denominator <= 0m)
             return false;
-        var ratio = split.Numerator / split.Denominator;
+        var ratio = numerator / denominator;
         return ratio <= MaterialRatioFloor || ratio >= MaterialRatioCeiling;
     }
 

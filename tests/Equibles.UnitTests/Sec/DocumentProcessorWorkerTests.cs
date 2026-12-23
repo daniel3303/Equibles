@@ -1,8 +1,10 @@
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Sec.HostedService;
+using Equibles.Worker;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 
 namespace Equibles.UnitTests.Sec;
@@ -12,9 +14,9 @@ public class DocumentProcessorWorkerTests
     [Fact]
     public void SleepInterval_IsFifteenSeconds()
     {
-        // DocumentProcessorWorker is the worker that orchestrates Phase 1 (chunking)
-        // and Phase 2 (embedding generation) over every pending SEC document. The
-        // 15-second `SleepInterval` is the gap between full passes of both phases —
+        // DocumentProcessorWorker chunks every pending SEC document and generates every
+        // pending embedding, chunking again before each embedding batch. The
+        // 15-second `SleepInterval` is the gap between two such passes —
         // each pass can chain many `DocumentManager.GenerateEmbeddingBatch` calls,
         // and each batch fans out to the Ollama / hosted embedding endpoint. If a
         // refactor tightened the interval (a plausible copy-paste of
@@ -96,8 +98,50 @@ public class DocumentProcessorWorkerTests
         sut.InvokeWorkerName().Should().Be("Document processor");
     }
 
+    [Fact]
+    public async Task DoWork_WhenCycleGateIsFull_KeepsChunkingAcrossCyclesAndResumesEmbeddingOnceSlotOpens()
+    {
+        using var gate = new WorkerCycleGate(
+            Options.Create(new WorkerCycleGateOptions { MaxConcurrentCycles = 1 })
+        );
+        var services = new ServiceCollection().AddSingleton(gate).BuildServiceProvider();
+        var scopeFactory = services.GetRequiredService<IServiceScopeFactory>();
+        var sut = new TestableDocumentProcessorWorker(
+            Substitute.For<ILogger<DocumentProcessorWorker>>(),
+            scopeFactory,
+            Substitute.For<ErrorReporter>(scopeFactory, Substitute.For<ILogger<ErrorReporter>>())
+        );
+
+        var held = await gate.Acquire(CancellationToken.None);
+        try
+        {
+            // Two consecutive cycles while the shared gate stays full must keep chunking without
+            // blocking on EmbedBatch.
+            await sut.InvokeDoWork(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+            await sut.InvokeDoWork(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+            sut.ChunkCalls.Should().Be(2);
+            sut.EmbedCalls.Should().Be(0);
+            sut.ArchiveCalls.Should().Be(0);
+        }
+        finally
+        {
+            held.Dispose();
+        }
+
+        await sut.InvokeDoWork(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        sut.ChunkCalls.Should().Be(3);
+        sut.EmbedCalls.Should().Be(1);
+        sut.ArchiveCalls.Should().Be(1);
+    }
+
     private sealed class TestableDocumentProcessorWorker : DocumentProcessorWorker
     {
+        public int ChunkCalls { get; private set; }
+        public int EmbedCalls { get; private set; }
+        public int ArchiveCalls { get; private set; }
+
         public TestableDocumentProcessorWorker(
             ILogger<DocumentProcessorWorker> logger,
             IServiceScopeFactory scopeFactory,
@@ -110,5 +154,25 @@ public class DocumentProcessorWorkerTests
         public ErrorSource InvokeErrorSource() => ErrorSource;
 
         public string InvokeWorkerName() => WorkerName;
+
+        public Task InvokeDoWork(CancellationToken stoppingToken) => DoWork(stoppingToken);
+
+        protected override Task<bool> ChunkDocumentBatch(CancellationToken stoppingToken)
+        {
+            ChunkCalls++;
+            return Task.FromResult(false);
+        }
+
+        protected override Task<bool> ProcessArchiveBatch(CancellationToken stoppingToken)
+        {
+            ArchiveCalls++;
+            return Task.FromResult(false);
+        }
+
+        protected override Task<bool> GenerateEmbeddingBatch(CancellationToken stoppingToken)
+        {
+            EmbedCalls++;
+            return Task.FromResult(false);
+        }
     }
 }

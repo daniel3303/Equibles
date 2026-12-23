@@ -689,7 +689,7 @@ public class CongressToolsTests : ParadeDbMcpTestBase
         var result = await Sut()
             .GetMemberTrades("Nancy Pelosi", startDate: "2026-01-01", endDate: "2026-04-30");
 
-        result.Should().Contain("| Date | Filed |");
+        result.Should().Contain("| Date | First disclosed |");
         result.Should().Contain("| 2026-03-15 | 2026-04-14 |");
     }
 

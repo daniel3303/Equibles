@@ -66,7 +66,9 @@ public class CoverShortVolumeAndCompanyInsiderTradeReadsMigrationTests(ParadeDbF
             "CREATE INDEX \"IX_InsiderTransaction_EquityIssuerId_TransactionDate_Covering\" "
                 + "ON public.\"InsiderTransaction\" USING btree (\"EquityIssuerId\", \"TransactionDate\") "
                 + "INCLUDE (\"FilingDate\", \"TransactionCode\", \"Shares\", \"PricePerShare\", "
-                + "\"InsiderOwnerId\", \"IsRule10b5One\", \"IsPriceValid\", \"SecurityKind\", \"SecurityTitle\")",
+                + "\"InsiderOwnerId\", \"IsRule10b5One\", \"IsPriceValid\", \"SecurityKind\", \"SecurityTitle\", "
+                // MarkRepeatedInsiderReports later rebuilds the index to carry the repeat mark.
+                + "\"RepeatOfAccessionNumber\")",
             covering.Definition
         );
     }

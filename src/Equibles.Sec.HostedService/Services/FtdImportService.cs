@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.Compression;
 using Equibles.CommonStocks.BusinessLogic;
@@ -7,6 +8,7 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Configuration;
+using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Integrations.Sec.Contracts;
@@ -28,6 +30,12 @@ public class FtdImportService
     private const string BaseUrl = "https://www.sec.gov/files/data/fails-deliver-data";
     private const int InsertBatchSize = 1000;
     private const int LiveRecheckMonths = 1;
+
+    // Pairs already warned about, for the life of the process: the service itself is scoped.
+    private static readonly ConcurrentDictionary<
+        (Guid EquityIssuerId, string Cusip),
+        byte
+    > WarnedRefusals = new();
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ISecEdgarClient _secEdgarClient;
@@ -309,15 +317,15 @@ public class FtdImportService
     /// <para>
     /// Bounded per cycle (<see cref="AliasSweepFilesPerCycle"/>) with the frontier in
     /// <see cref="BackfillState"/>, so it never blocks the daily import; one
-    /// <see cref="StockCusipChanged"/> per cycle that recorded anything invalidates the
-    /// processed-data-set ledger, and the Holdings worker re-imports the history that can
+    /// <see cref="StockCusipChanged"/> per stock that recorded anything names the recorded
+    /// CUSIPs, and the Holdings worker rescans its processed archives for the history that can
     /// now resolve.
     /// </para>
     /// </summary>
     public async Task BackfillRetiredCusips(CancellationToken cancellationToken)
     {
         var fileNames = await NextSweepFiles(AliasSweepCursorName);
-        if (fileNames.Count == 0)
+        if (fileNames == null || fileNames.Count == 0)
         {
             return;
         }
@@ -455,6 +463,14 @@ public class FtdImportService
                 );
                 lastCompletedFile = fileName;
             }
+            catch (HttpRequestException ex) when (IsUnpublished(ex, fileName))
+            {
+                _logger.LogInformation(
+                    "Inactive-CUSIP sweep: archive file {File} is not published yet (404), retrying next cycle",
+                    fileName
+                );
+                break;
+            }
             catch (Exception ex) when (ex is HttpRequestException or InvalidDataException)
             {
                 // Stop at the gap and retry it next cycle. Evidence from completed newer files
@@ -507,34 +523,21 @@ public class FtdImportService
     public async Task<bool> BackfillListedTickerCusips(CancellationToken cancellationToken)
     {
         var fileNames = await NextSweepFiles(ListedCusipSweepCursorName);
-        if (fileNames.Count == 0)
-        {
+        if (fileNames == null || fileNames.Count == 0)
             return false;
-        }
 
         var primaryMap = await BuildTickerMap(cancellationToken);
         var secondaryMap = await BuildSecondaryTickerMap(primaryMap, cancellationToken);
         if (secondaryMap.Count == 0)
-        {
-            // Nothing to resolve against (fresh install, company sync not yet run). Do NOT
-            // advance: consuming the archive now would permanently skip these files' rows,
-            // and the frontier has no reset path. Wedging is already prevented per-file by
-            // the download catch below; this state clears itself once stocks exist.
             return false;
-        }
 
         var strippedAliases = BuildStrippedSecondaryAliases(secondaryMap, primaryMap);
-        // stockId → (listedTicker → cusips seen for it)
         var byStock = new Dictionary<Guid, Dictionary<string, HashSet<string>>>();
-        string lastCompletedFile = null;
-
-        foreach (var fileName in fileNames)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            try
+        var spans = new Dictionary<(string Cusip, string Symbol), FailToDeliverCusipSpan>();
+        var (lastCompletedFile, _) = await ReadListedCusipFiles(
+            fileNames,
+            records =>
             {
-                var records = await DownloadAndParse(fileName, cancellationToken);
                 foreach (var record in records)
                 {
                     if (string.IsNullOrEmpty(record.Cusip) || string.IsNullOrEmpty(record.Symbol))
@@ -565,7 +568,89 @@ public class FtdImportService
                         byTicker[listing.Ticker] = cusips;
                     }
                     cusips.Add(record.Cusip);
+                    WidenSpan(spans, record);
                 }
+            },
+            cancellationToken
+        );
+
+        // The settlement sweep reads these files later, and a pair is judged by when it last
+        // settled: without these rows a number still trading could look long gone.
+        await WidenSpans(spans.Values, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var recorded = await RecordListedCusips(byStock, cancellationToken);
+        if (lastCompletedFile != null)
+            await AdvanceSweepFrontier(ListedCusipSweepCursorName, lastCompletedFile);
+        if (recorded > 0)
+            _logger.LogInformation(
+                "Listed-CUSIP sweep: recorded {Count} listing CUSIP(s) across {Files} FTD file(s)",
+                recorded,
+                fileNames.Count
+            );
+
+        return SweepHasBacklog(fileNames, lastCompletedFile);
+    }
+
+    /// <summary>
+    /// Dates existing claims from the full archive without consulting today's symbol map.
+    /// A recycled symbol can carry an earlier security no issuer has claimed.
+    /// </summary>
+    public async Task<bool> BackfillListedCusipSettlementDates(CancellationToken cancellationToken)
+    {
+        var fileNames = await NextSweepFiles(ListedCusipSettlementCursorName);
+        if (fileNames == null)
+            return false;
+        if (fileNames.Count == 0)
+        {
+            await DateListedCusipClaims(cancellationToken);
+            return false;
+        }
+
+        var spans = new Dictionary<(string Cusip, string Symbol), FailToDeliverCusipSpan>();
+        var (lastCompletedFile, reachedUnpublishedFile) = await ReadListedCusipFiles(
+            fileNames,
+            records =>
+            {
+                foreach (var record in records)
+                {
+                    if (string.IsNullOrEmpty(record.Cusip) || string.IsNullOrEmpty(record.Symbol))
+                        continue;
+                    WidenSpan(spans, record);
+                }
+            },
+            cancellationToken
+        );
+
+        // Persist observations before advancing the cursor, so a failed batch can be replayed.
+        await WidenSpans(spans.Values, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (lastCompletedFile != null)
+            await AdvanceSweepFrontier(ListedCusipSettlementCursorName, lastCompletedFile);
+
+        var backlog = SweepHasBacklog(fileNames, lastCompletedFile);
+        // A recent file that returned a transient error can already have settlement rows.
+        if (reachedUnpublishedFile || (!backlog && lastCompletedFile == fileNames[^1]))
+            await DateListedCusipClaims(cancellationToken);
+
+        return backlog;
+    }
+
+    private async Task<(string LastCompleted, bool Unpublished)> ReadListedCusipFiles(
+        IReadOnlyList<string> fileNames,
+        Action<List<FtdRecord>> collect,
+        CancellationToken cancellationToken
+    )
+    {
+        string lastCompletedFile = null;
+        var reachedUnpublishedFile = false;
+
+        foreach (var fileName in fileNames)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            try
+            {
+                collect(await DownloadAndParse(fileName, cancellationToken));
                 lastCompletedFile = fileName;
             }
             catch (HttpRequestException ex)
@@ -579,6 +664,15 @@ public class FtdImportService
                 );
                 lastCompletedFile = fileName;
             }
+            catch (HttpRequestException ex) when (IsUnpublished(ex, fileName))
+            {
+                reachedUnpublishedFile = true;
+                _logger.LogInformation(
+                    "Listed-CUSIP sweep: archive file {File} is not published yet (404), retrying next cycle",
+                    fileName
+                );
+                break;
+            }
             catch (Exception ex) when (ex is HttpRequestException or InvalidDataException)
             {
                 _logger.LogWarning(
@@ -590,20 +684,7 @@ public class FtdImportService
             }
         }
 
-        var recorded = await RecordListedCusips(byStock, cancellationToken);
-        if (lastCompletedFile != null)
-            await AdvanceSweepFrontier(ListedCusipSweepCursorName, lastCompletedFile);
-
-        if (recorded > 0)
-        {
-            _logger.LogInformation(
-                "Listed-CUSIP sweep: recorded {Count} listing CUSIP(s) across {Files} FTD file(s)",
-                recorded,
-                fileNames.Count
-            );
-        }
-
-        return SweepHasBacklog(fileNames, lastCompletedFile);
+        return (lastCompletedFile, reachedUnpublishedFile);
     }
 
     /// <summary>
@@ -614,7 +695,7 @@ public class FtdImportService
     public async Task<bool> BackfillListedRecords(CancellationToken cancellationToken)
     {
         var fileNames = await NextSweepFiles(ListedRecordSweepCursorName);
-        if (fileNames.Count == 0)
+        if (fileNames == null || fileNames.Count == 0)
             return false;
 
         var (tickerMap, exactOnlyTickers) = await BuildListedTickerMap(cancellationToken);
@@ -642,6 +723,14 @@ public class FtdImportService
                 );
                 lastCompletedFile = fileName;
             }
+            catch (HttpRequestException ex) when (IsUnpublished(ex, fileName))
+            {
+                _logger.LogInformation(
+                    "Listed-record FTD sweep: archive file {File} is not published yet (404), retrying next cycle",
+                    fileName
+                );
+                break;
+            }
             catch (Exception ex) when (ex is HttpRequestException or InvalidDataException)
             {
                 _logger.LogWarning(
@@ -659,6 +748,71 @@ public class FtdImportService
         return SweepHasBacklog(fileNames, lastCompletedFile);
     }
 
+    private static void WidenSpan(
+        Dictionary<(string Cusip, string Symbol), FailToDeliverCusipSpan> spans,
+        FtdRecord record
+    )
+    {
+        var cusip = record.Cusip.Trim().ToUpperInvariant();
+        var symbol = SpanSymbol(record.Symbol);
+        if (cusip.Length > 9 || symbol.Length is 0 or > 32)
+            return;
+        if (!spans.TryGetValue((cusip, symbol), out var span))
+        {
+            spans[(cusip, symbol)] = new FailToDeliverCusipSpan
+            {
+                Cusip = cusip,
+                Symbol = symbol,
+                FirstSettledOn = record.SettlementDate,
+                LastSettledOn = record.SettlementDate,
+            };
+            return;
+        }
+        if (record.SettlementDate < span.FirstSettledOn)
+            span.FirstSettledOn = record.SettlementDate;
+        if (record.SettlementDate > span.LastSettledOn)
+            span.LastSettledOn = record.SettlementDate;
+    }
+
+    /// <summary>The symbol as <see cref="FailToDeliverCusipSpan.Symbol"/> keys it: upper case,
+    /// A-Z and 0-9 only, matching the claim-side <c>regexp_replace</c> that dates claims.</summary>
+    internal static string SpanSymbol(string symbol) => TickerNormalizer.ArchiveSymbol(symbol);
+
+    private async Task WidenSpans(
+        IReadOnlyCollection<FailToDeliverCusipSpan> spans,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        await scope
+            .ServiceProvider.GetRequiredService<FailToDeliverCusipSpanRepository>()
+            .Widen(spans, cancellationToken);
+    }
+
+    private async Task DateListedCusipClaims(CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        // Keep the spans used by the transfer's locked recheck stable until it commits.
+        await using var transaction = await scope
+            .ServiceProvider.GetRequiredService<EquityIssuerRepository>()
+            .BeginCusipIdentityWrite(cancellationToken);
+        var dated = await scope
+            .ServiceProvider.GetRequiredService<FailToDeliverCusipSpanRepository>()
+            .DateListedCusipClaims(cancellationToken);
+        if (transaction != null)
+            await transaction.CommitAsync(cancellationToken);
+        if (dated > 0)
+            _logger.LogInformation(
+                "Listed-CUSIP sweep: dated {Count} listed-CUSIP claim(s) from the fails archive",
+                dated
+            );
+    }
+
+    // SEC publishes each half-month file weeks after it closes, so a sweep that has caught up meets
+    // this 404 every cycle until the file appears: the archive's edge, not a failure.
+    private static bool IsUnpublished(HttpRequestException ex, string fileName) =>
+        ex.StatusCode == System.Net.HttpStatusCode.NotFound && IsRecentFtdFile(fileName);
+
     private async Task<int> RecordListedCusips(
         Dictionary<Guid, Dictionary<string, HashSet<string>>> byStock,
         CancellationToken cancellationToken
@@ -674,6 +828,7 @@ public class FtdImportService
             scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
         EquityIdentityManager stockManager =
             scope.ServiceProvider.GetRequiredService<EquityIdentityManager>();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
 
         var stocks = await stockRepo
             .GetCurrentUsDirectoryByIds(byStock.Keys)
@@ -696,7 +851,8 @@ public class FtdImportService
             // A fund filer's product series can carry unrelated six-digit CUSIP prefixes
             // (AAXJ 464288 vs IVV 464287). ReferenceTickers is the authoritative current
             // security-type feed, so its exact ticker can trust the SEC CNS pair directly.
-            // Other secondary listings retain the issuer-prefix ticker-recycling guard.
+            // Other secondary listings retain the issuer-prefix ticker-recycling guard; an earlier
+            // user of a reference ticker is told apart by dates before the pair is stored.
             var candidates = byTicker
                 .SelectMany(kv =>
                     kv.Value.Where(c =>
@@ -715,10 +871,78 @@ public class FtdImportService
             if (candidates.Count == 0)
                 continue;
 
-            recorded += await stockManager.RecordListedTickerCusips(stock, candidates);
+            recorded += await stockManager.RecordListedTickerCusips(
+                stock,
+                candidates,
+                refuse: pairs =>
+                    RefuseReusedSymbolPairs(dbContext, stock.Id, pairs, cancellationToken),
+                heldElsewhere: pairs => WarnHeldElsewhere(stock, pairs)
+            );
         }
 
         return recorded;
+    }
+
+    // One number has one owner, so a pair another issuer holds is not stored, and the fund's page
+    // stays without those holders until the holdings transfer moves the number.
+    private void WarnHeldElsewhere(
+        EquityIssuer stock,
+        IReadOnlyCollection<(string ListedTicker, string Cusip, Guid HeldBy)> pairs
+    )
+    {
+        foreach (var pair in pairs.Where(pair => WarnedRefusals.TryAdd((stock.Id, pair.Cusip), 0)))
+            _logger.LogWarning(
+                "Listed-CUSIP sweep: did not record {ListedTicker} {Cusip} for {Issuer}, issuer {HeldBy} already holds it",
+                pair.ListedTicker,
+                pair.Cusip,
+                stock.Name,
+                pair.HeldBy
+            );
+    }
+
+    // The archive goes back years before a fund listed under its symbol, so a read of it offers the
+    // CUSIP of whoever used the symbol first. A pair that cannot be told while the fund's price
+    // history is incomplete is left out too. It stopped settling before the stored prices begin, so
+    // no later file offers it again: a gap in a fund's old quarters is better than another
+    // company's holders. Runs under the CUSIP identity lock.
+    private async Task<IReadOnlySet<string>> RefuseReusedSymbolPairs(
+        EquiblesFinancialDbContext dbContext,
+        Guid issuerId,
+        IReadOnlyCollection<(string ListedTicker, string Cusip)> pairs,
+        CancellationToken cancellationToken
+    )
+    {
+        var refused = await ReusedSymbolClaims
+            .QueryOffered(
+                dbContext,
+                [.. pairs.Select(pair => (issuerId, pair.ListedTicker, pair.Cusip))]
+            )
+            .ToListAsync(cancellationToken);
+        foreach (var pair in refused)
+        {
+            if (!pair.HasPriceHistory)
+                _logger.LogInformation(
+                    "Listed-CUSIP sweep: left out {ListedTicker} {Cusip}, {Issuer} has no complete price history to tell whether an earlier user of the symbol held it",
+                    pair.ListedTicker,
+                    pair.Cusip,
+                    pair.IssuerName
+                );
+            else
+                // Without the fund's own number the refusal rests on dates alone, so it is shown.
+                _logger.Log(
+                    !pair.HasLaterOwnNumber && WarnedRefusals.TryAdd((issuerId, pair.Cusip), 0)
+                        ? LogLevel.Warning
+                        : LogLevel.Information,
+                    "Listed-CUSIP sweep: refused {ListedTicker} {Cusip} for {Issuer}, it last settled on {LastSettledOn} and the listing first traded on {FirstTradedOn}; own later number known: {HasLaterOwnNumber}",
+                    pair.ListedTicker,
+                    pair.Cusip,
+                    pair.IssuerName,
+                    pair.LastSettledOn,
+                    pair.FirstTradedOn,
+                    pair.HasLaterOwnNumber
+                );
+        }
+        return refused.Select(pair => pair.Cusip).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -1251,9 +1475,7 @@ public class FtdImportService
             // sweeping from the start again would re-download years for nothing.
             var index = all.IndexOf(FileNameOf(state.Floor.Value));
             if (index < 0)
-            {
-                return [];
-            }
+                return null;
             startIndex = index + 1;
         }
 
@@ -1296,6 +1518,17 @@ public class FtdImportService
         return $"cnsfails{frontier:yyyyMM}{half}.zip";
     }
 
+    /// <summary>
+    /// Whether a sweep whose frontier is <paramref name="frontier"/> read the whole archive: only
+    /// files the SEC may not have published yet are left. A frontier no file name matches says nothing.
+    /// </summary>
+    internal static bool IsArchiveReadThrough(DateTime frontier)
+    {
+        var fileNames = GetFileNames(OldestAvailableDate);
+        var index = fileNames.IndexOf(FileNameOf(frontier));
+        return index >= 0 && fileNames.Skip(index + 1).All(IsRecentFtdFile);
+    }
+
     internal static bool SweepHasBacklog(IReadOnlyList<string> requested, string lastCompleted) =>
         requested.Count == AliasSweepFilesPerCycle
         && string.Equals(requested[^1], lastCompleted, StringComparison.Ordinal);
@@ -1304,9 +1537,9 @@ public class FtdImportService
 
     private const string InactiveCusipSweepCursorName = "Ftd.InactiveCusipSweep";
 
-    // V3 deliberately replays the archive once: V2 required every listing to share the
-    // filer's primary six-digit CUSIP prefix, which is false for separate ETF fund series.
     internal const string ListedCusipSweepCursorName = "Ftd.ListedCusipSweepV3";
+
+    internal const string ListedCusipSettlementCursorName = "Ftd.ListedCusipSettlementSweep";
 
     // V2 replays the archive once more for secondary directory lines (second share classes,
     // preferreds), which the listed map first admitted after V1 completed.
@@ -1586,11 +1819,23 @@ public class FtdImportService
             stocks.Select(stock => stock.Id).ToList(),
             cancellationToken
         );
+        var handovers = await stockRepo.GetHandovers(
+            stocks.Select(stock => stock.Id).ToList(),
+            cancellationToken
+        );
 
         var seeded = 0;
         foreach (EquityIssuer stock in stocks)
         {
             if (!tickerToCusip.TryGetValue(stock.Presentation.Listing.Ticker, out var resolved))
+                continue;
+            // A row settled before SEC handed a successor registrant the ticker identifies the
+            // predecessor's share, whose CUSIP adoption retired to an alias; only a later row re-proves it.
+            // SetCusip checks again under its lock, for an adoption committed after this read.
+            if (
+                handovers.TryGetValue(stock.Id, out var handover)
+                && resolved.SettlementDate < handover
+            )
                 continue;
             if (
                 string.Equals(
@@ -1610,12 +1855,15 @@ public class FtdImportService
                     stock.Presentation.Listing.Ticker,
                     StringComparison.OrdinalIgnoreCase
                 );
-            var displacedTicker = promotesExactListing
-                ? ResolveDisplacedListedTicker(stock, secondaryCusips)
-                : null;
+            // A security holding no CUSIP (released by a successor adoption) displaces no sibling.
+            var displaces = stock.Presentation.Listing.Security.Cusip != null;
+            var displacedTicker =
+                promotesExactListing && displaces
+                    ? ResolveDisplacedListedTicker(stock, secondaryCusips)
+                    : null;
             if (
                 (listedClaim != null && !promotesExactListing)
-                || (promotesExactListing && displacedTicker == null)
+                || (promotesExactListing && displaces && displacedTicker == null)
                 || (
                     cusipOwners.TryGetValue(resolved.Cusip, out var ownerIds)
                     && ownerIds.Any(ownerId => ownerId != stock.Id)
@@ -1639,12 +1887,22 @@ public class FtdImportService
                 resolved.Cusip,
                 registrations.GetValueOrDefault(stock.Id, [])
             );
+            var renamedPredecessorTicker =
+                releasedSiblingTicker == null
+                    ? ResolveRenamedPredecessorTicker(
+                        stock,
+                        resolved.Cusip,
+                        registrations.GetValueOrDefault(stock.Id, [])
+                    )
+                    : null;
             if (
                 await stockManager.SetCusip(
                     stock,
                     resolved.Cusip,
                     displacedTicker,
-                    releasedSiblingTicker
+                    releasedSiblingTicker,
+                    resolved.SettlementDate,
+                    renamedPredecessorTicker
                 )
             )
             {
@@ -1780,6 +2038,276 @@ public class FtdImportService
             )
             ? tickers[0]
             : null;
+    }
+
+    // A CUSIP-less presentation's CUSIP held by another security of the issuer names that
+    // security's ticker as a renamed predecessor only when the two never shared a 12(b) cover page,
+    // which distinct classes (a warrant, a note) registered together always do.
+    internal static string ResolveRenamedPredecessorTicker(
+        EquityIssuer stock,
+        string cusip,
+        IReadOnlyCollection<(string Symbol, string Accession)> registrations
+    )
+    {
+        if (stock.Presentation.Listing.Security.Cusip != null)
+            return null;
+        var holders = stock
+            .Securities.Where(security =>
+                security.Id != stock.Presentation.Listing.EquitySecurityId
+                && string.Equals(security.Cusip, cusip, StringComparison.OrdinalIgnoreCase)
+            )
+            .ToList();
+        if (holders.Count != 1)
+            return null;
+        var tickers = holders[0]
+            .Listings.Where(listing => listing.MarketCountryCode == "US")
+            .Select(listing => listing.Ticker.ToUpperInvariant())
+            .Distinct()
+            .ToList();
+        return
+            tickers.Count == 1
+            && !string.Equals(
+                tickers[0],
+                stock.Presentation.Listing.Ticker,
+                StringComparison.OrdinalIgnoreCase
+            )
+            && !CoverPageRegistration.RegisteredTogether(
+                registrations,
+                stock.Presentation.Listing.Ticker,
+                tickers[0]
+            )
+            ? tickers[0]
+            : null;
+    }
+
+    internal sealed record RenamedPredecessorCandidate(
+        Guid EquityIssuerId,
+        string PresentationTicker,
+        string Cusip,
+        List<SiblingListing> PredecessorListings
+    );
+
+    internal sealed record RenamedPredecessorHandover(
+        Guid EquityIssuerId,
+        string PresentationTicker,
+        string Cusip,
+        string PredecessorTicker,
+        DateOnly SettledOn
+    );
+
+    /// <summary>
+    /// Moves a CUSIP from a retired security to its issuer's CUSIP-less active presentation when the
+    /// stored fails spans show it last trading under the presentation ticker after that security
+    /// retired: a renamed share the live replay month no longer covers. Idempotent, since a moved
+    /// CUSIP leaves no candidate behind.
+    /// </summary>
+    public async Task<int> ReconcileRenamedPredecessorCusips(CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            EquityIssuerRepository stockRepo =
+                scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+            var candidates = await RenamedPredecessorCandidates(stockRepo)
+                .ToListAsync(cancellationToken);
+            if (candidates.Count == 0)
+                return 0;
+
+            var cusips = candidates.Select(candidate => candidate.Cusip).Distinct().ToList();
+            var spans = await scope
+                .ServiceProvider.GetRequiredService<FailToDeliverCusipSpanRepository>()
+                .GetAll()
+                .Where(span => cusips.Contains(span.Cusip))
+                .ToListAsync(cancellationToken);
+            var issuerIds = candidates.Select(candidate => candidate.EquityIssuerId).ToList();
+            var registrations = await CoverPageRegistration.Load(
+                scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
+                issuerIds,
+                cancellationToken
+            );
+            var handovers = await stockRepo.GetHandovers(issuerIds, cancellationToken);
+
+            var reconciled = 0;
+            foreach (
+                var handover in PlanRenamedPredecessorHandovers(
+                    candidates,
+                    spans,
+                    registrations,
+                    handovers
+                )
+            )
+            {
+                if (await HandOverRenamedPredecessorCusip(scope.ServiceProvider, handover))
+                    reconciled++;
+            }
+            return reconciled;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error handing CUSIPs from renamed predecessors to presentations");
+            await _errorReporter.Report(
+                ErrorSource.FtdScraper,
+                "FtdImport.ReconcileRenamedPredecessorCusips",
+                ex,
+                null
+            );
+            return 0;
+        }
+    }
+
+    // Each retired security holding a CUSIP its issuer's CUSIP-less, active US presentation lacks.
+    internal static IQueryable<RenamedPredecessorCandidate> RenamedPredecessorCandidates(
+        EquityIssuerRepository stockRepo
+    ) =>
+        stockRepo
+            .GetSecurities()
+            .Where(holder =>
+                holder.Cusip != null
+                && holder.Issuer.Presentation != null
+                && holder.Id != holder.Issuer.Presentation.Listing.EquitySecurityId
+                && holder.Issuer.Presentation.Listing.Security.Cusip == null
+                && holder.Issuer.Presentation.Listing.MarketCountryCode == "US"
+                && holder.Issuer.Presentation.Listing.Active
+                && holder.Issuer.Presentation.Listing.DelistedOn == null
+                && holder.Listings.Any()
+                && holder.Listings.All(listing => !listing.Active || listing.DelistedOn != null)
+            )
+            .Select(holder => new RenamedPredecessorCandidate(
+                holder.EquityIssuerId,
+                holder.Issuer.Presentation.Listing.Ticker,
+                holder.Cusip.ToUpper(),
+                holder
+                    .Listings.Where(listing => listing.MarketCountryCode == "US")
+                    .Select(listing => new SiblingListing(listing.Ticker, listing.DelistedOn))
+                    .ToList()
+            ));
+
+    /// <summary>
+    /// Plans each handover the stored spans prove: the issuer's only retired holder of the CUSIP has
+    /// one US ticker, never on a 12(b) cover page with the presentation's, and no symbol traded the
+    /// CUSIP after the presentation ticker's span, which ends on or after every dated retirement of
+    /// the holder and on or after the issuer's latest successor handover.
+    /// </summary>
+    internal static List<RenamedPredecessorHandover> PlanRenamedPredecessorHandovers(
+        IReadOnlyCollection<RenamedPredecessorCandidate> candidates,
+        IReadOnlyCollection<FailToDeliverCusipSpan> spans,
+        IReadOnlyDictionary<Guid, List<(string Symbol, string Accession)>> registrations,
+        IReadOnlyDictionary<Guid, DateOnly> handovers
+    )
+    {
+        var spansByCusip = spans.ToLookup(
+            span => span.Cusip.ToUpperInvariant(),
+            StringComparer.Ordinal
+        );
+        var plans = new List<RenamedPredecessorHandover>();
+        foreach (
+            var candidate in candidates
+                .GroupBy(candidate => (candidate.EquityIssuerId, candidate.Cusip))
+                .Where(group => group.Count() == 1)
+                .Select(group => group.Single())
+        )
+        {
+            var predecessorTickers = candidate
+                .PredecessorListings.Select(listing => listing.Ticker.ToUpperInvariant())
+                .Distinct()
+                .ToList();
+            if (
+                predecessorTickers.Count != 1
+                || string.Equals(
+                    predecessorTickers[0],
+                    candidate.PresentationTicker,
+                    StringComparison.OrdinalIgnoreCase
+                )
+                || CoverPageRegistration.RegisteredTogether(
+                    registrations.GetValueOrDefault(candidate.EquityIssuerId, []),
+                    candidate.PresentationTicker,
+                    predecessorTickers[0]
+                )
+            )
+                continue;
+
+            var presentationSymbol = SpanSymbol(candidate.PresentationTicker);
+            var cusipSpans = spansByCusip[candidate.Cusip].ToList();
+            var presentationSpan = cusipSpans.FirstOrDefault(span =>
+                span.Symbol == presentationSymbol
+            );
+            if (
+                presentationSpan == null
+                || cusipSpans.Any(span =>
+                    span.Symbol != presentationSymbol
+                    && span.LastSettledOn > presentationSpan.LastSettledOn
+                )
+            )
+                continue;
+            var settledOn = presentationSpan.LastSettledOn;
+            if (
+                candidate.PredecessorListings.Any(listing => listing.DelistedOn > settledOn)
+                || (
+                    handovers.TryGetValue(candidate.EquityIssuerId, out var handover)
+                    && settledOn < handover
+                )
+            )
+                continue;
+            plans.Add(
+                new RenamedPredecessorHandover(
+                    candidate.EquityIssuerId,
+                    candidate.PresentationTicker,
+                    candidate.Cusip,
+                    predecessorTickers[0],
+                    settledOn
+                )
+            );
+        }
+        return plans;
+    }
+
+    private async Task<bool> HandOverRenamedPredecessorCusip(
+        IServiceProvider services,
+        RenamedPredecessorHandover handover
+    )
+    {
+        EquityIssuerRepository stockRepo = services.GetRequiredService<EquityIssuerRepository>();
+        EquityIdentityManager stockManager = services.GetRequiredService<EquityIdentityManager>();
+        var stock = await stockRepo
+            .GetAll()
+            .SingleAsync(issuer => issuer.Id == handover.EquityIssuerId);
+        // The plan was made on the candidate snapshot; a presentation that moved since abstains.
+        var presentation = stock.Presentation?.Listing;
+        if (
+            presentation == null
+            || presentation.Ticker != handover.PresentationTicker
+            || presentation.Security.Cusip != null
+        )
+            return false;
+
+        if (
+            await stockManager.SetCusip(
+                stock,
+                handover.Cusip,
+                evidenceSettledOn: handover.SettledOn,
+                renamedPredecessorTicker: handover.PredecessorTicker
+            )
+        )
+        {
+            _logger.LogInformation(
+                "Moved CUSIP {Cusip} from retired {Predecessor} to its renamed presentation {Ticker}",
+                handover.Cusip,
+                handover.PredecessorTicker,
+                handover.PresentationTicker
+            );
+            return true;
+        }
+        _logger.LogWarning(
+            "CUSIP {Cusip} trades as {Ticker} after {Predecessor} retired, but the identity write refused the handover",
+            handover.Cusip,
+            handover.PresentationTicker,
+            handover.PredecessorTicker
+        );
+        return false;
     }
 
     /// <summary>

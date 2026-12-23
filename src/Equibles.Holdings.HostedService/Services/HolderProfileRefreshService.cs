@@ -124,19 +124,38 @@ public class HolderProfileRefreshService
             await using var transaction = await _dbContext.Database.BeginTransactionAsync(
                 cancellationToken
             );
-            await _dbContext
-                .Set<HolderClassificationEvidence>()
-                .ExecuteDeleteAsync(cancellationToken);
-            await _dbContext
-                .Set<InstitutionalHolderProfile>()
-                .ExecuteDeleteAsync(cancellationToken);
-            foreach (var batch in profiles.Chunk(WriteBatchSize))
-                await Insert(batch, cancellationToken);
-            foreach (var batch in evidence.Chunk(WriteBatchSize))
-                await Insert(batch, cancellationToken);
+            // A table whose rows came out the same is left alone, so its change log key holds.
+            await ReplaceIfChanged(
+                evidence,
+                [nameof(HolderClassificationEvidence.Id)],
+                cancellationToken
+            );
+            await ReplaceIfChanged(
+                profiles,
+                [
+                    nameof(InstitutionalHolderProfile.Id),
+                    nameof(InstitutionalHolderProfile.ComputedAt),
+                ],
+                cancellationToken
+            );
             await transaction.CommitAsync(cancellationToken);
         });
         _dbContext.ChangeTracker.Clear();
+    }
+
+    private async Task ReplaceIfChanged<T>(
+        List<T> rows,
+        string[] regenerated,
+        CancellationToken cancellationToken
+    )
+        where T : class
+    {
+        var stored = await _dbContext.Set<T>().AsNoTracking().ToListAsync(cancellationToken);
+        if (StoredRowSet.Matches(_dbContext, stored, rows, regenerated))
+            return;
+        await _dbContext.Set<T>().ExecuteDeleteAsync(cancellationToken);
+        foreach (var batch in rows.Chunk(WriteBatchSize))
+            await Insert(batch, cancellationToken);
     }
 
     private async Task Insert<T>(T[] batch, CancellationToken cancellationToken)

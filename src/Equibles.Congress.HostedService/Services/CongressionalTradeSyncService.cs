@@ -5,6 +5,7 @@ using Equibles.Core.AutoWiring;
 using Equibles.Core.Configuration;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
+using Equibles.Errors.Repositories;
 using FlexLabs.EntityFrameworkCore.Upsert;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -463,9 +464,9 @@ public class CongressionalTradeSyncService
         CancellationToken ct
     )
     {
+        await using var scope = _scopeFactory.CreateAsyncScope();
         try
         {
-            await using var scope = _scopeFactory.CreateAsyncScope();
             return await fetch(scope.ServiceProvider);
         }
         catch (OperationCanceledException)
@@ -474,7 +475,14 @@ public class CongressionalTradeSyncService
         }
         catch (SenateAccessDeniedException denial)
         {
-            await SenateAccessGate.Record(denial, _errorReporter, _logger, "Senate PTR fetch");
+            await SenateAccessGate.Record(
+                denial,
+                _errorReporter,
+                _logger,
+                "Senate PTR fetch",
+                scope.ServiceProvider.GetService<ErrorRepository>(),
+                ct
+            );
             return new DisclosureFetchResult { IsComplete = false };
         }
         catch (Exception ex)
@@ -994,7 +1002,9 @@ public class CongressionalTradeSyncService
             var (trade, date) in trades
                 .Select(trade => (Trade: trade, Key: TradeSourceIdentity.From(trade)))
                 .Where(pair => firstDisclosed.ContainsKey(pair.Key))
-                .Select(pair => (pair.Trade, firstDisclosed[pair.Key]))
+                .Select(pair => (pair.Trade, Date: firstDisclosed[pair.Key]))
+                // A match the resolver has yet to reopen never dates a trade before it happened.
+                .Where(pair => pair.Date >= pair.Trade.TransactionDate)
         )
             trade.FilingDate = date;
     }

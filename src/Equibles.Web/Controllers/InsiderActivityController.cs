@@ -42,7 +42,9 @@ public class InsiderActivityController : BaseController
             );
 
         var topBuys = await LoadTopRows(
-            _transactionRepository.GetRecentByType(TransactionCode.Purchase, since),
+            _transactionRepository
+                .GetRecentByType(TransactionCode.Purchase, since)
+                .ExcludeRepeatedReports(),
             t => new InsiderDashboardRow
             {
                 OwnerName = t.InsiderOwner.Name,
@@ -60,7 +62,9 @@ public class InsiderActivityController : BaseController
         );
 
         var topSells = await LoadTopRows(
-            _transactionRepository.GetRecentByType(TransactionCode.Sale, since),
+            _transactionRepository
+                .GetRecentByType(TransactionCode.Sale, since)
+                .ExcludeRepeatedReports(),
             t => new InsiderDashboardRow
             {
                 OwnerName = t.InsiderOwner.Name,
@@ -78,7 +82,7 @@ public class InsiderActivityController : BaseController
         );
 
         var biggest = await LoadTopRows(
-            _transactionRepository.GetRecent(since).ExcludeHoldings(),
+            _transactionRepository.GetRecent(since).ExcludeHoldings().ExcludeRepeatedReports(),
             t => new InsiderDashboardRow
             {
                 OwnerName = t.InsiderOwner.Name,

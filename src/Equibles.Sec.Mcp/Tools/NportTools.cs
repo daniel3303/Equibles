@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
@@ -7,9 +8,12 @@ using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.Mcp.Contracts;
 using Equibles.Sec.Repositories;
+using Equibles.Sec.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -23,13 +27,23 @@ public class NportTools
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly McpToolRunner _runner;
 
+    // Optional: a host that resolves a retired US ticker answers it after this tool's own miss, led by its note.
+    private readonly IRetiredTickerSource _retiredTickers;
+
+    // Optional: a deployment holding other countries' fund portfolios reads a listing outside the US through it.
+    private readonly IListingFundOwnerSource _listingSource;
+
     public NportTools(
         NportFilingRepository nportRepository,
         EquityIssuerRepository commonStockRepository,
         ErrorManager errorManager,
-        ILogger<NportTools> logger
+        ILogger<NportTools> logger,
+        IListingFundOwnerSource listingSource = null,
+        IRetiredTickerSource retiredTickers = null
     )
     {
+        _retiredTickers = retiredTickers;
+        _listingSource = listingSource;
         _nportRepository = nportRepository;
         _commonStockRepository = commonStockRepository;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
@@ -42,36 +56,61 @@ public class NportTools
 
     [McpServerTool(Name = "GetFundsHoldingStock", Title = "Funds Holding a Stock", ReadOnly = true)]
     [Description(
-        "Get the registered investment companies (mutual funds and ETFs) holding an exact stock or ETF listing, from SEC Form NPORT-P portfolio reports. The listed security's authoritative CUSIP (or, for a listing on another exchange written MIC:TICKER, its ISIN) is matched against the holding rows on each fund series' most recent report (series that stopped filing more than 18 months ago are excluded), so an exited position never shows as current. Returns the fund's registrant and series, the reporting period, the position size, its U.S.-dollar value, its share of the fund's net assets and the payoff profile (Long/Short), largest positions first. Report dates differ per fund series (each files on its own fiscal quarter), so values are as of each row's report date and cross-row totals mix as-of dates."
+        "Get the funds holding a stock or ETF listing, largest positions first. A US ticker reads SEC Form NPORT-P: each registered fund series' (mutual funds and ETFs) most recent report, matched by CUSIP, leaving out series that stopped filing more than 18 months ago, so an exited position never shows as current. Each row gives the registrant and series, reporting period, position size, U.S.-dollar value, share of the fund's net assets and payoff profile (Long/Short). MIC:TICKER outside the US reads the fund regimes covered for that listing, US funds' NPORT-P positions matched by ISIN among them, each in its own section with its own currency and date, never added together, and says so where none is. Report dates differ per fund, so values are as of each row's date and cross-row totals mix dates."
     )]
     public Task<string> GetFundsHoldingStock(
         [Description(
-            "Listed security ticker (e.g., AAPL, VOO); a listing on another exchange is MIC:TICKER (XPAR:AIR)."
+            "Stock or ETF ticker (AAPL, VOO), or MIC:TICKER for a non-US listing (XTSE:RY, XSTO:VOLV-B)"
         )]
             string ticker,
-        [Description(
-            "Maximum number of fund positions to return, largest first (default: 20, clamped to 1-500)"
-        )]
+        [Description("Fund positions to return, largest first (default 20; clamped to 1-500)")]
             int maxResults = 20,
         [Description(
-            "Optional registrant or series name filter (case-insensitive contains, e.g. 'Vanguard') — reaches positions beyond the largest 500"
+            "Only registrants or series whose name contains this text, any case ('Vanguard'); reaches positions beyond the largest 500"
         )]
             string registrantOrSeries = null,
+        [Description("Fund positions to skip, for paging")] int offset = 0,
         [Description(
-            "Number of matching fund positions to skip before returning rows (default: 0)"
+            "Outside the US only: quarter end, YYYY-MM-DD, of a fund regime read one quarter at a time, leaving out the regimes that read each fund's newest report; omit for each fund's newest report"
         )]
-            int offset = 0
+            string periodEnd = null
     )
     {
         return _runner.Execute(
             async () =>
             {
-                IQueryable<NportHolding> holdings = null;
+                DateOnly? quarter = null;
+                if (!string.IsNullOrWhiteSpace(periodEnd))
+                {
+                    if (
+                        !DateOnly.TryParseExact(
+                            periodEnd.Trim(),
+                            "yyyy-MM-dd",
+                            CultureInfo.InvariantCulture,
+                            DateTimeStyles.None,
+                            out var parsed
+                        )
+                        || parsed.Month % 3 != 0
+                        || parsed.Day != DateTime.DaysInMonth(parsed.Year, parsed.Month)
+                    )
+                        return McpOutput.InvalidArgument(
+                            "periodEnd",
+                            periodEnd,
+                            "a calendar quarter end in YYYY-MM-DD, such as 2026-06-30"
+                        );
+                    quarter = parsed;
+                }
+
+                var recencyFloor = DateOnly.FromDateTime(
+                    DateTime.UtcNow - CurrentHolderRecencyFloor
+                );
+                IQueryable<FundPosition> currentPositions = null;
                 string safeTicker = null;
+                EquityIssuer stock = null;
                 EquityListing venue = null;
                 if (EquityListingSymbol.TryParse(ticker, out _, out _))
                 {
-                    (_, venue, var venueError) = await _commonStockRepository.ResolveListing(
+                    (stock, venue, var venueError) = await _commonStockRepository.ResolveListing(
                         ticker
                     );
                     if (venue == null)
@@ -80,57 +119,69 @@ public class NportTools
 
                 if (venue == null)
                 {
-                    var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
+                    string stockError;
+                    (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
                     if (stockError != null)
                     {
-                        (_, venue, _) = await _commonStockRepository.ResolveSuffixAfterUsMiss(
+                        (stock, venue, _) = await _commonStockRepository.ResolveSuffixAfterUsMiss(
                             ticker,
                             stockError
                         );
+                        // Current fund holders need a listing that trades: a retired ticker keeps refusing, saying why.
                         if (venue == null)
-                            return MarkdownText(stockError);
+                            return MarkdownText(
+                                await _retiredTickers.LiveOnlyMiss(ticker, "current fund holders")
+                                    ?? stockError
+                            );
                     }
                     else
                     {
+                        if (quarter != null)
+                            return "periodEnd reads a fund regime read one quarter at a time, which covers listings outside the US; a US listing reads each fund series' most recent Form NPORT-P, so leave periodEnd out.";
                         var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
                         safeTicker = MarkdownText(listedTicker);
 
-                        if (!await _nportRepository.HasCusipIdentity(stock, listedTicker))
-                            return $"No CUSIP is on record for {safeTicker}, so its fund ownership cannot be resolved from Form NPORT-P reports.";
-                        holdings = _nportRepository.GetHoldingsByListingCusip(stock, listedTicker);
+                        var identity = await _nportRepository.ResolveListingIdentity(
+                            stock,
+                            listedTicker
+                        );
+                        if (identity.IsEmpty)
+                            return await WithListingsElsewhere(
+                                stock,
+                                $"No CUSIP or ISIN is on record for {safeTicker}, so its fund ownership cannot be resolved from Form NPORT-P reports."
+                            );
+                        currentPositions = CurrentPositions(identity, recencyFloor);
                     }
                 }
 
-                // Funds report a venue's share by its ISIN; a US listing keeps its CUSIP identity.
+                // A listing outside the US reads the host's fund regimes when it registers a source; without one, US funds'
+                // Form NPORT-P positions in its shares, matched by the ISIN they report.
                 if (venue != null)
                 {
                     safeTicker = MarkdownText(EquityListingSymbol.Display(venue));
+                    if (_listingSource != null)
+                        return await _listingSource.Read(
+                            new ListingFundOwnerQuery(
+                                stock,
+                                venue,
+                                EquityListingSymbol.Display(venue),
+                                McpLimit.Clamp(maxResults),
+                                McpLimit.ClampOffset(offset),
+                                string.IsNullOrWhiteSpace(registrantOrSeries)
+                                    ? null
+                                    : registrantOrSeries.Trim(),
+                                quarter
+                            )
+                        );
+                    if (quarter != null)
+                        return $"periodEnd reads a fund regime read one quarter at a time, and this server holds none for {safeTicker}; leave periodEnd out to read Form NPORT-P.";
                     if (string.IsNullOrWhiteSpace(venue.Security.Isin))
                         return $"No ISIN is on record for {safeTicker}, so its fund ownership cannot be resolved from Form NPORT-P reports.";
-                    holdings = _nportRepository.GetHoldingsByIsin(venue.Security.Isin);
+                    currentPositions = Join(
+                        _nportRepository.GetHoldingsByIsin(venue.Security.Isin),
+                        recencyFloor
+                    );
                 }
-
-                var recencyFloor = DateOnly.FromDateTime(
-                    DateTime.UtcNow - CurrentHolderRecencyFloor
-                );
-                var currentPositions = holdings.Join(
-                    _nportRepository.GetLatestPerSeries(recencyFloor),
-                    h => h.NportFilingId,
-                    f => f.Id,
-                    (h, f) =>
-                        new
-                        {
-                            h.Id,
-                            f.RegistrantName,
-                            f.SeriesName,
-                            f.ReportPeriodDate,
-                            h.Balance,
-                            h.Units,
-                            h.ValueUsd,
-                            h.PercentValue,
-                            h.PayoffProfile,
-                        }
-                );
 
                 if (!string.IsNullOrWhiteSpace(registrantOrSeries))
                 {
@@ -149,9 +200,13 @@ public class NportTools
 
                 var totalCount = await currentPositions.CountAsync();
                 if (totalCount == 0)
-                    return string.IsNullOrWhiteSpace(registrantOrSeries)
-                        ? $"No current position in {safeTicker} matched the ingested latest Form NPORT-P reports. This is a dataset coverage result, not evidence that no fund reports one."
-                        : $"No current position in {safeTicker} for a fund matching '{MarkdownText(registrantOrSeries)}' matched the ingested latest Form NPORT-P reports. This is a dataset coverage result, not evidence that no fund reports one.";
+                {
+                    if (!string.IsNullOrWhiteSpace(registrantOrSeries))
+                        return $"No current position in {safeTicker} for a fund matching '{MarkdownText(registrantOrSeries)}' matched the ingested latest Form NPORT-P reports. This is a dataset coverage result, not evidence that no fund reports one.";
+                    var none =
+                        $"No current position in {safeTicker} matched the ingested latest Form NPORT-P reports. This is a dataset coverage result, not evidence that no fund reports one.";
+                    return venue == null ? await WithListingsElsewhere(stock, none) : none;
+                }
 
                 offset = McpLimit.ClampOffset(offset);
                 var positions = await currentPositions
@@ -191,8 +246,77 @@ public class NportTools
                 return result.ToString();
             },
             "GetFundsHoldingStock",
-            $"ticker: {ticker}, registrantOrSeries: {registrantOrSeries}, offset: {offset}"
+            $"ticker: {ticker}, registrantOrSeries: {registrantOrSeries}, offset: {offset}, periodEnd: {periodEnd}"
         );
+    }
+
+    // A US listing's positions on each series' latest report: lines carrying one of its CUSIPs,
+    // plus lines carrying its ISIN with no real CUSIP stated (a security without a CUSIP takes
+    // every line carrying its ISIN). Each leg joins the latest reports on its own and the
+    // projections are concatenated, so no OR spans the history and the legs never overlap.
+    private IQueryable<FundPosition> CurrentPositions(
+        NportListingIdentity identity,
+        DateOnly recencyFloor
+    )
+    {
+        IQueryable<FundPosition> positions = null;
+        if (identity.Cusips.Count > 0)
+            positions = Join(_nportRepository.GetHoldingsByCusips(identity.Cusips), recencyFloor);
+        if (identity.Isin == null)
+            return positions;
+        var isinLeg = Join(
+            identity.Cusips.Count > 0
+                ? _nportRepository.GetHoldingsByIsinWithoutFiledCusip(identity.Isin)
+                : _nportRepository.GetHoldingsByIsin(identity.Isin),
+            recencyFloor
+        );
+        return positions == null ? isinLeg : positions.Concat(isinLeg);
+    }
+
+    private IQueryable<FundPosition> Join(
+        IQueryable<NportHolding> holdings,
+        DateOnly recencyFloor
+    ) =>
+        holdings.Join(
+            _nportRepository.GetLatestPerSeries(recencyFloor),
+            h => h.NportFilingId,
+            f => f.Id,
+            (h, f) =>
+                new FundPosition
+                {
+                    Id = h.Id,
+                    RegistrantName = f.RegistrantName,
+                    SeriesName = f.SeriesName,
+                    ReportPeriodDate = f.ReportPeriodDate,
+                    Balance = h.Balance,
+                    Units = h.Units,
+                    ValueUsd = h.ValueUsd,
+                    PercentValue = h.PercentValue,
+                    PayoffProfile = h.PayoffProfile,
+                }
+        );
+
+    private sealed class FundPosition
+    {
+        public Guid Id { get; init; }
+        public string RegistrantName { get; init; }
+        public string SeriesName { get; init; }
+        public DateOnly ReportPeriodDate { get; init; }
+        public decimal Balance { get; init; }
+        public string Units { get; init; }
+        public decimal ValueUsd { get; init; }
+        public decimal PercentValue { get; init; }
+        public string PayoffProfile { get; init; }
+    }
+
+    // A company listed outside the US too may have funds report holding it only there: a US read with no positions ends
+    // with the host's sentence naming those listings, from the listing registry.
+    private async Task<string> WithListingsElsewhere(EquityIssuer stock, string answer)
+    {
+        if (_listingSource == null || stock == null)
+            return answer;
+        var elsewhere = await _listingSource.ListingsElsewhere(stock);
+        return string.IsNullOrWhiteSpace(elsewhere) ? answer : $"{answer} {elsewhere}";
     }
 
     private static string FormatAmount(decimal value) => McpFormat.Invariant(value, "N2");

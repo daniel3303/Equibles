@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xs:schema xmlns:schneiderelectric="http://schneiderelectric.com/xbrl/2025" xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:dtr-types="http://www.xbrl.org/dtr/type/2022-03-31" targetNamespace="http://schneiderelectric.com/xbrl/2025" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:import schemaLocation="http://www.xbrl.org/2003/xbrl-instance-2003-12-31.xsd" namespace="http://www.xbrl.org/2003/instance" />
+  <xs:import schemaLocation="https://www.esma.europa.eu/taxonomy/2024-03-27/esef_cor.xsd" namespace="https://www.esma.europa.eu/taxonomy/2024-03-27/esef_cor" />
+  <xs:import schemaLocation="http://www.xbrl.org/lrr/arcrole/esma-arcrole-2018-11-21.xsd" namespace="http://www.esma.europa.eu/xbrl/esef/arcrole/wider-narrower" />
+  <xs:import schemaLocation="https://www.xbrl.org/dtr/type/2022-03-31/types.xsd" namespace="http://www.xbrl.org/dtr/type/2022-03-31" />
+  <xs:import schemaLocation="http://www.xbrl.org/2005/xbrldt-2005.xsd" namespace="http://xbrl.org/2005/xbrldt" />
+  <xs:annotation>
+    <xs:appinfo>
+      <link:linkbaseRef xlink:arcrole="http://www.w3.org/1999/xlink/properties/linkbase" xlink:href="969500A1YF1XUYYXS284-2025-12-31_pre.xml" xlink:role="http://www.xbrl.org/2003/role/presentationLinkbaseRef" xlink:type="simple" />
+      <link:linkbaseRef xlink:arcrole="http://www.w3.org/1999/xlink/properties/linkbase" xlink:href="969500A1YF1XUYYXS284-2025-12-31_def.xml" xlink:role="http://www.xbrl.org/2003/role/definitionLinkbaseRef" xlink:type="simple" />
+      <link:linkbaseRef xlink:arcrole="http://www.w3.org/1999/xlink/properties/linkbase" xlink:href="969500A1YF1XUYYXS284-2025-12-31_lab-fr.xml" xlink:role="http://www.xbrl.org/2003/role/labelLinkbaseRef" xlink:type="simple" />
+      <link:linkbaseRef xlink:arcrole="http://www.w3.org/1999/xlink/properties/linkbase" xlink:href="969500A1YF1XUYYXS284-2025-12-31_lab-en.xml" xlink:role="http://www.xbrl.org/2003/role/labelLinkbaseRef" xlink:type="simple" />
+      <link:linkbaseRef xlink:arcrole="http://www.w3.org/1999/xlink/properties/linkbase" xlink:href="969500A1YF1XUYYXS284-2025-12-31_cal.xml" xlink:role="http://www.xbrl.org/2003/role/calculationLinkbaseRef" xlink:type="simple" />
+      <link:linkbaseRef xlink:arcrole="http://www.w3.org/1999/xlink/properties/linkbase" xlink:href="https://www.esma.europa.eu/taxonomy/2024-03-27/esef_cor-lab-fr.xml" xlink:role="http://www.xbrl.org/2003/role/labelLinkbaseRef" xlink:type="simple" />
+      <link:linkbaseRef xlink:arcrole="http://www.w3.org/1999/xlink/properties/linkbase" xlink:href="https://www.esma.europa.eu/taxonomy/2024-03-27/esef_cor-gen-fr.xml" xlink:type="simple" />
+      <link:linkbaseRef xlink:arcrole="http://www.w3.org/1999/xlink/properties/linkbase" xlink:href="https://www.esma.europa.eu/taxonomy/2024-03-27/esef_cor-lab-en.xml" xlink:role="http://www.xbrl.org/2003/role/labelLinkbaseRef" xlink:type="simple" />
+      <link:linkbaseRef xlink:arcrole="http://www.w3.org/1999/xlink/properties/linkbase" xlink:href="https://www.esma.europa.eu/taxonomy/2024-03-27/esef_cor-gen-en.xml" xlink:type="simple" />
+      <link:roleType id="Resultat" roleURI="http://schneiderelectric.com/xbrl/2025/roles/Resultat">
+        <link:definition>01 - Résultat</link:definition>
+        <link:usedOn>link:calculationLink</link:usedOn>
+        <link:usedOn>link:definitionLink</link:usedOn>
+        <link:usedOn>link:presentationLink</link:usedOn>
+        <link:usedOn>link:labelLink</link:usedOn>
+      </link:roleType>
+      <link:roleType id="EtatDuResultatGlobal" roleURI="http://schneiderelectric.com/xbrl/2025/roles/EtatDuResultatGlobal">
+        <link:definition>02 - État du résultat global</link:definition>
+        <link:usedOn>link:calculationLink</link:usedOn>
+        <link:usedOn>link:definitionLink</link:usedOn>
+        <link:usedOn>link:presentationLink</link:usedOn>
+        <link:usedOn>link:labelLink</link:usedOn>
+      </link:roleType>
+      <link:roleType id="Actifs" roleURI="http://schneiderelectric.com/xbrl/2025/roles/Actifs">
+        <link:definition>03 - Actifs</link:definition>
+        <link:usedOn>link:calculationLink</link:usedOn>
+        <link:usedOn>link:definitionLink</link:usedOn>
+        <link:usedOn>link:presentationLink</link:usedOn>
+        <link:usedOn>link:labelLink</link:usedOn>
+      </link:roleType>
+      <link:roleType id="CapitauxPropresEtPassifs" roleURI="http://schneiderelectric.com/xbrl/2025/roles/CapitauxPropresEtPassifs">
+        <link:definition>04 - Capitaux propres et passifs</link:definition>
+        <link:usedOn>link:calculationLink</link:usedOn>
+        <link:usedOn>link:definitionLink</link:usedOn>
+        <link:usedOn>link:presentationLink</link:usedOn>
+        <link:usedOn>link:labelLink</link:usedOn>
+      </link:roleType>
+      <link:roleType id="EtatDesFluxDeTresorerie" roleURI="http://schneiderelectric.com/xbrl/2025/roles/EtatDesFluxDeTresorerie">
+        <link:definition>05 - État des flux de trésorerie</link:definition>
+        <link:usedOn>link:calculationLink</link:usedOn>
+        <link:usedOn>link:definitionLink</link:usedOn>
+        <link:usedOn>link:presentationLink</link:usedOn>
+        <link:usedOn>link:labelLink</link:usedOn>
+      </link:roleType>
+      <link:roleType id="EtatDesVariationsDesCapitauxPropres" roleURI="http://schneiderelectric.com/xbrl/2025/roles/EtatDesVariationsDesCapitauxPropres">
+        <link:definition>06 - État des variations des capitaux propres</link:definition>
+        <link:usedOn>link:calculationLink</link:usedOn>
+        <link:usedOn>link:definitionLink</link:usedOn>
+        <link:usedOn>link:presentationLink</link:usedOn>
+        <link:usedOn>link:labelLink</link:usedOn>
+      </link:roleType>
+      <link:roleType id="NotesAndMandatoryItems" roleURI="http://schneiderelectric.com/xbrl/2025/roles/NotesAndMandatoryItems">
+        <link:definition>07 - Notes and Mandatory Items</link:definition>
+        <link:usedOn>link:definitionLink</link:usedOn>
+        <link:usedOn>link:presentationLink</link:usedOn>
+        <link:usedOn>link:labelLink</link:usedOn>
+      </link:roleType>
+      <link:roleType id="Anchoring" roleURI="http://schneiderelectric.com/xbrl/2025/roles/Anchoring">
+        <link:definition>99 - Groups all anchored elements</link:definition>
+        <link:usedOn>link:definitionLink</link:usedOn>
+        <link:usedOn>link:labelLink</link:usedOn>
+      </link:roleType>
+    </xs:appinfo>
+  </xs:annotation>
+  <xs:element id="schneiderelectric_AdjustedEbita" xbrli:balance="credit" xbrli:periodType="duration" name="AdjustedEbita" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_Ebita" xbrli:balance="credit" xbrli:periodType="duration" name="Ebita" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_CostOfDebt" xbrli:balance="debit" xbrli:periodType="duration" name="CostOfDebt" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_FinanceCostsNet" xbrli:balance="debit" xbrli:periodType="duration" name="FinanceCostsNet" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_DepreciationOfInvestmentsInAssociatesAndJointVentures" xbrli:balance="debit" xbrli:periodType="duration" name="DepreciationOfInvestmentsInAssociatesAndJointVentures" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_RevaluationOfAssetsAndLiabilitiesLinkedToHyperinflation" xbrli:balance="credit" xbrli:periodType="duration" name="RevaluationOfAssetsAndLiabilitiesLinkedToHyperinflation" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_OtherReceivablesAndPrepaidExpenses" xbrli:balance="debit" xbrli:periodType="instant" name="OtherReceivablesAndPrepaidExpenses" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_ConsolidatedReservesAndRetainedEarnings" xbrli:balance="credit" xbrli:periodType="instant" name="ConsolidatedReservesAndRetainedEarnings" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_CommitmentsToPurchaseMinorityInterestsNoncurrentPortion" xbrli:balance="credit" xbrli:periodType="instant" name="CommitmentsToPurchaseMinorityInterestsNoncurrentPortion" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_AccruedTaxesAndPayrollCosts" xbrli:balance="credit" xbrli:periodType="instant" name="AccruedTaxesAndPayrollCosts" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_CommitmentsToPurchaseMinorityInterestsCurrentPortion" xbrli:balance="credit" xbrli:periodType="instant" name="CommitmentsToPurchaseMinorityInterestsCurrentPortion" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_AdjustmentsForImpairmentOfInvestmentsInAssociatesAndJointVentures" xbrli:balance="credit" xbrli:periodType="duration" name="AdjustmentsForImpairmentOfInvestmentsInAssociatesAndJointVentures" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_AdjustmentsForDepreciationOfPropertyPlantAndEquipment" xbrli:balance="debit" xbrli:periodType="duration" name="AdjustmentsForDepreciationOfPropertyPlantAndEquipment" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_AdjustmentsForDepreciationOfIntangibleAssetsOtherThanGoodwill" xbrli:balance="debit" xbrli:periodType="duration" name="AdjustmentsForDepreciationOfIntangibleAssetsOtherThanGoodwill" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_AdjustmentsForDecreaseIncreaseInOtherCurrentAssetsAndLiabilities" xbrli:balance="debit" xbrli:periodType="duration" name="AdjustmentsForDecreaseIncreaseInOtherCurrentAssetsAndLiabilities" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_NetCashUsedByInvestmentInOperatingAssets" xbrli:balance="debit" xbrli:periodType="duration" name="NetCashUsedByInvestmentInOperatingAssets" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_AcquisitionsAndDisposalsOfBusinessesNetOfCashAcquiredAndDisposed" xbrli:balance="debit" xbrli:periodType="duration" name="AcquisitionsAndDisposalsOfBusinessesNetOfCashAcquiredAndDisposed" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_OtherLongtermInvestments" xbrli:balance="debit" xbrli:periodType="duration" name="OtherLongtermInvestments" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_IncreaseInLongtermPensionAssets" xbrli:balance="credit" xbrli:periodType="duration" name="IncreaseInLongtermPensionAssets" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_NetCashUsedByInvestmentInOtherAssets" xbrli:balance="debit" xbrli:periodType="duration" name="NetCashUsedByInvestmentInOtherAssets" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_SalePurchaseOfOwnShares" xbrli:balance="debit" xbrli:periodType="duration" name="SalePurchaseOfOwnShares" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_IncreaseDecreaseInOtherFinancialDebt" xbrli:balance="debit" xbrli:periodType="duration" name="IncreaseDecreaseInOtherFinancialDebt" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_IssueAndRepurchaseOfOCEANEsEquityComponent" xbrli:balance="debit" xbrli:periodType="duration" name="IssueAndRepurchaseOfOCEANEsEquityComponent" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_IncreaseDecreaseOfShareCapital" xbrli:balance="debit" xbrli:periodType="duration" name="IncreaseDecreaseOfShareCapital" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_ImpactOfItemsReclassifiedForSale" xbrli:balance="debit" xbrli:periodType="duration" name="ImpactOfItemsReclassifiedForSale" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_ConsolidatedReservesMember" xbrli:periodType="duration" abstract="true" name="ConsolidatedReservesMember" nillable="true" substitutionGroup="xbrli:item" type="dtr-types:domainItemType" />
+  <xs:element id="schneiderelectric_IncreaseDecreaseInNumberOfSharesOutstandingByIssuingCapital" xbrli:periodType="duration" name="IncreaseDecreaseInNumberOfSharesOutstandingByIssuingCapital" nillable="true" substitutionGroup="xbrli:item" type="xbrli:sharesItemType" />
+  <xs:element id="schneiderelectric_IncreaseDecreaseInNumberOfSharesOutstandingByIssueConversionAndRedemptionOfOCEANEs" xbrli:periodType="duration" name="IncreaseDecreaseInNumberOfSharesOutstandingByIssueConversionAndRedemptionOfOCEANEs" nillable="true" substitutionGroup="xbrli:item" type="xbrli:sharesItemType" />
+  <xs:element id="schneiderelectric_IssueConversionAndRedemptionOfOCEANEs" xbrli:balance="credit" xbrli:periodType="duration" name="IssueConversionAndRedemptionOfOCEANEs" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_HyperinflationIAS29" xbrli:balance="credit" xbrli:periodType="duration" name="HyperinflationIAS29" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+  <xs:element id="schneiderelectric_IssueOfOCEANEs" xbrli:balance="credit" xbrli:periodType="duration" name="IssueOfOCEANEs" nillable="true" substitutionGroup="xbrli:item" type="xbrli:monetaryItemType" />
+</xs:schema>

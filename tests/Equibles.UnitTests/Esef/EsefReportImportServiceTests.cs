@@ -7,6 +7,9 @@ using Equibles.Integrations.XbrlFilings;
 using Equibles.Media.Data;
 using Equibles.Sec.BusinessLogic;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Models;
 using Equibles.Sec.HostedService.Services;
@@ -238,16 +241,58 @@ public class EsefReportImportServiceTests
     }
 
     [Fact]
-    public async Task Import_AnIssuerThatAlsoFilesWithTheSec_IsLeftToThatLane()
+    public async Task Import_AnIssuerWhoseCikSuppliedFigures_IsLeftToThatLane()
     {
         var issuer = Issuer("FR");
         issuer.Cik = "0000320193";
         var harness = await Harness.Create(issuer);
+        harness.Context.Add(Fact(issuer.Id, DocumentType.TwentyF));
+        await harness.Context.SaveChangesAsync();
 
         await harness.Service.Import(CancellationToken.None);
 
         harness.Saved.Should().BeEmpty();
     }
+
+    // An over-the-counter line gives the company a CIK that never filed statements, so its European reports stay
+    // its one source, earlier ones included.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Import_AnIssuerWhoseCikSuppliedNoFigures_KeepsItsEuropeanReports(
+        bool holdsEarlierReportFigures
+    )
+    {
+        var issuer = Issuer("FR");
+        issuer.Cik = "0001378580";
+        var harness = await Harness.Create(issuer);
+        if (holdsEarlierReportFigures)
+        {
+            harness.Context.Add(Fact(issuer.Id, DocumentType.EsefAnnualReport));
+            await harness.Context.SaveChangesAsync();
+        }
+
+        await harness.Service.Import(CancellationToken.None);
+
+        harness.Saved.Should().NotBeEmpty();
+    }
+
+    private static FinancialFact Fact(Guid issuer, DocumentType form) =>
+        new()
+        {
+            EquityIssuerId = issuer,
+            FinancialConceptId = Guid.NewGuid(),
+            Unit = "EUR",
+            Value = 1m,
+            PeriodStart = new DateOnly(2024, 1, 1),
+            PeriodEnd = new DateOnly(2024, 12, 31),
+            FiscalYear = 2024,
+            FiscalPeriod = SecFiscalPeriod.FullYear,
+            Form = form,
+            FiledDate = new DateOnly(2025, 3, 1),
+            AccessionNumber = Guid.NewGuid().ToString("N"),
+            DimensionsKey = "",
+        };
 
     [Fact]
     public async Task Import_RecordsTheFiscalYearEndTheReportsOwnPeriodStates()
@@ -571,6 +616,41 @@ public class EsefReportImportServiceTests
     }
 
     [Fact]
+    public async Task Import_AConnectionDroppedOnAMiddlePage_AsksForThatPageAgainAndReadsTheRest()
+    {
+        var harness = await Harness.CreateTwo(splitAcrossPages: true);
+        harness.Handler.Drops[IndexPage(2)] = 1;
+
+        await harness.Service.Import(CancellationToken.None);
+
+        harness
+            .Handler.Requests.Select(uri => uri.PathAndQuery)
+            .Where(path => path.StartsWith("/api/"))
+            .Should()
+            .Equal(IndexPage(1), IndexPage(2), IndexPage(2), IndexPage(3), IndexPage(4));
+        harness.Saved.Should().HaveCount(2);
+    }
+
+    // The pages after the lost one may hold an issuer's newest report or its home country's filing, so what was
+    // read before it is never captured from.
+    [Fact]
+    public async Task Import_APageWhoseConnectionKeepsDropping_FailsThePassWithNothingCaptured()
+    {
+        var harness = await Harness.CreateTwo(splitAcrossPages: true);
+        harness.Handler.Drops[IndexPage(4)] = int.MaxValue;
+
+        await FluentActions
+            .Awaiting(() => harness.Service.Import(CancellationToken.None))
+            .Should()
+            .ThrowAsync<HttpRequestException>();
+
+        harness.Saved.Should().BeEmpty();
+    }
+
+    private static string IndexPage(int page) =>
+        XbrlFilingsClient.IndexUrl(page, EsefReportImportService.IndexPageSize).PathAndQuery;
+
+    [Fact]
     public async Task Import_AnIssuerWithNoFilingInTheIndex_IsNotAFailure()
     {
         var issuer = Issuer("FR");
@@ -804,14 +884,35 @@ public class EsefReportImportServiceTests
         saved.Xbrl.Type.Should().Be(XbrlType.JsonXbrl);
         saved.Xbrl.RawBytes.Should().Equal(System.Text.Encoding.UTF8.GetBytes(json));
         saved.SourceUrl.Should().Be("https://filings.xbrl.org" + LatestFrenchJson);
+        // The JSON carries no notes, so its visual report is asked for its text; at 200 MB it is past
+        // that ceiling too, so the report is stored without text.
         saved.Content.Should().BeEmpty();
         saved.AccessionNumber.Should().Be("529900S21EQ1BO4ESM68-20251231-FR");
         harness
             .Handler.Requests.Select(uri => uri.AbsolutePath)
             .Should()
-            .Contain(LatestFrenchJson)
-            .And.NotContain(LatestFrenchReport);
+            .ContainInOrder(LatestFrenchJson, LatestFrenchReport);
         (await harness.Context.Set<EsefOversizedReport>().CountAsync()).Should().Be(0);
+    }
+
+    // Reports before 2022 tag no notes, so a JSON report refused as XHTML at the extraction ceiling takes its
+    // text from the visual report, which the text ceiling admits.
+    [Fact]
+    public async Task Import_JsonWithoutNotes_StoresItsVisualReportText()
+    {
+        var harness = await Harness.Create(Issuer("FR"), jsonReport: JsonReport());
+        harness.Handler.OverstatedContentLength = 60_000_000;
+        harness.Handler.OverstatedPaths.Add(LatestFrenchReport);
+        await harness.Service.Import(CancellationToken.None);
+        harness.Saved.Should().BeEmpty();
+        harness.Handler.OverstatedPaths.Clear();
+        harness.Handler.OverstatedContentLength = null;
+
+        await harness.Service.Import(CancellationToken.None);
+
+        var saved = harness.Saved.Should().ContainSingle().Subject;
+        saved.Xbrl.Type.Should().Be(XbrlType.JsonXbrl);
+        System.Text.Encoding.UTF8.GetString(saved.Content).Should().NotBeNullOrWhiteSpace();
     }
 
     [Fact]
@@ -924,12 +1025,17 @@ public class EsefReportImportServiceTests
         await harness.Service.Import(CancellationToken.None);
 
         harness.Saved.Should().ContainSingle().Which.SourceUrl.Should().EndWith(changedJson);
+        // The refused XHTML is not captured again; the JSON carries no notes, so it is read once afterwards,
+        // for its text alone.
         harness
             .Handler.Requests.Select(uri => uri.AbsolutePath)
             .Should()
-            .Contain(changedJson)
-            .And.NotContain(LatestFrenchReport)
+            .ContainInOrder(changedJson, LatestFrenchReport)
             .And.NotContain(LatestFrenchJson);
+        harness
+            .Handler.Requests.Count(uri => uri.AbsolutePath == LatestFrenchReport)
+            .Should()
+            .Be(1);
     }
 
     [Fact]
@@ -1114,11 +1220,7 @@ public class EsefReportImportServiceTests
             }
             for (var page = 1; page <= pages.Count; page++)
             {
-                bodies[
-                    XbrlFilingsClient
-                        .IndexUrl(page, EsefReportImportService.IndexPageSize)
-                        .PathAndQuery
-                ] = pages[page - 1];
+                bodies[IndexPage(page)] = pages[page - 1];
             }
             var handler = new EsefIndexTestHandler(bodies);
             var client = new XbrlFilingsClient(new HttpClient(handler))
@@ -1126,6 +1228,11 @@ public class EsefReportImportServiceTests
                 Pace = new Equibles.Integrations.Common.RateLimiter.RateLimiter(
                     1000,
                     TimeSpan.FromSeconds(1)
+                ),
+                Gate = new Equibles.Integrations.Common.RateLimiter.ThrottleGate(
+                    new SkippedTime(),
+                    XbrlFilingsClient.RefusalPause,
+                    TimeSpan.FromMinutes(XbrlFilingsClient.MaxThrottlePauseMinutes)
                 ),
             };
 
@@ -1184,12 +1291,19 @@ public class EsefReportImportServiceTests
             harness.Service = new EsefReportImportService(
                 client,
                 issuers,
+                new FinancialFactRepository(context),
                 new DocumentRepository(context),
                 new EsefOversizedReportRepository(context),
                 persistence,
                 new EquityIdentityManager(issuers, Substitute.For<IBus>()),
                 new SecDocumentHtmlNormalizer(),
                 new SecDocumentHtmlToMarkdownConverter(),
+                new EsefVisualReportText(
+                    client,
+                    new SecDocumentHtmlNormalizer(),
+                    new SecDocumentHtmlToMarkdownConverter(),
+                    NullLogger<EsefVisualReportText>.Instance
+                ),
                 Options.Create(
                     new EsefReportScraperOptions { MaxCapturesPerCycle = capturesPerCycle }
                 ),
@@ -1239,6 +1353,7 @@ public class EsefReportImportServiceTests
                 new CommonStocksModuleConfiguration(),
                 new MediaModuleConfiguration(),
                 new DocumentsOnlySecModule(),
+                new Equibles.Sec.FinancialFacts.Data.FinancialFactsModuleConfiguration(),
             }
         );
         context.Database.EnsureCreated();

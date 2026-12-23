@@ -14,4 +14,12 @@ public class CapturedDividend
     public DateOnly? RecordDate { get; set; }
     public DateOnly? PaymentDate { get; set; }
     public CashDividendSource Source { get; set; }
+
+    // Stated only by a source that classifies its payments: what this payment is, and how much of the amount hands
+    // capital back (zero for an income kind). A source that classifies nothing leaves both unset.
+    public CashDividendKinds Kinds { get; set; }
+    public decimal? ReturnOfCapitalPerShare { get; set; }
+
+    // Set only where no source states the payment in Currency and the amount was converted from the declared one.
+    public CashDividendConversion Conversion { get; set; }
 }

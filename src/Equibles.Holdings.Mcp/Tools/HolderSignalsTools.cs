@@ -8,10 +8,12 @@ using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Holdings.BusinessLogic;
+using Equibles.Holdings.BusinessLogic.Contracts;
 using Equibles.Holdings.BusinessLogic.Signals;
 using Equibles.Holdings.BusinessLogic.Signals.Models;
 using Equibles.Holdings.Data.Models;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -34,64 +36,97 @@ public class HolderSignalsTools
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly HolderSignalsReader _signalsReader;
     private readonly HolderTargetsReader _targetsReader;
+    private readonly IInstitutionLinkBuilder _institutionLinkBuilder;
     private readonly McpToolRunner _runner;
+
+    // Optional: a host that resolves a retired US ticker answers it after this tool's own miss, led by its note.
+    private readonly IRetiredTickerSource _retiredTickers;
 
     public HolderSignalsTools(
         EquityIssuerRepository commonStockRepository,
         HolderSignalsReader signalsReader,
         HolderTargetsReader targetsReader,
         ErrorManager errorManager,
-        ILogger<HolderSignalsTools> logger
+        ILogger<HolderSignalsTools> logger,
+        IInstitutionLinkBuilder institutionLinkBuilder = null,
+        IRetiredTickerSource retiredTickers = null
     )
     {
+        _retiredTickers = retiredTickers;
         _commonStockRepository = commonStockRepository;
         _signalsReader = signalsReader;
         _targetsReader = targetsReader;
+        _institutionLinkBuilder = institutionLinkBuilder;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
     [McpServerTool(Name = "GetOwnershipSignals", Title = "13F Ownership Signals", ReadOnly = true)]
     [Description(
-        "Who holds a stock and how, measured across every 13F book of the newest closed quarter, beside the quarter before: conviction (filers holding it among their ten largest positions, its weight in their books), crowding (shares held by high-turnover filers and private-fund advisers as % of shares outstanding, with its percentile among stocks at least 10 filers hold), institutional ownership of the estimated free float, holder concentration (Herfindahl, largest ten holders), how long holders have held it, the holders' estimated average cost per share and the share of 13F value held at a loss, active holders' like-for-like change, top-scored managers' net buying, Schedule 13D and 13G filers on record, holder-overlap peers (operating companies whose active holders overlap most, one row per company, funds excluded), and the filers with the highest weight in it. Cost is an estimate from quarter average prices, never a filed figure."
+        "Who holds a stock and how, measured across every 13F book of the newest closed quarter, beside the quarter before: conviction (filers holding it among their ten largest positions, its weight in their books), crowding (high-turnover filers' and private-fund advisers' shares as % of shares outstanding, with its percentile among stocks at least 10 filers hold), institutional ownership of the estimated free float, holder concentration (Herfindahl, largest ten), how long holders have held it, their estimated average cost per share and the 13F value held at a loss, active holders' like-for-like change, top-scored managers' net buying, Schedule 13D and 13G filers on record, holder-overlap peers (operating companies whose active holders overlap most), and the filers with the highest weight in it. Cost is an estimate from quarter average prices, never a filed figure."
     )]
     public Task<string> GetOwnershipSignals(
-        [Description("Listed security ticker (e.g., NVDA)")] string ticker,
+        [Description("Stock ticker (NVDA)")] string ticker,
         [Description(
-            "Highest-conviction holders to list, by the stock's weight in their 13F book (default 10, clamped to 0-50)"
+            "Highest-conviction holders to list, by the stock's weight in their 13F book (default 10; clamped to 0-50)"
         )]
             int maxHolders = HolderSignalsReader.DefaultConvictionHolders,
-        [Description("Holder-overlap peers to list (default 10, clamped to 0-20)")]
+        [Description("Holder-overlap peers to list (default 10; clamped to 0-20)")]
             int maxPeers = DefaultPeers
     )
     {
         return _runner.Execute(
             async () =>
             {
-                var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
+                var (stock, readTicker, retired, stockError) = await ResolveCompany(ticker);
                 if (stockError != null)
-                    return stockError;
-                var view = await _signalsReader.Read(stock, ticker, maxHolders);
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
+                var view = await _signalsReader.Read(stock, readTicker, maxHolders);
                 var label = Label(stock, view.ListedTicker);
-                return view.Unavailable != null
-                    ? $"{label}: {view.Unavailable}"
-                    : RenderSignals(label, view, Math.Clamp(maxPeers, 0, 20));
+                return retired.Lead(
+                    view.Unavailable != null
+                        ? $"{label}: {view.Unavailable}"
+                        : RenderSignals(
+                            label,
+                            view,
+                            Math.Clamp(maxPeers, 0, 20),
+                            _institutionLinkBuilder
+                        )
+                );
             },
             "GetOwnershipSignals",
             $"ticker: {ticker}, maxHolders: {maxHolders}, maxPeers: {maxPeers}"
         );
     }
 
+    // The current owner of a ticker that trades, read under the ticker as asked; after its miss, the company a retired
+    // ticker stood for, read under the company's ticker, as the REST holder-signal routes do.
+    private async Task<(
+        EquityIssuer Stock,
+        string ReadTicker,
+        RetiredTickerMatch Retired,
+        string Error
+    )> ResolveCompany(string ticker)
+    {
+        var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
+        if (stockError == null)
+            return (stock, ticker, null, null);
+        var retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Company);
+        return retired?.Stock == null
+            ? (null, null, null, retired?.Refusal ?? stockError)
+            : (retired.Stock, retired.ReadTicker, retired, null);
+    }
+
     [McpServerTool(Name = "GetHolderTargets", Title = "Shareholder Targets", ReadOnly = true)]
     [Description(
-        "Shareholder targeting for a stock: the 13F filers of the newest closed quarter that hold its holder-overlap peers (operating companies whose active holders overlap most, funds excluded) but hold no class of the stock itself, ranked by the money they have in those peers. A stock with no overlap peers falls back to its sector's largest operating-company 13F holdings; a fund has no targets. Each target shows its 13F book, the peers' share of it, the peers it holds most of, its measured style and its holder type from regulatory records."
+        "Shareholder targeting for a stock: the 13F filers of the newest closed quarter that hold its holder-overlap peers (operating companies whose active holders overlap most) but no class of the stock itself, ranked by the money they have in those peers. Without overlap peers it uses its sector's largest operating-company 13F holdings; a fund has no targets. Each target shows its 13F book, the peers' share of it, the peers it holds most of, its measured style and its holder type from regulatory records."
     )]
     public Task<string> GetHolderTargets(
-        [Description("Listed security ticker (e.g., NVDA)")] string ticker,
+        [Description("Stock ticker (NVDA)")] string ticker,
         [Description(
-            "Rank by: 'peerValue' (default, dollars held in the peers) or 'peerWeight' (the peers' share of the filer's 13F book, then book size)"
+            "peerValue (default, dollars held in the peers) or peerWeight (the peers' share of the filer's 13F book, then book size)"
         )]
             string sort = "peerValue",
-        [Description("Maximum number of targets to return (default 25, clamped to 1-500)")]
+        [Description("Targets to return (default 25; clamped to 1-500)")]
             int maxResults = HolderTargetsReader.DefaultMaxResults
     )
     {
@@ -101,28 +136,35 @@ public class HolderSignalsTools
                 var normalized = (sort ?? "peervalue").Trim().ToLowerInvariant();
                 if (!TargetSorts.Contains(normalized))
                     return McpOutput.InvalidArgument("sort", sort, "peerValue, peerWeight");
-                var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
+                var (stock, readTicker, retired, stockError) = await ResolveCompany(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
                 var targets = await _targetsReader.Read(
                     stock,
-                    ticker,
+                    readTicker,
                     normalized == "peerweight"
                         ? StockHolderTargetSort.PeerWeight
                         : StockHolderTargetSort.PeerValue,
                     McpLimit.Clamp(maxResults)
                 );
-                var label = Label(stock, HolderSignalsReader.SignalsListing(stock, ticker));
-                return targets.Unavailable != null
-                    ? $"{label}: {targets.Unavailable}"
-                    : RenderTargets(label, targets);
+                var label = Label(stock, HolderSignalsReader.SignalsListing(stock, readTicker));
+                return retired.Lead(
+                    targets.Unavailable != null
+                        ? $"{label}: {targets.Unavailable}"
+                        : RenderTargets(label, targets, _institutionLinkBuilder)
+                );
             },
             "GetHolderTargets",
             $"ticker: {ticker}, sort: {sort}, maxResults: {maxResults}"
         );
     }
 
-    internal static string RenderSignals(string label, StockHolderSignalsView view, int maxPeers)
+    internal static string RenderSignals(
+        string label,
+        StockHolderSignalsView view,
+        int maxPeers,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
+    )
     {
         var current = view.Current;
         var previous = view.Previous;
@@ -273,17 +315,27 @@ public class HolderSignalsTools
 
         if (view.ConvictionHolders.Count > 0)
         {
+            var holders = view.ConvictionHolders.ToList();
+            var links = holders
+                .Select(holder =>
+                    institutionLinkBuilder?.BuildInstitutionUrl(holder.Cik, holder.Name)
+                )
+                .ToList();
+            var withPage = links.Any(url => !string.IsNullOrEmpty(url));
             result.AppendLine();
             result.AppendLine(
                 $"Highest-conviction 13F holders ({FormatDate(current.ReportDate)}), by weight in their book"
             );
             result.AppendLine();
             result.AppendNumberedTable(
-                "| # | Holder | CIK | Type | Style | Weight | Value ($M) | 13F book ($M) |",
-                "|---|--------|-----|------|-------|--------|------------|---------------|",
-                view.ConvictionHolders.ToList(),
+                "| # | Holder | CIK | Type | Style | Weight | Value ($M) | 13F book ($M) |"
+                    + (withPage ? " Page |" : ""),
+                "|---|--------|-----|------|-------|--------|------------|---------------|"
+                    + (withPage ? "------|" : ""),
+                holders,
                 (rank, holder) =>
                     $"| {rank} | {MarkdownTable.EscapeCell(holder.Name)} | {holder.Cik} | {HolderBucketTokens.Label(holder.EntityType)} | {HolderBucketTokens.StyleLabel(holder.StyleBand)} | {Percent(holder.Weight)} | {Millions(holder.Value)} | {Millions(holder.EquityAum)} |"
+                    + (withPage ? $" {MarkdownTable.EscapeCell(links[rank - 1], "—")} |" : "")
             );
             result.AppendLine();
             result.AppendLine(
@@ -293,7 +345,11 @@ public class HolderSignalsTools
         return result.ToString();
     }
 
-    internal static string RenderTargets(string label, StockHolderTargets targets)
+    internal static string RenderTargets(
+        string label,
+        StockHolderTargets targets,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
+    )
     {
         var result = new StringBuilder();
         var basis = targets.SectorFallback
@@ -312,12 +368,21 @@ public class HolderSignalsTools
         );
         result.AppendLine("Peers: " + string.Join(", ", targets.Peers.Select(peer => peer.Ticker)));
         result.AppendLine();
+        var rows = targets.Targets.ToList();
+        var links = rows.Select(target =>
+                institutionLinkBuilder?.BuildInstitutionUrl(target.Cik, target.Name)
+            )
+            .ToList();
+        var withPage = links.Any(url => !string.IsNullOrEmpty(url));
         result.AppendNumberedTable(
-            "| # | Holder | CIK | Type | Style | In peers ($M) | Peers' share of book | Peers held | Largest peer positions | 13F book ($M) |",
-            "|---|--------|-----|------|-------|---------------|----------------------|------------|------------------------|---------------|",
-            targets.Targets.ToList(),
+            "| # | Holder | CIK | Type | Style | In peers ($M) | Peers' share of book | Peers held | Largest peer positions | 13F book ($M) |"
+                + (withPage ? " Page |" : ""),
+            "|---|--------|-----|------|-------|---------------|----------------------|------------|------------------------|---------------|"
+                + (withPage ? "------|" : ""),
+            rows,
             (rank, target) =>
                 $"| {rank} | {MarkdownTable.EscapeCell(target.Name)} | {target.Cik} | {HolderBucketTokens.Label(target.EntityType)} | {HolderBucketTokens.StyleLabel(target.StyleBand)} | {Millions(target.PeerValue)} | {Percent(target.PeerWeight)} | {McpFormat.WholeNumber(target.PeersHeld)} | {string.Join(", ", target.TopPeers)} | {Millions(target.EquityAum)} |"
+                + (withPage ? $" {MarkdownTable.EscapeCell(links[rank - 1], "—")} |" : "")
         );
         if (targets.Targets.Count < targets.TotalTargets)
             result.AppendLine(

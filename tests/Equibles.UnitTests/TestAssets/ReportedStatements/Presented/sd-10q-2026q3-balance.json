@@ -1,0 +1,467 @@
+{
+ "Rows": [
+  {
+   "Depth": 0,
+   "Label": "Current assets",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "AssetsCurrentAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Cash and cash equivalents",
+   "Values": [
+    68666.0,
+    110998.0
+   ],
+   "Concept": "CashAndCashEquivalentsAtCarryingValue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Restricted cash",
+   "Values": [
+    1346.0,
+    1347.0
+   ],
+   "Concept": "RestrictedCashAndCashEquivalentsAtCarryingValue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Accounts receivable, net",
+   "Values": [
+    36486.0,
+    26186.0
+   ],
+   "Concept": "AccountsReceivableNetCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Derivative contracts",
+   "Values": [
+    0.0,
+    2773.0
+   ],
+   "Concept": "DerivativeAssetsCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Prepaid expenses",
+   "Values": [
+    1526.0,
+    748.0
+   ],
+   "Concept": "PrepaidExpenseCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other current assets",
+   "Values": [
+    3456.0,
+    5806.0
+   ],
+   "Concept": "OtherAssetsCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total current assets",
+   "Values": [
+    111480.0,
+    147858.0
+   ],
+   "Concept": "AssetsCurrent",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Oil and natural gas properties, using full cost method of accounting",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "OilAndGasPropertyFullCostMethodNetAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Proved",
+   "Values": [
+    1885455.0,
+    1759943.0
+   ],
+   "Concept": "CapitalizedCostsProvedProperties",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Unproved",
+   "Values": [
+    26154.0,
+    27520.0
+   ],
+   "Concept": "CapitalizedCostsOfUnprovedPropertiesExcludedFromAmortizationCumulative",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Less: accumulated depreciation, depletion and impairment",
+   "Values": [
+    -1475380.0,
+    -1446824.0
+   ],
+   "Concept": "CapitalizedCostsAccumulatedDepreciationDepletionAmortizationAndValuationAllowanceForRelatingToOilAndGasProducingActivities",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net oil and natural gas properties",
+   "Values": [
+    436229.0,
+    340639.0
+   ],
+   "Concept": "OilAndGasPropertyFullCostMethodNet",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other property, plant and equipment, net",
+   "Values": [
+    71017.0,
+    75649.0
+   ],
+   "Concept": "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAfterAccumulatedDepreciationAndAmortization",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other assets",
+   "Values": [
+    1423.0,
+    1539.0
+   ],
+   "Concept": "OtherAssetsNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Deferred tax assets, net of valuation allowance",
+   "Values": [
+    92554.0,
+    78336.0
+   ],
+   "Concept": "DeferredIncomeTaxAssetsNet",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total assets",
+   "Values": [
+    712703.0,
+    644021.0
+   ],
+   "Concept": "Assets",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Current liabilities",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "LiabilitiesCurrentAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Accounts payable and accrued expenses",
+   "Values": [
+    60418.0,
+    59037.0
+   ],
+   "Concept": "AccountsPayableAndAccruedLiabilitiesCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Derivative contracts",
+   "Values": [
+    4201.0,
+    0.0
+   ],
+   "Concept": "DerivativeLiabilitiesCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Asset retirement obligations",
+   "Values": [
+    7856.0,
+    8098.0
+   ],
+   "Concept": "AssetRetirementObligationCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other current liabilities",
+   "Values": [
+    669.0,
+    905.0
+   ],
+   "Concept": "OtherLiabilitiesCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total current liabilities",
+   "Values": [
+    73144.0,
+    68040.0
+   ],
+   "Concept": "LiabilitiesCurrent",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Derivative contracts",
+   "Values": [
+    1156.0,
+    0.0
+   ],
+   "Concept": "DerivativeLiabilitiesNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Asset retirement obligations",
+   "Values": [
+    68304.0,
+    64293.0
+   ],
+   "Concept": "AssetRetirementObligationsNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other long-term obligations",
+   "Values": [
+    563.0,
+    817.0
+   ],
+   "Concept": "OtherLiabilitiesNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total liabilities",
+   "Values": [
+    143167.0,
+    133150.0
+   ],
+   "Concept": "Liabilities",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Commitments and contingencies (Note 7)",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "CommitmentsAndContingencies",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Stockholders\u2019 Equity",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterestAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Common stock, $0.001 par value; 250,000 shares authorized; 37,107 issued and outstanding at September 30, 2026 and 36,825 issued and outstanding at December 31, 2025",
+   "Values": [
+    37.0,
+    37.0
+   ],
+   "Concept": "CommonStockValue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Additional paid-in capital",
+   "Values": [
+    963279.0,
+    980592.0
+   ],
+   "Concept": "AdditionalPaidInCapital",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Accumulated deficit",
+   "Values": [
+    -393780.0,
+    -469758.0
+   ],
+   "Concept": "RetainedEarningsAccumulatedDeficit",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total stockholders\u2019 equity",
+   "Values": [
+    569536.0,
+    510871.0
+   ],
+   "Concept": "StockholdersEquity",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total liabilities and stockholders\u2019 equity",
+   "Values": [
+    712703.0,
+    644021.0
+   ],
+   "Concept": "LiabilitiesAndStockholdersEquity",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  }
+ ],
+ "Columns": [
+  {
+   "Label": "Sep. 30, 2026",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2026-09-30",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Dec. 31, 2025",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2025-12-31",
+   "PerShareScale": 1
+  }
+ ],
+ "ScaleNote": "USD ($) $ in Thousands"
+}

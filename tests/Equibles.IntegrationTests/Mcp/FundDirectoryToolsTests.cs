@@ -2,6 +2,7 @@ using Equibles.CommonStocks.Data;
 using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.Mcp.Contracts;
 using Equibles.Sec.Mcp.Tools;
 using Equibles.Sec.Repositories;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -288,6 +289,91 @@ public class FundDirectoryToolsTests : IDisposable
         result.Should().Contain("No registered fund found for 'NOTAFUND'");
         result.Should().Contain("SearchFunds");
         result.Should().Contain("Fixed-income-only series");
+    }
+
+    // A host's other fund directories answer after the Form NPORT-P matches, in their own section, never ranked with them.
+    [Fact]
+    public async Task SearchFunds_WithOtherDirectory_AppendsItsSectionAfterUsMatches()
+    {
+        SeedSeries("ACME FUND", "S000001");
+        var tools = ToolsWith(
+            new StubDirectory { SearchAnswer = "## Other regime funds\n| Fund | Id |" }
+        );
+
+        var result = await tools.SearchFunds("Acme");
+
+        result.Should().Contain("ACME FUND");
+        result
+            .IndexOf("## Other regime funds", StringComparison.Ordinal)
+            .Should()
+            .BeGreaterThan(result.IndexOf("ACME FUND", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SearchFunds_UsMissOtherDirectoryHit_AnswersTheOtherSection()
+    {
+        var tools = ToolsWith(new StubDirectory { SearchAnswer = "## Other regime funds" });
+
+        var result = await tools.SearchFunds("Verde");
+
+        result.Should().Contain("No match for 'Verde' in the tracked Form NPORT-P fund directory.");
+        result.Should().Contain("## Other regime funds");
+    }
+
+    [Fact]
+    public async Task GetFundProfile_UsMiss_ReadsTheOtherDirectory()
+    {
+        var directory = new StubDirectory { ProfileAnswer = "# Other regime fund" };
+        var tools = ToolsWith(directory);
+
+        var result = await tools.GetFundProfile("verde-fia", maxResults: 5, offset: 2);
+
+        result.Should().Be("# Other regime fund");
+        directory.ProfileAsked.Should().Be(("verde-fia", 5, 2));
+    }
+
+    [Fact]
+    public async Task GetFundProfile_UsHit_NeverAsksTheOtherDirectory()
+    {
+        var series = SeedSeries("ACME FUND", "S000001");
+        var directory = new StubDirectory { ProfileAnswer = "# Other regime fund" };
+
+        await ToolsWith(directory).GetFundProfile(series.Slug);
+
+        directory.ProfileAsked.Should().BeNull();
+    }
+
+    private FundDirectoryTools ToolsWith(IFundDirectorySource directory) =>
+        new(
+            new FundSeriesRepository(_dbContext),
+            new NportFilingRepository(_dbContext),
+            errorManager: null,
+            NullLogger<FundDirectoryTools>.Instance,
+            directory
+        );
+
+    private sealed class StubDirectory : IFundDirectorySource
+    {
+        public string SearchAnswer { get; init; }
+        public string ProfileAnswer { get; init; }
+        public (string Fund, int MaxResults, int Offset)? ProfileAsked { get; private set; }
+
+        public Task<string> Search(
+            string query,
+            int maxResults,
+            CancellationToken cancellationToken = default
+        ) => Task.FromResult(SearchAnswer);
+
+        public Task<string> Profile(
+            string fund,
+            int maxResults,
+            int offset,
+            CancellationToken cancellationToken = default
+        )
+        {
+            ProfileAsked = (fund, maxResults, offset);
+            return Task.FromResult(ProfileAnswer);
+        }
     }
 
     private FundSeries SeedSeries(

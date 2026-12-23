@@ -68,6 +68,17 @@ public interface ISecEdgarClient
     );
 
     /// <summary>
+    /// <see cref="GetDocumentFileBytes"/> for a backfill: each request is sent only while no other
+    /// SEC request of this process is waiting for its turn.
+    /// </summary>
+    Task<byte[]> GetDocumentFileBytesBehindOthers(
+        string cik,
+        string accessionNumber,
+        string filename,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Downloads a file from sec.gov with rate limiting, retries, and 429 handling.
     /// Use this for any SEC download (FTD files, 13F data sets, etc.).
     /// </summary>
@@ -115,6 +126,17 @@ public interface ISecEdgarClient
     /// information-table XML of a 13F-HR submission.
     /// </summary>
     Task<List<string>> GetFilingArtifactNames(
+        string cik,
+        string accessionNumber,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Fetches a filing's index page (<c>{accession}-index.htm</c>), the one EDGAR file that states
+    /// each document's type (EX-21, EX-10.1, ...) beside its file name. Null when EDGAR publishes
+    /// no index page for the filing.
+    /// </summary>
+    Task<string> GetFilingIndexPage(
         string cik,
         string accessionNumber,
         CancellationToken cancellationToken = default

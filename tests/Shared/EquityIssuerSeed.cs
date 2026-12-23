@@ -23,7 +23,6 @@ internal static class EquityIssuerSeed
         string Cik = null,
         string Website = null,
         DateTime? WebsiteCheckedAt = null,
-        DateTime? YahooEnrichmentAttemptedAt = null,
         double MarketCapitalization = 0,
         long SharesOutStanding = 0,
         ListedSecurityType ListedSecurityType = default,
@@ -90,7 +89,6 @@ internal static class EquityIssuerSeed
             primary.HistoricalCusipBackfillCandidateOn = HistoricalCusipBackfillCandidateOn;
             primary.HistoricalCusipBackfillAmbiguous = HistoricalCusipBackfillAmbiguous;
             primary.HistoricalCusipBackfillSweepStartedAt = HistoricalCusipBackfillSweepStartedAt;
-            primary.YahooEnrichmentAttemptedAt = YahooEnrichmentAttemptedAt;
 
             primary.Security.Cusip = Cusip;
             primary.Security.Isin = Isin;

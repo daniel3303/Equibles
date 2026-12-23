@@ -7,8 +7,8 @@ using Microsoft.Extensions.Logging;
 
 namespace Equibles.Integrations.Gleif;
 
-// Name search and parent links for organizations a document names. A search hit only ranks a candidate for
-// the caller's own verified decision; a legal name is never an identity by itself.
+// Name search, parent and fund links, and ISIN issuers for organizations a document or listing names. A search hit
+// only ranks a candidate for the caller's own verified decision; a legal name is never an identity by itself.
 public partial class GleifEntityClient
 {
     public const int MaxSearchResults = 20;
@@ -260,16 +260,57 @@ public partial class GleifEntityClient
     public virtual Task<GleifEntity> GetDirectParent(
         string lei,
         CancellationToken cancellationToken = default
-    ) => GetParent(lei, "direct-parent", cancellationToken);
+    ) => GetRelated(lei, "direct-parent", cancellationToken);
 
     // The top of the entity's consolidation chain, or null when GLEIF records none (Alphabet has no parent);
     // the same LEI rule as GetDirectParent applies.
     public virtual Task<GleifEntity> GetUltimateParent(
         string lei,
         CancellationToken cancellationToken = default
-    ) => GetParent(lei, "ultimate-parent", cancellationToken);
+    ) => GetRelated(lei, "ultimate-parent", cancellationToken);
 
-    private async Task<GleifEntity> GetParent(
+    // The management company GLEIF records for a fund, or null when it records none; the same LEI rule as
+    // GetDirectParent applies.
+    public virtual Task<GleifEntity> GetFundManager(
+        string lei,
+        CancellationToken cancellationToken = default
+    ) => GetRelated(lei, "fund-manager", cancellationToken);
+
+    // The umbrella fund GLEIF records for a sub-fund, or null when it records none; the same LEI rule as
+    // GetDirectParent applies.
+    public virtual Task<GleifEntity> GetUmbrellaFund(
+        string lei,
+        CancellationToken cancellationToken = default
+    ) => GetRelated(lei, "umbrella-fund", cancellationToken);
+
+    // The one legal entity GLEIF relates the ISIN to, or null when it relates none or several: several name no
+    // single issuer for the security.
+    public virtual async Task<GleifEntity> GetIsinIssuer(
+        string isin,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (!InternationalSecurityIdentifiers.IsValidIsin(isin))
+            throw new ArgumentException("A complete ISIN is required.", nameof(isin));
+        var source = new Uri(
+            GleifHttp.Origin,
+            "/api/v1/lei-records?filter%5Bisin%5D=" + Uri.EscapeDataString(isin)
+        );
+        var body = await GleifHttp.Read(_httpClient, source, _logger, cancellationToken);
+        return Parse(
+            body,
+            "GLEIF ISIN response has an invalid structure.",
+            root =>
+            {
+                var data = root.GetProperty("data");
+                if (data.ValueKind != JsonValueKind.Array)
+                    throw new InvalidDataException("GLEIF data must be an array.");
+                return data.GetArrayLength() == 1 ? Entity(data[0], null) : null;
+            }
+        );
+    }
+
+    private async Task<GleifEntity> GetRelated(
         string lei,
         string relationship,
         CancellationToken cancellationToken
@@ -287,14 +328,14 @@ public partial class GleifEntityClient
         {
             return null;
         }
-        var parent = Parse(
+        var related = Parse(
             body,
-            "GLEIF parent response has an invalid structure.",
+            $"GLEIF {relationship} response has an invalid structure.",
             root => Entity(root.GetProperty("data"), source)
         );
-        if (parent.LegalEntityIdentifier == lei)
-            throw new InvalidDataException("GLEIF named an entity as its own parent.");
-        return parent;
+        if (related.LegalEntityIdentifier == lei)
+            throw new InvalidDataException($"GLEIF named an entity as its own {relationship}.");
+        return related;
     }
 
     private static T Parse<T>(string body, string invalid, Func<JsonElement, T> read)

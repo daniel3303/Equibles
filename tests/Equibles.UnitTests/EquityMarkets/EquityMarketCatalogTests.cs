@@ -1,6 +1,8 @@
+using Equibles.CommonStocks.Data.Models;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.Integrations.Esma;
 using Equibles.Integrations.Euronext;
+using Equibles.Integrations.Euronext.DelayedTrades;
 using Equibles.Integrations.NasdaqNordic;
 
 namespace Equibles.UnitTests.EquityMarkets;
@@ -24,16 +26,36 @@ public class EquityMarketCatalogTests
             market
                 .MarketIdentifierCodes.Should()
                 .AllSatisfy(mic => mic.Should().MatchRegex("^[A-Z0-9]{4}$"));
-            if (market.YahooSuffix == null)
-                market.YahooExchangeCode.Should().BeNull();
-            else
-            {
-                market.YahooSuffix.Should().StartWith(".");
-                market.YahooExchangeCode.Should().NotBeNullOrWhiteSpace();
-            }
+            if (market.SymbolSuffix != null)
+                market.SymbolSuffix.Should().StartWith(".");
             TimeZoneInfo.FindSystemTimeZoneById(market.TimeZoneId).Should().NotBeNull();
-            market.SessionOpen.Should().BeBefore(market.SessionClose);
+            if (
+                !market.AwaitsPrices
+                || market.SessionOpen != default
+                || market.SessionClose != default
+            )
+                market.SessionOpen.Should().BeBefore(market.SessionClose);
             market.SessionClose.Should().BeOnOrBefore(market.ClosingAuctionEnd);
+            (market.MiddayBreakStart == null)
+                .Should()
+                .Be(market.MiddayBreakEnd == null, "a break states both of its ends");
+            if (market.MiddayBreakStart is { } breakStart && market.MiddayBreakEnd is { } breakEnd)
+            {
+                breakStart.Should().BeAfter(market.SessionOpen);
+                breakEnd.Should().BeAfter(breakStart);
+                breakEnd.Should().BeBefore(market.SessionClose);
+            }
+            if (market.MiddayBreakOverrides.Count > 0)
+                market
+                    .MiddayBreakStart.Should()
+                    .NotBeNull("only a market with a usual break has another on some weekday");
+            foreach (var (day, (start, end)) in market.MiddayBreakOverrides)
+            {
+                day.Should().NotBe(DayOfWeek.Saturday).And.NotBe(DayOfWeek.Sunday);
+                start.Should().BeAfter(market.SessionOpen);
+                end.Should().BeAfter(start);
+                end.Should().BeBefore(market.SessionClose);
+            }
             EquityQuotationUnits.TryResolve(market.Currency, out _, out _).Should().BeTrue();
         }
     }
@@ -63,7 +85,11 @@ public class EquityMarketCatalogTests
             if (!SegmentFiledMarkets.Contains(market.Code))
             {
                 market.FirdsVenueCodes.Should().Equal(market.MarketIdentifierCodes);
-                market.HomeVenueCodes.Should().Equal(market.MarketIdentifierCodes);
+                // SGX alone adds boards of its own that no listing stores: Catalist and the Global Listing board.
+                string[] unstoredBoards = market.Code == "sgx" ? ["XSCA", "XSGL"] : [];
+                market
+                    .HomeVenueCodes.Should()
+                    .Equal([.. market.MarketIdentifierCodes, .. unstoredBoards]);
             }
         }
         foreach (
@@ -113,6 +139,7 @@ public class EquityMarketCatalogTests
         "nasdaq-helsinki",
         "nasdaq-copenhagen",
         "bme",
+        "reykjavik",
     ];
 
     // A Nordic main-market line is filed on the lit book and its Nordic@Mid and Auction on Demand segments, a
@@ -123,6 +150,7 @@ public class EquityMarketCatalogTests
     [InlineData("nasdaq-copenhagen", "XCSE,FNDK", "XCSE,DCSE,MCSE,FNDK,DNDK,MNDK,DSME")]
     [InlineData("bme", "XMAD", "XMAD,DMAD")]
     [InlineData("gpw", "XWAR", "XWAR")]
+    [InlineData("reykjavik", "XICE,FNIS", "XICE,FNIS,DICE,MICE")]
     public void SegmentFiledMarkets_HomeEveryVenueCodeTheRegisterFilesThemUnder(
         string code,
         string mics,
@@ -156,7 +184,15 @@ public class EquityMarketCatalogTests
             .Select(market => market.DirectorySource)
             .Distinct()
             .Should()
-            .BeEquivalentTo(["euronext", "xetra", "nasdaq-nordic", "bme", "gpw", "lse"]);
+            .BeEquivalentTo([
+                "euronext",
+                "xetra",
+                "nasdaq-nordic",
+                "bme",
+                "gpw",
+                "lse",
+                EquityMarketCatalog.RegisterDirectorySource,
+            ]);
     }
 
     [Fact]
@@ -176,25 +212,34 @@ public class EquityMarketCatalogTests
     }
 
     [Theory]
-    [InlineData("beijing", "BJSE", "CN", "CNY", null, null, "Asia/Shanghai")]
-    [InlineData("shanghai", "XSHG", "CN", "CNY", ".SS", "SHH", "Asia/Shanghai")]
-    [InlineData("shenzhen", "XSHE", "CN", "CNY", ".SZ", "SHZ", "Asia/Shanghai")]
-    [InlineData("hong-kong", "XHKG", "HK", "HKD", ".HK", "HKG", "Asia/Hong_Kong")]
-    [InlineData("tokyo", "XTKS", "JP", "JPY", ".T", "JPX", "Asia/Tokyo")]
-    [InlineData("tsx", "XTSE", "CA", "CAD", ".TO", "TOR", "America/Toronto")]
-    [InlineData("tsx-venture", "XTSX", "CA", "CAD", ".V", "VAN", "America/Toronto")]
-    [InlineData("cse", "XCNQ", "CA", "CAD", ".CN", "CNQ", "America/Toronto")]
-    [InlineData("cboe-canada", "NEOE", "CA", "CAD", ".NE", "NEO", "America/Toronto")]
-    [InlineData("nse", "XNSE", "IN", "INR", ".NS", "NSI", "Asia/Kolkata")]
-    [InlineData("bse", "XBOM", "IN", "INR", ".BO", "BSE", "Asia/Kolkata")]
-    [InlineData("sao-paulo", "BVMF", "BR", "BRL", null, null, "America/Sao_Paulo")]
+    [InlineData("beijing", "BJSE", "CN", "CNY", null, "Asia/Shanghai")]
+    [InlineData("shanghai", "XSHG", "CN", "CNY", ".SS", "Asia/Shanghai")]
+    [InlineData("shenzhen", "XSHE", "CN", "CNY", ".SZ", "Asia/Shanghai")]
+    [InlineData("hong-kong", "XHKG", "HK", "HKD", ".HK", "Asia/Hong_Kong")]
+    [InlineData("tokyo", "XTKS", "JP", "JPY", ".T", "Asia/Tokyo")]
+    [InlineData("tsx", "XTSE", "CA", "CAD", ".TO", "America/Toronto")]
+    [InlineData("tsx-venture", "XTSX", "CA", "CAD", ".V", "America/Toronto")]
+    [InlineData("cse", "XCNQ", "CA", "CAD", ".CN", "America/Toronto")]
+    [InlineData("cboe-canada", "NEOE", "CA", "CAD", ".NE", "America/Toronto")]
+    [InlineData("nse", "XNSE", "IN", "INR", ".NS", "Asia/Kolkata")]
+    [InlineData("bse", "XBOM", "IN", "INR", ".BO", "Asia/Kolkata")]
+    [InlineData("sao-paulo", "BVMF", "BR", "BRL", ".SA", "America/Sao_Paulo")]
+    [InlineData("kospi", "XKRX", "KR", "KRW", ".KS", "Asia/Seoul")]
+    [InlineData("kosdaq", "XKOS", "KR", "KRW", ".KQ", "Asia/Seoul")]
+    [InlineData("konex", "XKON", "KR", "KRW", null, "Asia/Seoul")]
+    [InlineData("asx", "XASX", "AU", "AUD", ".AX", "Australia/Sydney")]
+    [InlineData("six", "XSWX", "CH", "CHF", ".SW", "Europe/Zurich")]
+    [InlineData("sgx", "XSES", "SG", "SGD", ".SI", "Asia/Singapore")]
+    [InlineData("twse", "XTAI", "TW", "TWD", ".TW", "Asia/Taipei")]
+    [InlineData("tpex", "ROCO", "TW", "TWD", ".TWO", "Asia/Taipei")]
+    [InlineData("idx", "XIDX", "ID", "IDR", null, "Asia/Jakarta")]
+    [InlineData("hose", "XSTC", "VN", "VND", ".VN", "Asia/Ho_Chi_Minh")]
     public void NativeMarketsRequireHostDirectoryEvidenceWithoutFirds(
         string code,
         string mic,
         string country,
         string currency,
         string suffix,
-        string exchange,
         string timeZone
     )
     {
@@ -202,12 +247,10 @@ public class EquityMarketCatalogTests
         market.MarketIdentifierCodes.Should().Equal(mic);
         market.CountryCode.Should().Be(country);
         market.Currency.Should().Be(currency);
-        market.YahooSuffix.Should().Be(suffix);
-        market.YahooExchangeCode.Should().Be(exchange);
+        market.SymbolSuffix.Should().Be(suffix);
         market.TimeZoneId.Should().Be(timeZone);
         market.FirdsAuthority.Should().BeNull();
         market.DirectorySource.Should().BeNull();
-        market.YahooNumericSymbolWidth.Should().Be(code == "hong-kong" ? 4 : null);
     }
 
     [Fact]
@@ -229,6 +272,16 @@ public class EquityMarketCatalogTests
     }
 
     [Fact]
+    public void Xetra_ReadsDeutscheBoersesDelayedPostTradeParts()
+    {
+        var xetra = EquityMarketCatalog.TryGet("xetra");
+
+        xetra.DelayedTradeSource.Should().Be("xetra");
+        xetra.DelayedTradeLocationCode.Should().Be("DETR");
+        xetra.DelayedTradeUnprintedKinds.Should().BeEmpty();
+    }
+
+    [Fact]
     public void EuronextMarkets_AgreeWithTheEuronextDirectoryDefinitions()
     {
         var catalogued = EquityMarketCatalog
@@ -239,37 +292,68 @@ public class EquityMarketCatalogTests
         {
             var euronext = EuronextMarket.FromSlug(market.Code["euronext-".Length..]);
             euronext.Should().NotBeNull(market.Code);
-            euronext.MarketIdentifierCodes.Should().BeEquivalentTo(market.MarketIdentifierCodes);
+            // A market stores its equities directory's venues plus any venue only its product list covers (Milan's
+            // ETFplus); a stored code no Euronext list names would hold lines no capture can state.
+            euronext.MarketIdentifierCodes.Should().BeSubsetOf(market.MarketIdentifierCodes);
+            market
+                .MarketIdentifierCodes.Except(euronext.MarketIdentifierCodes)
+                .Should()
+                .BeSubsetOf(euronext.ProductMarketIdentifierCodes, market.Code);
             market.DelayedTradeSource.Should().Be("euronext");
             market.DelayedTradeLocationCode.Should().Be(euronext.TradesLocationCode);
+            // A market's funds and notes print exactly where the source reads the location's funds file.
+            var readsFunds = EuronextDelayedTradeSource.ReadsFunds(market.DelayedTradeLocationCode);
+            market
+                .PrintsDelayedTrades(EquitySecurityKind.ExchangeTradedFund)
+                .Should()
+                .Be(readsFunds, market.Code);
+            market
+                .PrintsDelayedTrades(EquitySecurityKind.ExchangeTradedNote)
+                .Should()
+                .Be(readsFunds, market.Code);
         }
     }
 
     [Theory]
-    [InlineData("XLIS", "euronext-lisbon", "PT", ".LS", "LIS", "Europe/Lisbon")]
-    [InlineData("ALXP", "euronext-paris", "FR", ".PA", "PAR", "Europe/Paris")]
-    [InlineData("XETR", "xetra", "DE", ".DE", "GER", "Europe/Berlin")]
-    [InlineData("XLON", "lse", "GB", ".L", "LSE", "Europe/London")]
-    [InlineData("FNSE", "nasdaq-stockholm", "SE", ".ST", "STO", "Europe/Stockholm")]
-    [InlineData("XCSE", "nasdaq-copenhagen", "DK", ".CO", "CPH", "Europe/Copenhagen")]
-    [InlineData("XMAD", "bme", "ES", ".MC", "MCE", "Europe/Madrid")]
-    [InlineData("XWAR", "gpw", "PL", ".WA", "WSE", "Europe/Warsaw")]
-    public void ByMarketIdentifierCode_ReturnsTheVerifiedProviderIdentity(
+    [InlineData("XLIS", "euronext-lisbon", "PT", ".LS", "Europe/Lisbon")]
+    [InlineData("ALXP", "euronext-paris", "FR", ".PA", "Europe/Paris")]
+    [InlineData("XETR", "xetra", "DE", ".DE", "Europe/Berlin")]
+    [InlineData("XLON", "lse", "GB", ".L", "Europe/London")]
+    [InlineData("FNSE", "nasdaq-stockholm", "SE", ".ST", "Europe/Stockholm")]
+    [InlineData("XCSE", "nasdaq-copenhagen", "DK", ".CO", "Europe/Copenhagen")]
+    [InlineData("XMAD", "bme", "ES", ".MC", "Europe/Madrid")]
+    [InlineData("XWAR", "gpw", "PL", ".WA", "Europe/Warsaw")]
+    public void ByMarketIdentifierCode_ReturnsTheVerifiedMarket(
         string mic,
         string code,
         string country,
         string suffix,
-        string exchange,
         string timeZone
     )
     {
         var market = EquityMarketCatalog.ByMarketIdentifierCode(mic);
         market.Code.Should().Be(code);
         market.CountryCode.Should().Be(country);
-        market.YahooSuffix.Should().Be(suffix);
-        market.YahooExchangeCode.Should().Be(exchange);
+        market.SymbolSuffix.Should().Be(suffix);
         market.TimeZoneId.Should().Be(timeZone);
         EquityMarketCatalog.TryGet(code).Should().BeSameAs(market);
+    }
+
+    // "US" on a stored listing means SEC's directory, so the over-the-counter market stores a user-assigned code, shows the
+    // US, and never keeps a European regulator's market from admitting the same company's requested line.
+    [Fact]
+    public void UsOverTheCounter_StoresItsOwnCountryCodeAndShowsTheUs()
+    {
+        var market = EquityMarketCatalog.ByMarketIdentifierCode("OTCM");
+
+        market.CountryCode.Should().Be("QY");
+        market.ShownCountryCode.Should().Be("US");
+        EquityMarketCatalog.BareTickerCodes.Should().Equal("OTCM");
+        EquityMarketCatalog.UsOverTheCounterCodes.Should().Equal("OTCM");
+        EquityMarketCatalog.NeverPresentingCodes.Should().Equal("OTCM");
+        EquityMarketCatalog.IssuingCountriesHomedOutsideFirds.Should().NotContain("QY");
+        EquityMarketCatalog.CodesAllowingRequestedLinesElsewhere.Should().Contain("OTCM");
+        EquityMarketCatalog.TryGet("xetra").ShownCountryCode.Should().Be("DE");
     }
 
     [Fact]
@@ -307,8 +391,8 @@ public class EquityMarketCatalogTests
         market.ClosingAuctionEnd.Should().Be(new TimeOnly(auctionHour, auctionMinute));
     }
 
-    // Pinned to Yahoo's regular trading period for 7203.T, 6758.T and 9984.T on 2026-10-20 (09:00 to 15:30 Tokyo
-    // time) and their last continuous one-minute print at 15:24; the closing auction uncrosses at 15:30.
+    // Pinned to a price chart's regular trading period for 7203.T, 6758.T and 9984.T on 2026-10-20 (09:00 to 15:30
+    // Tokyo time) and their last continuous one-minute print at 15:24; the closing auction uncrosses at 15:30.
     [Fact]
     public void TokyoSession_MatchesTheVenuesOwnPrints()
     {
@@ -396,6 +480,46 @@ public class EquityMarketCatalogTests
             .Be((market.SessionClose, market.ClosingAuctionEnd));
     }
 
+    // Euronext prints funds and notes in a funds file read beside the equities file where the market's product list
+    // is read; Deutsche Börse's Xetra parts print shares, funds and notes alike, and a market reading no file prints none.
+    [Theory]
+    [InlineData("euronext-paris", EquitySecurityKind.OrdinaryShare, true)]
+    [InlineData("euronext-paris", null, true)]
+    [InlineData("euronext-paris", EquitySecurityKind.ExchangeTradedFund, true)]
+    [InlineData("euronext-amsterdam", EquitySecurityKind.ExchangeTradedNote, true)]
+    [InlineData("euronext-oslo", EquitySecurityKind.ExchangeTradedNote, true)]
+    [InlineData("euronext-lisbon", EquitySecurityKind.OrdinaryShare, true)]
+    [InlineData("euronext-lisbon", EquitySecurityKind.ExchangeTradedFund, false)]
+    [InlineData("euronext-milan", EquitySecurityKind.ExchangeTradedNote, true)]
+    [InlineData("xetra", EquitySecurityKind.OrdinaryShare, true)]
+    [InlineData("xetra", EquitySecurityKind.ExchangeTradedFund, true)]
+    [InlineData("xetra", EquitySecurityKind.ExchangeTradedNote, true)]
+    [InlineData("lse", EquitySecurityKind.OrdinaryShare, false)]
+    public void DelayedTrades_PrintOnlyTheKindsTheMarketsFileCarries(
+        string code,
+        EquitySecurityKind? kind,
+        bool prints
+    ) => EquityMarketCatalog.TryGet(code).PrintsDelayedTrades(kind).Should().Be(prints);
+
+    // Korea Exchange's regular session runs 09:00 to 15:30 Seoul time with no midday break across KOSPI,
+    // KOSDAQ and KONEX: continuous trading ends at 15:20 and the closing call uncrosses at 15:30.
+    [Theory]
+    [InlineData("kospi", "XKRX")]
+    [InlineData("kosdaq", "XKOS")]
+    [InlineData("konex", "XKON")]
+    public void KoreanSessions_MatchTheVenuesOwnPrints(string code, string mic)
+    {
+        var market = EquityMarketCatalog.TryGet(code);
+        market.SessionOpen.Should().Be(new TimeOnly(9, 0));
+        market.SessionClose.Should().Be(new TimeOnly(15, 20));
+        market.ClosingAuctionEnd.Should().Be(new TimeOnly(15, 30));
+        market.MiddayBreakStart.Should().BeNull();
+        market.MiddayBreakEnd.Should().BeNull();
+        market.NumericTickerWidth.Should().Be(6);
+        market.DelayedTradeSource.Should().BeNull();
+        EquityMarketCatalog.ByMarketIdentifierCode(mic).Should().BeSameAs(market);
+    }
+
     [Fact]
     public void Nse_PrecedesBseAndLondonSoAnNseLineHoldsThePresentation()
     {
@@ -403,5 +527,228 @@ public class EquityMarketCatalogTests
         codes.IndexOf("nse").Should().BeLessThan(codes.IndexOf("bse"));
         codes.IndexOf("bse").Should().BeLessThan(codes.IndexOf("lse"));
         codes.IndexOf("sao-paulo").Should().BeLessThan(codes.IndexOf("lse"));
+        codes.IndexOf("kospi").Should().BeLessThan(codes.IndexOf("kosdaq"));
+        codes.IndexOf("kosdaq").Should().BeLessThan(codes.IndexOf("konex"));
+        codes.IndexOf("konex").Should().BeLessThan(codes.IndexOf("lse"));
+        codes.IndexOf("asx").Should().BeLessThan(codes.IndexOf("lse"));
+        codes.IndexOf("six").Should().BeLessThan(codes.IndexOf("lse"));
+        codes.IndexOf("sgx").Should().BeLessThan(codes.IndexOf("lse"));
+        codes.IndexOf("twse").Should().BeLessThan(codes.IndexOf("tpex"));
+        codes.IndexOf("tpex").Should().BeLessThan(codes.IndexOf("lse"));
+        codes.IndexOf("hose").Should().BeLessThan(codes.IndexOf("lse"));
+    }
+
+    // ASX normal trading runs 10:00 to 16:00 Sydney time with no midday break, and the closing single price auction
+    // uncrosses by 16:11; tickers are letters, so no numeric padding applies.
+    [Fact]
+    public void AsxSession_MatchesThePublishedTradingHours()
+    {
+        var market = EquityMarketCatalog.TryGet("asx");
+        market.SessionOpen.Should().Be(new TimeOnly(10, 0));
+        market.SessionClose.Should().Be(new TimeOnly(16, 0));
+        market.ClosingAuctionEnd.Should().Be(new TimeOnly(16, 11));
+        market.MiddayBreakStart.Should().BeNull();
+        market.NumericTickerWidth.Should().BeNull();
+        market.DelayedTradeSource.Should().BeNull();
+        EquityMarketCatalog.ByMarketIdentifierCode("XASX").Should().BeSameAs(market);
+        EquityMarketCatalog.IssuingCountriesHomedOutsideFirds.Should().Contain("AU");
+    }
+
+    // SIX trades continuously from 09:00 to 17:20 Zurich time and its closing auction ends at 17:30; trading at last to
+    // 17:40 repeats the closing price and moves nothing.
+    [Fact]
+    public void SixSession_MatchesThePublishedTradingHours()
+    {
+        var market = EquityMarketCatalog.TryGet("six");
+        market.SessionOpen.Should().Be(new TimeOnly(9, 0));
+        market.SessionClose.Should().Be(new TimeOnly(17, 20));
+        market.ClosingAuctionEnd.Should().Be(new TimeOnly(17, 30));
+        market.MiddayBreakStart.Should().BeNull();
+        market.NumericTickerWidth.Should().BeNull();
+        market.DelayedTradeSource.Should().BeNull();
+        EquityMarketCatalog.ByMarketIdentifierCode("XSWX").Should().BeSameAs(market);
+    }
+
+    // SGX trades continuously from 09:00 to 12:00 and 13:00 to 17:00 Singapore time and its closing routine ends at
+    // 17:06; trade at close to 17:16 repeats the closing price and moves nothing.
+    [Fact]
+    public void SgxSession_MatchesThePublishedTradingHours()
+    {
+        var market = EquityMarketCatalog.TryGet("sgx");
+        market.SessionOpen.Should().Be(new TimeOnly(9, 0));
+        market.MiddayBreakStart.Should().Be(new TimeOnly(12, 0));
+        market.MiddayBreakEnd.Should().Be(new TimeOnly(13, 0));
+        market.SessionClose.Should().Be(new TimeOnly(17, 0));
+        market.ClosingAuctionEnd.Should().Be(new TimeOnly(17, 6));
+        market.NumericTickerWidth.Should().BeNull();
+        market.DelayedTradeSource.Should().BeNull();
+        EquityMarketCatalog.ByMarketIdentifierCode("XSES").Should().BeSameAs(market);
+    }
+
+    // ISO 10383 gives Catalist and the Global Listing board segment codes of their own. A share homed on one is homed on
+    // SGX, whose listings are stored under the operating code alone.
+    [Theory]
+    [InlineData("XSCA")]
+    [InlineData("XSGL")]
+    public void SgxBoards_AreHomeVenuesNoListingStores(string mic)
+    {
+        EquityMarketCatalog.TryGet("sgx").IsHomeVenue(mic).Should().BeTrue();
+        EquityMarketCatalog.ByMarketIdentifierCode(mic).Should().BeNull();
+    }
+
+    // Both exchanges trade continuously from 09:00 to 13:25 Taipei time with no midday break, and the closing call
+    // uncrosses at 13:30.
+    [Theory]
+    [InlineData("twse", "XTAI")]
+    [InlineData("tpex", "ROCO")]
+    public void TaiwaneseSessions_MatchThePublishedTradingHours(string code, string mic)
+    {
+        var market = EquityMarketCatalog.TryGet(code);
+        market.SessionOpen.Should().Be(new TimeOnly(9, 0));
+        market.SessionClose.Should().Be(new TimeOnly(13, 25));
+        market.ClosingAuctionEnd.Should().Be(new TimeOnly(13, 30));
+        market.MiddayBreakStart.Should().BeNull();
+        market.NumericTickerWidth.Should().BeNull();
+        market.DelayedTradeSource.Should().BeNull();
+        EquityMarketCatalog.ByMarketIdentifierCode(mic).Should().BeSameAs(market);
+    }
+
+    // The regular board trades continuously from 09:00 to 15:50 Jakarta time with a break from 12:00 to 13:30, longer on
+    // Fridays, and the pre-closing match ends by 16:02.
+    [Fact]
+    public void IdxSession_MatchesThePublishedTradingHours()
+    {
+        var market = EquityMarketCatalog.TryGet("idx");
+        market.SessionOpen.Should().Be(new TimeOnly(9, 0));
+        market.SessionClose.Should().Be(new TimeOnly(15, 50));
+        market.ClosingAuctionEnd.Should().Be(new TimeOnly(16, 2));
+        market.NumericTickerWidth.Should().BeNull();
+        market.DelayedTradeSource.Should().BeNull();
+        market.AwaitsPrices.Should().BeTrue();
+        EquityMarketCatalog.ByMarketIdentifierCode("XIDX").Should().BeSameAs(market);
+    }
+
+    // Thursday 17 and Friday 18 December 2026: Jakarta's Friday break starts earlier and ends later.
+    [Theory]
+    [InlineData(2026, 12, 14, 12, 0, 13, 30)]
+    [InlineData(2026, 12, 17, 12, 0, 13, 30)]
+    [InlineData(2026, 12, 18, 11, 30, 14, 0)]
+    [InlineData(2026, 12, 19, 12, 0, 13, 30)]
+    public void IdxBreak_IsLongerOnFridays(
+        int year,
+        int month,
+        int day,
+        int startHour,
+        int startMinute,
+        int endHour,
+        int endMinute
+    )
+    {
+        EquityMarketCatalog
+            .TryGet("idx")
+            .MiddayBreakOn(new DateOnly(year, month, day))
+            .Should()
+            .Be((new TimeOnly(startHour, startMinute), new TimeOnly(endHour, endMinute)));
+    }
+
+    // Every other market keeps one break, or none, on every weekday.
+    [Fact]
+    public void MiddayBreakOn_IsTheUsualBreakOnEveryDayOfAMarketWithoutOverrides()
+    {
+        var week = Enumerable.Range(14, 7).Select(day => new DateOnly(2026, 12, day)).ToList();
+        foreach (
+            var market in EquityMarketCatalog.All.Where(market =>
+                market.MiddayBreakOverrides.Count == 0
+            )
+        )
+        {
+            (TimeOnly, TimeOnly)? usual =
+                market.MiddayBreakStart is { } start && market.MiddayBreakEnd is { } end
+                    ? (start, end)
+                    : null;
+            week.Select(market.MiddayBreakOn).Should().AllBeEquivalentTo(usual, market.Code);
+        }
+        EquityMarketCatalog
+            .TryGet("euronext-paris")
+            .MiddayBreakOn(new DateOnly(2026, 12, 18))
+            .Should()
+            .BeNull();
+        EquityMarketCatalog
+            .TryGet("sgx")
+            .MiddayBreakOn(new DateOnly(2026, 12, 18))
+            .Should()
+            .Be((new TimeOnly(12, 0), new TimeOnly(13, 0)));
+        EquityMarketCatalog
+            .All.Where(market => market.MiddayBreakOverrides.Count > 0)
+            .Select(market => market.Code)
+            .Should()
+            .Equal("idx");
+    }
+
+    // HOSE opens with a call from 09:00, trades continuously to 11:30 and from 13:00 to 14:30 Ho Chi Minh City time, and its
+    // closing call uncrosses at 14:45. Hanoi's two codes name other venues and stay uncatalogued.
+    [Fact]
+    public void HoseSession_MatchesThePublishedTradingHours()
+    {
+        var market = EquityMarketCatalog.TryGet("hose");
+        market.SessionOpen.Should().Be(new TimeOnly(9, 0));
+        market.MiddayBreakStart.Should().Be(new TimeOnly(11, 30));
+        market.MiddayBreakEnd.Should().Be(new TimeOnly(13, 0));
+        market.SessionClose.Should().Be(new TimeOnly(14, 30));
+        market.ClosingAuctionEnd.Should().Be(new TimeOnly(14, 45));
+        market.NumericTickerWidth.Should().BeNull();
+        market.DelayedTradeSource.Should().BeNull();
+        EquityMarketCatalog.CodesAwaitingPrices.Should().Contain("XIDX").And.NotContain("XSTC");
+        EquityMarketCatalog.ByMarketIdentifierCode("XSTC").Should().BeSameAs(market);
+        EquityMarketCatalog.ByMarketIdentifierCode("HSTC").Should().BeNull();
+        EquityMarketCatalog.ByMarketIdentifierCode("XHNX").Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("vienna", "WBDM", ".VI", "EUR")]
+    [InlineData("athens", "ENAX", ".AT", "EUR")]
+    [InlineData("bucharest", "XBSE", ".RO", "RON")]
+    [InlineData("prague", "XPRM", ".PR", "CZK")]
+    [InlineData("vilnius", "FNLT", ".VS", "EUR")]
+    [InlineData("tallinn", "FNEE", ".TL", "EUR")]
+    [InlineData("riga", "FNLV", ".RG", "EUR")]
+    [InlineData("reykjavik", "FNIS", ".IC", "ISK")]
+    [InlineData("budapest", "XBUD", ".BD", "HUF")]
+    public void RegisterMarkets_ResolveHomeSegmentsButKeepCoverageGated(
+        string code,
+        string segment,
+        string suffix,
+        string currency
+    )
+    {
+        var market = EquityMarketCatalog.ByMarketIdentifierCode(segment);
+        market.Code.Should().Be(code);
+        market.IsFirdsVenue(segment).Should().BeTrue();
+        market.IsHomeVenue(segment).Should().BeTrue();
+        market.SymbolSuffix.Should().Be(suffix);
+        EquityQuotationUnits.Matches(currency, market.Currency, 1m).Should().BeTrue();
+        EquityMarketCatalog.CodesAwaitingPrices.Should().Contain(segment);
+    }
+
+    // The registered markets already admit the lines that companies of these countries requested on them (a Zurich
+    // company on Xetra, Oslo or Amsterdam), so cataloguing a market whose directory states ISINs must leave the
+    // countries and venues their admission reads as they were.
+    [Fact]
+    public void MarketsWhoseDirectoryStatesIsins_ChangeNoAdmissionInputOfARegisteredMarket()
+    {
+        string[] statingIsins = ["XSWX", "XSES", "XTAI", "ROCO", "XIDX", "XSTC"];
+        EquityMarketCatalog
+            .IssuingCountriesHomedOutsideFirds.Should()
+            .BeEquivalentTo("US", "CA", "JP", "CN", "HK", "IN", "BR", "KR", "AU");
+        // The over-the-counter market states ISINs too, and a receipt never stands for the company's own requested line.
+        EquityMarketCatalog
+            .CodesAllowingRequestedLinesElsewhere.Should()
+            .Contain([.. statingIsins, "OTCM"]);
+        EquityMarketCatalog
+            .All.Where(market => market.FirdsAuthority != null)
+            .Should()
+            .NotContain(market =>
+                statingIsins.Any(mic => market.IsFirdsVenue(mic) || market.IsHomeVenue(mic))
+            );
     }
 }

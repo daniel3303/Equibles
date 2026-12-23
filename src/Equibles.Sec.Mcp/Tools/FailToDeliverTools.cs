@@ -6,6 +6,7 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Errors.Data.Models;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Extensions;
 using Equibles.Mcp.Helpers;
 using Equibles.Sec.Repositories;
@@ -24,14 +25,19 @@ public class FailToDeliverTools
     private readonly IMemoryCache _memoryCache;
     private readonly McpToolRunner _runner;
 
+    // Optional: a host that resolves a retired US ticker answers it after this tool's own miss, led by its note.
+    private readonly IRetiredTickerSource _retiredTickers;
+
     public FailToDeliverTools(
         FailToDeliverRepository ftdRepository,
         EquityIssuerRepository commonStockRepository,
         IMemoryCache memoryCache,
         ErrorManager errorManager,
-        ILogger<FailToDeliverTools> logger
+        ILogger<FailToDeliverTools> logger,
+        IRetiredTickerSource retiredTickers = null
     )
     {
+        _retiredTickers = retiredTickers;
         _ftdRepository = ftdRepository;
         _commonStockRepository = commonStockRepository;
         _memoryCache = memoryCache;
@@ -40,16 +46,14 @@ public class FailToDeliverTools
 
     [McpServerTool(Name = "GetFailsToDeliver", Title = "Fails-to-Deliver Data", ReadOnly = true)]
     [Description(
-        "Get fails-to-deliver (FTD) data for an exact listed stock or exchange-traded fund from the SEC's twice-monthly FTD files. Quantity is the aggregate net fail-to-deliver position OUTSTANDING on each settlement date — a balance, not that day's new fails, so never sum Quantity across dates. Price is the previous trading day's closing price (SEC file convention, not a settlement price) and Value = Quantity × Price. Within the covered window (the output names the earliest fully covered settlement date), dates absent from the table had no reported fails; earlier dates are only partially covered, so their absence is not evidence of no fails. The SEC publishes each half-month batch with roughly a two-week lag, so the newest rows trail today. High or persistent FTD balances may indicate naked short selling or settlement issues."
+        "Get fails-to-deliver (FTD) data for a listed stock or ETF from the SEC's twice-monthly files. Quantity is the aggregate net position OUTSTANDING on each settlement date, a balance, not that day's new fails, so never sum it across dates. Price is the previous trading day's close (SEC convention, not a settlement price); Value = Quantity × Price. Within the covered window (the output names its first date), dates absent from the table had no reported fails; earlier dates are only partly covered, so absence there is not evidence of no fails. The newest rows trail today by about two weeks. High or persistent balances may indicate naked short selling or settlement issues."
     )]
     public Task<string> GetFailsToDeliver(
-        [Description("Exact stock or ETF ticker symbol (e.g., AAPL, GME, SPY)")] string ticker,
-        [Description("Start date in YYYY-MM-DD format (defaults to 3 months ago)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
-            string endDate = null,
+        [Description("Stock or ETF ticker (AAPL, GME, SPY)")] string ticker,
+        [Description("First day, YYYY-MM-DD (default 3 months ago)")] string startDate = null,
+        [Description("Last day, YYYY-MM-DD (default latest)")] string endDate = null,
         [Description(
-            "Maximum number of records to return — keeps the most recent N settlement dates in the range, displayed oldest to newest (default: 90, max: 500)"
+            "Settlement dates to return (default 90, max 500); the newest are kept, listed oldest to newest"
         )]
             int maxResults = 90
     )
@@ -58,9 +62,15 @@ public class FailToDeliverTools
             async () =>
             {
                 var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
-                if (stockError != null)
-                    return stockError;
-                var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                var retired =
+                    stockError == null
+                        ? null
+                        : await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing);
+                if (stockError != null && retired?.Stock == null)
+                    return retired?.Refusal ?? stockError;
+                stock = retired?.Stock ?? stock;
+                var listedTicker =
+                    retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
                 if (listedTicker == null)
                     return $"Stock '{ticker}' not found.";
 
@@ -119,7 +129,9 @@ public class FailToDeliverTools
                     }
                 );
 
-                return AppendNote(table, NewestKeptNote(records.Count, total, "settlement dates"));
+                return retired.Lead(
+                    AppendNote(table, NewestKeptNote(records.Count, total, "settlement dates"))
+                );
             },
             "GetFailsToDeliver",
             $"ticker: {ticker}"

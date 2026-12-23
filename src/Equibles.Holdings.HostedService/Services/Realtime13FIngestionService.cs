@@ -113,6 +113,13 @@ public class Realtime13FIngestionService
         var earliestRetryDate = earliestFailedDate;
 
         var totalImported = 0;
+        var holdingsMayHaveChanged = false;
+        RealtimeIngestionResult SweepResult(DateOnly? retryDate, bool hasMore = false) =>
+            new(totalImported, retryDate, hasMore)
+            {
+                HoldingsMayHaveChanged = holdingsMayHaveChanged,
+            };
+
         var attempted = 0;
         foreach (var entry in sorted)
         {
@@ -163,11 +170,14 @@ public class Realtime13FIngestionService
                     attempted,
                     resumeFrom
                 );
-                return new RealtimeIngestionResult(totalImported, resumeFrom, true);
+                return SweepResult(resumeFrom, true);
             }
 
             attempted++;
-            var outcome = (await ImportEntry(entry, minReportDate, cancellationToken)).Outcome;
+            var attempt = await ImportEntry(entry, minReportDate, cancellationToken);
+            holdingsMayHaveChanged |=
+                !attempt.HoldingsUntouched && !attempt.ClosedWithoutRows.HasValue;
+            var outcome = attempt.Outcome;
             if (outcome is EntryImportOutcome.Failed or EntryImportOutcome.Incomplete)
             {
                 retryFrom[entry.Cik.TrimStart('0')] = entry.DateFiled;
@@ -187,7 +197,7 @@ public class Realtime13FIngestionService
             // A source-confirmed out-of-range filing is complete too; otherwise it
             // consumes every bounded pass without ever moving the daily frontier.
             if (!await RecordProcessed([entry.AccessionNumber], cancellationToken, sweepState))
-                return new RealtimeIngestionResult(totalImported, entry.DateFiled);
+                return SweepResult(entry.DateFiled);
             if (outcome == EntryImportOutcome.Imported)
                 totalImported++;
         }
@@ -200,7 +210,7 @@ public class Realtime13FIngestionService
             totalImported
         );
 
-        return new RealtimeIngestionResult(totalImported, earliestRetryDate);
+        return SweepResult(earliestRetryDate);
     }
 
     /// <summary>

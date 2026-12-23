@@ -1,5 +1,5 @@
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 
 namespace Equibles.Web.ViewModels.Stocks;
 

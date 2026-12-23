@@ -1,6 +1,9 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Holdings.BusinessLogic.Intelligence.Models;
 using Equibles.Holdings.BusinessLogic.Links;
@@ -12,14 +15,20 @@ using Equibles.Holdings.Repositories.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Equibles.Holdings.BusinessLogic.Ownership;
 
 /// <summary>
 /// Reads a listing's unified holder list (Bloomberg HDS style) and ownership summary at request
 /// time from every registered <see cref="IHolderSourceContributor"/>, never from a materialized
-/// table. Each lane is a stock-scoped read; the summary and the first default-view rows are cached
-/// per listing, keyed on the 13F snapshot state and the holder links' refresh.
+/// table. Each lane is a stock-scoped read. The summary and the first default-view rows are cached
+/// in one slot per listing and quarter under an exact version of every input, so a cached read
+/// answers until a committed write changes what the list would show, and never after. Inside its
+/// snapshot, a read's independent parts run side by side on up to <see cref="HolderListReadSlots"/>
+/// extra connections that import that snapshot.
 /// </summary>
 public class StockOwnershipReader
 {
@@ -31,7 +40,25 @@ public class StockOwnershipReader
 
     internal static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(30);
 
-    private readonly IEnumerable<IHolderSourceContributor> _contributors;
+    // Holder-level inputs every read joins whatever its lanes: rollups and fund series links,
+    // profiles, successions, and quarterly metrics (books, style bands, the measured quarter).
+    private static readonly string[] HolderLevelKeys =
+    [
+        HolderListChangeKeys.Links,
+        HolderListChangeKeys.Profiles,
+        HolderListChangeKeys.Successions,
+        HolderListChangeKeys.Metrics,
+    ];
+
+    // Read in the same round trip as the lanes' own keys: the gates of the stock-independent
+    // hashes, which enter the version by their value instead.
+    private static readonly string[] GateKeys =
+    [
+        HolderListChangeKeys.Filings,
+        HolderListChangeKeys.Holders,
+    ];
+
+    private readonly IReadOnlyList<IHolderSourceContributor> _contributors;
     private readonly IBeneficialOwnershipPurposeSource _purposeSource;
     private readonly InstitutionalHoldingRepository _holdingRepository;
     private readonly InstitutionalHolderRepository _holderRepository;
@@ -39,8 +66,13 @@ public class StockOwnershipReader
     private readonly StockCombinedQuarterService _combinedQuarterService;
     private readonly IHolderRollupReader _rollupReader;
     private readonly ISharesOutstandingProvider _sharesOutstandingProvider;
+    private readonly HolderListChangeRepository _changeRepository;
     private readonly IMemoryCache _memoryCache;
+    private readonly HolderSourceRowsMemo _rowMemo;
     private readonly TimeProvider _timeProvider;
+    private readonly ILogger<StockOwnershipReader> _logger;
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly HolderListReadSlots _readSlots;
 
     public StockOwnershipReader(
         IEnumerable<IHolderSourceContributor> contributors,
@@ -52,19 +84,29 @@ public class StockOwnershipReader
         IMemoryCache memoryCache,
         ISharesOutstandingProvider sharesOutstandingProvider = null,
         TimeProvider timeProvider = null,
-        IBeneficialOwnershipPurposeSource purposeSource = null
+        IBeneficialOwnershipPurposeSource purposeSource = null,
+        HolderListChangeRepository changeRepository = null,
+        ILogger<StockOwnershipReader> logger = null,
+        IServiceScopeFactory scopeFactory = null,
+        HolderListReadSlots readSlots = null,
+        HolderSourceRowsMemo rowMemo = null
     )
     {
         _timeProvider = timeProvider ?? TimeProvider.System;
         _purposeSource = purposeSource;
-        _contributors = contributors;
+        _contributors = contributors.ToList();
         _holdingRepository = holdingRepository;
         _holderRepository = holderRepository;
         _stockSplitRepository = stockSplitRepository;
         _combinedQuarterService = combinedQuarterService;
         _rollupReader = rollupReader;
         _memoryCache = memoryCache;
+        _rowMemo = rowMemo;
         _sharesOutstandingProvider = sharesOutstandingProvider;
+        _changeRepository = changeRepository;
+        _logger = logger ?? NullLogger<StockOwnershipReader>.Instance;
+        _scopeFactory = scopeFactory;
+        _readSlots = readSlots;
     }
 
     /// <summary>
@@ -78,39 +120,56 @@ public class StockOwnershipReader
         CancellationToken cancellationToken = default
     )
     {
+        var started = Stopwatch.GetTimestamp();
+        var timings = new LaneTimings();
+        if (_changeRepository == null)
+            return await ReadOnce(
+                stock,
+                requestedTicker,
+                complete,
+                snapshot: false,
+                started,
+                timings,
+                cancellationToken
+            );
+        // The version and the rows it vouches for come from one snapshot. In separate statements,
+        // an input that changes and changes back mid-read (a replay re-flushing an amended book,
+        // original first) would leave the interim rows under a version that holds again after. A
+        // complete read takes one too, so its parts can read side by side in it.
+        return await _changeRepository.ReadInOneSnapshot(
+            (snapshot, token) =>
+                ReadOnce(stock, requestedTicker, complete, snapshot, started, timings, token),
+            cancellationToken
+        );
+    }
+
+    private async Task<StockOwnershipRead> ReadOnce(
+        EquityIssuer stock,
+        string requestedTicker,
+        bool complete,
+        bool snapshot,
+        long started,
+        LaneTimings timings,
+        CancellationToken cancellationToken
+    )
+    {
         var today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
         var listedTicker =
             SecondaryTickerPolicy.ResolveListedTicker(stock, requestedTicker)
             ?? stock.Presentation.Listing.Ticker;
         var exactListing = SecondaryTickerPolicy.RequiresExactListingScope(stock, listedTicker);
-        var anchor = await ResolveAnchor(
-            stock,
-            listedTicker,
-            exactListing,
-            today,
-            cancellationToken
+        var anchor = await timings.Time(
+            "anchor",
+            () => ResolveAnchor(stock, listedTicker, exactListing, today, cancellationToken)
         );
-
-        var snapshot =
-            anchor == null
-                ? null
-                : await _holdingRepository.GetMarketActivitySnapshotState(
-                    anchor.ReportDate,
-                    anchor.PreviousReportDate ?? anchor.ReportDate,
-                    anchor.IsCombined,
-                    cancellationToken
-                );
-        var linksComputedAt = await _rollupReader.GetComputedAt(cancellationToken);
-        // A dirty quarter is mid-rebuild, so its read is neither served from nor stored in the cache.
-        var cacheable = snapshot is not { IsDirty: true };
-        var key = CacheKey(stock.Id, listedTicker, anchor, snapshot, linksComputedAt);
-        if (!complete && cacheable && _memoryCache.TryGetValue(key, out StockOwnershipRead cached))
-            return cached;
-
-        var splits = await _stockSplitRepository
-            .GetEffectiveByStock(stock.Id, today)
-            .AsNoTracking()
-            .ToListAsync(cancellationToken);
+        var splits = await timings.Time(
+            "splits",
+            () =>
+                _stockSplitRepository
+                    .GetEffectiveByStock(stock.Id, today)
+                    .AsNoTracking()
+                    .ToListAsync(cancellationToken)
+        );
         var scope = new StockOwnershipScope
         {
             Stock = stock,
@@ -120,48 +179,363 @@ public class StockOwnershipReader
             Splits = splits,
             Today = today,
         };
-        var read = await ReadComplete(scope, cancellationToken);
-        if (cacheable)
-            _memoryCache.Set(key, Trim(read), CacheDuration);
+        // Parts read side by side only in a snapshot this read owns, which they import.
+        var parts = new ReadParts(this, scope, snapshot ? _changeRepository : null, timings);
+
+        // A complete read answers past the cached rows, so it neither reads the version nor
+        // writes the slot: the slot holds only reads whose version was read before their rows.
+        if (complete)
+        {
+            var whole = await ReadComplete(scope, new Prefetched(), parts, cancellationToken);
+            LogRead(listedTicker, "complete", started, "not read", timings);
+            return whole;
+        }
+
+        var key = SlotKey(stock.Id, listedTicker, anchor);
+        var keep = !KeepNothingRead.Active;
+        var cached =
+            keep && _memoryCache.TryGetValue(key, out CachedHolderList entry) ? entry : null;
+        // With no list in the slot the lanes are read anyway, so they read beside the version.
+        var (version, prefetched) = snapshot
+            ? await ReadVersion(scope, parts, readRows: cached == null, timings, cancellationToken)
+            : (null, new Prefetched());
+        if (version != null && cached != null && cached.Version.Hash == version.Hash)
+        {
+            LogRead(listedTicker, "cached", started, "none", timings);
+            return cached.Read;
+        }
+
+        var read = await ReadComplete(scope, prefetched, parts, cancellationToken);
+        if (version != null && keep)
+            _memoryCache.Set(key, new CachedHolderList(version, Trim(read)), CacheDuration);
+        LogRead(
+            listedTicker,
+            version == null ? "unversioned" : "rebuilt",
+            started,
+            version == null ? "unknown" : version.MovedSince(cached?.Version),
+            timings
+        );
         return read;
     }
 
     /// <summary>
-    /// The cache key: listing, presented quarter, 13F snapshot generation and links refresh,
-    /// formatted culture-invariantly so request and background threads share entries.
+    /// The slot key: one per listing and presented quarters, formatted culture-invariantly so
+    /// request and background threads share it. The inputs' version lives inside the slot, so a
+    /// changed input overwrites the slot instead of leaving the old entry beside a new one.
     /// </summary>
-    internal static string CacheKey(
-        Guid stockId,
-        string listedTicker,
-        StockQuarterAnchor anchor,
-        HoldingsSnapshotState snapshot,
-        DateTime? linksComputedAt
-    ) =>
+    internal static string SlotKey(Guid stockId, string listedTicker, StockQuarterAnchor anchor) =>
         string.Create(
             CultureInfo.InvariantCulture,
-            $"stock-ownership:v1:{stockId:N}:{listedTicker}:{anchor?.ReportDate.ToString("O", CultureInfo.InvariantCulture)}:{anchor?.IsCombined}:{snapshot?.ComputedAt?.ToString("O", CultureInfo.InvariantCulture)}:{linksComputedAt?.ToString("O", CultureInfo.InvariantCulture)}"
+            $"stock-ownership:v3:{stockId:N}:{listedTicker}:{anchor?.ReportDate.ToString("O", CultureInfo.InvariantCulture)}:{anchor?.PreviousReportDate?.ToString("O", CultureInfo.InvariantCulture)}:{anchor?.IsCombined}"
+        );
+
+    // Every input's exact version, or null when one cannot be had. It runs in the read's own
+    // snapshot, so the signals the database moves (change log digests, the holder identity hash,
+    // the versioned lanes) describe exactly the rows the rebuild reads. Unversioned lanes, which may
+    // read through another connection, are read here and hashed, and their rows, purposes, the share
+    // count and the class test are the ones the rebuild serves. With <paramref name="readRows"/>,
+    // the versioned lanes' rows are read here too, beside their versions.
+    private async Task<(ListVersion Version, Prefetched Prefetched)> ReadVersion(
+        StockOwnershipScope scope,
+        ReadParts parts,
+        bool readRows,
+        LaneTimings timings,
+        CancellationToken cancellationToken
+    )
+    {
+        var prefetched = new Prefetched();
+        var versionedLanes = _contributors.OfType<IVersionedHolderSourceContributor>().ToList();
+        var trackedLanes = _contributors.OfType<IChangeTrackedHolderSourceContributor>().ToList();
+        var triggerNames = trackedLanes.SelectMany(lane => lane.ChangeTriggers).ToArray();
+        var keys = HolderLevelKeys
+            .Concat(GateKeys)
+            .Concat(versionedLanes.SelectMany(lane => lane.ChangeKeys(scope)))
+            .Concat(trackedLanes.Select(lane => lane.ChangeKey))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var digests = await timings.Time(
+            "changes",
+            () => _changeRepository.GetDigests(keys, cancellationToken, triggerNames)
+        );
+        if (digests == null)
+            return (null, prefetched);
+        scope.ChangeDigests = digests;
+        var values = new ConcurrentDictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["today"] = scope.Today.ToString("O", CultureInfo.InvariantCulture),
+            ["listings"] = parts.ListingIdentity,
+            ["splits"] = VersionHash.OfScalars(scope.Splits),
+        };
+        var scopeVersion = VersionHash.Of([values["today"], values["listings"], values["splits"]]);
+        foreach (var key in HolderLevelKeys)
+            values[key] = digests[key].ToString(CultureInfo.InvariantCulture);
+
+        var work = new List<ReadPart>
+        {
+            ReadPart.OfHolders(
+                "holders",
+                async (reader, token) =>
+                    values["holders"] = (
+                        await ChangeGatedMemo.Get(
+                            _memoryCache,
+                            "stock-ownership:holders",
+                            ChangeGatedMemo.Digest(digests, HolderListChangeKeys.Holders),
+                            () => reader._holderRepository.GetIdentityHash(token)
+                        )
+                    ).ToString(CultureInfo.InvariantCulture)
+            ),
+            // Successions read through the filings: a predecessor's later 13F ends one in any quarter.
+            ReadPart.OfHolders(
+                "successions",
+                async (reader, token) =>
+                    values["successions"] = (
+                        await ChangeGatedMemo.Get(
+                            _memoryCache,
+                            "stock-ownership:successions",
+                            ChangeGatedMemo.Digest(
+                                digests,
+                                HolderListChangeKeys.Successions,
+                                HolderListChangeKeys.Filings
+                            ),
+                            () => reader._holderRepository.GetLiveSuccessionsHash(token)
+                        )
+                    ).ToString(CultureInfo.InvariantCulture)
+            ),
+            SharesPart(prefetched),
+        };
+        work.AddRange(
+            versionedLanes.Select(lane =>
+                ReadPart.OfLane(
+                    lane,
+                    ".version",
+                    async (own, partScope, token) =>
+                    {
+                        var name = lane.GetType().FullName;
+                        if (own is IHolderSourceVersionWithRows prefetch)
+                        {
+                            var (version, rows) = await prefetch.ReadVersionWithRows(
+                                partScope,
+                                token
+                            );
+                            values[name] = version;
+                            if (rows != null)
+                                prefetched.Rows[lane] = rows;
+                            return;
+                        }
+                        values[name] = await ((IVersionedHolderSourceContributor)own).ReadVersion(
+                            partScope,
+                            token
+                        );
+                    }
+                )
+            )
+        );
+        foreach (
+            var lane in _contributors.Where(lane =>
+                lane is not IHolderSourceVersionWithRows
+                && (readRows || lane is not IVersionedHolderSourceContributor)
+            )
+        )
+        {
+            var name = lane.GetType().FullName;
+            var memoKey = $"stock-ownership:lane:{name}:{scope.Stock.Id:N}:{scope.ListedTicker}";
+            // A hit needs no fork. Use the rows only while every writer and all of the lane's
+            // database, listing, date and split inputs are accounted for.
+            var gate =
+                lane is IChangeTrackedHolderSourceContributor tracked
+                && tracked.ChangeTriggers.All(trigger => digests.ContainsKey("trigger:" + trigger))
+                    ? scopeVersion + "/" + ChangeGatedMemo.Digest(digests, tracked.ChangeKey)
+                    : null;
+            if (_rowMemo != null && _rowMemo.TryGet(memoKey, gate, out var cachedLane))
+            {
+                prefetched.Rows[lane] = cachedLane.Rows;
+                values[name] = cachedLane.Version;
+                continue;
+            }
+
+            work.Add(
+                ReadPart.OfLane(
+                    lane,
+                    "",
+                    async (own, partScope, token) =>
+                    {
+                        if (lane is IVersionedHolderSourceContributor)
+                        {
+                            prefetched.Rows[lane] = await own.Read(partScope, token);
+                            return;
+                        }
+
+                        var memo = await HolderSourceRowsMemo.Read(
+                            _rowMemo,
+                            memoKey,
+                            gate,
+                            () => own.Read(partScope, token)
+                        );
+                        prefetched.Rows[lane] = memo.Rows;
+                        values[name] = memo.Version;
+                    }
+                )
+            );
+        }
+        await parts.Run("version", work, cancellationToken);
+
+        await timings.Time(
+            "purposes",
+            () =>
+                ReadPurposes(
+                    prefetched
+                        .Rows.Values.SelectMany(rows => rows)
+                        .Where(row => row.Source == StockHolderSource.Schedule13D)
+                        .ToList(),
+                    row => row.Accession,
+                    (row, purpose) => row.Purpose = purpose,
+                    _purposeSource,
+                    cancellationToken
+                )
+        );
+        // A versioned lane folds its own 13D rows' purposes into its version; the read lanes'
+        // purposes enter it here, as the rows the list then serves carry them.
+        var purposes = prefetched
+            .Rows.Where(lane => lane.Key is not IVersionedHolderSourceContributor)
+            .SelectMany(lane => lane.Value)
+            .Where(row => row.Source == StockHolderSource.Schedule13D && row.Purpose != null)
+            .Select(row => row.Accession + ":" + VersionHash.OfJson(row.Purpose));
+        values["purposes"] = string.Join(",", purposes.Order(StringComparer.Ordinal));
+        var (shares, unavailable) = prefetched.SharesOutstanding!.Value;
+        values["shares"] = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{shares}|{unavailable}|{prefetched.MultiClass}"
+        );
+        return (values.Values.Contains(null) ? null : new ListVersion(values), prefetched);
+    }
+
+    // The issuer-wide share count and the class test, which the summary and Own % read.
+    private static ReadPart SharesPart(Prefetched prefetched) =>
+        ReadPart.OfStock(
+            "shares",
+            async (reader, scope, token) =>
+            {
+                async Task<((long? Shares, string Unavailable) Shares, bool MultiClass)> Read()
+                {
+                    var shares = await reader.SharesOutstanding(scope, token);
+                    var multiClass =
+                        !scope.ExactListing && await reader.IsMultiClass(scope.Stock, token);
+                    return (shares, multiClass);
+                }
+
+                // The dependency projection and the expensive count share the imported snapshot.
+                // Keep one memo per issuer, with live split/listing inputs in its version.
+                // Skip the memo when the provider uses a different UTC day for effective splits
+                // than the scope, since the scope's split set cannot version it.
+                string gate = null;
+                if (
+                    !scope.ExactListing
+                    && scope.ChangeDigests != null
+                    && reader._sharesOutstandingProvider is SharesOutstandingProvider provider
+                    && scope.Today == provider.CurrentUtcDay()
+                )
+                {
+                    var inputs = await provider.ReadOwnershipInputsVersion(scope.Stock, token);
+                    gate = VersionHash.Of([
+                        inputs,
+                        ListingIdentity(scope.Stock),
+                        VersionHash.OfScalars(scope.Splits),
+                        scope.Today.ToString("O", CultureInfo.InvariantCulture),
+                    ]);
+                }
+                (prefetched.SharesOutstanding, prefetched.MultiClass) = await ChangeGatedMemo.Get(
+                    reader._memoryCache,
+                    $"stock-ownership:shares:{scope.Stock.Id:N}",
+                    gate,
+                    Read
+                );
+            }
+        );
+
+    // The issuer's listing structure the lanes read through the scope: the presentation listing,
+    // and every security's registration, ISIN and listings.
+    private static string ListingIdentity(EquityIssuer stock) =>
+        string.Join(
+            ";",
+            new[]
+            {
+                $"{stock.Presentation?.EquityListingId}:{stock.Presentation?.Listing?.Ticker}",
+            }.Concat(
+                stock
+                    .Securities.OrderBy(security => security.Id)
+                    .Select(security =>
+                        $"{security.Id}:{security.RegistrationType}:{security.Isin}:"
+                        + string.Join(
+                            ",",
+                            security
+                                .Listings.OrderBy(listing => listing.Id)
+                                .Select(listing =>
+                                    $"{listing.Id}/{listing.Ticker}/{listing.MarketCountryCode}/{listing.Active}"
+                                )
+                        )
+                    )
+            )
+        );
+
+    private void LogRead(
+        string ticker,
+        string outcome,
+        long started,
+        string moved,
+        LaneTimings timings
+    ) =>
+        _logger.LogInformation(
+            "Holder list {ListedTicker} read {Outcome} in {ElapsedMs} ms (moved: {MovedParts}): {LaneTimings}",
+            ticker,
+            outcome,
+            (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+            moved,
+            timings.ToString()
         );
 
     private async Task<StockOwnershipRead> ReadComplete(
         StockOwnershipScope scope,
+        Prefetched prefetched,
+        ReadParts parts,
         CancellationToken cancellationToken
     )
     {
-        var rows = new List<StockHolderRow>();
-        foreach (var contributor in _contributors)
-            rows.AddRange(await contributor.Read(scope, cancellationToken));
+        var unread = _contributors.Where(lane => !prefetched.Rows.ContainsKey(lane)).ToList();
+        var work = unread
+            .Select(lane =>
+                ReadPart.OfLane(
+                    lane,
+                    "",
+                    async (own, partScope, token) =>
+                        prefetched.Rows[lane] = await own.Read(partScope, token)
+                )
+            )
+            .ToList();
+        if (prefetched.SharesOutstanding == null)
+            work.Add(SharesPart(prefetched));
+        await parts.Run("lanes", work, cancellationToken);
+
+        // Lanes keep their registration order, which the arrangement's ties follow.
+        var rows = _contributors
+            .SelectMany(lane =>
+                lane is IHolderSourceVersionWithRows or IChangeTrackedHolderSourceContributor
+                    ? prefetched.Rows[lane].Select(row => row.WithFirstChildren(0))
+                    : prefetched.Rows[lane]
+            )
+            .ToList();
+        // Rows read in the version already carry the purposes it hashed.
         await ReadPurposes(
-            rows.Where(row => row.Source == StockHolderSource.Schedule13D).ToList(),
+            unread
+                .SelectMany(lane => prefetched.Rows[lane])
+                .Where(row => row.Source == StockHolderSource.Schedule13D)
+                .ToList(),
             row => row.Accession,
             (row, purpose) => row.Purpose = purpose,
             _purposeSource,
             cancellationToken
         );
 
-        var (sharesOutstanding, percentUnavailable) = await SharesOutstanding(
-            scope,
-            cancellationToken
-        );
+        var (sharesOutstanding, percentUnavailable) = prefetched.SharesOutstanding!.Value;
         // A percentage of voting rights with no share count has no share of outstanding to state.
         foreach (var row in rows)
             row.PercentOutstanding =
@@ -176,60 +550,102 @@ public class StockOwnershipReader
             .OfType<Guid>()
             .Distinct()
             .ToList();
-        var styleAsOf = scope.Anchor is { } anchor
-            ? await _holderRepository.GetLatestMetricsReportDate(
-                anchor.ReportDate,
-                cancellationToken
-            )
-            : null;
-        var mixHolders = await LoadMixHolders(
-            rows.Where(row => row.Source == StockHolderSource.Form13F)
-                .Select(row => row.InstitutionalHolderId)
-                .OfType<Guid>()
-                .Distinct()
-                .ToList(),
-            styleAsOf,
+        var ciks = rows.Select(row => row.Cik).OfType<string>().Distinct().ToList();
+        // One profile read and one style-band read serve the whole list: the holder mix, the
+        // type and band columns and the identifiers a notification outside the US matches on.
+        // The four reads only read the rows, so they run side by side.
+        Dictionary<Guid, HolderProfileFacts> profiles = null;
+        DateOnly? styleAsOf = null;
+        Dictionary<Guid, HolderStyleBand> styleBands = null;
+        IReadOnlyDictionary<string, HolderRollup> rollups = null;
+        Dictionary<string, IReadOnlyList<string>> successors = null;
+        await parts.Run(
+            "holders",
+            [
+                ReadPart.OfHolders(
+                    "profiles",
+                    async (reader, token) => profiles = await reader.Profiles(holderIds, token)
+                ),
+                ReadPart.OfHolders(
+                    "styles",
+                    async (reader, token) =>
+                        (styleAsOf, styleBands) = await reader.StyleBands(
+                            scope.Anchor,
+                            holderIds,
+                            token
+                        )
+                ),
+                ReadPart.OfHolders(
+                    "rollups",
+                    async (reader, token) =>
+                        rollups = await reader._rollupReader.GetRollups(ciks, token)
+                ),
+                ReadPart.OfHolders(
+                    "successors",
+                    async (reader, token) => successors = await reader.Successors(rows, token)
+                ),
+            ],
             cancellationToken
         );
-        var entityTypes = await _holderRepository.GetEntityTypes(holderIds, cancellationToken);
-        var styleBands = styleAsOf is { } measured
-            ? await _holderRepository.GetStyleBands(holderIds, measured, cancellationToken)
-            : new Dictionary<Guid, HolderStyleBand>();
-        var filerIds = rows.Where(row => row.Source == StockHolderSource.Form13F)
-            .Select(row => row.InstitutionalHolderId)
-            .OfType<Guid>()
-            .Distinct()
-            .ToList();
-        var leis =
-            filerIds.Count == 0 || !rows.Any(row => row.Source == StockHolderSource.NonUs)
-                ? []
-                : await _holderRepository
-                    .GetProfiles(filerIds)
-                    .AsNoTracking()
-                    .Where(profile => profile.Lei != null)
-                    .Select(profile => new { profile.InstitutionalHolderId, profile.Lei })
-                    .ToDictionaryAsync(
-                        profile => profile.InstitutionalHolderId,
-                        profile => profile.Lei,
-                        cancellationToken
-                    );
+        var mixHolders = new Dictionary<Guid, HolderMixHolder>();
+        foreach (
+            var row in rows.Where(row =>
+                row.Source == StockHolderSource.Form13F && row.InstitutionalHolderId != null
+            )
+        )
+        {
+            var id = row.InstitutionalHolderId!.Value;
+            var profile = profiles.GetValueOrDefault(id);
+            mixHolders.TryAdd(
+                id,
+                HolderMixHolder.Of(
+                    profile == null
+                        ? null
+                        : new HolderMixProfile(
+                            profile.EntityType,
+                            profile.ClientBase,
+                            profile.AdvisesPrivateFunds,
+                            profile.PrivateFundFocus
+                        ),
+                    styleBands.TryGetValue(id, out var mixBand) ? mixBand : null,
+                    null,
+                    null,
+                    null,
+                    row.Country
+                )
+            );
+        }
+        var matchesLei = rows.Any(row => row.Source == StockHolderSource.NonUs);
         foreach (var row in rows.Where(row => row.InstitutionalHolderId != null))
         {
             var id = row.InstitutionalHolderId!.Value;
-            row.EntityType ??= entityTypes.TryGetValue(id, out var type) ? type : null;
+            var profile = profiles.GetValueOrDefault(id);
+            row.EntityType ??= profile?.EntityType;
             row.StyleBand ??= styleBands.TryGetValue(id, out var band) ? band : null;
-            if (row.Source == StockHolderSource.Form13F)
-                row.Lei ??= leis.GetValueOrDefault(id);
+            if (matchesLei && row.Source == StockHolderSource.Form13F)
+                row.Lei ??= profile?.Lei;
         }
-
-        var rollups = await _rollupReader.GetRollups(
-            rows.Select(row => row.Cik).OfType<string>().Distinct(),
-            cancellationToken
-        );
         foreach (var row in rows)
             UltimateAggregation.Assign(row, rollups);
-        var successors = await Successors(rows, cancellationToken);
-        var filedOwn = await FiledOwn13F(rows, rollups, successors, cancellationToken);
+
+        HashSet<(string, DateOnly)> filedOwn = null;
+        Dictionary<string, (string Cik, string Name)> ultimateHolders = null;
+        await parts.Run(
+            "nesting",
+            [
+                ReadPart.OfHolders(
+                    "filed13f",
+                    async (reader, token) =>
+                        filedOwn = await reader.FiledOwn13F(rows, rollups, successors, token)
+                ),
+                ReadPart.OfHolders(
+                    "ultimate-holders",
+                    async (reader, token) =>
+                        ultimateHolders = await reader.UltimateHolders(rollups, rows, token)
+                ),
+            ],
+            cancellationToken
+        );
         var tops = StockOwnershipPrecedence.Arrange(
             rows,
             new StockOwnershipPrecedence.Context
@@ -241,27 +657,26 @@ public class StockOwnershipReader
             }
         );
 
-        var multiClass = !scope.ExactListing && await IsMultiClass(scope.Stock, cancellationToken);
         var summary = OwnershipSummaryCalculator.Build(
             rows,
             new OwnershipSummaryCalculator.Context
             {
                 SharesOutstanding = sharesOutstanding,
                 PercentUnavailableReason = percentUnavailable,
-                InsidersNotSummedReason = multiClass
-                    ? "the issuer has more than one class of common stock and Forms 3, 4 and 5 report one issuer-wide balance across them"
-                    : null,
+                InsidersNotSummedReason =
+                    prefetched.MultiClass == true
+                        ? "the issuer has more than one class of common stock and Forms 3, 4 and 5 report one issuer-wide balance across them"
+                        : null,
                 InstitutionalAsOf = scope.Anchor?.ReportDate,
                 InstitutionalCombined = scope.Anchor?.IsCombined == true,
                 MixHolder = id => mixHolders.GetValueOrDefault(id),
                 StyleAsOf = styleAsOf,
             }
         );
-        var names = await UltimateNames(rollups, rows, cancellationToken);
         var ultimate = UltimateAggregation.Build(
             rows,
             rollups,
-            cik => names.GetValueOrDefault(cik),
+            cik => ultimateHolders.TryGetValue(cik, out var holder) ? holder : null,
             percentUnavailable == null ? sharesOutstanding : null
         );
         var visible = StockOwnershipPrecedence.Visible(tops);
@@ -278,6 +693,48 @@ public class StockOwnershipReader
             Complete = true,
         };
     }
+
+    private Task<Dictionary<Guid, HolderProfileFacts>> Profiles(
+        List<Guid> holderIds,
+        CancellationToken cancellationToken
+    ) =>
+        _holderRepository
+            .GetProfiles(holderIds)
+            .AsNoTracking()
+            .Select(profile => new HolderProfileFacts
+            {
+                InstitutionalHolderId = profile.InstitutionalHolderId,
+                EntityType = profile.EntityType,
+                ClientBase = profile.ClientBase,
+                AdvisesPrivateFunds = profile.AdvisesPrivateFunds,
+                PrivateFundFocus = profile.PrivateFundFocus,
+                Lei = profile.Lei,
+            })
+            .ToDictionaryAsync(profile => profile.InstitutionalHolderId, cancellationToken);
+
+    // The newest measured quarter on or before the presented one, and each holder's band in it.
+    private async Task<(DateOnly? AsOf, Dictionary<Guid, HolderStyleBand> Bands)> StyleBands(
+        StockQuarterAnchor anchor,
+        List<Guid> holderIds,
+        CancellationToken cancellationToken
+    )
+    {
+        var asOf = anchor is { } presented
+            ? await _holderRepository.GetLatestMetricsReportDate(
+                presented.ReportDate,
+                cancellationToken
+            )
+            : null;
+        var bands = asOf is { } measured
+            ? await _holderRepository.GetStyleBands(holderIds, measured, cancellationToken)
+            : new Dictionary<Guid, HolderStyleBand>();
+        return (asOf, bands);
+    }
+
+    // This reader's lane of the same kind as one another reader registered.
+    private IHolderSourceContributor LaneLike(IHolderSourceContributor lane) =>
+        _contributors.FirstOrDefault(own => ReferenceEquals(own, lane))
+        ?? _contributors.FirstOrDefault(own => own.GetType() == lane.GetType());
 
     private static StockOwnershipRead Trim(StockOwnershipRead read) =>
         new()
@@ -306,11 +763,16 @@ public class StockOwnershipReader
     {
         if (!exactListing)
             return await _combinedQuarterService.Resolve(stock, today, cancellationToken);
-        var dates = await _holdingRepository.Get13FReportDatesByListingSnapshotBacked(
-            stock,
-            listedTicker,
-            cancellationToken
-        );
+        var dates = StockCombinedQuarterService
+            .UpToDelisting(
+                stock,
+                await _holdingRepository.Get13FReportDatesByListingSnapshotBacked(
+                    stock,
+                    listedTicker,
+                    cancellationToken
+                )
+            )
+            .ToList();
         return dates.Count == 0
             ? null
             : new StockQuarterAnchor
@@ -510,84 +972,419 @@ public class StockOwnershipReader
         return filed;
     }
 
-    private async Task<Dictionary<Guid, HolderMixHolder>> LoadMixHolders(
-        List<Guid> holderIds,
-        DateOnly? measured,
-        CancellationToken cancellationToken
-    )
-    {
-        if (holderIds.Count == 0)
-            return [];
-        var profiles = await _holderRepository
-            .GetProfiles(holderIds)
-            .AsNoTracking()
-            .Select(profile => new
-            {
-                profile.InstitutionalHolderId,
-                profile.EntityType,
-                profile.ClientBase,
-                profile.AdvisesPrivateFunds,
-                profile.PrivateFundFocus,
-            })
-            .ToDictionaryAsync(profile => profile.InstitutionalHolderId, cancellationToken);
-        var bands = measured is { } quarter
-            ? await _holderRepository.GetStyleBands(holderIds, quarter, cancellationToken)
-            : new Dictionary<Guid, HolderStyleBand>();
-        var locations = await _holderRepository
-            .GetAll()
-            .AsNoTracking()
-            .Where(holder => holderIds.Contains(holder.Id))
-            .Select(holder => new { holder.Id, holder.StateOrCountry })
-            .ToDictionaryAsync(
-                holder => holder.Id,
-                holder => holder.StateOrCountry,
-                cancellationToken
-            );
-        return holderIds.ToDictionary(
-            id => id,
-            id =>
-            {
-                var profile = profiles.GetValueOrDefault(id);
-                return HolderMixHolder.Of(
-                    profile == null
-                        ? null
-                        : new HolderMixProfile(
-                            profile.EntityType,
-                            profile.ClientBase,
-                            profile.AdvisesPrivateFunds,
-                            profile.PrivateFundFocus
-                        ),
-                    bands.TryGetValue(id, out var band) ? band : null,
-                    null,
-                    null,
-                    null,
-                    locations.GetValueOrDefault(id)
-                );
-            }
-        );
-    }
-
-    // The names of ultimate parents with no row of their own in the listing.
-    private async Task<Dictionary<string, string>> UltimateNames(
+    private async Task<Dictionary<string, (string Cik, string Name)>> UltimateHolders(
         IReadOnlyDictionary<string, HolderRollup> rollups,
         IReadOnlyList<StockHolderRow> rows,
         CancellationToken cancellationToken
     )
     {
-        var present = rows.Select(row => row.Cik)
-            .OfType<string>()
+        var presentInstitutional = rows.Where(row =>
+                row.InstitutionalHolderId != null && row.Cik != null
+            )
+            .Select(row => row.Cik)
             .ToHashSet(StringComparer.Ordinal);
         var missing = rollups
             .Values.Select(rollup => rollup.UltimateCik)
-            .Where(cik => cik != null && !present.Contains(cik))
+            .Where(cik => cik != null && !presentInstitutional.Contains(cik))
             .Distinct()
             .ToList();
         if (missing.Count == 0)
             return [];
         var holders = await _holderRepository.GetByCiks(missing, cancellationToken);
-        return holders
-            .Where(holder => CikNormalizer.Canonicalize(holder.Cik) != null)
-            .GroupBy(holder => CikNormalizer.Canonicalize(holder.Cik))
-            .ToDictionary(group => group.Key, group => group.First().Name, StringComparer.Ordinal);
+        var resolved = new Dictionary<string, (string Cik, string Name)>(StringComparer.Ordinal);
+        foreach (var cik in missing)
+        {
+            var holder = InstitutionalHolderRepository.MatchRequestedCik(holders, cik);
+            if (holder != null)
+                resolved[cik] = (holder.Cik, holder.Name);
+        }
+        return resolved;
+    }
+
+    private sealed record CachedHolderList(ListVersion Version, StockOwnershipRead Read);
+
+    // An exact version of every input, keeping each part's hash so a rebuild can name what moved.
+    private sealed class ListVersion
+    {
+        public ListVersion(IReadOnlyDictionary<string, string> parts)
+        {
+            Parts = parts.ToDictionary(
+                part => part.Key,
+                part => VersionHash.Of([part.Value]),
+                StringComparer.Ordinal
+            );
+            Hash = VersionHash.Of(
+                Parts
+                    .OrderBy(part => part.Key, StringComparer.Ordinal)
+                    .Select(part => part.Key + "=" + part.Value)
+            );
+        }
+
+        public string Hash { get; }
+
+        private Dictionary<string, string> Parts { get; }
+
+        // The parts whose hash differs from an earlier version's, by short name.
+        public string MovedSince(ListVersion earlier) =>
+            earlier == null
+                ? "new"
+                : string.Join(
+                    ",",
+                    Parts
+                        .Keys.Union(earlier.Parts.Keys, StringComparer.Ordinal)
+                        .Where(key =>
+                            Parts.GetValueOrDefault(key) != earlier.Parts.GetValueOrDefault(key)
+                        )
+                        .Select(ShortName)
+                        .Order(StringComparer.Ordinal)
+                );
+
+        // A lane's part is keyed by its full type name; a generic one's arguments carry dots too.
+        private static string ShortName(string key)
+        {
+            var generic = key.IndexOf('[');
+            var name = generic < 0 ? key : key[..generic];
+            return name[(name.LastIndexOfAny(['.', '+']) + 1)..];
+        }
+    }
+
+    // What the version read already loaded, so a miss reads each input once. Parts on other
+    // threads fill it; the read takes it up only after every part has finished.
+    private sealed class Prefetched
+    {
+        public ConcurrentDictionary<
+            IHolderSourceContributor,
+            IReadOnlyList<StockHolderRow>
+        > Rows { get; } = new(ReferenceEqualityComparer.Instance);
+
+        public (long? Shares, string Unavailable)? SharesOutstanding { get; set; }
+
+        public bool? MultiClass { get; set; }
+    }
+
+    private sealed class HolderProfileFacts
+    {
+        public Guid InstitutionalHolderId { get; init; }
+
+        public HolderEntityType EntityType { get; init; }
+
+        public HolderClientBase ClientBase { get; init; }
+
+        public bool? AdvisesPrivateFunds { get; init; }
+
+        public PrivateFundFocus PrivateFundFocus { get; init; }
+
+        public string Lei { get; init; }
+    }
+
+    // One read of the list's inputs: a lane's version or rows, the share count, or a holder-level
+    // lookup. It runs on whichever reader's context takes it, through that reader's lane.
+    private sealed class ReadPart
+    {
+        public string Name { get; private init; }
+
+        public IHolderSourceContributor Lane { get; private init; }
+
+        // Reads through the issuer, so a fork loads its own instance of it first.
+        public bool NeedsStock { get; private init; }
+
+        public Func<
+            StockOwnershipReader,
+            IHolderSourceContributor,
+            StockOwnershipScope,
+            CancellationToken,
+            Task
+        > Run { get; private init; }
+
+        public static ReadPart OfLane(
+            IHolderSourceContributor lane,
+            string suffix,
+            Func<IHolderSourceContributor, StockOwnershipScope, CancellationToken, Task> read
+        ) =>
+            new()
+            {
+                Name = lane.GetType().Name + suffix,
+                Lane = lane,
+                NeedsStock = true,
+                Run = (_, own, scope, token) => read(own, scope, token),
+            };
+
+        public static ReadPart OfStock(
+            string name,
+            Func<StockOwnershipReader, StockOwnershipScope, CancellationToken, Task> read
+        ) =>
+            new()
+            {
+                Name = name,
+                NeedsStock = true,
+                Run = (reader, _, scope, token) => read(reader, scope, token),
+            };
+
+        public static ReadPart OfHolders(
+            string name,
+            Func<StockOwnershipReader, CancellationToken, Task> read
+        ) => new() { Name = name, Run = (reader, _, _, token) => read(reader, token) };
+    }
+
+    // Forks hold one imported snapshot per phase. They claim work only after admission, while
+    // the request runs the same queue on its own connection and takes any untouched parts back.
+    private sealed class ReadParts
+    {
+        private static readonly TimeSpan ForkAdmissionBudget = TimeSpan.FromMilliseconds(40);
+
+        // Each part's newest time, process-wide, so the costliest parts are taken first.
+        private static readonly ConcurrentDictionary<string, long> LastCost = new(
+            StringComparer.Ordinal
+        );
+
+        private readonly StockOwnershipReader _reader;
+        private readonly StockOwnershipScope _scope;
+        private readonly HolderListChangeRepository _snapshotOwner;
+        private readonly LaneTimings _timings;
+        private readonly Guid _stockId;
+        private string _snapshotId;
+        private volatile bool _forkAdmissionFailed;
+
+        public ReadParts(
+            StockOwnershipReader reader,
+            StockOwnershipScope scope,
+            HolderListChangeRepository snapshotOwner,
+            LaneTimings timings
+        )
+        {
+            _reader = reader;
+            _scope = scope;
+            _snapshotOwner = snapshotOwner;
+            _timings = timings;
+            // Read here, on the request's thread: forks never touch the request context's entities.
+            _stockId = scope.Stock.Id;
+            ListingIdentity = StockOwnershipReader.ListingIdentity(scope.Stock);
+        }
+
+        public string ListingIdentity { get; }
+
+        private bool CanFork =>
+            !_forkAdmissionFailed
+            && _snapshotOwner != null
+            && _reader._scopeFactory != null
+            && _reader._readSlots != null;
+
+        public async Task Run(
+            string phase,
+            IReadOnlyList<ReadPart> parts,
+            CancellationToken cancellationToken
+        )
+        {
+            if (parts.Count == 0)
+                return;
+            var started = Stopwatch.GetTimestamp();
+            var queue = new ConcurrentQueue<ReadPart>(
+                parts.OrderByDescending(part => LastCost.GetValueOrDefault(part.Name))
+            );
+            var handedBack = new ConcurrentBag<ReadPart>();
+            var forks = new List<Task>();
+            using var stopForks = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken
+            );
+            using var admission = CancellationTokenSource.CreateLinkedTokenSource(stopForks.Token);
+            try
+            {
+                while (CanFork && forks.Count < parts.Count - 1 && _reader._readSlots.TryTake())
+                {
+                    var slotHeld = true;
+                    try
+                    {
+                        _snapshotId ??= await _snapshotOwner.ExportSnapshot(cancellationToken);
+                        if (forks.Count == 0)
+                            admission.CancelAfter(ForkAdmissionBudget);
+                        forks.Add(
+                            Task.Run(
+                                () => Fork(queue, handedBack, admission.Token, stopForks.Token),
+                                CancellationToken.None
+                            )
+                        );
+                        slotHeld = false;
+                    }
+                    finally
+                    {
+                        if (slotHeld)
+                            _reader._readSlots.Return();
+                    }
+                }
+                while (queue.TryDequeue(out var part))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    await RunPart(part, _reader, _scope, cancellationToken);
+                }
+                await Task.WhenAll(forks);
+            }
+            catch
+            {
+                // The exporting transaction must outlive the forks, even if the request fails.
+                await stopForks
+                    .CancelAsync()
+                    .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                await Task.WhenAll(forks).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                throw;
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var part in handedBack)
+                await RunPart(part, _reader, _scope, cancellationToken);
+            _timings.Phase(phase, Stopwatch.GetElapsedTime(started), forks.Count);
+        }
+
+        private async Task Fork(
+            ConcurrentQueue<ReadPart> queue,
+            ConcurrentBag<ReadPart> handedBack,
+            CancellationToken admissionToken,
+            CancellationToken cancellationToken
+        )
+        {
+            try
+            {
+                await using var services = _reader._scopeFactory.CreateAsyncScope();
+                var reader = services.ServiceProvider.GetService<StockOwnershipReader>();
+                var changes = services.ServiceProvider.GetService<HolderListChangeRepository>();
+                var issuers = services.ServiceProvider.GetService<EquityIssuerRepository>();
+                if (reader == null || changes == null || queue.IsEmpty)
+                    return;
+
+                var started = Stopwatch.GetTimestamp();
+                var admitted = await changes.TryReadInImportedSnapshot(
+                    _snapshotId,
+                    async token =>
+                    {
+                        StockOwnershipScope scope = null;
+                        var stockMoved = false;
+                        while (queue.TryDequeue(out var part))
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if (
+                                (part.Lane != null && reader.LaneLike(part.Lane) == null)
+                                || (part.NeedsStock && (issuers == null || stockMoved))
+                            )
+                            {
+                                handedBack.Add(part);
+                                continue;
+                            }
+                            if (part.NeedsStock && scope == null)
+                            {
+                                // GetByIds includes presentation and the security/listing graph.
+                                var stock = await issuers
+                                    .GetByIds([_stockId])
+                                    .AsSingleQuery()
+                                    .FirstOrDefaultAsync(token);
+                                // The request loaded its issuer before this snapshot started.
+                                if (
+                                    stock == null
+                                    || StockOwnershipReader.ListingIdentity(stock)
+                                        != ListingIdentity
+                                )
+                                {
+                                    stockMoved = true;
+                                    handedBack.Add(part);
+                                    continue;
+                                }
+                                scope = _scope.On(stock);
+                            }
+                            await RunPart(part, reader, part.NeedsStock ? scope : _scope, token);
+                        }
+                    },
+                    admissionToken,
+                    cancellationToken
+                );
+                if (!admitted)
+                {
+                    // A saturated pool should not spend a new admission budget in later phases.
+                    _forkAdmissionFailed = true;
+                    _timings.Add("forkAdmissionFallback", Stopwatch.GetElapsedTime(started));
+                }
+            }
+            finally
+            {
+                _reader._readSlots.Return();
+            }
+        }
+
+        private async Task RunPart(
+            ReadPart part,
+            StockOwnershipReader reader,
+            StockOwnershipScope scope,
+            CancellationToken cancellationToken
+        )
+        {
+            var started = Stopwatch.GetTimestamp();
+            await part.Run(
+                reader,
+                part.Lane == null ? null : reader.LaneLike(part.Lane),
+                scope,
+                cancellationToken
+            );
+            var elapsed = Stopwatch.GetElapsedTime(started);
+            LastCost[part.Name] = (long)elapsed.TotalMilliseconds;
+            _timings.Add(part.Name, elapsed);
+        }
+    }
+
+    // Elapsed milliseconds per part and phase, for the read's one log line; parts on other
+    // threads add theirs as they finish.
+    private sealed class LaneTimings
+    {
+        private readonly Lock _gate = new();
+        private readonly List<string> _entries = [];
+
+        public async Task<T> Time<T>(string name, Func<Task<T>> read)
+        {
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                return await read();
+            }
+            finally
+            {
+                Add(name, Stopwatch.GetElapsedTime(started));
+            }
+        }
+
+        public async Task Time(string name, Func<Task> read)
+        {
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                await read();
+            }
+            finally
+            {
+                Add(name, Stopwatch.GetElapsedTime(started));
+            }
+        }
+
+        public void Add(string name, TimeSpan elapsed) =>
+            Append(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{name} {(long)elapsed.TotalMilliseconds}"
+                )
+            );
+
+        public void Phase(string phase, TimeSpan elapsed, int forks) =>
+            Append(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"[{phase} {(long)elapsed.TotalMilliseconds} on {forks} forks]"
+                )
+            );
+
+        private void Append(string entry)
+        {
+            lock (_gate)
+                _entries.Add(entry);
+        }
+
+        public override string ToString()
+        {
+            lock (_gate)
+                return string.Join(", ", _entries);
+        }
     }
 }

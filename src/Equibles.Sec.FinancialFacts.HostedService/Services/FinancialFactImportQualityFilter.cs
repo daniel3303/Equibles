@@ -22,7 +22,10 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 /// report already states for the exact same period adds nothing, so rank decides.
 /// Two further rules need no rank: a period ending after its filing date is a schedule, not a
 /// report, and a filing whose restatements are a scale factor off two agreeing earlier filings
-/// is refused whole for that series (<see cref="MisscaledAccessions" />).
+/// is refused whole for that series (<see cref="MisscaledAccessions" />). Neither a balance the
+/// <see cref="BalanceSheetEvaluator" /> refused nor a liability line its own totals make impossible
+/// (<see cref="ExceedsItsOwnBalanceSheet" />) casts a vote; the second is judged by the evaluator
+/// alone, so it is refused here for no other reason.
 /// </remarks>
 internal static class FinancialFactImportQualityFilter
 {
@@ -31,7 +34,6 @@ internal static class FinancialFactImportQualityFilter
     private const int MinQuarterDays = 80;
     private const int MaxQuarterDays = 100;
     private const int MinimumQuarterCount = 3;
-    private const decimal ScaleMatchTolerance = 0.05m;
     private const decimal MinimumScaledQuarterRatio = 0.1m;
     private const decimal MaximumScaledQuarterRatio = 10m;
 
@@ -40,18 +42,23 @@ internal static class FinancialFactImportQualityFilter
     // that DocumentType does not map) ranks last.
     private const int LowestSourceRank = 2;
 
-    private static readonly decimal[] SuspectScaleFactors = [1_000m, 1_000_000m];
-
     // A filing's value for a period two or more earlier filings agree on is the reference the
     // filing is judged against; one earlier filing alone could itself be the mis-scaled one.
     private const int MinimumCorroboratingAccessions = 2;
 
+    /// <summary>
+    /// Filters <paramref name="facts"/>, of which the balance-sheet evaluator has already refused
+    /// <paramref name="refusedBalances"/> on the complete raw evidence. The vote runs after it, never
+    /// before: a vote's outcome is no evidence for the evaluator.
+    /// </summary>
     internal static FilterResult Apply(
         IReadOnlyCollection<FinancialFact> facts,
-        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIds
+        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIds,
+        IReadOnlySet<FactKey> refusedBalances = null
     )
     {
         var rejected = new HashSet<FinancialFact>();
+        var outvoted = new Dictionary<FinancialFact, Outvote>();
         var aliasFamilies = BuildAliasFamilies(conceptIds);
 
         // A period that ends after its own filing date is a schedule or forecast disclosure
@@ -62,6 +69,14 @@ internal static class FinancialFactImportQualityFilter
             if (fact.FiledDate != default && fact.PeriodEnd > fact.FiledDate)
                 rejected.Add(fact);
         }
+
+        var refused = facts
+            .Where(f => refusedBalances?.Contains(FactKey.Of(f)) == true)
+            .ToHashSet();
+        rejected.UnionWith(refused);
+        var impossible = ExceedsItsOwnBalanceSheet(facts, conceptIds)
+            .Where(f => !refused.Contains(f))
+            .ToHashSet();
 
         foreach (
             var series in facts.GroupBy(f =>
@@ -81,10 +96,22 @@ internal static class FinancialFactImportQualityFilter
                     rejected.Add(candidate);
             }
 
-            foreach (var accession in MisscaledAccessions(rows))
+            // A balance its own sheet makes impossible casts no vote: two 10-Qs repeating Solitron
+            // Devices' long-term debt a thousand-fold outvoted the 10-K that stated it right. A
+            // figure refused for another reason still counts against its filing, so National
+            // HealthCare's FY2025 10-K, which restated two earlier years a million-fold, goes
+            // whole.
+            var judged = rows.Where(f => !impossible.Contains(f)).ToList();
+            var judgedByAccession = judged.ToLookup(f => f.AccessionNumber);
+            foreach (
+                var vote in MisscaledAccessions(judged.Where(f => !refused.Contains(f)).ToList())
+            )
             {
-                foreach (var fact in rows.Where(f => f.AccessionNumber == accession))
+                foreach (var fact in judgedByAccession[vote.Accession])
+                {
                     rejected.Add(fact);
+                    outvoted[fact] = vote;
+                }
             }
         }
 
@@ -116,7 +143,8 @@ internal static class FinancialFactImportQualityFilter
 
         return new FilterResult(
             facts.Where(f => !rejected.Contains(f)).ToList(),
-            facts.Where(rejected.Contains).ToList()
+            facts.Where(rejected.Contains).ToList(),
+            outvoted
         );
     }
 
@@ -229,7 +257,9 @@ internal static class FinancialFactImportQualityFilter
             return false;
 
         var quarterSum = SaturatingSum(quarterRows.Select(f => f.Value));
-        var quarterMagnitude = SaturatingSum(quarterRows.Select(f => Magnitude(f.Value)));
+        var quarterMagnitude = SaturatingSum(
+            quarterRows.Select(f => ScaleErrors.Magnitude(f.Value))
+        );
         if (
             quarterMagnitude == 0
             || quarterSum == 0
@@ -242,13 +272,13 @@ internal static class FinancialFactImportQualityFilter
             if (Math.Sign(reference.Value) != Math.Sign(candidate.Value))
                 continue;
 
-            foreach (var scaleFactor in SuspectScaleFactors)
+            foreach (var scaleFactor in ScaleErrors.Factors)
             {
                 var scaledCandidate = candidate.Value / scaleFactor;
-                if (!ApproximatelyEqual(scaledCandidate, reference.Value))
+                if (!ScaleErrors.ApproximatelyEqual(scaledCandidate, reference.Value))
                     continue;
 
-                var scaledQuarterRatio = Magnitude(scaledCandidate) / quarterMagnitude;
+                var scaledQuarterRatio = ScaleErrors.Magnitude(scaledCandidate) / quarterMagnitude;
                 if (
                     scaledQuarterRatio >= MinimumScaledQuarterRatio
                     && scaledQuarterRatio <= MaximumScaledQuarterRatio
@@ -260,6 +290,41 @@ internal static class FinancialFactImportQualityFilter
         return false;
     }
 
+    // The balances OwnSheetLiabilityLimit names: the line or its totals are off, so it is no witness
+    // against another filing (Solitron Devices' long-term debt of 3,684,000 tagged a thousand-fold
+    // beside liabilities of 6,904,000). Which of them is off is the evaluator's to say: Hill-Rom's
+    // lease of 73,300,000 is right beside totals tagged in millions.
+    internal static IEnumerable<FinancialFact> ExceedsItsOwnBalanceSheet(
+        IReadOnlyCollection<FinancialFact> facts,
+        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIds
+    )
+    {
+        var concepts = conceptIds
+            .Where(concept => OwnSheetLiabilityLimit.ConceptsRead.Contains(concept.Key))
+            .ToDictionary(concept => concept.Value, concept => concept.Key);
+        foreach (
+            var issuer in facts
+                .Where(f => concepts.ContainsKey(f.FinancialConceptId))
+                .GroupBy(f => f.EquityIssuerId)
+        )
+        {
+            var balances = new Dictionary<BalanceSheetFigure, FinancialFact>(
+                ReferenceEqualityComparer.Instance
+            );
+            foreach (var fact in issuer)
+            {
+                var (taxonomy, tag) = concepts[fact.FinancialConceptId];
+                if (BalanceSheetFigure.From(fact, taxonomy, tag) is { } figure)
+                    balances[figure] = fact;
+            }
+            foreach (var line in OwnSheetLiabilityLimit.Above(balances.Keys))
+            {
+                if (LooksLikeCurrency(line.Unit))
+                    yield return balances[line];
+            }
+        }
+    }
+
     // Accessions whose every restatement of a period that other filings agree on is a thousand-fold
     // (or million-fold) off that agreed value, where the agreeing filings outnumber those stating
     // the accession's own value. FinVolution's FY2025 20-F tagged Revenues in thousands of CNY: it
@@ -268,87 +333,124 @@ internal static class FinancialFactImportQualityFilter
     // the series rather than rescaled; a missing value is never estimated. One agreeing period, a
     // difference that is not a scale factor, or a tie between the two camps keeps the filing: a tie
     // cannot say which camp is mis-scaled, and refusing both would delete the series.
-    private static IEnumerable<string> MisscaledAccessions(IReadOnlyList<FinancialFact> series)
+    internal static IEnumerable<Outvote> MisscaledAccessions(IReadOnlyList<FinancialFact> series)
     {
         if (series.Count == 0 || !LooksLikeCurrency(series[0].Unit))
             yield break;
 
-        var byPeriod = series
-            .Where(f => f.Value != 0)
+        var stated = series.Where(f => f.Value != 0).ToList();
+        var byPeriod = stated
             .GroupBy(f => (f.PeriodType, f.PeriodStart, f.PeriodEnd))
-            .ToDictionary(g => g.Key, g => g.ToList());
+            .ToDictionary(g => g.Key, g => new PeriodVotes(g.ToList()));
 
-        foreach (var accession in series.Select(f => f.AccessionNumber).Distinct())
+        foreach (var filing in stated.GroupBy(f => f.AccessionNumber))
         {
-            var scaledMisses = 0;
+            var misses = new List<OutvotedPeriod>();
             var consistent = false;
-            foreach (var fact in series.Where(f => f.AccessionNumber == accession && f.Value != 0))
+            foreach (var fact in filing)
             {
                 var period = byPeriod[(fact.PeriodType, fact.PeriodStart, fact.PeriodEnd)];
-                var others = period.Where(f => f.AccessionNumber != accession).ToList();
-                var reference = CorroboratedValue(others);
-                if (reference == null)
+                if (period.CorroboratedValueWithout(filing.Key) is not { } reference)
                     continue;
 
-                if (ApproximatelyEqual(fact.Value, reference.Value.Value))
-                {
-                    consistent = true;
-                    break;
-                }
-
-                var ownSupport = Support(period, fact.Value);
+                var ownSupport = period.Support(fact.Value);
                 if (
-                    IsSuspectScaleOf(fact.Value, reference.Value.Value)
-                    && reference.Value.Support > ownSupport
+                    ScaleErrors.ApproximatelyEqual(fact.Value, reference.Value)
+                    || !ScaleErrors.IsScaleOf(fact.Value, reference.Value)
+                    || reference.Support <= ownSupport
                 )
-                    scaledMisses++;
-                else
                 {
                     consistent = true;
                     break;
                 }
+                misses.Add(
+                    new OutvotedPeriod(
+                        fact,
+                        ownSupport,
+                        reference.Support,
+                        period.Witnesses(reference.Value, filing.Key)
+                    )
+                );
             }
 
-            if (!consistent && scaledMisses > 0)
-                yield return accession;
+            if (!consistent && misses.Count > 0)
+                yield return new Outvote(filing.Key, misses);
         }
     }
 
-    // The value stated by the most distinct accessions, when at least two agree on it.
-    private static (decimal Value, int Support)? CorroboratedValue(
-        IReadOnlyList<FinancialFact> others
-    )
+    // One period's non-zero figures in a series, with each value's support (the distinct accessions
+    // stating it) counted once. Recounting it for every filing that states the period made the vote
+    // cubic in the filings per period: a filer with 1,578 filings did not finish in 20 minutes, and
+    // now takes seconds. Without a filing, a value's support is this count less one when that
+    // filing states it too.
+    private sealed class PeriodVotes
     {
-        (decimal Value, int Support)? best = null;
-        foreach (var fact in others)
-        {
-            var support = Support(others, fact.Value);
-            if (best == null || support > best.Value.Support)
-                best = (fact.Value, support);
-        }
-        return best is { Support: >= MinimumCorroboratingAccessions } ? best : null;
-    }
+        private readonly List<FinancialFact> _facts;
+        private readonly int[] _support;
+        private readonly Dictionary<decimal, int> _supportByValue = [];
+        private readonly ILookup<string, decimal> _valuesByAccession;
 
-    private static int Support(IReadOnlyList<FinancialFact> facts, decimal value) =>
-        facts
-            .Where(f => ApproximatelyEqual(f.Value, value))
-            .Select(f => f.AccessionNumber)
-            .Distinct()
-            .Count();
-
-    private static bool IsSuspectScaleOf(decimal value, decimal reference)
-    {
-        if (Math.Sign(value) != Math.Sign(reference))
-            return false;
-        foreach (var factor in SuspectScaleFactors)
+        public PeriodVotes(List<FinancialFact> facts)
         {
-            if (
-                ApproximatelyEqual(value / factor, reference)
-                || ApproximatelyEqual(value, reference / factor)
-            )
-                return true;
+            _facts = facts;
+            _support = new int[facts.Count];
+            for (var i = 0; i < facts.Count; i++)
+                _support[i] = Support(facts[i].Value);
+            _valuesByAccession = facts.ToLookup(f => f.AccessionNumber, f => f.Value);
         }
-        return false;
+
+        public int Support(decimal value)
+        {
+            if (!_supportByValue.TryGetValue(value, out var support))
+            {
+                support = _facts
+                    .Where(f => ScaleErrors.ApproximatelyEqual(f.Value, value))
+                    .Select(f => f.AccessionNumber)
+                    .Distinct()
+                    .Count();
+                _supportByValue[value] = support;
+            }
+            return support;
+        }
+
+        // The value stated by the most distinct other accessions, when at least two agree on it;
+        // the first such figure in series order on a tie.
+        public (decimal Value, int Support)? CorroboratedValueWithout(string accession)
+        {
+            var own = _valuesByAccession[accession];
+            (decimal Value, int Support)? best = null;
+            for (var i = 0; i < _facts.Count; i++)
+            {
+                var fact = _facts[i];
+                if (fact.AccessionNumber == accession)
+                    continue;
+                // The support without the accession is at most the full count, so a figure whose
+                // full count cannot beat the best so far is skipped unrecounted.
+                var support = _support[i];
+                if (best != null && support <= best.Value.Support)
+                    continue;
+                if (own.Any(value => ScaleErrors.ApproximatelyEqual(value, fact.Value)))
+                    support--;
+                if (best == null || support > best.Value.Support)
+                    best = (fact.Value, support);
+            }
+            return best is { Support: >= MinimumCorroboratingAccessions } ? best : null;
+        }
+
+        // As many filings stating the value as corroborate it, the earliest filed: enough to read the
+        // vote back without listing every filing that cast one.
+        public IReadOnlyList<FinancialFact> Witnesses(decimal value, string accession) =>
+            [
+                .. _facts
+                    .Where(fact =>
+                        fact.AccessionNumber != accession
+                        && ScaleErrors.ApproximatelyEqual(fact.Value, value)
+                    )
+                    .OrderBy(fact => fact.FiledDate)
+                    .ThenBy(fact => fact.AccessionNumber, StringComparer.Ordinal)
+                    .DistinctBy(fact => fact.AccessionNumber)
+                    .Take(MinimumCorroboratingAccessions),
+            ];
     }
 
     private static bool IsAnnualDuration(FinancialFact fact) =>
@@ -361,15 +463,6 @@ internal static class FinancialFactImportQualityFilter
 
     private static bool LooksLikeCurrency(string unit) =>
         unit is { Length: 3 } && unit.All(char.IsAsciiLetterUpper);
-
-    private static bool ApproximatelyEqual(decimal left, decimal right)
-    {
-        var denominator = Math.Max(Magnitude(left), Magnitude(right));
-        return denominator > 0 && Magnitude(left - right) / denominator <= ScaleMatchTolerance;
-    }
-
-    private static decimal Magnitude(decimal value) =>
-        value == decimal.MinValue ? decimal.MaxValue : Math.Abs(value);
 
     private static decimal SaturatingSum(IEnumerable<decimal> values)
     {
@@ -387,6 +480,21 @@ internal static class FinancialFactImportQualityFilter
 
     internal sealed record FilterResult(
         IReadOnlyList<FinancialFact> Accepted,
-        IReadOnlyList<FinancialFact> Rejected
+        IReadOnlyList<FinancialFact> Rejected,
+        IReadOnlyDictionary<FinancialFact, Outvote> Outvoted
+    );
+
+    /// <summary>A filing refused whole for one series, and the periods other filings outvoted it on.</summary>
+    internal sealed record Outvote(string Accession, IReadOnlyList<OutvotedPeriod> Periods);
+
+    /// <summary>
+    /// The filing's figure, how many filings state it, how many state the figure that outvoted it,
+    /// and the first of those.
+    /// </summary>
+    internal sealed record OutvotedPeriod(
+        FinancialFact Fact,
+        int StatedBy,
+        int OutvotedBy,
+        IReadOnlyList<FinancialFact> Witnesses
     );
 }

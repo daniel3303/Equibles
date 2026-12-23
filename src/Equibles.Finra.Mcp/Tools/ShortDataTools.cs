@@ -14,8 +14,10 @@ using Equibles.Finra.BusinessLogic;
 using Equibles.Finra.BusinessLogic.Models;
 using Equibles.Finra.Data.Models;
 using Equibles.Finra.Mcp.Contracts;
+using Equibles.Finra.Mcp.Models;
 using Equibles.Finra.Repositories;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Extensions;
 using Equibles.Mcp.Helpers;
 using Microsoft.EntityFrameworkCore;
@@ -45,6 +47,12 @@ public class ShortDataTools
     // cannot estimate the pending settlement registers nothing and resolves an empty one.
     private readonly IShortInterestEstimateSource _estimateSource;
 
+    // Optional: a deployment holding short-interest regimes outside the US reads a MIC:TICKER listing through it.
+    private readonly IListingShortSource _listingSource;
+
+    // Optional: a host that resolves a retired US ticker answers it from the line's own history, led by its note.
+    private readonly IRetiredTickerSource _retiredTickers;
+
     public ShortDataTools(
         DailyShortVolumeRepository shortVolumeRepository,
         ShortInterestRepository shortInterestRepository,
@@ -54,9 +62,13 @@ public class ShortDataTools
         IMemoryCache memoryCache,
         IEnumerable<IShortInterestEstimateSource> estimateSources,
         ErrorManager errorManager,
-        ILogger<ShortDataTools> logger
+        ILogger<ShortDataTools> logger,
+        IListingShortSource listingSource = null,
+        IRetiredTickerSource retiredTickers = null
     )
     {
+        _listingSource = listingSource;
+        _retiredTickers = retiredTickers;
         _shortVolumeRepository = shortVolumeRepository;
         _shortInterestRepository = shortInterestRepository;
         _commonStockRepository = commonStockRepository;
@@ -69,16 +81,14 @@ public class ShortDataTools
 
     [McpServerTool(Name = "GetShortVolume", Title = "Daily Short Sale Volume", ReadOnly = true)]
     [Description(
-        "Get daily short sale volume history for an exact stock or ETF listing from FINRA's short sale volume files. Shows short volume, short-exempt volume, total volume, and short volume percentage per trading day. Volumes cover trades reported to FINRA facilities (off-exchange/TRF) only — NOT consolidated tape volume — and a 40-50% Short % is the normal baseline from market-maker liquidity provision, so it must not be quoted as a share of the stock's total traded volume. This daily flow metric is distinct from bi-monthly short interest positions: use GetShortInterest for positions, GetLargestShortVolume for a market-wide single-day ranking, and GetShortSqueezeScores for squeeze candidates."
+        "Get daily short sale volume history for a stock or ETF listing from FINRA's files: short, short-exempt and total volume, and short % per trading day. Volumes cover trades reported to FINRA facilities (off-exchange/TRF) only, NOT consolidated tape volume, and 40-50% short is the normal market-making baseline, so never quote it as a share of the stock's total volume. This is daily flow, not short interest: use GetShortInterest for positions, GetLargestShortVolume for a market-wide single-day ranking, GetShortSqueezeScores for squeeze candidates."
     )]
     public Task<string> GetShortVolume(
-        [Description("Listed security ticker (e.g., AAPL, VOO, GME)")] string ticker,
-        [Description("Start date in YYYY-MM-DD format (defaults to 3 months ago)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
-            string endDate = null,
+        [Description("Stock or ETF ticker (AAPL, VOO, GME)")] string ticker,
+        [Description("First day, YYYY-MM-DD (default 3 months ago)")] string startDate = null,
+        [Description("Last day, YYYY-MM-DD (default latest)")] string endDate = null,
         [Description(
-            "Maximum number of records to return — keeps the most recent N trading days in the range, displayed oldest to newest (default: 90, max: 500)"
+            "Trading days to return (default 90, max 500); the newest are kept, listed oldest to newest"
         )]
             int maxResults = 90
     )
@@ -87,9 +97,19 @@ public class ShortDataTools
             async () =>
             {
                 var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
-                if (stockError != null)
-                    return stockError;
-                var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                var retired =
+                    stockError == null
+                        ? null
+                        : await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing);
+                if (stockError != null && retired?.Stock == null)
+                {
+                    var missError = retired?.Refusal ?? stockError;
+                    McpToolExecutor.MarkTickerResolutionError(ticker, missError);
+                    return WithListingPointer(ticker, missError);
+                }
+                stock = retired?.Stock ?? stock;
+                var listedTicker =
+                    retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
 
                 var (start, end, rangeError) = ParseStrictDateRange(
                     startDate,
@@ -123,8 +143,12 @@ public class ShortDataTools
                         .Select(d => (DateOnly?)d.Date)
                         .FirstOrDefaultAsync();
                     if (earliest != null && end < earliest.Value)
-                        return $"No short volume data for {listedTicker} before {earliest:yyyy-MM-dd} — coverage starts on {earliest:yyyy-MM-dd}. Adjust the date range.";
-                    return $"No short volume data found for {listedTicker} in the specified date range.";
+                        return retired.Lead(
+                            $"No short volume data for {listedTicker} before {earliest:yyyy-MM-dd} — coverage starts on {earliest:yyyy-MM-dd}. Adjust the date range."
+                        );
+                    return retired.Lead(
+                        $"No short volume data found for {listedTicker} in the specified date range."
+                    );
                 }
 
                 // Restate each day's volumes onto today's split basis so the series is
@@ -165,7 +189,9 @@ public class ShortDataTools
                         )
                 );
 
-                return AppendNote(table, NewestKeptNote(records.Count, total, "trading days"));
+                return retired.Lead(
+                    AppendNote(table, NewestKeptNote(records.Count, total, "trading days"))
+                );
             },
             "GetShortVolume",
             $"ticker: {ticker}"
@@ -174,29 +200,74 @@ public class ShortDataTools
 
     [McpServerTool(Name = "GetShortInterest", Title = "Short Interest History", ReadOnly = true)]
     [Description(
-        "Get bi-monthly short interest history for an exact stock or ETF listing from FINRA. Shows the reported short position, change from the previous settlement, average daily volume, and days to cover per settlement date. Share counts are restated onto today's split basis so the series stays continuous across stock splits; days to cover is as reported (FINRA caps it at 999.99). High days-to-cover (>5) suggests a potential short squeeze — for short interest as a % of shares outstanding and an actual squeeze-candidate ranking use GetShortSqueezeScores; for the market-wide latest settlement use GetShortInterestSnapshot. For primary operating-company stocks only, the answer may also carry a model estimate of the settlement FINRA has not published yet; it appears BELOW the table and must never be presented as a FINRA figure."
+        "Get bi-monthly short interest history for a stock or ETF listing. A US ticker reads FINRA: per settlement date, the short position, change from the previous settlement, average daily volume and days to cover; share counts are on today's split basis, days to cover as reported (capped at 999.99). A foreign company's US over-the-counter line (NSRGY or OTCM:NSRGY) reads FINRA too, in units of that US line as reported, not split-restated. MIC:TICKER outside the US reads the regimes covered for that listing, each in its own section, never added together, and says so where none is. High days to cover (>5) suggests a potential short squeeze; for % of shares outstanding and a squeeze ranking use GetShortSqueezeScores, for the market-wide latest settlement GetShortInterestSnapshot. For US primary operating-company stocks only, a model estimate of the settlement FINRA has not published yet may follow BELOW the table; never present it as a FINRA figure."
     )]
     public Task<string> GetShortInterest(
-        [Description("Listed security ticker (e.g., AAPL, VOO, GME)")] string ticker,
-        [Description("Start date in YYYY-MM-DD format (defaults to 1 year ago)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
-            string endDate = null,
         [Description(
-            "Maximum number of records to return — keeps the most recent N settlements in the range, displayed oldest to newest (default: 24, max: 500)"
+            "Stock or ETF ticker (AAPL, VOO, GME), or MIC:TICKER for a non-US listing (XTSE:RY)"
         )]
-            int maxResults = 24
+            string ticker,
+        [Description("First day, YYYY-MM-DD (default 1 year ago)")] string startDate = null,
+        [Description("Last day, YYYY-MM-DD (default latest)")] string endDate = null,
+        [Description(
+            "Settlements to return (default 24, max 500); the newest are kept, listed oldest to newest"
+        )]
+            int maxResults = 24,
+        [Description(
+            "Settlements to skip, newest first; pass the offset the previous answer states to read older ones"
+        )]
+            int offset = 0
     )
     {
         return _runner.Execute(
             async () =>
             {
                 maxResults = McpLimit.Clamp(maxResults);
+                offset = McpLimit.ClampOffset(offset);
+
+                // A listing outside the US has no FINRA short interest: MIC:TICKER, or a provider suffix after a plain
+                // US miss, reads the regimes the host covers for that listing.
+                if (ListingSymbolResolutionExtensions.TryParseCallerVenue(ticker, out _, out _))
+                {
+                    var (issuer, venue, venueError) = await _commonStockRepository.ResolveListing(
+                        ticker
+                    );
+                    if (venue == null)
+                    {
+                        // The miss is this call's final answer, so its outcome is marked here.
+                        return McpToolExecutor.MarkTickerResolutionError(ticker, venueError);
+                    }
+                    return await ReadListing(issuer, venue, maxResults, offset, startDate, endDate);
+                }
 
                 var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
-                if (stockError != null)
-                    return stockError;
-                var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                // After a plain US miss the retired US line is tried before a provider suffix, as prices are.
+                var retired =
+                    stockError == null
+                        ? null
+                        : await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing);
+                if (stockError != null && retired?.Stock == null)
+                {
+                    if (retired?.Refusal != null)
+                        return McpToolExecutor.MarkTickerResolutionError(ticker, retired.Refusal);
+                    var suffixed = await _commonStockRepository.ResolveSuffixAfterUsMiss(
+                        ticker,
+                        stockError
+                    );
+                    return suffixed.Venue == null
+                        ? McpToolExecutor.MarkTickerResolutionError(ticker, stockError)
+                        : await ReadListing(
+                            suffixed.Stock,
+                            suffixed.Venue,
+                            maxResults,
+                            offset,
+                            startDate,
+                            endDate
+                        );
+                }
+                stock = retired?.Stock ?? stock;
+                var listedTicker =
+                    retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
 
                 var (start, end, rangeError) = ParseStrictDateRange(
                     startDate,
@@ -215,8 +286,13 @@ public class ShortDataTools
 
                 var display = await query
                     .OrderByDescending(s => s.SettlementDate)
+                    .Skip(offset)
                     .Take(maxResults)
                     .ToListAsync();
+                if (display.Count == 0 && offset > 0)
+                    return retired.Lead(
+                        $"No results at offset {offset} - only {total} settlements in the range for {listedTicker}; lower offset."
+                    );
                 var calculationRows = display.ToList();
                 if (display.Count > 0)
                 {
@@ -247,7 +323,9 @@ public class ShortDataTools
                         )
                     )
                 )
-                    return $"Split-adjusted short interest for {listedTicker} is unavailable for this range because historical split attribution is unresolved. Original FINRA observations are retained.";
+                    return retired.Lead(
+                        $"Split-adjusted short interest for {listedTicker} is unavailable for this range because historical split attribution is unresolved. Original FINRA observations are retained."
+                    );
                 splits = ShareCountSplitScope.ForListedSeries(
                     splits,
                     stock.Presentation.Listing.Ticker,
@@ -293,9 +371,26 @@ public class ShortDataTools
                         )
                 );
 
-                var answer = AppendNote(table, NewestKeptNote(display.Count, total, "settlements"));
-                if (!WindowReachesPresent(end))
-                    return answer;
+                var answer = AppendNote(
+                    table,
+                    offset == 0
+                        ? NewestKeptNote(display.Count, total, "settlements")
+                        : McpOutput.PagedTruncationNote(display.Count, total, offset)
+                );
+                // Only a listing FINRA reports nothing for at all: a date range that holds no settlement of a listing with
+                // history must not read as short interest reported only abroad.
+                if (total == 0 && _listingSource != null && !await history.AnyAsync())
+                {
+                    // A company listed outside the US too may have its short interest reported only there: point to those
+                    // listings, from the listing registry.
+                    var elsewhere = await _listingSource.ListingsElsewhere(stock);
+                    if (!string.IsNullOrWhiteSpace(elsewhere))
+                        answer = $"{answer.TrimEnd('\n')} {elsewhere}";
+                }
+                // The estimate answers where short interest stands now: only the first page of a window reaching today,
+                // and never for a retired ticker, which no estimate covers.
+                if (retired != null || offset > 0 || !WindowReachesPresent(end))
+                    return retired.Lead(answer);
                 if (SecondaryTickerPolicy.RequiresExactListingScope(stock, listedTicker))
                     return answer;
 
@@ -305,6 +400,39 @@ public class ShortDataTools
             },
             "GetShortInterest",
             $"ticker: {ticker}"
+        );
+    }
+
+    // A US-only read asked for a listing outside the US names the read that covers it, where the host covers any.
+    private string WithListingPointer(string ticker, string error) =>
+        _listingSource != null && EquityListingSymbol.TryParse(ticker, out _, out _)
+            ? $"{error} For a listing outside the US, GetShortInterest reads the short interest its regulators publish."
+            : error;
+
+    // A listing outside the US reaches the host's source with the checked arguments; without one, only US listings are
+    // covered, which is said plainly rather than answered with an empty table that would read as no short interest.
+    private async Task<string> ReadListing(
+        EquityIssuer issuer,
+        EquityListing listing,
+        int maxResults,
+        int offset,
+        string startDate,
+        string endDate
+    )
+    {
+        var symbol = EquityListingSymbol.Display(listing);
+        if (_listingSource == null)
+            return $"No short-interest regime is covered for {symbol} ({issuer.Name}), so nothing here says how much of it is "
+                + "sold short. Short interest covers US listings (FINRA).";
+        var (start, end, rangeError) = ParseStrictDateRange(
+            startDate,
+            endDate,
+            McpToolExecutor.UtcYearsAgo(1)
+        );
+        if (rangeError != null)
+            return rangeError;
+        return await _listingSource.Read(
+            new ListingShortQuery(issuer, listing, symbol, maxResults, offset, start, end)
         );
     }
 
@@ -319,22 +447,21 @@ public class ShortDataTools
         ReadOnly = true
     )]
     [Description(
-        "Market-wide snapshot of the latest FINRA bi-monthly short interest settlement — one row per exact listed security, sorted by days to cover (descending) by default. FINRA caps days to cover at 999.99: capped rows are a sentinel (almost always illiquid names with a tiny average-daily-volume denominator) and are ranked after real readings; pass minAvgDailyVolume (e.g. 100000) to drop illiquid names entirely. This is the raw FINRA snapshot — for genuine short-squeeze candidate ranking use GetShortSqueezeScores; for one stock or ETF's history use GetShortInterest; for daily short-sale flow use GetShortVolume/GetLargestShortVolume."
+        "Market-wide snapshot of the latest FINRA bi-monthly short interest settlement, one row per listed security, highest days to cover first by default. FINRA caps days to cover at 999.99: capped rows are a sentinel, almost always illiquid names, and rank after real readings; minAvgDailyVolume (e.g. 100000) drops them. Raw snapshot: for squeeze candidates use GetShortSqueezeScores, for one stock or ETF's history GetShortInterest, for daily short-sale flow GetShortVolume or GetLargestShortVolume."
     )]
     public Task<string> GetShortInterestSnapshot(
-        [Description("Minimum days to cover filter (default: 0)")] decimal minDaysToCover = 0,
-        [Description("Maximum number of results to return (default: 50, max: 500)")]
-            int maxResults = 50,
+        [Description("Minimum days to cover (default 0)")] decimal minDaysToCover = 0,
+        [Description("Rows to return (default 50, max 500)")] int maxResults = 50,
         [Description(
-            "Number of ranked results to skip before returning rows (default: 0, clamped to 0-100000). For the next page, add the returned row count to the clamped current offset; if the next offset exceeds 100000, narrow the filters instead. Stop when fewer than the effective page size (maxResults clamped to 1-500) are returned, or the response's total has been reached."
+            "Rows to skip, for paging (max 100000, then narrow the filters). Stop at the answer's total, or when a page has fewer rows than maxResults (capped at 500)"
         )]
             int offset = 0,
         [Description(
-            "Minimum average daily share volume — set a floor (e.g. 100000) to drop illiquid names whose days-to-cover is inflated by a tiny volume denominator (default: 0 = no floor)"
+            "Minimum average daily volume in shares, e.g. 100000 to drop illiquid names whose tiny volume inflates days to cover (default 0, no floor)"
         )]
             long minAvgDailyVolume = 0,
         [Description(
-            "Sort key: daysToCover (default; FINRA-capped 999.99 sentinel rows ranked last), shortPosition, or change (largest increase in short position first)"
+            "daysToCover (default; rows at the 999.99 cap last), shortPosition, or change (largest increase in short position first)"
         )]
             string sortBy = "daysToCover"
     )
@@ -349,7 +476,7 @@ public class ShortDataTools
                     return "No short interest data available.";
 
                 var query = _shortInterestRepository
-                    .GetBySettlementDate(latestDate)
+                    .GetUsBySettlementDate(latestDate)
                     .Include(s => s.Listing.Security.Issuer.Presentation.Listing)
                     .Where(s => s.DaysToCover != null)
                     .Where(s => s.AverageDailyVolume != null && s.AverageDailyVolume > 0);
@@ -496,25 +623,21 @@ public class ShortDataTools
         ReadOnly = true
     )]
     [Description(
-        "Get the exact listed securities, including ETFs, with the largest daily short sale volume for a single trading day (defaults to the latest available), from FINRA's daily short sale volume files, sorted by short volume descending. Short % is the share of that day's FINRA-facility (off-exchange/TRF) volume sold short — 40-50% is a normal market-making baseline — NOT short interest (the open short position; use GetShortInterest/GetShortInterestSnapshot for positions and GetShortSqueezeScores for operating-stock squeeze candidates; use GetShortVolume for one listed security's daily history). Pass sortBy=shortPercent with a minTotalVolume floor to rank by short intensity instead of raw size."
+        "Get the stocks and ETFs with the largest daily short sale volume on one trading day (default latest), from FINRA's files, largest first. Short % is the share of that day's FINRA-facility (off-exchange/TRF) volume sold short (40-50% is a normal market-making baseline), NOT short interest: use GetShortInterest or GetShortInterestSnapshot for open positions, GetShortSqueezeScores for squeeze candidates, GetShortVolume for one security's daily history. sortBy=shortPercent with a minTotalVolume floor ranks by short intensity instead of size."
     )]
     public Task<string> GetLargestShortVolume(
-        [Description("Trading day in YYYY-MM-DD format (defaults to the latest available day)")]
-            string date = null,
-        [Description("Minimum short volume filter (default: 0)")] long minShortVolume = 0,
-        [Description("Maximum number of results to return (default: 50, max: 500)")]
-            int maxResults = 50,
+        [Description("Trading day, YYYY-MM-DD (default latest)")] string date = null,
+        [Description("Minimum short volume in shares (default 0)")] long minShortVolume = 0,
+        [Description("Rows to return (default 50, max 500)")] int maxResults = 50,
         [Description(
-            "Number of ranked results to skip before returning rows (default: 0, clamped to 0-100000). For the next page, add the returned row count to the clamped current offset; if the next offset exceeds 100000, narrow the filters instead. Stop when fewer than the effective page size (maxResults clamped to 1-500) are returned, or the response's total has been reached."
+            "Rows to skip, for paging (max 100000, then narrow the filters). Stop at the answer's total, or when a page has fewer rows than maxResults (capped at 500)"
         )]
             int offset = 0,
         [Description(
-            "Sort key: shortVolume (default) or shortPercent — with shortPercent set a minTotalVolume floor, otherwise illiquid names dominate"
+            "shortVolume (default) or shortPercent; with shortPercent set minTotalVolume, or illiquid names dominate"
         )]
             string sortBy = "shortVolume",
-        [Description(
-            "Minimum total FINRA-reported volume filter, in shares (default: 0 = no floor)"
-        )]
+        [Description("Minimum total FINRA-reported volume in shares (default 0, no floor)")]
             long minTotalVolume = 0
     )
     {
@@ -683,16 +806,25 @@ public class ShortDataTools
         long? changeOverride = null
     )
     {
+        var row = ShortInterestCells(r, shareFactor, changeOverride);
+        return $"| {leadCell} | {row.PositionText} | {row.ChangeText} | {row.AverageDailyVolumeText} | {row.DaysToCoverText} |";
+    }
+
+    private static ShortInterestRow ShortInterestCells(
+        ShortInterest r,
+        decimal shareFactor = 1m,
+        long? changeOverride = null
+    )
+    {
         var position = SplitAdjustment.AdjustShareCount(r.CurrentShortPosition, shareFactor);
-        var changeStr = FormatSignedChange(
-            changeOverride ?? SplitAdjustment.AdjustShareCount(r.ChangeInShortPosition, shareFactor)
-        );
+        var change =
+            changeOverride
+            ?? SplitAdjustment.AdjustShareCount(r.ChangeInShortPosition, shareFactor);
         // Average daily volume is a share count as-of the settlement; restate it too so the
         // row stays self-consistent (position ÷ ADV still reconciles to Days to Cover).
         var adv = r.AverageDailyVolume.HasValue
             ? SplitAdjustment.AdjustShareCount(r.AverageDailyVolume.Value, shareFactor)
             : (long?)null;
-        var advStr = McpFormat.OrDash(adv, "N0");
         // Days to cover is a same-settlement ratio — left as reported (split-invariant).
         // FINRA stores 999.99 as a cap sentinel meaning "999.99 or more"; render it
         // distinctly so an "F1" round-up never presents a fictitious "1000.0" as real data.
@@ -700,7 +832,17 @@ public class ShortDataTools
             r.DaysToCover >= FinraDaysToCoverCap
                 ? ">=999.99 (FINRA cap)"
                 : McpFormat.OrDash(r.DaysToCover, "F1");
-        return $"| {leadCell} | {McpFormat.WholeNumber(position)} | {changeStr} | {advStr} | {dtcStr} |";
+        return new ShortInterestRow(
+            r.SettlementDate,
+            position,
+            McpFormat.WholeNumber(position),
+            change,
+            FormatSignedChange(change),
+            adv,
+            McpFormat.OrDash(adv, "N0"),
+            r.DaysToCover,
+            dtcStr
+        );
     }
 
     // Squeeze-score days-to-cover: the manager already nulls FINRA's zero-volume 999.99
@@ -817,27 +959,25 @@ public class ShortDataTools
 
     [McpServerTool(Name = "GetShortSqueezeScores", Title = "Short Squeeze Scores", ReadOnly = true)]
     [Description(
-        "Rank primary operating-company stocks by a peer-relative 0-100 short-squeeze score using short interest, capped days to cover, price versus trailing VWAP, short-volume trend, short-interest change, fails-to-deliver pressure, and bounded price/volume/earnings catalyst boosts. Optional liquidity floors filter the board without changing scores. Pass ticker for one stock's factor breakdown and universe rank. Exchange-traded products are excluded because issuer shares outstanding and earnings are not product-level facts; use GetShortInterest for an ETF's exact FINRA series."
+        "Rank primary operating-company stocks by a peer-relative 0-100 short-squeeze score using short interest, capped days to cover, price versus trailing VWAP, short-volume trend, short-interest change, fails-to-deliver pressure, and bounded price/volume/earnings catalyst boosts. Liquidity floors filter the board without changing scores. Pass ticker for one stock's factor breakdown and rank. ETFs and other exchange-traded products are excluded; use GetShortInterest for their FINRA series."
     )]
     public Task<string> GetShortSqueezeScores(
         [Description(
-            "Minimum market capitalization in US dollars (e.g. 300000000 = $300M; default 0 = no floor). Stocks with an unknown market cap are excluded when set."
+            "Minimum market cap in US dollars, e.g. 300000000 (default 0, no floor); when set, stocks with an unknown market cap are excluded"
         )]
             double minMarketCap = 0,
         [Description(
-            "Minimum average daily dollar volume in US dollars, approximated as the FINRA average daily share volume times the market-cap-implied share price (e.g. 5000000 = $5M/day; default 0 = no floor). Stocks with unknown volume or market cap are excluded when set."
+            "Minimum average daily dollar volume in US dollars, approximate, e.g. 5000000 (default 0, no floor); when set, stocks with unknown volume or market cap are excluded"
         )]
             double minDollarVolume = 0,
-        [Description(
-            "Maximum number of stocks to return (default: 25, highest score first; clamped to 1-200)."
-        )]
+        [Description("Stocks to return, highest score first (default 25; clamped to 1-200)")]
             int maxResults = 25,
         [Description(
-            "Optional stock ticker (e.g. GME): returns that one stock's score, factor breakdown, and rank within the scored universe instead of the board. The liquidity floors do not apply to a single-ticker lookup."
+            "One stock (GME): its score, factor breakdown and rank instead of the board; the liquidity floors do not apply"
         )]
             string ticker = null,
         [Description(
-            "Number of ranked results to skip before returning rows (default: 0, clamped to 0-100000; ignored for a single-ticker lookup). For the next page, add the returned row count to the clamped current offset; if the next offset exceeds 100000, narrow the filters instead. Stop when fewer than the effective page size (maxResults clamped to 1-200) are returned, or the response's total has been reached."
+            "Rows to skip, for paging (max 100000, then narrow the filters; ignored with ticker). Stop at the answer's total, or when a page has fewer rows than maxResults (capped at 200)"
         )]
             int offset = 0
     )
@@ -850,7 +990,7 @@ public class ShortDataTools
                 {
                     var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
                     if (stockError != null)
-                        return stockError;
+                        return WithListingPointer(ticker, stockError);
                     var listingError = FinraTickerScope.IssuerDerivedModelUnavailable(
                         stock,
                         ticker,

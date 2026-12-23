@@ -5,6 +5,18 @@ namespace Equibles.Sec.Data;
 
 public class SecModuleConfiguration : Equibles.Data.IFinancialModule
 {
+    // A security's share positions across fund reports; named here for the migration that builds it
+    // and the plan test that proves the planner reads it.
+    public const string ShareLinesByCusipIndex = "IX_NportHolding_ShareLinesByCusip";
+
+    // A foreign security's positions across fund reports, keyed on (Isin, NportFilingId) and
+    // carrying the columns fund-owner surfaces project so current-report lookups stay index-only.
+    public const string PositionsByIsinIndex = "IX_NportHolding_PositionsByIsin";
+
+    // The lines carrying an ISIN whose filer stated no real CUSIP, with the same keys and columns.
+    public const string PositionsByIsinWithoutCusipIndex =
+        "IX_NportHolding_PositionsByIsinWithoutCusip";
+
     public void ConfigureEntities(ModelBuilder builder)
     {
         var docTypeConversion =
@@ -24,6 +36,25 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasDatabaseName("IX_Document_PendingChunking")
                 .HasFilter("\"ChunkedAt\" IS NULL")
                 .IsCreatedConcurrently();
+            // The trading-arrangement reader seeks one report form's unread documents, newest
+            // first. Built concurrently because the scraper writes this table continuously.
+            b.HasIndex(e => new
+                {
+                    e.DocumentType,
+                    e.TradingPlansVersion,
+                    e.ReportingDate,
+                })
+                .HasDatabaseName("IX_Document_TradingPlansRead")
+                .IsCreatedConcurrently();
+        });
+
+        builder.Entity<SecArchiveDocument>(b =>
+        {
+            b.HasOne(e => e.Document)
+                .WithOne()
+                .HasForeignKey<SecArchiveDocument>(e => e.DocumentId);
+            b.HasIndex(e => e.AccessionNumber, "IX_SecArchiveDocument_Pending")
+                .HasFilter("\"SentAt\" IS NULL");
         });
 
         builder.Entity<Models.Chunks.Chunk>(b =>
@@ -55,6 +86,16 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        builder.Entity<FilingTableLossCheck>(b =>
+        {
+            b.Property(e => e.Outcome).HasConversion<string>().HasMaxLength(16);
+            b.Property(e => e.Deferral).HasConversion<string>().HasMaxLength(32);
+            b.HasOne(e => e.Document)
+                .WithMany()
+                .HasForeignKey(e => e.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         builder.Entity<BackfillState>();
         builder
             .Entity<CompanyFilingSyncState>()
@@ -68,6 +109,18 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
             .WithMany()
             .HasForeignKey(row => row.EquityListingId)
             .OnDelete(DeleteBehavior.Restrict);
+        builder.Entity<FailToDeliverCusipSpan>();
+        builder.Entity<CusipHandoverVerdict>(b =>
+        {
+            b.HasOne(row => row.Issuer)
+                .WithMany()
+                .HasForeignKey(row => row.EquityIssuerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            b.Property(row => row.Verdict).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.Reason).HasConversion<string>().HasMaxLength(32);
+            b.Property(row => row.ProofKind).HasConversion<string>().HasMaxLength(32);
+            b.Property(row => row.WithdrawalProof).HasConversion<string>().HasMaxLength(32);
+        });
         builder.Entity<FailedFilingIngest>();
         builder.Entity<EsefOversizedReport>();
         builder.Entity<FormAdvAdviser>();
@@ -90,6 +143,14 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
             .HasForeignKey(row => row.EquityIssuerId)
             .OnDelete(DeleteBehavior.Restrict);
         builder.Entity<FormDRelatedPerson>();
+        builder.Entity<CrowdfundingOffering>(b =>
+        {
+            b.Property(e => e.FormType).HasConversion(docTypeConversion);
+            b.HasOne(row => row.Issuer)
+                .WithMany()
+                .HasForeignKey(row => row.EquityIssuerId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
         builder.Entity<FundSeries>(b =>
         {
             b.HasOne(row => row.Issuer)
@@ -140,10 +201,58 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
             b.HasIndex(h => new { h.Cusip, h.NportFilingId })
                 .HasDatabaseName("IX_NportHolding_CusipFiling")
                 .IsCreatedConcurrently();
-            // Foreign securities carry no CUSIP, so a fund's position in them is found by ISIN.
-            b.HasIndex(h => h.Isin)
-                .HasDatabaseName("IX_NportHolding_IsinFiling")
-                .IncludeProperties(h => h.NportFilingId)
+            // The funds holding one security read its share lines across every report on record
+            // and keep the few in each series' latest, so a heap visit per line cost seconds on a
+            // widely held stock. It carries what that read selects, so the read stays inside the
+            // index, and its filter is that read's own unit and CUSIP clauses, which the planner
+            // must match to use it.
+            b.HasIndex(h => new { h.Cusip, h.NportFilingId }, ShareLinesByCusipIndex)
+                .HasDatabaseName(ShareLinesByCusipIndex)
+                .IncludeProperties(h => new
+                {
+                    h.PayoffProfile,
+                    h.Balance,
+                    h.ValueUsd,
+                    h.PercentValue,
+                })
+                .HasFilter("\"Units\" = 'NS' AND \"Cusip\" IS NOT NULL")
+                .IsCreatedConcurrently();
+            // Foreign securities carry no CUSIP, so their fund-owner reads filter by ISIN and narrow
+            // to each series' latest filing. Keying on (Isin, NportFilingId) puts the filing filter
+            // into the index condition instead of heap-filtering every historical line, and carrying
+            // the projected columns keeps the read inside the index; GetHoldingsByIsin emits a
+            // plain equality that proves the partial Isin IS NOT NULL predicate.
+            b.HasIndex(h => new { h.Isin, h.NportFilingId }, PositionsByIsinIndex)
+                .HasDatabaseName(PositionsByIsinIndex)
+                .IncludeProperties(h => new
+                {
+                    h.Id,
+                    h.Balance,
+                    h.Units,
+                    h.ValueUsd,
+                    h.PercentValue,
+                    h.PayoffProfile,
+                })
+                .HasFilter("\"Isin\" IS NOT NULL")
+                .IsCreatedConcurrently();
+            // Without it a listing's no-filed-CUSIP leg visits the heap once per ISIN line on record
+            // to test a CUSIP the ISIN index lacks. Its filter must stay SQL's reading of
+            // NportFilingRepository.WithoutFiledCusip, so the planner can prove it from that read.
+            b.HasIndex(h => new { h.Isin, h.NportFilingId }, PositionsByIsinWithoutCusipIndex)
+                .HasDatabaseName(PositionsByIsinWithoutCusipIndex)
+                .IncludeProperties(h => new
+                {
+                    h.Id,
+                    h.Balance,
+                    h.Units,
+                    h.ValueUsd,
+                    h.PercentValue,
+                    h.PayoffProfile,
+                })
+                .HasFilter(
+                    "\"Isin\" IS NOT NULL AND (\"Cusip\" IS NULL OR \"Cusip\" = '000000000' "
+                        + "OR length(\"Cusip\") <> 9)"
+                )
                 .IsCreatedConcurrently();
             // Identifier co-statements count distinct filings across history; cover their
             // grouping and count without fetching every matching holding from the heap.

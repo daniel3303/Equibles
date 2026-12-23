@@ -1,0 +1,179 @@
+using Equibles.CommonStocks.BusinessLogic.Directory;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.Core.AutoWiring;
+using Equibles.Core.Identity;
+using Equibles.EquityMarkets.Data.Catalog;
+using Equibles.EquityMarkets.Data.Models;
+using Equibles.EquityMarkets.Repositories;
+using Equibles.Integrations.Gleif;
+using Equibles.Integrations.Gleif.Models;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Equibles.EquityMarkets.BusinessLogic.Directory;
+
+// What every stated row goes through before it may become a listing, whichever source states it: the gate against the
+// register, then the issuer's identity at GLEIF.
+[Service]
+public class EquityMarketDirectoryRowPreparer(
+    GleifIdentityClient gleifClient,
+    IServiceScopeFactory scopeFactory
+)
+{
+    // The admission of a share row by the register line the caller read for it, or null where the gate refuses it.
+    public static async Task<EquityMarketDirectoryAdmission> AdmitShare(
+        IServiceProvider services,
+        EquityMarket market,
+        EquityMarketDirectoryRow row,
+        FirdsInstrumentRecord firds,
+        DateTime now,
+        CancellationToken cancellationToken
+    )
+    {
+        if (EquityMarketDirectoryGate.IsHomeShare(market, row, firds))
+            return new EquityMarketDirectoryAdmission(firds);
+        if (firds == null)
+            return null;
+        // The share's other lines matter only once the relevant venue alone refuses it.
+        var lines = await services
+            .GetRequiredService<FirdsInstrumentRecordRepository>()
+            .GetLiveShareLines(row.Isin, now, cancellationToken);
+        if (EquityMarketDirectoryGate.IsHomeShare(market, row, firds, lines))
+            return new EquityMarketDirectoryAdmission(firds, lines);
+        // The store is read only for a refused row the register admits as the company's own request.
+        var requested =
+            EquityMarketDirectoryGate.IsRequestedLine(market, row, firds, lines)
+            && (
+                await EquityMarketDirectoryImporter.IsShareHeldOnAnotherMarket(
+                    services,
+                    market,
+                    row.Isin,
+                    cancellationToken
+                )
+                || EquityMarketDirectoryGate.IsUnhomedRequestedLine(market, row, firds, lines)
+                    && !await EquityMarketDirectoryImporter.IsHeldOnAnotherMarket(
+                        services,
+                        market,
+                        row.Isin,
+                        firds.Lei,
+                        cancellationToken
+                    )
+            );
+        return requested ? new EquityMarketDirectoryAdmission(firds, lines, Requested: true) : null;
+    }
+
+    // The admitted row as the identity writer takes it. Throws where the sources disagree on the security or its issuer.
+    public async Task<EquityDirectoryListingInput> Prepare(
+        EquityMarket market,
+        string sourceKey,
+        EquityMarketDirectoryRow row,
+        EquityMarketDirectoryProduct product,
+        EquityMarketDirectoryAdmission admission,
+        bool products,
+        DateTime now,
+        CancellationToken cancellationToken
+    )
+    {
+        var firds = admission.Firds;
+        var issuer = await gleifClient.GetIssuerForIsin(row.Isin, cancellationToken);
+        var registerLed = sourceKey == EquityMarketCatalog.RegisterDirectorySource;
+        if (
+            registerLed
+            && row.RequiresExactIssuerMatch
+            && issuer.LegalEntityIdentifier != firds.Lei
+        )
+            throw new InvalidDataException(
+                "A disputed register issuer needs an exact GLEIF statement for this ISIN."
+            );
+        DisputedIssuerEvidence disputed = null;
+        if (
+            !registerLed
+            && issuer.LegalEntityIdentifier == null
+            && InternationalSecurityIdentifiers.IsValidLei(firds.Lei)
+        )
+        {
+            using var scope = scopeFactory.CreateScope();
+            disputed = await EquityMarketDirectoryImporter.DisputedIssuer(
+                scope.ServiceProvider,
+                firds,
+                now,
+                cancellationToken
+            );
+        }
+        var issuerLei = disputed?.IssuerLine.Lei ?? firds.Lei;
+        var firdsIssuer =
+            issuer.LegalEntityIdentifier == null
+            && InternationalSecurityIdentifiers.IsValidLei(issuerLei)
+                ? await gleifClient.GetIssuerForLei(issuerLei, cancellationToken)
+                : null;
+        // A UCITS sub-fund: GLEIF maps its ISIN to the umbrella company while FIRDS names the fund itself.
+        string umbrella = null;
+        GleifIssuerIdentity subFund = null;
+        if (
+            products
+            && firdsIssuer == null
+            && issuer.LegalEntityIdentifier != null
+            && InternationalSecurityIdentifiers.IsValidLei(firds.Lei)
+            && issuer.LegalEntityIdentifier != firds.Lei
+        )
+        {
+            umbrella = await gleifClient.GetUmbrellaFundLei(firds.Lei, cancellationToken);
+            if (umbrella == issuer.LegalEntityIdentifier)
+                subFund = await gleifClient.GetIssuerForLei(firds.Lei, cancellationToken);
+        }
+        // A receipt a registrar keeps: GLEIF maps its ISIN to the registrar while FIRDS names the company.
+        GleifIssuerIdentity receiptIssuer = null;
+        ReceiptRegistrarEvidence registrar = null;
+        if (
+            !products
+            && firdsIssuer == null
+            && issuer.LegalEntityIdentifier != null
+            && issuer.LegalEntityIdentifier != firds.Lei
+            && InternationalSecurityIdentifiers.IsValidLei(firds.Lei)
+            && EquityMarketDirectoryGate.ShareKind(firds.Cfi)
+                == EquitySecurityKind.DepositaryReceipt
+        )
+        {
+            using var scope = scopeFactory.CreateScope();
+            var records =
+                scope.ServiceProvider.GetRequiredService<FirdsInstrumentRecordRepository>();
+            var evidence = new ReceiptRegistrarEvidence(
+                await records.GetRelevantVenueLines(
+                    firds.Authority,
+                    issuer.RelatedIsins,
+                    now,
+                    cancellationToken
+                ),
+                await records.GetReceiptIsins(firds.Lei, now, cancellationToken)
+            );
+            if (
+                EquityMarketDirectoryGate.IsReceiptKeptByARegistrar(
+                    firds,
+                    issuer,
+                    evidence.RegisteredLines,
+                    evidence.IssuerReceipts
+                )
+            )
+            {
+                registrar = evidence;
+                receiptIssuer = await gleifClient.GetIssuerForLei(firds.Lei, cancellationToken);
+            }
+        }
+        return EquityMarketDirectoryImporter.CreateInput(
+            market,
+            sourceKey,
+            row,
+            product,
+            firds,
+            issuer,
+            firdsIssuer,
+            admission.Lines,
+            products,
+            subFund,
+            umbrella,
+            receiptIssuer,
+            registrar,
+            admission.Requested,
+            disputed
+        );
+    }
+}

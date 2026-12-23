@@ -51,6 +51,22 @@ public static class FinraClassShareSymbols
     }
 
     /// <summary>
+    /// The map's tickers plus the compressed spellings <see cref="BuildCompressedIndex"/> gives
+    /// them, each naming the stock it resolves to.
+    /// </summary>
+    public static Dictionary<string, T> WithCompressedSpellings<T>(
+        IReadOnlyDictionary<string, T> tickerMap,
+        StringComparer comparer,
+        IReadOnlyDictionary<string, T> exactOnly = null
+    )
+    {
+        var spellings = new Dictionary<string, T>(tickerMap, comparer);
+        foreach (var (compressed, identity) in BuildCompressedIndex(tickerMap, comparer, exactOnly))
+            spellings.TryAdd(compressed, identity);
+        return spellings;
+    }
+
+    /// <summary>
     /// Resolves a FINRA-spelled symbol to a stored stock: exact ticker first, then the dotted
     /// spelling mapped onto the dash convention, then the compressed index.
     /// </summary>

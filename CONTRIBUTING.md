@@ -77,8 +77,10 @@ Thanks for your interest in contributing! This guide covers how to get started, 
    docs: update MCP connection instructions
    ```
 
-5. Push your branch and open a pull request against `main`.
-6. Keep PRs focused — one logical change per PR.
+5. For a user-visible change, add an entry file in [`changelog/`](changelog/README.md). `CHANGELOG.md` itself changes only at a
+   release.
+6. Push your branch and open a pull request against `main`.
+7. Keep PRs focused — one logical change per PR.
 
 ## Code Style
 

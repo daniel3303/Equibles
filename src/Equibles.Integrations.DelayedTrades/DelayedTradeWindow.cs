@@ -1,6 +1,6 @@
 namespace Equibles.Integrations.DelayedTrades;
 
-// A venue publishes at most two post-trade files: the session in progress and the last settled one.
+// The two sessions a venue serves: the one in progress and the last settled one, each as one file or as many parts.
 public enum DelayedTradeWindow
 {
     CurrentSession = 0,

@@ -23,9 +23,9 @@ public class HoldingsBacktestCalculatorRebalanceAllOptionsTests
     [Fact]
     public void Rebalance_AllOptionsSnapshot_LeavesHoldingsEmpty()
     {
-        var holdings = new Dictionary<HoldingsBacktestCalculator.BacktestSecurityKey, decimal>
+        var holdings = new List<(IBacktestPriceSeries Series, decimal Shares)>
         {
-            [new(Guid.NewGuid(), null)] = 42m, // prior entry must be cleared
+            (new ConstantPriceSeries(100m), 42m), // prior entry must be cleared
         };
         var stockId = Guid.NewGuid();
         var snapshot = new BacktestQuarterSnapshot
@@ -42,11 +42,11 @@ public class HoldingsBacktestCalculatorRebalanceAllOptionsTests
                 },
             ],
         };
-        Func<Guid, string, DateOnly, decimal?> priceOf = (_, _, _) => 100m;
+        Func<Guid, string, IBacktestPriceSeries> seriesOf = (_, _) => new ConstantPriceSeries(100m);
 
         RebalanceMethod.Invoke(
             null,
-            [holdings, snapshot, new DateOnly(2024, 11, 14), 10000m, priceOf]
+            [holdings, snapshot, new DateOnly(2024, 11, 14), 10000m, seriesOf]
         );
 
         holdings.Should().BeEmpty();

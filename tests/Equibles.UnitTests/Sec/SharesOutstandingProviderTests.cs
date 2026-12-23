@@ -1,6 +1,8 @@
+using System.Globalization;
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data;
+using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
 using Equibles.Sec.Data.Models;
@@ -56,7 +58,7 @@ public class SharesOutstandingProviderTests
             Tag = "EntityCommonStockSharesOutstanding",
         };
         db.AddRange(stock, concept);
-        // Older filing — the stale pre-split figure Yahoo also carries.
+        // Older filing — the stale pre-split figure a price feed also carries.
         db.Add(
             Fact(
                 stock,
@@ -730,6 +732,258 @@ public class SharesOutstandingProviderTests
 
         shares.Should().Be(5_000_000);
     }
+
+    [Fact]
+    public async Task GetCurrentSharesOutstanding_UsesInjectedClockForEffectiveSplits()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "CLK",
+            Name: "Clocked Split Co",
+            Cik: "0007777002"
+        );
+        var cover = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        db.AddRange(stock, cover);
+        db.Add(Fact(stock, cover, 10_000_000m, new(2026, 5, 1), new(2026, 4, 26)));
+        db.Add(
+            new StockSplit
+            {
+                EquityIssuerId = stock.Id,
+                EffectiveDate = new(2026, 5, 15),
+                Numerator = 2,
+                Denominator = 1,
+            }
+        );
+        await db.SaveChangesAsync();
+
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 5, 14, 12, 0, 0, TimeSpan.Zero)
+        );
+        var provider = new SharesOutstandingProvider(
+            new FinancialFactRepository(db),
+            new FinancialConceptRepository(db),
+            new StockSplitRepository(db),
+            clock
+        );
+
+        provider.CurrentUtcDay().Should().Be(new DateOnly(2026, 5, 14));
+        (await provider.GetCurrentSharesOutstanding(stock)).Should().Be(10_000_000);
+
+        clock.Advance(TimeSpan.FromDays(1));
+        provider.CurrentUtcDay().Should().Be(new DateOnly(2026, 5, 15));
+        (await provider.GetCurrentSharesOutstanding(stock)).Should().Be(20_000_000);
+    }
+
+    // Fastly's 10-Q of 4 November 2026 counted its shares on 23 October; the 10-K/A it filed six days
+    // later repeated the count of 13 February. An amendment of the latest report itself still wins.
+    [Theory]
+    [InlineData("2026-02-13", 161_200_000)]
+    [InlineData("2026-10-23", 151_800_000)]
+    [InlineData("2026-11-06", 151_800_000)]
+    public async Task GetCurrentSharesOutstanding_AnAmendmentFiledLast_WinsOnlyWhenItsCountIsNotOlder(
+        string amendedAsOf,
+        long expected
+    )
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "FSLY",
+            Name: "Fastly",
+            Cik: "0001517413"
+        );
+        var concept = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        db.AddRange(stock, concept);
+        db.AddRange(
+            Fact(
+                stock,
+                concept,
+                161_200_000m,
+                new DateOnly(2026, 11, 4),
+                new DateOnly(2026, 10, 23)
+            ),
+            Fact(
+                stock,
+                concept,
+                151_800_000m,
+                new DateOnly(2026, 11, 10),
+                DateOnly.Parse(amendedAsOf, CultureInfo.InvariantCulture),
+                form: DocumentType.TenKa
+            )
+        );
+        await db.SaveChangesAsync();
+
+        (await Provider(db).GetCurrentSharesOutstanding(stock)).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("2026-02-13", 110_000_000)]
+    [InlineData("2026-10-23", 95_000_000)]
+    public async Task GetCurrentSharesOutstanding_AnAmendmentStatesOneCountPerClass_FollowsTheSameRule(
+        string amendedAsOf,
+        long expected
+    )
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "DUAL",
+            Name: "Dual Class",
+            Cik: "0000000042"
+        );
+        var concept = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        db.AddRange(stock, concept);
+        var asOf = DateOnly.Parse(amendedAsOf, CultureInfo.InvariantCulture);
+        foreach (
+            var (member, quarterly, amended) in new[]
+            {
+                ("us-gaap:CommonClassAMember", 100_000_000m, 90_000_000m),
+                ("us-gaap:CommonClassBMember", 10_000_000m, 5_000_000m),
+            }
+        )
+        {
+            db.Add(
+                ClassFact(
+                    db,
+                    stock,
+                    concept,
+                    quarterly,
+                    new DateOnly(2026, 11, 4),
+                    new DateOnly(2026, 10, 23),
+                    "QUARTER",
+                    member
+                )
+            );
+            var fact = ClassFact(
+                db,
+                stock,
+                concept,
+                amended,
+                new DateOnly(2026, 11, 10),
+                asOf,
+                "AMENDED",
+                member
+            );
+            fact.Form = DocumentType.TenKa;
+            db.Add(fact);
+        }
+        await db.SaveChangesAsync();
+
+        (await Provider(db).GetCurrentSharesOutstanding(stock)).Should().Be(expected);
+    }
+
+    // Atacama's 10-Q/A of 2017 corrected the count of its own 10-Q and dated it five days earlier.
+    [Theory]
+    [InlineData("2026-09-30", 226_000_000)]
+    [InlineData("2026-06-30", 141_900_000)]
+    public async Task GetCurrentSharesOutstanding_AnAmendmentOfTheSamePeriod_CorrectsItsReport(
+        string amendedPeriod,
+        long expected
+    )
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "ACRL",
+            Name: "Atacama",
+            Cik: "0000000043"
+        );
+        var concept = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        db.AddRange(stock, concept);
+        var report = Fact(
+            stock,
+            concept,
+            141_900_000m,
+            new DateOnly(2026, 11, 16),
+            new DateOnly(2026, 11, 14)
+        );
+        var amendment = Fact(
+            stock,
+            concept,
+            226_000_000m,
+            new DateOnly(2026, 11, 20),
+            new DateOnly(2026, 11, 9),
+            form: DocumentType.TenQa
+        );
+        report.Document = Filing(stock, report, new DateOnly(2026, 9, 30));
+        amendment.Document = Filing(
+            stock,
+            amendment,
+            DateOnly.Parse(amendedPeriod, CultureInfo.InvariantCulture)
+        );
+        db.AddRange(report, amendment);
+        await db.SaveChangesAsync();
+
+        (await Provider(db).GetCurrentSharesOutstanding(stock)).Should().Be(expected);
+    }
+
+    // Bird Global has no cover-page count, and its 10-Q states the 100 shares of the shell it merged with.
+    [Fact]
+    public async Task GetCurrentSharesOutstanding_OnlyBalanceSheetCounts_KeepsTheLatestFiling()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "BRDS",
+            Name: "Bird Global",
+            Cik: "0001861449"
+        );
+        var concept = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = "CommonStockSharesOutstanding",
+        };
+        db.AddRange(stock, concept);
+        db.AddRange(
+            Fact(stock, concept, 100m, new DateOnly(2021, 11, 15), new DateOnly(2021, 9, 30)),
+            Fact(
+                stock,
+                concept,
+                47_713_169m,
+                new DateOnly(2022, 5, 12),
+                new DateOnly(2020, 12, 31),
+                form: DocumentType.TenKa
+            )
+        );
+        await db.SaveChangesAsync();
+
+        (await Provider(db).GetCurrentSharesOutstanding(stock)).Should().Be(47_713_169);
+    }
+
+    private static Document Filing(EquityIssuer stock, FinancialFact fact, DateOnly period) =>
+        new()
+        {
+            EquityIssuerId = stock.Id,
+            DocumentType = fact.Form,
+            ReportingDate = fact.FiledDate,
+            ReportingForDate = period,
+            AccessionNumber = fact.AccessionNumber,
+            Content = new Equibles.Media.Data.Models.File
+            {
+                Name = "filing",
+                Extension = "htm",
+                ContentType = "text/html",
+            },
+        };
+
+    private static SharesOutstandingProvider Provider(EquiblesFinancialDbContext db) =>
+        new(
+            new FinancialFactRepository(db),
+            new FinancialConceptRepository(db),
+            new StockSplitRepository(db)
+        );
 
     private static FinancialFact ClassFact(
         EquiblesFinancialDbContext db,

@@ -1,0 +1,463 @@
+{
+ "Rows": [
+  {
+   "Depth": 0,
+   "Label": "Revenue",
+   "Values": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "RevenuesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Revenues",
+   "Values": [
+    2851864.0,
+    5810456.0,
+    10954832.0,
+    9995582.0
+   ],
+   "Concept": "Revenues",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Expenses",
+   "Values": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "OperatingExpensesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Digital assets sales cost",
+   "Values": [
+    2715832.0,
+    5650715.0,
+    10554112.0,
+    9526839.0
+   ],
+   "Concept": "CryptoAssetRealizedLossOperating",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Staking fees",
+   "Values": [
+    64194.0,
+    81106.0,
+    166418.0,
+    290638.0
+   ],
+   "Concept": "CryptoAssetStakingFeesExpense",
+   "IsTotal": false,
+   "Taxonomy": "btgo",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Stablecoin sponsor fees",
+   "Values": [
+    34490.0,
+    23628.0,
+    105537.0,
+    38877.0
+   ],
+   "Concept": "SponsorFees",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Interest expense",
+   "Values": [
+    5497.0,
+    2738.0,
+    17360.0,
+    5675.0
+   ],
+   "Concept": "InterestExpenseOperating",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Compensation and benefits",
+   "Values": [
+    28892.0,
+    28416.0,
+    99222.0,
+    76244.0
+   ],
+   "Concept": "LaborAndRelatedExpense",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "General and administrative expenses",
+   "Values": [
+    19434.0,
+    18963.0,
+    60825.0,
+    51988.0
+   ],
+   "Concept": "GeneralAndAdministrativeExpense",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Depreciation and amortization",
+   "Values": [
+    2761.0,
+    1008.0,
+    6609.0,
+    2749.0
+   ],
+   "Concept": "DepreciationAndAmortization",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Restructuring charges",
+   "Values": [
+    0.0,
+    0.0,
+    1300.0,
+    0.0
+   ],
+   "Concept": "RestructuringCharges",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total expenses",
+   "Values": [
+    2871100.0,
+    5806574.0,
+    11011383.0,
+    9993010.0
+   ],
+   "Concept": "OperatingExpenses",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Income (loss) from operations",
+   "Values": [
+    -19236.0,
+    3882.0,
+    -56551.0,
+    2572.0
+   ],
+   "Concept": "OperatingIncomeLoss",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net change in unrealized appreciation (loss) on digital assets",
+   "Values": [
+    71498.0,
+    19135.0,
+    -1067.0,
+    41169.0
+   ],
+   "Concept": "CryptoAssetUnrealizedGainLossNonoperating",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Gain (loss) on disposal of digital assets",
+   "Values": [
+    7365.0,
+    5804.0,
+    14903.0,
+    5532.0
+   ],
+   "Concept": "CryptoAssetRealizedGainLossNonoperating",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total other income",
+   "Values": [
+    78863.0,
+    24939.0,
+    13836.0,
+    46701.0
+   ],
+   "Concept": "NonoperatingIncomeExpense",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Income (loss) before income taxes",
+   "Values": [
+    59627.0,
+    28821.0,
+    -42715.0,
+    49273.0
+   ],
+   "Concept": "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Tax provision for (benefit from) income taxes",
+   "Values": [
+    15543.0,
+    6149.0,
+    -7101.0,
+    14020.0
+   ],
+   "Concept": "IncomeTaxExpenseBenefit",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net income (loss)",
+   "Values": [
+    44084.0,
+    22672.0,
+    -35614.0,
+    35253.0
+   ],
+   "Concept": "ProfitLoss",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net income (loss) attributable to common stockholders, of which:",
+   "Values": [
+    44084.0,
+    7125.0,
+    -35614.0,
+    8104.0
+   ],
+   "Concept": "NetIncomeLossAvailableToCommonStockholdersBasic",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Expenses",
+   "Values": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "OperatingExpensesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": "defref_us-gaap_StatementClassOfStockAxis=btgo_CommonClassAAndBMember"
+  },
+  {
+   "Depth": 0,
+   "Label": "Net income (loss) attributable to common stockholders, of which:",
+   "Values": [
+    44084.0,
+    0.0,
+    -35614.0,
+    0.0
+   ],
+   "Concept": "NetIncomeLossAvailableToCommonStockholdersBasic",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": "defref_us-gaap_StatementClassOfStockAxis=btgo_CommonClassAAndBMember"
+  },
+  {
+   "Depth": 0,
+   "Label": "Net income (loss) attributable to common stockholders, basic and diluted",
+   "Values": [
+    44084.0,
+    0.0,
+    -35614.0,
+    0.0
+   ],
+   "Concept": "NetIncomeLossAvailableToCommonStockholdersDiluted",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": "defref_us-gaap_StatementClassOfStockAxis=btgo_CommonClassAAndBMember"
+  },
+  {
+   "Depth": 0,
+   "Label": "Net income (loss) per share:",
+   "Values": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "EarningsPerShareAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": "defref_us-gaap_StatementClassOfStockAxis=btgo_CommonClassAAndBMember"
+  },
+  {
+   "Depth": 1,
+   "Label": "Net income (loss), basic (in dollars per share)",
+   "Values": [
+    0.38,
+    0.0,
+    -0.32,
+    0.0
+   ],
+   "Concept": "EarningsPerShareBasic",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": "defref_us-gaap_StatementClassOfStockAxis=btgo_CommonClassAAndBMember"
+  },
+  {
+   "Depth": 1,
+   "Label": "Net income (loss), diluted (in dollars per share)",
+   "Values": [
+    0.36,
+    0.0,
+    -0.32,
+    0.0
+   ],
+   "Concept": "EarningsPerShareDiluted",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": "defref_us-gaap_StatementClassOfStockAxis=btgo_CommonClassAAndBMember"
+  },
+  {
+   "Depth": 1,
+   "Label": "Weighted-average shares used to compute net income (loss) per share, basic (in shares)",
+   "Values": [
+    117427.0,
+    0.0,
+    111041.0,
+    0.0
+   ],
+   "Concept": "WeightedAverageNumberOfSharesOutstandingBasic",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": "defref_us-gaap_StatementClassOfStockAxis=btgo_CommonClassAAndBMember"
+  },
+  {
+   "Depth": 1,
+   "Label": "Weighted-average shares used to compute net income (loss) per share, diluted (in shares)",
+   "Values": [
+    122552.0,
+    0.0,
+    111041.0,
+    0.0
+   ],
+   "Concept": "WeightedAverageNumberOfDilutedSharesOutstanding",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": "defref_us-gaap_StatementClassOfStockAxis=btgo_CommonClassAAndBMember"
+  }
+ ],
+ "Columns": [
+  {
+   "Label": "Sep. 30, 2026",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": "3 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2026-09-30",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Sep. 30, 2025",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": "3 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2025-09-30",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Sep. 30, 2026",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": "9 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2026-09-30",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Sep. 30, 2025",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": "9 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2025-09-30",
+   "PerShareScale": 1
+  }
+ ],
+ "ScaleNote": "USD ($) shares in Thousands, $ in Thousands"
+}

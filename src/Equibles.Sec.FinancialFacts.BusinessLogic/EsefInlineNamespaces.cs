@@ -41,8 +41,6 @@ internal static class EsefInlineNamespaces
                         continue;
                     var prefix = reader.Prefix == "xmlns" ? reader.LocalName : "";
                     var value = reader.Value;
-                    if (!HasSupportedPrefix(prefix, value))
-                        return false;
                     if (prefix.Length == 0)
                         continue;
                     if (
@@ -53,6 +51,8 @@ internal static class EsefInlineNamespaces
                     bindings[prefix] = value;
                 }
                 reader.MoveToElement();
+                if (!HasSupportedPrefix(reader.Prefix, reader.NamespaceURI, reader.LocalName))
+                    return false;
                 // The shared parser matches element names in any case.
                 if (
                     reader.NamespaceURI == "http://www.xbrl.org/2003/instance"
@@ -154,10 +154,13 @@ internal static class EsefInlineNamespaces
         || (name.Length == 3 && name.All(char.IsAsciiLetterUpper))
         || CurrencyCodes.Contains(name);
 
-    // The HTML parser identifies these elements by their literal prefixes. An alias
-    // could hide a segment/scenario qualifier and turn it into consolidated evidence.
-    // A default inline binding only wraps text blocks: unprefixed numeric facts are refused.
-    private static bool HasSupportedPrefix(string prefix, string value)
+    // The HTML parser identifies these elements by their literal prefixes, so an element
+    // reached through an alias could hide a segment/scenario qualifier and turn it into
+    // consolidated evidence. An alias that no element uses is harmless: measure text resolves
+    // through declared namespaces. A default inline binding only wraps text blocks:
+    // unprefixed numeric facts are refused. A default dimension binding is read only on an
+    // explicit member, which the parser resolves through its in-scope default namespace.
+    private static bool HasSupportedPrefix(string prefix, string value, string localName)
     {
         var expected = value switch
         {
@@ -169,7 +172,12 @@ internal static class EsefInlineNamespaces
         };
         return expected == null
             || string.Equals(prefix, expected, StringComparison.OrdinalIgnoreCase)
-            || (prefix.Length == 0 && IsInlineNamespace(value));
+            || (prefix.Length == 0 && IsInlineNamespace(value))
+            || (
+                prefix.Length == 0
+                && value == "http://xbrl.org/2006/xbrldi"
+                && string.Equals(localName, "explicitMember", StringComparison.OrdinalIgnoreCase)
+            );
     }
 
     private static bool IsInlineNamespace(string value) =>

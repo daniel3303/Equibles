@@ -1,0 +1,210 @@
+{
+  "documentInfo": {
+    "documentType": "https://xbrl.org/2021/xbrl-json",
+    "features": {
+      "xbrl:canonicalValues": true
+    },
+    "namespaces": {
+      "ifrs-full": "https://xbrl.ifrs.org/taxonomy/2024-03-27/ifrs-full",
+      "iso4217": "http://www.xbrl.org/2003/iso4217",
+      "scheme": "http://standards.iso.org/iso/17442",
+      "xbrl": "https://xbrl.org/2021",
+      "xbrli": "http://www.xbrl.org/2003/instance"
+    },
+    "taxonomy": [
+      "http://wolterskluwer.com/wolt-2025-12-31.xsd"
+    ]
+  },
+  "facts": {
+    "fact-1": {
+      "value": "6125000000.0",
+      "decimals": -6,
+      "dimensions": {
+        "concept": "ifrs-full:Revenue",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2025-01-01T00:00:00/2026-01-01T00:00:00",
+        "unit": "iso4217:EUR"
+      }
+    },
+    "fact-2": {
+      "value": "5916000000.0",
+      "decimals": -6,
+      "dimensions": {
+        "concept": "ifrs-full:Revenue",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2024-01-01T00:00:00/2025-01-01T00:00:00",
+        "unit": "iso4217:EUR"
+      }
+    },
+    "fact-278": {
+      "value": "1079000000.0",
+      "decimals": -6,
+      "dimensions": {
+        "concept": "ifrs-full:ProfitLoss",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2024-01-01T00:00:00/2025-01-01T00:00:00",
+        "unit": "iso4217:EUR"
+      }
+    },
+    "fact-31": {
+      "value": "1308000000.0",
+      "decimals": -6,
+      "dimensions": {
+        "concept": "ifrs-full:ProfitLoss",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2025-01-01T00:00:00/2026-01-01T00:00:00",
+        "unit": "iso4217:EUR"
+      }
+    },
+    "fact-32": {
+      "value": "1079000000.0",
+      "decimals": -6,
+      "dimensions": {
+        "concept": "ifrs-full:ProfitLoss",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2024-01-01T00:00:00/2025-01-01T00:00:00",
+        "unit": "iso4217:EUR"
+      }
+    },
+    "fact-340": {
+      "value": "1308000000.0",
+      "decimals": -6,
+      "dimensions": {
+        "concept": "ifrs-full:ProfitLoss",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2025-01-01T00:00:00/2026-01-01T00:00:00",
+        "unit": "iso4217:EUR"
+      }
+    },
+    "fact-37": {
+      "value": "1308000000.0",
+      "decimals": -6,
+      "dimensions": {
+        "concept": "ifrs-full:ProfitLoss",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2025-01-01T00:00:00/2026-01-01T00:00:00",
+        "unit": "iso4217:EUR"
+      }
+    },
+    "fact-38": {
+      "value": "1079000000.0",
+      "decimals": -6,
+      "dimensions": {
+        "concept": "ifrs-full:ProfitLoss",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2024-01-01T00:00:00/2025-01-01T00:00:00",
+        "unit": "iso4217:EUR"
+      }
+    },
+    "fact-39": {
+      "value": "5.66",
+      "decimals": 4,
+      "dimensions": {
+        "concept": "ifrs-full:BasicEarningsLossPerShare",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2025-01-01T00:00:00/2026-01-01T00:00:00",
+        "unit": "iso4217:AED/xbrli:shares"
+      }
+    },
+    "fact-40": {
+      "value": "4.54",
+      "decimals": 4,
+      "dimensions": {
+        "concept": "ifrs-full:BasicEarningsLossPerShare",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2024-01-01T00:00:00/2025-01-01T00:00:00",
+        "unit": "iso4217:AED/xbrli:shares"
+      }
+    },
+    "fact-41": {
+      "value": "5.64",
+      "decimals": 4,
+      "dimensions": {
+        "concept": "ifrs-full:DilutedEarningsLossPerShare",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2025-01-01T00:00:00/2026-01-01T00:00:00",
+        "unit": "iso4217:AED/xbrli:shares"
+      }
+    },
+    "fact-42": {
+      "value": "4.52",
+      "decimals": 4,
+      "dimensions": {
+        "concept": "ifrs-full:DilutedEarningsLossPerShare",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2024-01-01T00:00:00/2025-01-01T00:00:00",
+        "unit": "iso4217:AED/xbrli:shares"
+      }
+    },
+    "fact-43": {
+      "value": "1308000000.0",
+      "decimals": -6,
+      "dimensions": {
+        "concept": "ifrs-full:ProfitLoss",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2025-01-01T00:00:00/2026-01-01T00:00:00",
+        "unit": "iso4217:EUR"
+      }
+    },
+    "fact-44": {
+      "value": "1079000000.0",
+      "decimals": -6,
+      "dimensions": {
+        "concept": "ifrs-full:ProfitLoss",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2024-01-01T00:00:00/2025-01-01T00:00:00",
+        "unit": "iso4217:EUR"
+      }
+    },
+    "fact-499": {
+      "value": "1.59",
+      "decimals": 4,
+      "dimensions": {
+        "concept": "ifrs-full:DividendsProposedOrDeclaredBeforeFinancialStatementsAuthorisedForIssueButNotRecognisedAsDistributionToOwnersPerShare",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2025-01-01T00:00:00/2026-01-01T00:00:00",
+        "unit": "iso4217:EUR/xbrli:shares"
+      }
+    },
+    "fact-500": {
+      "value": "2.43",
+      "decimals": 4,
+      "dimensions": {
+        "concept": "ifrs-full:DividendsRecognisedAsDistributionsToOwnersPerShare",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2025-01-01T00:00:00/2026-01-01T00:00:00",
+        "unit": "iso4217:EUR/xbrli:shares"
+      }
+    },
+    "fact-501": {
+      "value": "2.19",
+      "decimals": 4,
+      "dimensions": {
+        "concept": "ifrs-full:DividendsRecognisedAsDistributionsToOwnersPerShare",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2024-01-01T00:00:00/2025-01-01T00:00:00",
+        "unit": "iso4217:EUR/xbrli:shares"
+      }
+    },
+    "fact-77": {
+      "value": "1308000000.0",
+      "decimals": -6,
+      "dimensions": {
+        "concept": "ifrs-full:ProfitLoss",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2025-01-01T00:00:00/2026-01-01T00:00:00",
+        "unit": "iso4217:EUR"
+      }
+    },
+    "fact-78": {
+      "value": "1079000000.0",
+      "decimals": -6,
+      "dimensions": {
+        "concept": "ifrs-full:ProfitLoss",
+        "entity": "scheme:724500TEM53I0U077B74",
+        "period": "2024-01-01T00:00:00/2025-01-01T00:00:00",
+        "unit": "iso4217:EUR"
+      }
+    }
+  }
+}

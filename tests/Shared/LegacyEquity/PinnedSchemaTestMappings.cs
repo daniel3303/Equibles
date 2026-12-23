@@ -50,9 +50,6 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         // Added by 20261115031017_NportHoldingLendingCashCollateral.
         builder.Entity<NportHolding>().Ignore(holding => holding.LendingCashCollateralValue);
 
-        // Added by 20260916043012_AddDelayedTrades.
-        builder.Entity<EquityListing>().Ignore(listing => listing.YahooPriceSyncAttemptedAt);
-
         // Added by 20261115153855_AddEquityListingWasReferenceListed.
         builder.Entity<EquityListing>().Ignore(listing => listing.WasReferenceListed);
 
@@ -77,6 +74,11 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Entity<StockSplit>().Ignore(split => split.ShareCountEvidence);
         builder.Entity<StockSplit>().Ignore(split => split.ShareCountEvidenceAsOf);
         builder.Entity<StockSplit>().Ignore(split => split.ShareCountEvidenceTime);
+
+        // Added by 20261222232335_SplitPerShareEvidence.
+        builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidence);
+        builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidenceAsOf);
+        builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidenceTime);
 
         // Added by 20261014214216_DocumentAcceptedAt.
         builder.Entity<Document>().Ignore(document => document.AcceptedAt);
@@ -120,5 +122,22 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Ignore<CongressMemberTerm>();
         builder.Ignore<CongressLegislator>();
         builder.Entity<CongressMember>().Ignore(member => member.BioguideIdSource);
+
+        // Added by 20261209220213_AddEquityIssuerPreviousPresentation.
+        builder
+            .Entity<EquityIssuerPresentation>()
+            .Ignore(presentation => presentation.PreviousListing);
+        builder
+            .Entity<EquityIssuerPresentation>()
+            .Ignore(presentation => presentation.PreviousEquityListingId);
+
+        // Added by 20261222235339_AddCusipHandoverVerdict.
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.Security);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.EquitySecurityId);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.FirstSettledOn);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.LastSettledOn);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.ProofKind);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.ProofSource);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.RuleVersion);
     }
 }

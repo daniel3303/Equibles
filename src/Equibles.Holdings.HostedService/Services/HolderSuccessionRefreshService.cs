@@ -310,6 +310,19 @@ public class HolderSuccessionRefreshService
                     succession.SuccessorGroupValue
                 ))
                 .ToListAsync(cancellationToken);
+            // Rows that came out the same are left alone, so the change log key holds.
+            var unchanged = StoredRowSet.Matches(
+                _dbContext,
+                await _dbContext
+                    .Set<HolderSuccession>()
+                    .AsNoTracking()
+                    .ToListAsync(cancellationToken),
+                successions,
+                nameof(HolderSuccession.Id),
+                nameof(HolderSuccession.ComputedAt)
+            );
+            if (unchanged)
+                return;
             await _dbContext.Set<HolderSuccession>().ExecuteDeleteAsync(cancellationToken);
             _dbContext.AddRange(successions);
             await _dbContext.SaveChangesAsync(cancellationToken);

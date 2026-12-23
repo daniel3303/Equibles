@@ -15,6 +15,10 @@ namespace Equibles.CorporateActions.BusinessLogic;
 [Service]
 public class CorporateActionPriceReconciliationManager
 {
+    // How long a split counts as new. The provider restates a history within days of the split, so one it still
+    // refuses after this is left to the fair order.
+    private const int NewSplitDays = 14;
+
     private readonly StockSplitRepository _splitRepository;
     private readonly CashDividendRepository _dividendRepository;
     private readonly EquityIssuerRepository _stockRepository;
@@ -38,6 +42,7 @@ public class CorporateActionPriceReconciliationManager
     /// Both action types retain their exact captured listing; unknown ownership remains unresolved.
     /// Actions stay pending through their effective date so the provider history is not stamped
     /// before that session has settled and incorporated the adjustment.
+    /// A capped selection takes the series in turn, after those with a new split in up to half its places.
     /// </summary>
     public Task<PendingPriceReconciliationSelection> SelectPendingSeries(
         int maxPerCycle,
@@ -51,10 +56,22 @@ public class CorporateActionPriceReconciliationManager
     /// bar before it, so each such payment would cost a fetch to settle nothing. A lowered floor
     /// admits it again.
     /// </summary>
+    public Task<PendingPriceReconciliationSelection> SelectPendingSeries(
+        int maxPerCycle,
+        DateOnly settledBefore,
+        DateOnly historyFloor,
+        CancellationToken cancellationToken = default
+    ) => SelectPendingSeries(maxPerCycle, settledBefore, historyFloor, null, cancellationToken);
+
+    /// <summary>
+    /// As above, for a reconciler that fetches only the <paramref name="served"/> markets' histories; null serves every
+    /// market.
+    /// </summary>
     public async Task<PendingPriceReconciliationSelection> SelectPendingSeries(
         int maxPerCycle,
         DateOnly settledBefore,
         DateOnly historyFloor,
+        PriceReconciliationMarkets served,
         CancellationToken cancellationToken = default
     )
     {
@@ -62,9 +79,17 @@ public class CorporateActionPriceReconciliationManager
             IsolationLevel.ReadCommitted,
             cancellationToken
         );
-        var cursor = await GetCursorForUpdate(cancellationToken);
-        var splits = await LoadPendingSplits(settledBefore, cancellationToken);
-        var dividends = await LoadPendingDividends(settledBefore, historyFloor, cancellationToken);
+        var cursor = await GetCursorForUpdate(
+            CorporateActionPriceReconciliationCursor.DefaultName,
+            cancellationToken
+        );
+        var splits = await LoadPendingSplits(settledBefore, cancellationToken, served: served);
+        var dividends = await LoadPendingDividends(
+            settledBefore,
+            historyFloor,
+            cancellationToken,
+            served: served
+        );
         var pendingSeries = splits
             .Keys.Concat(dividends.Keys)
             .Distinct()
@@ -77,16 +102,24 @@ public class CorporateActionPriceReconciliationManager
                 key.EquityListingId
             ))
             .ToList();
-        var fairOrder = RotateAfterCursor(pendingSeries, cursor);
-        var selected = maxPerCycle > 0 ? fairOrder.Take(maxPerCycle).ToList() : fairOrder;
-
-        if (selected.Count > 0)
+        var newSplits = await TakeNewSplits(
+            pendingSeries,
+            maxPerCycle / 2,
+            settledBefore,
+            cancellationToken
+        );
+        var fairOrder = RotateAfterCursor(pendingSeries.Except(newSplits).ToList(), cursor);
+        if (maxPerCycle > 0)
+            fairOrder = fairOrder.Take(maxPerCycle - newSplits.Count).ToList();
+        if (fairOrder.Count > 0)
         {
-            var last = selected[^1];
-            cursor.LastEquityListingId = last.EquityListingId;
+            cursor.LastEquityListingId = fairOrder[^1].EquityListingId;
             cursor.UpdatedAt = DateTime.UtcNow;
-            await _cursorRepository.SaveChanges();
         }
+
+        var selected = newSplits.Concat(fairOrder).ToList();
+        if (selected.Count > 0)
+            await _cursorRepository.SaveChanges();
 
         await transaction.CommitAsync(cancellationToken);
 
@@ -97,21 +130,89 @@ public class CorporateActionPriceReconciliationManager
         );
     }
 
-    private async Task<CorporateActionPriceReconciliationCursor> GetCursorForUpdate(
+    /// <summary>
+    /// The pending actions of one listing, as <see cref="SelectPendingSeries(int, DateOnly, DateOnly, CancellationToken)"/>
+    /// selects them, without reading the whole install's queue or moving its cursor.
+    /// </summary>
+    public async Task<IReadOnlyList<PendingPriceReconciliationSeries>> SelectPendingSeries(
+        EquityListing listing,
+        DateOnly settledBefore,
+        DateOnly historyFloor,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var splits = await LoadPendingSplits(settledBefore, cancellationToken, listing.Id);
+        var dividends = await LoadPendingDividends(
+            settledBefore,
+            historyFloor,
+            cancellationToken,
+            listing.Id
+        );
+        return splits
+            .Keys.Concat(dividends.Keys)
+            .Distinct()
+            .Select(key => new PendingPriceReconciliationSeries(
+                key.EquityIssuerId,
+                key.ListedTicker,
+                splits.TryGetValue(key, out var pendingSplits) ? pendingSplits : [],
+                dividends.TryGetValue(key, out var pendingDividends) ? pendingDividends : [],
+                key.EquityListingId
+            ))
+            .ToList();
+    }
+
+    /// <summary>
+    /// The series with a new split, whose readers see no price before it until it is certified. Each gets one such turn a
+    /// day, whatever came of it, so a split the provider keeps refusing cannot hold the places; the fair order still
+    /// reaches it.
+    /// </summary>
+    private async Task<List<PendingPriceReconciliationSeries>> TakeNewSplits(
+        IReadOnlyList<PendingPriceReconciliationSeries> pendingSeries,
+        int places,
+        DateOnly settledBefore,
         CancellationToken cancellationToken
     )
     {
-        var cursor = await _cursorRepository.GetForUpdate(
-            CorporateActionPriceReconciliationCursor.DefaultName,
+        var newSince = settledBefore.AddDays(-NewSplitDays);
+        var waiting = pendingSeries
+            .Where(series => series.Splits.Any(split => split.EffectiveDate >= newSince))
+            .ToList();
+        if (places <= 0 || waiting.Count == 0)
+            return [];
+
+        // Every selection locks the fair order's row first, so no two can add this one together.
+        var cursor = await GetCursorForUpdate(
+            CorporateActionPriceReconciliationCursor.NewSplitsName,
             cancellationToken
         );
+        // The caller's day, never the clock's: a cycle that asks again after midnight still belongs to the day it started,
+        // whose newest splits are not eligible for it yet.
+        var day = settledBefore.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        if (cursor.UpdatedAt > day)
+            return [];
+        var last = cursor.UpdatedAt == day ? cursor.LastEquityListingId : null;
+        var taken = waiting
+            .Where(series => last == null || series.EquityListingId.CompareTo(last.Value) > 0)
+            .Take(places)
+            .ToList();
+        if (taken.Count > 0)
+        {
+            cursor.LastEquityListingId = taken[^1].EquityListingId;
+            cursor.UpdatedAt = day;
+        }
+        return taken;
+    }
+
+    private async Task<CorporateActionPriceReconciliationCursor> GetCursorForUpdate(
+        string name,
+        CancellationToken cancellationToken
+    )
+    {
+        var cursor = await _cursorRepository.GetForUpdate(name, cancellationToken);
         if (cursor != null)
             return cursor;
 
-        cursor = new CorporateActionPriceReconciliationCursor
-        {
-            Name = CorporateActionPriceReconciliationCursor.DefaultName,
-        };
+        cursor = new CorporateActionPriceReconciliationCursor { Name = name };
         _cursorRepository.Add(cursor);
         await _cursorRepository.SaveChanges();
         return cursor;
@@ -358,11 +459,26 @@ public class CorporateActionPriceReconciliationManager
 
     private async Task<
         Dictionary<PriceReconciliationKey, IReadOnlyList<PendingSplitSnapshot>>
-    > LoadPendingSplits(DateOnly settledBefore, CancellationToken cancellationToken)
+    > LoadPendingSplits(
+        DateOnly settledBefore,
+        CancellationToken cancellationToken,
+        Guid? listingId = null,
+        PriceReconciliationMarkets served = null
+    )
     {
-        var rows = await _splitRepository
+        var pending = _splitRepository
             .GetPendingPriceAdjustment()
             .Where(split => split.EquityListingId != null && split.EffectiveDate < settledBefore)
+            .Where(split => listingId == null || split.EquityListingId == listingId);
+        if (served != null)
+        {
+            var (countries, markets) = Markets(served);
+            pending = pending.Where(split =>
+                countries.Contains(split.Listing.MarketCountryCode)
+                || markets.Contains(split.Listing.MarketIdentifierCode)
+            );
+        }
+        var rows = await pending
             .Select(split => new
             {
                 split.Id,
@@ -405,18 +521,30 @@ public class CorporateActionPriceReconciliationManager
     > LoadPendingDividends(
         DateOnly settledBefore,
         DateOnly historyFloor,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Guid? listingId = null,
+        PriceReconciliationMarkets served = null
     )
     {
-        var rows = await _dividendRepository
+        var pending = _dividendRepository
             .GetPendingPriceAdjustment()
+            .Where(dividend => listingId == null || dividend.EquityListingId == listingId)
             .Where(dividend =>
                 dividend.EquityListingId != null
                 && dividend.Currency != null
                 && dividend.ExDate < settledBefore
                 && dividend.ExDate > historyFloor
                 && dividend.PriceAdjustmentUnservedTime == null
-            )
+            );
+        if (served != null)
+        {
+            var (countries, markets) = Markets(served);
+            pending = pending.Where(dividend =>
+                countries.Contains(dividend.Listing.MarketCountryCode)
+                || markets.Contains(dividend.Listing.MarketIdentifierCode)
+            );
+        }
+        var rows = await pending
             .Select(dividend => new
             {
                 dividend.Id,
@@ -427,6 +555,7 @@ public class CorporateActionPriceReconciliationManager
                 dividend.ExDate,
                 dividend.AmountPerShare,
                 dividend.Source,
+                dividend.SupersededPriceExDate,
             })
             .ToListAsync(cancellationToken);
         return rows.GroupBy(row => new PriceReconciliationKey(
@@ -447,11 +576,16 @@ public class CorporateActionPriceReconciliationManager
                                 row.AmountPerShare,
                                 row.Source,
                                 row.EquityListingId.Value,
-                                row.Currency
+                                row.Currency,
+                                row.SupersededPriceExDate
                             ))
                             .ToList()
             );
     }
+
+    private static (string[] Countries, string[] Markets) Markets(
+        PriceReconciliationMarkets served
+    ) => ([.. served.CountryCodes], [.. served.MarketIdentifierCodes]);
 
     private async Task<List<StockSplit>> LoadUnchangedSplits(
         PendingPriceReconciliationSeries selectedSeries,
@@ -509,7 +643,8 @@ public class CorporateActionPriceReconciliationManager
                     && dividend.AmountPerShare == selected.AmountPerShare
                     && dividend.Source == selected.Source
                     && dividend.EquityListingId == selected.EquityListingId
-                    && dividend.Currency == selected.Currency;
+                    && dividend.Currency == selected.Currency
+                    && dividend.SupersededPriceExDate == selected.SupersededPriceExDate;
             })
             .ToList();
     }
@@ -521,11 +656,14 @@ public class CorporateActionPriceReconciliationManager
         CancellationToken cancellationToken
     )
     {
-        if (priceSeriesDividends.Count == 0)
+        // A converted payment is in no provider's adjusted history, whatever a response lists beside its prices, so it
+        // is never stamped applied and stays unserved.
+        var stated = priceSeriesDividends.Where(dividend => dividend.Conversion == null).ToList();
+        if (stated.Count == 0)
             return [];
 
         var expectedByDate = CashDividendCaptureManager
-            .CombineSameDateDividends(priceSeriesDividends)
+            .CombineSameDateDividends(stated)
             .Where(dividend => dividend.ExDate < settledBefore)
             .ToDictionary(dividend => dividend.ExDate);
         if (expectedByDate.Count == 0)
@@ -534,24 +672,77 @@ public class CorporateActionPriceReconciliationManager
         var expectedDates = expectedByDate.Keys.ToList();
         var candidateIds = await _dividendRepository
             .GetByListing(selectedSeries.EquityListingId)
-            .Where(dividend => expectedDates.Contains(dividend.ExDate))
+            .Where(dividend =>
+                expectedDates.Contains(dividend.ExDate)
+                || (
+                    dividend.SupersededPriceExDate.HasValue
+                    && expectedDates.Contains(dividend.SupersededPriceExDate.Value)
+                )
+            )
             .Select(dividend => dividend.Id)
             .ToListAsync(cancellationToken);
-        var locked = await _dividendRepository.GetForUpdate(candidateIds, cancellationToken);
+        // Applied rows stay among the candidates so a date one of them owns is never claimed again.
+        var locked = (await _dividendRepository.GetForUpdate(candidateIds, cancellationToken))
+            .Where(dividend => dividend.EquityListingId == selectedSeries.EquityListingId)
+            .ToList();
 
-        return locked
+        var matched = locked
+            .Where(IsPricePending)
             .Where(dividend =>
-                dividend.PriceAdjustmentAppliedTime == null
-                || dividend.PriceAdjustmentAppliedAmountPerShare != dividend.AmountPerShare
-            )
-            .Where(dividend =>
-                dividend.EquityListingId == selectedSeries.EquityListingId
+                dividend.ConvertedFromCurrency == null
                 && expectedByDate.TryGetValue(dividend.ExDate, out var expected)
                 && dividend.AmountPerShare == expected.AmountPerShare
                 && dividend.Currency == expected.Currency
             )
             .ToList();
+        matched.AddRange(
+            MatchRecordedAliases(selectedSeries, locked, expectedByDate, settledBefore)
+        );
+        return matched;
     }
+
+    // The provider's history serves some payments a few days off the declared ex-date. Retiring
+    // that copy recorded its date on the surviving row, and only that explicit alias is matched
+    // here, never a nearby date: a response payment on it stamps the survivor when nothing else
+    // can own that payment.
+    private static IEnumerable<CashDividend> MatchRecordedAliases(
+        PendingPriceReconciliationSeries selectedSeries,
+        IReadOnlyCollection<CashDividend> locked,
+        IReadOnlyDictionary<DateOnly, CapturedDividend> expectedByDate,
+        DateOnly settledBefore
+    )
+    {
+        var ownedDates = locked.Select(dividend => dividend.ExDate).ToHashSet();
+        return locked
+            .Where(dividend => dividend.SupersededPriceExDate.HasValue)
+            .GroupBy(dividend => dividend.SupersededPriceExDate.GetValueOrDefault())
+            .Where(claims =>
+                expectedByDate.ContainsKey(claims.Key)
+                && claims.Count() == 1
+                && !ownedDates.Contains(claims.Key)
+            )
+            .Select(claims => (Dividend: claims.Single(), Expected: expectedByDate[claims.Key]))
+            .Where(claim =>
+                IsPricePending(claim.Dividend)
+                && claim.Dividend.EquityIssuerId == selectedSeries.EquityIssuerId
+                && claim.Dividend.ExDate < settledBefore
+                && !expectedByDate.ContainsKey(claim.Dividend.ExDate)
+                && claim.Dividend.ConvertedFromCurrency == null
+                && claim.Dividend.Currency == claim.Expected.Currency
+                && claim.Expected.Source == CashDividendSource.ChartFeed
+                && claim.Expected.RecordDate == null
+                && claim.Expected.PaymentDate == null
+                && DividendEvents.IsSameAmount(
+                    claim.Expected.AmountPerShare,
+                    claim.Dividend.AmountPerShare
+                )
+            )
+            .Select(claim => claim.Dividend);
+    }
+
+    private static bool IsPricePending(CashDividend dividend) =>
+        dividend.PriceAdjustmentAppliedTime == null
+        || dividend.PriceAdjustmentAppliedAmountPerShare != dividend.AmountPerShare;
 
     // A selected dividend the provider's replacement left out although it served bars past the
     // same-event window after its ex-date: refetching the same provider only repeats that answer.

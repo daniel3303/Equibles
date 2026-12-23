@@ -21,14 +21,14 @@ using Equibles.InsiderTrading.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.Data;
 using Equibles.Messaging;
+using Equibles.Prices.Data;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
 using Equibles.Web.Controllers;
 using Equibles.Web.FlashMessage.Contracts;
 using Equibles.Web.Services;
 using Equibles.Web.Services.Activity;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Repositories;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
@@ -63,7 +63,7 @@ public class StatusControllerMarkAsSeenNotFoundTests : IDisposable
             new InsiderTradingModuleConfiguration(),
             new CongressModuleConfiguration(),
             new FredModuleConfiguration(),
-            new YahooModuleConfiguration(),
+            new PricesModuleConfiguration(),
             new ErrorsModuleConfiguration(),
             new CftcModuleConfiguration(),
             new CboeModuleConfiguration()
@@ -103,6 +103,13 @@ public class StatusControllerMarkAsSeenNotFoundTests : IDisposable
             _dbContext,
             dataCountService,
             new ActivityFeedBroadcaster(),
+            Microsoft.Extensions.Options.Options.Create(
+                new Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions
+                {
+                    ApiKey = "eq_test",
+                }
+            ),
+            null,
             Substitute.For<ILogger<StatusController>>()
         );
         controller.ControllerContext = new ControllerContext

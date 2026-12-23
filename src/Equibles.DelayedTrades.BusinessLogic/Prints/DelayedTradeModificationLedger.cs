@@ -11,6 +11,10 @@ public sealed class DelayedTradeModificationLedger
     public int CancelledCount => _cancelled.Count;
     public int AmendedCount => _amendedLine.Count;
 
+    public bool IsModified(string tradeId) =>
+        !string.IsNullOrEmpty(tradeId)
+        && (_cancelled.Contains(tradeId) || _amendedLine.ContainsKey(tradeId));
+
     public static DelayedTradeModificationLedger Build(IEnumerable<DelayedTradePrint> prints)
     {
         var ledger = new DelayedTradeModificationLedger();

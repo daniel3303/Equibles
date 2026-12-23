@@ -5,6 +5,7 @@
     <PackageReference Include="Microsoft.Extensions.Http" />
     <PackageReference Include="Microsoft.Extensions.Options.DataAnnotations" />
     <PackageReference Include="Newtonsoft.Json" />
+    <PackageReference Include="PdfPig" />
   </ItemGroup>
 
   <ItemGroup>

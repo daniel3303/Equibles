@@ -1,10 +1,10 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Mcp.Contracts;
-using Equibles.Yahoo.Mcp.Tools;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Mcp.Contracts;
+using Equibles.Prices.Mcp.Tools;
+using Equibles.Prices.Repositories;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -132,15 +132,22 @@ public class StockPriceToolsDailyBarReleaseTests : ParadeDbMcpTestBase
         result.Should().NotContain("released later");
     }
 
+    // The held session is not missing data: the reply names the latest close the caller may read.
     [Fact]
-    public async Task GetStockPrices_OnlyTheHeldSession_SaysNoDataWithTheNote()
+    public async Task GetStockPrices_OnlyTheHeldSession_SaysNoSettledBarWithTheNote()
     {
         await Seed("DAY");
 
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
         var result = await Sut(Hold).GetStockPrices("DAY", "2026-07-31", "2026-07-31");
 
-        result.Should().StartWith("No price data found for DAY");
+        result
+            .Should()
+            .StartWith(
+                "No settled daily bar found for DAY from 2026-07-31 to 2026-07-31 — the latest settled close is 2026-07-30."
+            );
         result.TrimEnd().Should().EndWith(HoldNote);
+        outcome.Read().Should().Be(((string)null, (string)null));
     }
 
     [Fact]
@@ -176,18 +183,14 @@ public class StockPriceToolsDailyBarReleaseTests : ParadeDbMcpTestBase
         await Seed("TEC");
         var sut = Sut(Hold);
 
-        var outputs = new[]
-        {
-            await sut.GetOnBalanceVolume("TEC", "2026-07-01", "2026-08-31"),
-            await sut.GetAverageTrueRange("TEC", "2026-07-01", "2026-08-31", period: 2),
-            await sut.GetBollingerBands("TEC", "2026-07-01", "2026-08-31", period: 2),
-            await sut.GetStochasticOscillator("TEC", "2026-07-01", "2026-08-31", kPeriod: 2),
-        };
+        var output = await sut.GetTechnicalIndicators(
+            "TEC",
+            "obv, atr(2), bbands(2), stoch(2)",
+            "2026-07-01",
+            "2026-08-31"
+        );
 
-        foreach (var output in outputs)
-        {
-            output.Should().Contain("| 2026-07-30 |").And.NotContain("| 2026-07-31 |");
-            output.TrimEnd().Should().EndWith(HoldNote);
-        }
+        output.Should().Contain("| 2026-07-30 |").And.NotContain("| 2026-07-31 |");
+        output.TrimEnd().Should().EndWith(HoldNote);
     }
 }

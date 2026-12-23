@@ -14,4 +14,9 @@ public record RealtimeIngestionResult(
     int FilingsImported,
     DateOnly? EarliestFailedDate,
     bool HasMoreFilings = false
-);
+)
+{
+    // The 13F sweep can complete an untracked filing without writing a position, or commit
+    // positions before an attempt fails. The completion count alone cannot schedule maintenance.
+    public bool HoldingsMayHaveChanged { get; init; }
+}

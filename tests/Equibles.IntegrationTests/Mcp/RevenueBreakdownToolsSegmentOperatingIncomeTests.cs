@@ -84,7 +84,7 @@ public class RevenueBreakdownToolsSegmentOperatingIncomeTests : ParadeDbMcpTestB
 
         result.Should().Contain("**Segment operating income**");
         result.Should().Contain("**Segment operating margin** (%)");
-        result.Should().Contain("| Americas Segment | 34 |");
+        result.Should().Contain("| Americas Segment | 34.0 |");
         result.Should().Contain("same folded raw member QName and exact period match");
         result.Should().Contain("Total operating income (consolidated)");
         // The profit total must never be presented as revenue.
@@ -248,11 +248,7 @@ public class RevenueBreakdownToolsSegmentOperatingIncomeTests : ParadeDbMcpTestB
 
         var result = await Sut().GetRevenueBreakdown("NVDA");
 
-        result.Should().Contain("**Segment operating income**");
-        result.Should().Contain("Singapore");
-        result.Should().Contain("$11,000,000,000");
-        result.Should().Contain("$8,000,000,000");
-        result.Should().Contain("$2,000,000,000");
+        RevenueBreakdownToolBaseline.AssertOutput("income-and-margin", result);
     }
 
     [Fact]
@@ -339,7 +335,7 @@ public class RevenueBreakdownToolsSegmentOperatingIncomeTests : ParadeDbMcpTestB
         ];
 
         marginSection.Should().Contain("| Component | 2023-12-31 | 2024-12-31 |");
-        marginSection.Should().Contain("| Data Center | 25 | 25 |");
+        marginSection.Should().Contain("| Data Center | 25.0 | 25.0 |");
         marginSection.Should().NotContain("| Datacenter |");
     }
 

@@ -30,6 +30,28 @@ public sealed class StockOwnershipScope
 
     public DateOnly Today { get; init; }
 
+    /// <summary>
+    /// The change log digests the reader read before any lane's version, by
+    /// <see cref="Equibles.Holdings.Data.Models.HolderListChangeKeys"/> key; null when it read none.
+    /// </summary>
+    public IReadOnlyDictionary<string, long> ChangeDigests { get; internal set; }
+
+    /// <summary>
+    /// This scope over another loaded instance of the issuer, for a part of the read that runs on
+    /// another connection: lanes may load navigations, which only the instance's own context can.
+    /// </summary>
+    internal StockOwnershipScope On(EquityIssuer stock) =>
+        new()
+        {
+            Stock = stock,
+            ListedTicker = ListedTicker,
+            ExactListing = ExactListing,
+            Anchor = Anchor,
+            Splits = Splits,
+            Today = Today,
+            ChangeDigests = ChangeDigests,
+        };
+
     public string PrimaryTicker => Stock.Presentation.Listing.Ticker;
 
     public bool IsPrimaryListing =>
@@ -63,7 +85,7 @@ public sealed class StockOwnershipScope
         ListingId(listedTicker) is { } listingId
         && ShareCountSplitScope.HasUnresolvedBasis(Splits, listingId, asOf);
 
-    private Guid? ListingId(string listedTicker)
+    internal Guid? ListingId(string listedTicker)
     {
         var ticker = listedTicker ?? PrimaryTicker;
         if (string.Equals(ticker, PrimaryTicker, StringComparison.OrdinalIgnoreCase))

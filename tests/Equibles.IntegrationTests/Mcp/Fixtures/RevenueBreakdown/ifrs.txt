@@ -1,0 +1,17 @@
+Revenue breakdown for IFRSN (IFRS Networks Oyj) — annual fiscal years, latest restated values:
+_Components are shown exactly as the issuer tags them: a renamed member appears as a new row, so '—' gaps can reflect renames or reclassifications rather than zero revenue._
+
+**By segment** (EUR):
+
+| Component | 2025-12-31 |
+|-----------|---:|
+| Mobile Networks | 7,800,000,000 |
+| Cloud And Network Services | 2,606,000,000 |
+| **Total revenue (consolidated)** | 19,889,000,000 |
+
+**By geography** (EUR):
+
+| Component | 2025-12-31 |
+|-----------|---:|
+| United States | 5,871,000,000 |
+| **Total revenue (consolidated)** | 19,889,000,000 |

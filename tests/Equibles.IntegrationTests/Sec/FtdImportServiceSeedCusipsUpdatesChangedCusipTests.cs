@@ -1471,7 +1471,11 @@ public class FtdImportServiceSeedCusipsUpdatesChangedCusipTests : IAsyncLifetime
         await bus.Received(1)
             .Publish(
                 Arg.Is<StockCusipChanged>(e =>
-                    e.CommonStockId == stock.Id && e.PreviousCusip == "G03456129" && e.Cusip == null
+                    e.CommonStockId == stock.Id
+                    && e.PreviousCusip == "G03456129"
+                    && e.Cusip == null
+                    // It still resolves to the issuer, at the units' listing now.
+                    && e.ChangedCusips.SequenceEqual(new[] { "G03456129" })
                 ),
                 Arg.Any<CancellationToken>()
             );
@@ -1502,10 +1506,8 @@ public class FtdImportServiceSeedCusipsUpdatesChangedCusipTests : IAsyncLifetime
             await seed.SaveChangesAsync();
         }
         var ctx = FreshContext();
-        var manager = new EquityIdentityManager(
-            new EquityIssuerRepository(ctx),
-            Substitute.For<IBus>()
-        );
+        var bus = Substitute.For<IBus>();
+        var manager = new EquityIdentityManager(new EquityIssuerRepository(ctx), bus);
 
         (await manager.ReassignSiblingCusip(stock.Id, "32043P205", "FGBI", "FGBIP"))
             .Should()
@@ -1517,6 +1519,15 @@ public class FtdImportServiceSeedCusipsUpdatesChangedCusipTests : IAsyncLifetime
             .Be("32043P106");
         var evidence = await verify.Set<EquityListingCusipEvidence>().SingleAsync();
         (evidence.ListedTicker, evidence.Cusip).Should().Be(("FGBIP", "32043P205"));
+        // The CUSIP that moved to the preferred, with the one left behind at the listing it came
+        // from: both were stored as one row there.
+        await bus.Received(1)
+            .Publish(
+                Arg.Is<StockCusipChanged>(e =>
+                    e.ChangedCusips.SequenceEqual(new[] { "32043P106", "32043P205" })
+                ),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
@@ -1893,6 +1904,120 @@ public class FtdImportServiceSeedCusipsUpdatesChangedCusipTests : IAsyncLifetime
             AccessionNumber = accession,
             FiledDate = new DateOnly(2026, 8, 14),
         };
+
+    // BIP's Toronto line was refused because its US line kept the limited partnership's CINS after
+    // SEC moved the ticker to the successor's CIK on 2026-11-20. Adoption retired that CINS to an alias
+    // and recorded the handover; a row settled before it still names the CINS and must not bring it
+    // back, while the first row settled after it names the successor's own.
+    [Fact]
+    public async Task SeedCusips_SuccessorLine_IgnoresRowsSettledBeforeTheHandover()
+    {
+        var handover = new DateOnly(2026, 11, 20);
+        var stock = await SeedSuccessorLine(handover);
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            seed.Set<EquityIssuerCusipAlias>()
+                .Add(new EquityIssuerCusipAlias { EquityIssuerId = stock.Id, Cusip = "G16252101" });
+            await seed.SaveChangesAsync();
+        }
+        var tickers = new Dictionary<string, Guid> { ["BIP"] = stock.Id };
+        var sut = CreateSut(Substitute.For<IBus>());
+
+        var stale = await InvokeSeedCusips(
+            sut,
+            BuildRecords(("BIP", "G16252101", new DateOnly(2026, 11, 13))),
+            tickers
+        );
+
+        stale.Should().Be(0);
+        using (var verify = FreshContext())
+        {
+            (await verify.Set<EquityIssuer>().SingleAsync())
+                .Presentation.Listing.Security.Cusip.Should()
+                .BeNull();
+            (await verify.Set<EquityIssuerCusipAlias>().SingleAsync())
+                .Cusip.Should()
+                .Be("G16252101");
+        }
+
+        var proven = await InvokeSeedCusips(
+            sut,
+            BuildRecords(
+                ("BIP", "G16252101", new DateOnly(2026, 11, 13)),
+                ("BIP", "G1625A107", new DateOnly(2026, 11, 24))
+            ),
+            tickers
+        );
+
+        proven.Should().Be(1);
+        using var after = FreshContext();
+        (await after.Set<EquityIssuer>().SingleAsync())
+            .Presentation.Listing.Security.Cusip.Should()
+            .Be("G1625A107");
+    }
+
+    // Finding: the successor's CUSIP is already the presentation ticker's listed claim; with the
+    // released line holding no CUSIP there is no sibling to displace, and the claim is promoted.
+    [Fact]
+    public async Task SeedCusips_SuccessorLineWithoutACusip_PromotesItsTickersListedClaim()
+    {
+        var handover = new DateOnly(2026, 11, 20);
+        var stock = await SeedSuccessorLine(handover);
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            seed.Set<EquityListingCusipEvidence>()
+                .Add(
+                    new EquityListingCusipEvidence
+                    {
+                        EquityIssuerId = stock.Id,
+                        ListedTicker = "BIP",
+                        Cusip = "G1625A107",
+                    }
+                );
+            await seed.SaveChangesAsync();
+        }
+
+        var seeded = await InvokeSeedCusips(
+            CreateSut(Substitute.For<IBus>()),
+            BuildRecords(("BIP", "G1625A107", new DateOnly(2026, 11, 24))),
+            new Dictionary<string, Guid> { ["BIP"] = stock.Id }
+        );
+
+        seeded.Should().Be(1);
+        using var verify = FreshContext();
+        (await verify.Set<EquityIssuer>().SingleAsync())
+            .Presentation.Listing.Security.Cusip.Should()
+            .Be("G1625A107");
+        (await verify.Set<EquityListingCusipEvidence>().AnyAsync()).Should().BeFalse();
+    }
+
+    // A US line continued under the successor's CIK on handover, its CUSIP released by the adoption.
+    private async Task<EquityIssuer> SeedSuccessorLine(DateOnly handover)
+    {
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "BIP",
+            Name: "Brookfield Infrastructure Partners Inc.",
+            Cik: "2155396",
+            SecondaryCiks: ["1406234"]
+        );
+        await using var seed = _fixture.CreateDbContext();
+        seed.Set<EquityIssuer>().Add(stock);
+        seed.Set<EquityIssuerSuccession>()
+            .Add(
+                new EquityIssuerSuccession
+                {
+                    EquityIssuerId = stock.Id,
+                    PredecessorCik = "1406234",
+                    SuccessorCik = "2155396",
+                    Ticker = "BIP",
+                    HandoverOn = handover,
+                    ReleasedCusip = "G16252101",
+                    ReleasedIsin = "BMG162521014",
+                }
+            );
+        await seed.SaveChangesAsync();
+        return stock;
+    }
 
     private FtdImportService CreateSut(IBus bus) =>
         CreateSut(bus, Substitute.For<ISecEdgarClient>());

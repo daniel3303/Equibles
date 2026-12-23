@@ -10,6 +10,7 @@ public enum SecFormFamily
     Proxy,
     Registration,
     TenderOffer,
+    BusinessCombination,
     LateFilingNotice,
     AnnualReportToHolders,
     Ownership,
@@ -55,6 +56,11 @@ public static class SecForms
         new(DocumentType.TwentyFa, SecFormFamily.Periodic, DocumentType.TwentyF),
         new(DocumentType.FortyF, SecFormFamily.Periodic),
         new(DocumentType.FortyFa, SecFormFamily.Periodic, DocumentType.FortyF),
+        // A registered fund reports to its shareholders on N-CSR and N-CSRS where a company files 10-K and 10-Q.
+        new(DocumentType.NCsr, SecFormFamily.Periodic),
+        new(DocumentType.NCsrA, SecFormFamily.Periodic, DocumentType.NCsr),
+        new(DocumentType.NCsrs, SecFormFamily.Periodic),
+        new(DocumentType.NCsrsA, SecFormFamily.Periodic, DocumentType.NCsrs),
         new(DocumentType.EightK, SecFormFamily.Current),
         new(DocumentType.EightKa, SecFormFamily.Current, DocumentType.EightK),
         new(DocumentType.SixK, SecFormFamily.Current),
@@ -101,6 +107,7 @@ public static class SecForms
             SecFormFamily.TenderOffer,
             DocumentType.TenderOfferResponse
         ),
+        new(DocumentType.BusinessCombinationCommunication, SecFormFamily.BusinessCombination),
         new(DocumentType.LateTenK, SecFormFamily.LateFilingNotice),
         new(DocumentType.LateTenQ, SecFormFamily.LateFilingNotice),
         new(DocumentType.LateTwentyF, SecFormFamily.LateFilingNotice),
@@ -115,6 +122,30 @@ public static class SecForms
         new(DocumentType.Form144, SecFormFamily.Ownership),
         new(DocumentType.FormD, SecFormFamily.Offering),
         new(DocumentType.FormDa, SecFormFamily.Offering, DocumentType.FormD),
+        // Read market-wide from the daily index into crowdfunding notices, never through an issuer's feed.
+        new(DocumentType.FormC, SecFormFamily.Offering, SyncedByDefault: false),
+        new(
+            DocumentType.FormCa,
+            SecFormFamily.Offering,
+            DocumentType.FormC,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.FormCu, SecFormFamily.Offering, SyncedByDefault: false),
+        new(
+            DocumentType.FormCuA,
+            SecFormFamily.Offering,
+            DocumentType.FormCu,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.FormCar, SecFormFamily.Offering, SyncedByDefault: false),
+        new(
+            DocumentType.FormCarA,
+            SecFormFamily.Offering,
+            DocumentType.FormCar,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.FormCtr, SecFormFamily.Offering, SyncedByDefault: false),
+        new(DocumentType.FormCw, SecFormFamily.Offering, SyncedByDefault: false),
         new(DocumentType.NCen, SecFormFamily.Fund),
         new(DocumentType.NCenA, SecFormFamily.Fund, DocumentType.NCen),
         new(DocumentType.NportP, SecFormFamily.Fund),

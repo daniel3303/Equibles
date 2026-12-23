@@ -47,7 +47,7 @@ public static class TestDbContextFactory
         // module boundaries and get pulled into the model transitively:
         //  - Media: File carries a value-converted StorageProvider; without the converter EF
         //    treats it as an entity and model-building throws.
-        //  - CorporateActions: StockSplit is queried by split-adjustment used from Finra/Yahoo/
+        //  - CorporateActions: StockSplit is queried by split-adjustment used from Finra/Prices/
         //    Holdings/Insider managers; without it the StockSplit DbSet can't be resolved.
         // Mirror production and the ParadeDb fixture, which always include both.
         var ensured = new List<IModuleConfiguration>(modules);

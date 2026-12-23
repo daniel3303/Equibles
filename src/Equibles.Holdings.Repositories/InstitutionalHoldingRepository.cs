@@ -5,6 +5,7 @@ using Equibles.CommonStocks.Data.Models.Taxonomies;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Data;
+using Equibles.Holdings.Data;
 using Equibles.Holdings.Data.Extensions;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories.Extensions;
@@ -23,6 +24,44 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     // holding and its 13D/G stake from both rendering and double-counting ownership (GH-4449).
     private static readonly Expression<Func<InstitutionalHolding, bool>> Is13F = h =>
         h.FilingType == FilingType.Form13F;
+
+    /// <summary>
+    /// The titles of class 13F filers gave each (issuer, CUSIP) pair, upper-cased, with the distinct
+    /// filers behind each, over the pair's newest <paramref name="newestPositions"/> positions. The
+    /// two lists pair up by position, and every CUSIP is upper case.
+    /// </summary>
+    public Task<List<ClassTitleFilers>> Get13FClassTitles(
+        IReadOnlyCollection<Guid> issuerIds,
+        IReadOnlyCollection<string> cusips,
+        int newestPositions,
+        CancellationToken cancellationToken
+    )
+    {
+        // Each pair is its own index lookup. One join over all pairs reads whole issuers, and a mega
+        // cap's full history alone takes most of a minute, hence the limit.
+        var issuers = issuerIds.ToArray();
+        var numbers = cusips.ToArray();
+        return DbContext
+            .Database.SqlQuery<ClassTitleFilers>(
+                $"""
+                SELECT pair.issuer AS "EquityIssuerId", pair.cusip AS "Cusip", title."Title", title."Filers"
+                FROM unnest({issuers}::uuid[], {numbers}::text[]) AS pair(issuer, cusip)
+                CROSS JOIN LATERAL (
+                    SELECT upper(btrim(coalesce(position."TitleOfClass", ''))) AS "Title",
+                        count(DISTINCT position."InstitutionalHolderId")::int AS "Filers"
+                    FROM (
+                        SELECT "TitleOfClass", "InstitutionalHolderId"
+                        FROM "InstitutionalHolding"
+                        WHERE "EquityIssuerId" = pair.issuer AND upper("Cusip") = pair.cusip
+                            AND "FilingType" = {(int)FilingType.Form13F}
+                        ORDER BY "ReportDate" DESC LIMIT {newestPositions}
+                    ) AS position
+                    GROUP BY 1
+                ) AS title
+                """
+            )
+            .ToListAsync(cancellationToken);
+    }
 
     public IQueryable<InstitutionalHolding> GetByStock(EquityIssuer stock, DateOnly reportDate)
     {
@@ -66,8 +105,123 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     ) => Get13FByListing(stock, listedTicker, reportDate).Include(h => h.InstitutionalHolder);
 
     /// <summary>
+    /// One listed security's 13F common-share rows at the given quarter ends, each with its filer,
+    /// read inside the positions index one stored label at a time: a single predicate for the
+    /// primary listing's two labels made the planner walk every sibling series of a fund trust.
+    /// </summary>
+    public IQueryable<ListingSharePosition> Get13FSharePositionsByListing(
+        EquityIssuer stock,
+        string listedTicker,
+        IReadOnlyCollection<DateOnly> reportDates
+    ) =>
+        ListingLabels(stock, listedTicker)
+            .Select(rows =>
+                CommonShareRows(rows, reportDates)
+                    .Select(h => new ListingSharePosition
+                    {
+                        InstitutionalHolderId = h.InstitutionalHolderId,
+                        ReportDate = h.ReportDate,
+                        ListedTicker = h.ListedTicker,
+                        Shares = h.Shares,
+                        Value = h.Value,
+                        Unvalued = h.ValuePending || h.ValueUnavailable,
+                        FilingDate = h.FilingDate,
+                        AccessionNumber = h.AccessionNumber,
+                        HolderCik = h.InstitutionalHolder.Cik,
+                        HolderName = h.InstitutionalHolder.Name,
+                        HolderStateOrCountry = h.InstitutionalHolder.StateOrCountry,
+                    })
+            )
+            .Aggregate((all, label) => all.Concat(label));
+
+    /// <summary>
+    /// A content hash of every withheld 13F book at the given quarters, which the holder list's 13F
+    /// lane reads beside the positions; the positions themselves are versioned by the change log.
+    /// </summary>
+    public Task<decimal> GetWithheldBooksHash(
+        IReadOnlyCollection<DateOnly> reportDates,
+        CancellationToken cancellationToken = default
+    ) =>
+        DbContext
+            .Set<Form13FConfidentialFiling>()
+            .Where(f => reportDates.Contains(f.ReportDate) && f.DisclosedPositionCount == 0)
+            .SumAsync(
+                f =>
+                    (decimal)
+                        HoldingsDbFunctions.HashText(
+                            f.AccessionNumber + "|" + f.FilerCik + "|" + f.ReportDate.DayNumber,
+                            0
+                        ),
+                cancellationToken
+            );
+
+    /// <summary>
+    /// A content hash of every filer's 13F filings at the given quarters, read inside the quarter's
+    /// filings index: whether and what each filer reported, which decides who the holder list
+    /// compares. Unchanged rewrites of a rollup leave it as it was.
+    /// </summary>
+    public Task<decimal> GetQuarterFilingsHash(
+        IReadOnlyCollection<DateOnly> reportDates,
+        CancellationToken cancellationToken = default
+    ) =>
+        DbContext
+            .Set<InstitutionalFiling>()
+            .Where(f => f.FilingType == FilingType.Form13F && reportDates.Contains(f.ReportDate))
+            .SumAsync(
+                f =>
+                    (decimal)
+                        HoldingsDbFunctions.HashText(
+                            f.AccessionNumber
+                                + "|"
+                                + f.InstitutionalHolderId
+                                + "|"
+                                + f.ReportDate.DayNumber
+                                + "|"
+                                + f.PositionCount
+                                + "|"
+                                + (f.IsAmendment ? "a" : "")
+                                + (f.DeclaredTotalValue == 0 ? "z" : ""),
+                            0
+                        ),
+                cancellationToken
+            );
+
+    // One exact listing's 13F rows, a query per stored label, as Get13FHistoryByListing scopes
+    // them: the primary listing's rows carry no label or the presentation ticker, a secondary
+    // listing's its own ticker.
+    private IQueryable<InstitutionalHolding>[] ListingLabels(
+        EquityIssuer stock,
+        string listedTicker
+    )
+    {
+        var rows = GetAll().Where(Is13F).Where(h => h.EquityIssuerId == stock.Id);
+        var presentation = stock.Presentation.Listing.Ticker;
+        return string.Equals(listedTicker, presentation, StringComparison.OrdinalIgnoreCase)
+            ?
+            [
+                rows.Where(h => h.ListedTicker == null),
+                rows.Where(h => h.ListedTicker == presentation),
+            ]
+            : [rows.Where(h => h.ListedTicker == listedTicker)];
+    }
+
+    // The common-share rows, option legs and principal amounts left out, at the given quarters:
+    // the positions index's own filter, so a read of them stays inside it.
+    private static IQueryable<InstitutionalHolding> CommonShareRows(
+        IQueryable<InstitutionalHolding> rows,
+        IReadOnlyCollection<DateOnly> reportDates
+    ) =>
+        rows.Where(h =>
+            reportDates.Contains(h.ReportDate)
+            && h.ShareType == ShareType.Shares
+            && h.OptionType == null
+        );
+
+    /// <summary>
     /// Every filer's 13F common-share positions in these issuers at a quarter end, summed per
     /// listing, without put/call or principal legs: the peer holdings shareholder targeting reads.
+    /// A row without a share count is left out, as the filer's book (<c>EquityAum</c>) these
+    /// values are weighed against leaves it out.
     /// </summary>
     public IQueryable<HolderListingValue> Get13FListingValuesAt(
         IReadOnlyCollection<Guid> issuerIds,
@@ -80,6 +234,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 && h.ReportDate == reportDate
                 && h.ShareType == ShareType.Shares
                 && h.OptionType == null
+                && h.Shares > 0
             )
             .GroupBy(h => new
             {
@@ -95,6 +250,24 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 Shares = g.Sum(h => h.Shares),
                 Value = g.Sum(h => h.Value),
             });
+
+    /// <summary>
+    /// Distinct 13F filers with a positive common-share position in <paramref name="issuerId"/>
+    /// at <paramref name="reportDate"/>, read inside the covering positions index instead of the
+    /// presence table's heap.
+    /// </summary>
+    public IQueryable<Guid> Get13FCommonShareHolderIdsAt(Guid issuerId, DateOnly reportDate) =>
+        GetAll()
+            .Where(Is13F)
+            .Where(h =>
+                h.EquityIssuerId == issuerId
+                && h.ReportDate == reportDate
+                && h.ShareType == ShareType.Shares
+                && h.OptionType == null
+                && h.Shares > 0
+            )
+            .Select(h => h.InstitutionalHolderId)
+            .Distinct();
 
     // Same stock/date 13F-only filter as Get13FByStock, with the InstitutionalHolder navigation
     // eagerly loaded for callers that render holder fields while aggregating rows.
@@ -680,10 +853,11 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         // Exact listings (ETF series, sibling classes) read their own snapshot rows under the
         // stock spine's rules: bounded by the listing's newest live 13F date, which is kept
         // while the refresh lags. A quarter whose row predates the figures is resolved live.
-        var latestLiveDate = await Get13FHistoryByListing(stock, listedTicker)
-            .OrderByDescending(h => h.ReportDate)
-            .Select(h => (DateOnly?)h.ReportDate)
-            .FirstOrDefaultAsync(cancellationToken);
+        var latestLiveDate = await GetLatest13FReportDateByListing(
+            stock,
+            listedTicker,
+            cancellationToken
+        );
         if (latestLiveDate is not { } latest)
             return [];
         var rows = await GetListingActivitySnapshots(stock, listedTicker)
@@ -712,6 +886,39 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         return dates.OrderByDescending(date => date).ToList();
     }
 
+    // The newest quarter among one listing's live 13F rows, null when it has none. A primary
+    // listing's rows sit under no ticker or its own, and each label is one seek of the listing
+    // index. Rows with no ticker are sorted by the ticker before the quarter: a null test fixes no
+    // value the planner can drop from the index order, so a sort by quarter alone walked the
+    // issuer's quarters instead, through every sibling series of a trust.
+    public async Task<DateOnly?> GetLatest13FReportDateByListing(
+        EquityIssuer stock,
+        string listedTicker,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var presentationTicker = stock.Presentation.Listing.Ticker;
+        var isPrimary = string.Equals(
+            listedTicker,
+            presentationTicker,
+            StringComparison.OrdinalIgnoreCase
+        );
+        var label = isPrimary ? presentationTicker : listedTicker;
+        var rows = GetAll().Where(Is13F).Where(h => h.EquityIssuerId == stock.Id);
+        var labelled = rows.Where(h => h.ListedTicker == label)
+            .OrderByDescending(h => h.ReportDate)
+            .Select(h => (DateOnly?)h.ReportDate)
+            .Take(1);
+        if (!isPrimary)
+            return await labelled.FirstOrDefaultAsync(cancellationToken);
+        var unlabelled = rows.Where(h => h.ListedTicker == null)
+            .OrderByDescending(h => h.ListedTicker)
+            .ThenByDescending(h => h.ReportDate)
+            .Select(h => (DateOnly?)h.ReportDate)
+            .Take(1);
+        return (await labelled.Concat(unlabelled).ToListAsync(cancellationToken)).Max();
+    }
+
     // Closed-quarter snapshot rows of one exact listing. The primary listing's rows are keyed
     // by the presentation ticker, which absorbs legacy null labels, so the requested spelling
     // is normalised the same way Get13FHistoryByListing scopes the live rows.
@@ -735,6 +942,17 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 && row.PriceSeriesTicker == seriesTicker
             );
     }
+
+    // Closed-quarter listing snapshot rows for one stock across all of its listed tickers.
+    // Single-listing issuers can read issuer-wide concentration directly from this row instead
+    // of grouping twelve quarters of holdings; multi-class quarters carry multiple positive
+    // listing rows and fall back to live grouping.
+    public IQueryable<StockQuarterlyListingActivity> GetListingActivitySnapshots(
+        EquityIssuer stock
+    ) =>
+        DbContext
+            .Set<StockQuarterlyListingActivity>()
+            .Where(row => row.EquityIssuerId == stock.Id && !row.IsCombined);
 
     // Snapshot-backed twin for request paths. The live DISTINCT above scans every historical
     // position for a heavily held stock; under ingest pressure that scan exhausted the 30-second
@@ -898,11 +1116,12 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         CancellationToken cancellationToken = default
     ) => GetHolderQuarterlySnapshotsSnapshotBacked([holder.Id], cancellationToken);
 
-    // Version stamp for process-local market-aggregate caches. DirtyAt is set in the import
-    // transaction and cleared only after every quarter snapshot has rebuilt, so callers bypass
-    // the process cache during the ingest-to-refresh gap while still serving the bounded existing
-    // snapshot. ComputedAt changes on every completed rebuild and invalidates the fixed cache key
-    // without an inter-process signal.
+    // Version stamp for process-local market-aggregate caches. DirtyAt is stamped by a consumer
+    // after an import commits its rollups and publishes over the bus, and cleared only after every
+    // quarter snapshot has rebuilt, so callers bypass the process cache from then until the
+    // refresh, while still serving the bounded existing snapshot; between the commit and that
+    // stamp the quarter still reads clean. ComputedAt changes on every completed rebuild and
+    // invalidates the fixed cache key without an inter-process signal.
     public async Task<HoldingsSnapshotState> GetMarketActivitySnapshotState(
         DateOnly reportDate,
         DateOnly previousReportDate,
@@ -1143,15 +1362,26 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     // table. A brand-new filer entity (often a CIK migration of an existing manager)
     // shows its whole book as a "buy"; flagging first-time filers lets the consumer
     // tell a genuinely new position from a filer-identity artifact.
+    // One seek per holder on (InstitutionalHolderId, ReportDate): grouping the holders' rows instead
+    // read every 13F position the largest filers ever reported (millions of rows, past the API's
+    // statement timeout) to keep one date each.
     public IQueryable<KeyValuePair<Guid, DateOnly>> GetEarliest13FReportDates(
         IReadOnlyCollection<Guid> holderIds
     )
     {
-        return GetAll()
-            .Where(Is13F)
-            .Where(h => holderIds.Contains(h.InstitutionalHolderId))
-            .GroupBy(h => h.InstitutionalHolderId)
-            .Select(g => new KeyValuePair<Guid, DateOnly>(g.Key, g.Min(h => h.ReportDate)));
+        var holdings = GetAll().Where(Is13F);
+        return DbContext
+            .Set<InstitutionalHolder>()
+            .Where(holder => holderIds.Contains(holder.Id))
+            .Select(holder => new
+            {
+                holder.Id,
+                First = holdings
+                    .Where(h => h.InstitutionalHolderId == holder.Id)
+                    .Min(h => (DateOnly?)h.ReportDate),
+            })
+            .Where(row => row.First != null)
+            .Select(row => new KeyValuePair<Guid, DateOnly>(row.Id, row.First.Value));
     }
 
     // Per-stock churn between two 13F quarters: how many filers initiated a position
@@ -1224,6 +1454,21 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                     )
             );
 
+    // The newest stored quarter's rows of active listings, found through the ReportDate index,
+    // for a caller that wants a widely held listing without reading any position.
+    public IQueryable<StockQuarterlyActivity> GetNewestStockActivitySnapshots() =>
+        DbContext
+            .Set<StockQuarterlyActivity>()
+            .Where(snapshot =>
+                snapshot.ReportDate
+                    == DbContext.Set<StockQuarterlyActivity>().Max(newest => newest.ReportDate)
+                && DbContext
+                    .Set<EquityIssuer>()
+                    .Any(stock =>
+                        stock.Id == snapshot.EquityIssuerId && stock.Presentation.Listing.Active
+                    )
+            );
+
     public IQueryable<StockQuarterlyActivity> GetStockActivitySnapshotsByStock(
         EquityIssuer stock
     ) => DbContext.Set<StockQuarterlyActivity>().Where(s => s.EquityIssuerId == stock.Id);
@@ -1239,11 +1484,19 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             .OrderByDescending(h => h.ReportDate)
             .Select(h => (DateOnly?)h.ReportDate)
             .FirstOrDefaultAsync(cancellationToken);
-        if (latestLiveDate is not { } latest)
-        {
-            return [];
-        }
+        return latestLiveDate is { } latest
+            ? await GetStockActivitySnapshotsByStockSnapshotBacked(stock, latest, cancellationToken)
+            : [];
+    }
 
+    // The same trend for a caller that already read the stock's dates: latest is the first of
+    // Get13FReportDatesByStockSnapshotBacked, which is always the newest live row's.
+    public async Task<List<StockQuarterlyActivity>> GetStockActivitySnapshotsByStockSnapshotBacked(
+        EquityIssuer stock,
+        DateOnly latest,
+        CancellationToken cancellationToken = default
+    )
+    {
         var snapshots = await GetStockActivitySnapshotsByStock(stock)
             .Where(s => s.ReportDate <= latest)
             .AsNoTracking()
@@ -1294,10 +1547,11 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         CancellationToken cancellationToken = default
     )
     {
-        var latestLiveDate = await Get13FHistoryByListing(stock, listedTicker)
-            .OrderByDescending(h => h.ReportDate)
-            .Select(h => (DateOnly?)h.ReportDate)
-            .FirstOrDefaultAsync(cancellationToken);
+        var latestLiveDate = await GetLatest13FReportDateByListing(
+            stock,
+            listedTicker,
+            cancellationToken
+        );
         if (latestLiveDate is not { } latest)
             return [];
 
@@ -2207,6 +2461,21 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                     .Select(f => f.AccessionNumber)
             );
 
+    /// <summary>
+    /// The stored 13F positions of the given accessions filed under one of the given CUSIPs.
+    /// A row keeps the filer's spelling of the CUSIP, so pass the CUSIPs uppercase.
+    /// </summary>
+    public IQueryable<InstitutionalHolding> Get13FByAccessionsAndCusips(
+        IReadOnlyCollection<string> accessions,
+        IReadOnlyCollection<string> uppercaseCusips
+    ) =>
+        GetAll()
+            .Where(h =>
+                h.FilingType == FilingType.Form13F
+                && accessions.Contains(h.AccessionNumber)
+                && uppercaseCusips.Contains(h.Cusip.ToUpper())
+            );
+
     public IQueryable<InstitutionalFiling> GetFilingsByHolder(
         InstitutionalHolder holder,
         DateOnly reportDate
@@ -2581,15 +2850,52 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             });
     }
 
+    // One listed security's badge. A primary listing's rows sit under no ticker or its own, and
+    // each label is read as its own range of the listing filing-activity index: a null test beside
+    // an equality is one filter over the issuer's whole window, every sibling series of a trust.
+    // The label is compared under that index's collation, the only way a label seeks it.
     public IQueryable<FilingActivitySummary> GetFilingActivitySummary(
         EquityIssuer stock,
         string listedTicker,
         DateOnly since
     )
     {
-        return Get13FHistoryByListing(stock, listedTicker)
-            .Where(h => h.FilingDate >= since)
-            .GroupBy(h => h.EquityIssuerId)
+        var presentationTicker = stock.Presentation.Listing.Ticker;
+        var isPrimary = string.Equals(
+            listedTicker,
+            presentationTicker,
+            StringComparison.OrdinalIgnoreCase
+        );
+        var label = isPrimary ? presentationTicker : listedTicker;
+        var filed = GetAll()
+            .Where(Is13F)
+            .Where(h => h.EquityIssuerId == stock.Id && h.FilingDate >= since);
+        var labelled = filed
+            .Where(h =>
+                EF.Functions.Collate(
+                    h.ListedTicker,
+                    HoldingsModuleConfiguration.ListingFilingActivityLabelCollation
+                ) == label
+            )
+            .Select(h => new
+            {
+                h.EquityIssuerId,
+                h.AccessionNumber,
+                h.InstitutionalHolderId,
+            });
+        var rows = isPrimary
+            ? labelled.Concat(
+                filed
+                    .Where(h => h.ListedTicker == null)
+                    .Select(h => new
+                    {
+                        h.EquityIssuerId,
+                        h.AccessionNumber,
+                        h.InstitutionalHolderId,
+                    })
+            )
+            : labelled;
+        return rows.GroupBy(h => h.EquityIssuerId)
             .Select(g => new FilingActivitySummary
             {
                 FilingCount = g.Select(h => h.AccessionNumber).Distinct().Count(),
@@ -2653,7 +2959,8 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     // whose 13D/G event date coincides with the quarter end, and that same coincidence must
     // not mark the fund as "filed" and drop its carried prior 13F row (GH-4449). The has-filed
     // test stays UNSCOPED by stock on purpose: a fund that filed this quarter without this
-    // stock proved it sold out, so its prior row must not carry forward.
+    // stock proved it sold out, so its prior row must not carry forward. Both quarters are also
+    // stated as one bound the index can seek, since the carry-forward branch alone is no bound.
     public IQueryable<InstitutionalHolding> GetCombinedQuarterByStock(
         EquityIssuer stock,
         DateOnly current,
@@ -2663,6 +2970,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         return GetAll()
             .Where(Is13F)
             .Where(h => h.EquityIssuerId == stock.Id)
+            .Where(h => h.ReportDate == current || h.ReportDate == previous)
             .Where(h =>
                 h.ReportDate == current
                 || (
@@ -2702,6 +3010,38 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             .Set<HolderSuccession>()
             .Where(succession => reportDates.Contains(succession.SuccessorFirstReportDate))
             .StillSucceeded(DbContext);
+
+    // Unfiltered successions whose successor first filed in these quarters; callers that already
+    // loaded the quarters' 13F filings drop predecessors with a filing in memory instead of
+    // running StillSucceeded's correlated anti-join once per pair.
+    public IQueryable<HolderSuccession> GetRawSuccessionsFirstReportedOn(
+        IReadOnlyCollection<DateOnly> reportDates
+    ) =>
+        DbContext
+            .Set<HolderSuccession>()
+            .Where(succession => reportDates.Contains(succession.SuccessorFirstReportDate));
+
+    /// <summary>
+    /// Every 13F filer with an <see cref="InstitutionalFiling"/> rollup in
+    /// <paramref name="reportDates"/>, read inside <c>IX_InstitutionalFiling_Quarter13F</c>.
+    /// Comparison coverage checks this small rollup set before probing the positions table and
+    /// reuses it to filter live successions without per-pair scans of the quarter's filings.
+    /// </summary>
+    public IQueryable<QuarterFilingEvidence> Get13FFilingEvidence(
+        IReadOnlyCollection<DateOnly> reportDates
+    ) =>
+        DbContext
+            .Set<InstitutionalFiling>()
+            .Where(f => f.FilingType == FilingType.Form13F && reportDates.Contains(f.ReportDate))
+            .Select(f => new QuarterFilingEvidence
+            {
+                ReportDate = f.ReportDate,
+                InstitutionalHolderId = f.InstitutionalHolderId,
+                HasFiledEvidence =
+                    f.PositionCount > 0
+                    || (f.IsAmendment && f.PositionCount == 0 && f.DeclaredTotalValue == 0),
+            })
+            .Distinct();
 
     // Distinct holder ids among the given set that filed ANY 13F at reportDate — the "has this
     // fund reported yet?" test behind the combined view's reported-so-far counts. Each holder is

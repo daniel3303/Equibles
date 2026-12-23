@@ -1,0 +1,25 @@
+<SEC-DOCUMENT>0001628280-25-034992.txt : 20250716
+<DOCUMENT>
+<TYPE>6-K
+<SEQUENCE>1
+<FILENAME>form6-kquarterlyfilings.htm
+<DESCRIPTION>6-K
+<TEXT>
+<html><head>
+<title>Document</title></head><body><div style="text-align:center"><font>FORM 6-K</font></div><div style="text-align:center"><font>ASML Holding N.V.</font></div></body></html>
+</TEXT>
+</DOCUMENT>
+<DOCUMENT>
+<TYPE>GRAPHIC
+<SEQUENCE>31
+<FILENAME>presentationinvestorrela013.jpg
+<TEXT>
+begin 644 presentationinvestorrela013.jpg
+M]JR+NT@\7_%Q].U:(RZ=I6GI/':2?<:5R/F8=\!L?@*JZQX8TW0/BSX0N-+@
+M2UANWN-]O%Q&&6/[P7H"00#C^Z* /5"0H))  Y)-<IX:\8IKWB'7=/9[5([*
+MX6&V"2 M,,$LW7GIVZ5U3HLB,CJ&5A@@]"*\K\#:3I6G^*/&=['IMN)-,NS]
+`
+end
+</TEXT>
+</DOCUMENT>
+</SEC-DOCUMENT>

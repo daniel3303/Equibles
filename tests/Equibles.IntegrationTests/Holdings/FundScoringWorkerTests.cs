@@ -4,15 +4,18 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
+using Equibles.Errors.Data;
+using Equibles.Errors.Data.Models;
+using Equibles.Errors.Repositories;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -43,7 +46,8 @@ public class FundScoringWorkerTests : IDisposable
             new HoldingsModuleConfiguration(),
             new CorporateActionsModuleConfiguration(),
             new CommonStocksModuleConfiguration(),
-            new YahooModuleConfiguration()
+            new PricesModuleConfiguration(),
+            new ErrorsModuleConfiguration()
         );
         _fundScoreRepository = new FundScoreRepository(_dbContext);
         _worker = new FundScoringWorker(
@@ -70,6 +74,11 @@ public class FundScoringWorkerTests : IDisposable
         persisted[0].AlphaPercent.Should().BeGreaterThan(0m);
         persisted[0].BenchmarkTicker.Should().Be("SPY");
         persisted[0].CalculationVersion.Should().Be(FundScore.CurrentCalculationVersion);
+        var round = _dbContext.Set<WorkerCycle>().Should().ContainSingle().Subject;
+        round
+            .WorkerName.Should()
+            .Be(FundScoringManager.RoundName(FundScoringManager.DefaultWindowYears, "SPY"));
+        round.CompletedAt.Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1));
     }
 
     [Fact]
@@ -157,6 +166,8 @@ public class FundScoringWorkerTests : IDisposable
         (await _worker.ScoreAllHolders(CancellationToken.None)).Should().Be(0);
 
         _fundScoreRepository.GetAll().Should().BeEmpty();
+        // A round that scored nobody does not count as the scoring being alive.
+        _dbContext.Set<WorkerCycle>().Should().BeEmpty();
         var attempt = _dbContext.Set<FundScoreAttempt>().Should().ContainSingle().Subject;
         attempt.InstitutionalHolderId.Should().Be(holder.Id);
         attempt.CalculationVersion.Should().Be(FundScore.CurrentCalculationVersion);
@@ -220,19 +231,61 @@ public class FundScoringWorkerTests : IDisposable
     [Fact]
     public async Task SelectHoldersNeedingScore_OrdersByTheLastVisitNotTheLastScore()
     {
-        var visitedAnHourAgo = SeedFiler("0000000001");
-        var visitedTwoDaysAgo = SeedFiler("0000000002");
+        var visitedTwoDaysAgo = SeedFiler("0000000001");
+        var visitedThreeDaysAgo = SeedFiler("0000000002");
         // Both scores are past the staleness floor; the older score belongs to the filer visited
         // most recently, so ordering by the score stamp would put it first.
-        AddScore(visitedAnHourAgo, scoredAt: DateTime.UtcNow.AddDays(-10));
-        AddAttempt(visitedAnHourAgo, attemptedAt: DateTime.UtcNow.AddHours(-1));
-        AddScore(visitedTwoDaysAgo, scoredAt: DateTime.UtcNow.AddDays(-9));
+        AddScore(visitedTwoDaysAgo, scoredAt: DateTime.UtcNow.AddDays(-10));
         AddAttempt(visitedTwoDaysAgo, attemptedAt: DateTime.UtcNow.AddDays(-2));
+        AddScore(visitedThreeDaysAgo, scoredAt: DateTime.UtcNow.AddDays(-9));
+        AddAttempt(visitedThreeDaysAgo, attemptedAt: DateTime.UtcNow.AddDays(-3));
         await _dbContext.SaveChangesAsync();
 
         (await _worker.SelectHoldersNeedingScore(CancellationToken.None))
             .Should()
-            .Equal(visitedTwoDaysAgo.Id, visitedAnHourAgo.Id);
+            .Equal(visitedThreeDaysAgo.Id, visitedTwoDaysAgo.Id);
+    }
+
+    // Production, December 2026: 1,230 filers still held a score of an older version that no
+    // visit could renew, and every one of about fifteen cycles a day visited them all again.
+    [Fact]
+    public async Task SelectHoldersNeedingScore_AScoreOfAnOlderVersionWaitsForItsLastVisit()
+    {
+        var visitedYesterday = SeedFiler("0000000001");
+        var visitedLastWeek = SeedFiler("0000000002");
+        AddScore(visitedYesterday, DateTime.UtcNow.AddDays(-150), version: 0);
+        AddAttempt(visitedYesterday, attemptedAt: DateTime.UtcNow.AddDays(-1));
+        AddScore(visitedLastWeek, DateTime.UtcNow.AddDays(-150), version: 0);
+        AddAttempt(visitedLastWeek, attemptedAt: DateTime.UtcNow.AddDays(-8));
+        await _dbContext.SaveChangesAsync();
+
+        (await _worker.SelectHoldersNeedingScore(CancellationToken.None))
+            .Should()
+            .Equal(visitedLastWeek.Id);
+    }
+
+    [Fact]
+    public async Task SelectHoldersNeedingScore_AScoreItsVisitCouldNotRenewIsDueOnceADay()
+    {
+        var retriedAnHourAgo = SeedFiler("0000000001");
+        var retriedYesterday = SeedFiler("0000000002");
+        AddScore(retriedAnHourAgo, scoredAt: DateTime.UtcNow.AddDays(-8));
+        AddAttempt(retriedAnHourAgo, attemptedAt: DateTime.UtcNow.AddHours(-1));
+        AddScore(retriedYesterday, scoredAt: DateTime.UtcNow.AddDays(-8));
+        AddAttempt(retriedYesterday, attemptedAt: DateTime.UtcNow.AddHours(-25));
+        // A visit that scored is stamped a moment after its score, which is not a failed retry.
+        var scoredYesterday = SeedFiler("0000000003");
+        AddScore(scoredYesterday, scoredAt: DateTime.UtcNow.AddHours(-25));
+        AddAttempt(scoredYesterday, DateTime.UtcNow.AddHours(-25).AddSeconds(1));
+        // A filing imported after the last visit does not wait for the day to pass.
+        var refiled = SeedFiler("0000000004", importedAt: DateTime.UtcNow.AddMinutes(-30));
+        AddScore(refiled, scoredAt: DateTime.UtcNow.AddDays(-2));
+        AddAttempt(refiled, attemptedAt: DateTime.UtcNow.AddHours(-1));
+        await _dbContext.SaveChangesAsync();
+
+        (await _worker.SelectHoldersNeedingScore(CancellationToken.None))
+            .Should()
+            .Equal(retriedYesterday.Id, refiled.Id);
     }
 
     [Fact]
@@ -271,6 +324,9 @@ public class FundScoringWorkerTests : IDisposable
                     .GetService(typeof(InstitutionalHolderRepository))
                     .Returns(_ => new InstitutionalHolderRepository(_dbContext));
                 provider
+                    .GetService(typeof(WorkerCycleRepository))
+                    .Returns(_ => new WorkerCycleRepository(_dbContext));
+                provider
                     .GetService(typeof(FundScoringManager))
                     .Returns(_ => new FundScoringManager(
                         new InstitutionalHoldingRepository(_dbContext),
@@ -301,7 +357,7 @@ public class FundScoringWorkerTests : IDisposable
         return store;
     }
 
-    private InstitutionalHolder SeedFiler(string cik)
+    private InstitutionalHolder SeedFiler(string cik, DateTime? importedAt = null)
     {
         var holder = new InstitutionalHolder { Cik = cik, Name = $"Filer {cik}" };
         _dbContext.Set<InstitutionalHolder>().Add(holder);
@@ -316,21 +372,25 @@ public class FundScoringWorkerTests : IDisposable
                     FilingDate = Today.AddDays(-30),
                     PositionCount = 1,
                     TotalValue = 100_000,
-                    CreationTime = DateTime.UtcNow.AddDays(-30),
+                    CreationTime = importedAt ?? DateTime.UtcNow.AddDays(-30),
                 }
             );
         _dbContext.SaveChanges();
         return holder;
     }
 
-    private void AddScore(InstitutionalHolder holder, DateTime scoredAt) =>
+    private void AddScore(
+        InstitutionalHolder holder,
+        DateTime scoredAt,
+        int version = FundScore.CurrentCalculationVersion
+    ) =>
         _fundScoreRepository.Add(
             new FundScore
             {
                 InstitutionalHolderId = holder.Id,
                 BenchmarkTicker = "SPY",
                 WindowYears = FundScoringManager.DefaultWindowYears,
-                CalculationVersion = FundScore.CurrentCalculationVersion,
+                CalculationVersion = version,
                 AlphaPercent = 1m,
                 CreationTime = scoredAt,
             }

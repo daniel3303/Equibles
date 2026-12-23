@@ -47,7 +47,7 @@ public class ImportContext
     // whole (reportDate, filingType) slice.
     public Dictionary<string, HashSet<CusipTarget>> ScheduleAccessionTargets { get; set; } = [];
 
-    // Yahoo stock prices: (CommonStockId, ListedTicker, ReportDate) → closing price. The
+    // Stored stock prices: (CommonStockId, ListedTicker, ReportDate) → closing price. The
     // listing (null = primary series) is load-bearing: a sibling class trades at its own
     // price, and BRK-A priced at the BRK-B close is off by ~1500x with no guard firing.
     public Dictionary<(Guid, string, DateOnly), decimal> StockPrices { get; set; } = [];

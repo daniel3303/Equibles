@@ -1,28 +1,53 @@
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using Equibles.CommonStocks.Data.Models;
-using Equibles.Sec.Data.Contracts;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.Data.Models;
 
 /// <summary>
 /// A SEC Form D notice — an issuer's report of an exempt (Regulation D) securities offering,
-/// i.e. a private placement. Form D appears in the issuer's EDGAR submissions feed, so each
-/// notice is attributed to the issuer's <see cref="Issuer"/>. Offering amounts can be
-/// reported as the literal "Indefinite" rather than a number; those are stored as <c>null</c>
-/// and flagged via <see cref="IsOfferingAmountIndefinite"/> / <see cref="IsRemainingIndefinite"/>.
+/// i.e. a private placement. A notice reaches the table through a held issuer's submissions feed
+/// or the market-wide daily-index reader, which dedup on <see cref="AccessionNumber"/>; most filers
+/// are private, so <see cref="EquityIssuerId"/> is set only when a filer CIK is an issuer we hold.
+/// D/A amendments restate an offering, whose notices share <see cref="FileNumber"/>; only the
+/// newest carries <see cref="IsLatestNotice"/>. Offering
+/// amounts can be reported as the literal "Indefinite" rather than a number; those are stored as
+/// <c>null</c> and flagged via <see cref="IsOfferingAmountIndefinite"/> / <see cref="IsRemainingIndefinite"/>.
 /// </summary>
 [Index(nameof(EquityIssuerId), nameof(FilingDate))]
 [Index(nameof(AccessionNumber), IsUnique = true)]
 [Index(nameof(FilingDate))]
-public class FormDFiling : IIssuerFiling
+[Index(nameof(FilerCik), nameof(FilingDate))]
+[Index(nameof(FileNumber), nameof(FilingDate))]
+[Index(nameof(IsLatestNotice), nameof(FilingDate))]
+public class FormDFiling
 {
     [DatabaseGenerated(DatabaseGeneratedOption.None)]
     public Guid Id { get; set; } = Guid.NewGuid();
 
-    public Guid EquityIssuerId { get; set; }
+    public Guid? EquityIssuerId { get; set; }
     public virtual EquityIssuer Issuer { get; set; }
+
+    /// <summary>
+    /// The primary issuer's CIK, zero-padded to ten digits as EDGAR writes it; null only on notices
+    /// stored before it was captured, which the market-wide reader completes as it passes their day.
+    /// </summary>
+    [MaxLength(16)]
+    public string FilerCik { get; set; }
+
+    /// <summary>
+    /// The SEC file number (021-…) the submission header files the primary issuer's notice under,
+    /// shared by an offering's original and its amendments; null when not yet read.
+    /// </summary>
+    [MaxLength(32)]
+    public string FileNumber { get; set; }
+
+    /// <summary>
+    /// Whether this is the newest notice of its offering (<see cref="FileNumber"/>), the one row
+    /// market-wide readers serve; a notice whose file number is not yet read is its own offering.
+    /// </summary>
+    public bool IsLatestNotice { get; set; } = true;
 
     [MaxLength(32)]
     public string AccessionNumber { get; set; }

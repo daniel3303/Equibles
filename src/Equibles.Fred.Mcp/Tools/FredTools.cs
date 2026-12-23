@@ -1,8 +1,11 @@
 using System.ComponentModel;
+using Equibles.Core.Extensions;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Errors.Data.Models;
 using Equibles.Fred.Data.Models;
+using Equibles.Fred.Mcp.Captures;
+using Equibles.Fred.Mcp.Helpers;
 using Equibles.Fred.Repositories;
 using Equibles.Mcp;
 using Equibles.Mcp.Helpers;
@@ -40,21 +43,24 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Get time series data for a FRED economic indicator. Returns historical observations for indicators like FEDFUNDS (fed funds rate), CPIAUCSL (CPI inflation), UNRATE (unemployment), GDP, T10Y2Y (yield spread), VIXCLS (VIX), SP500, MORTGAGE30US, M2SL (money supply), and more. Covers the curated set Equibles tracks, not the full FRED catalog, including Canadian series from the Bank of Canada (BOC-V39079 policy rate, CORRA, 2- and 10-year bond yields) and Statistics Canada (STATCAN-V41690973 CPI, CPI-trim and CPI-median, unemployment, employment, real GDP) — use SearchEconomicIndicators to find available series."
+        "Get time series data for an economic indicator: FEDFUNDS (fed funds rate), DFF (daily effective federal funds rate, EFFR), DFEDTARU and DFEDTARL (the Federal Reserve's FOMC policy rate target range, upper and lower bound), SOFR, IORB (interest rate on reserve balances), CPIAUCSL (CPI inflation), UNRATE (unemployment), GDP, T10Y2Y (yield spread), VIXCLS (VIX), SP500, MORTGAGE30US, M2SL (money supply) and more. A curated set, not all of FRED, plus Canada (BOC-V39079 policy rate, CORRA, 2- and 10-year bond yields; STATCAN-V41690973 CPI, CPI-trim and CPI-median, unemployment, employment, real GDP), the European Central Bank's daily euro reference rates (ECB-EXR.D.USD.EUR.SP00.A; units of the currency per euro) and the BCRP's daily gold and silver quotations (BCRP-PD04704XD, US$/troy oz). SearchEconomicIndicators finds series."
     )]
     public Task<string> GetEconomicIndicator(
         [Description(
-            "FRED series ID or standard indicator name (e.g., FEDFUNDS, fed funds rate, core CPI, jobless claims)"
+            "Series ID or indicator name (FEDFUNDS, BOC-V39079, ECB-EXR.D.PLN.EUR.SP00.A, fed funds rate, core CPI, jobless claims)"
         )]
             string seriesId,
-        [Description("Start date in YYYY-MM-DD format (defaults to 1 year before the end date)")]
+        [Description("First day, YYYY-MM-DD (default 1 year before the end date)")]
             string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
-            string endDate = null,
+        [Description("Last day, YYYY-MM-DD (default latest)")] string endDate = null,
         [Description(
-            "Maximum number of observations to return (default: 100, max: 500). When the range holds more, the newest maxResults are kept; rows are always listed in ascending date order."
+            "Observations to return (default 100, max 500); the newest are kept, listed oldest to newest"
         )]
-            int maxResults = 100
+            int maxResults = 100,
+        [Description(
+            "level (default): values as published. yoy: adds each observation's change from a year earlier, in percent, or in percentage points for a series already in percent (inflation from CPIAUCSL, say)"
+        )]
+            string transform = null
     )
     {
         return _runner.Execute(
@@ -65,7 +71,17 @@ public class FredTools
                 if (series == null)
                     return $"No match for '{seriesId}' in the tracked economic-indicator set. Use SearchEconomicIndicators to list or search that curated set.";
 
-                var end = DateOnly.FromDateTime(DateTime.UtcNow);
+                var view = string.IsNullOrWhiteSpace(transform)
+                    ? "level"
+                    : transform.Trim().ToLowerInvariant();
+                if (view is not ("level" or "yoy"))
+                    return McpOutput.InvalidArgument("transform", transform, "'level' or 'yoy'");
+                var yearOverYear = view == "yoy";
+                if (yearOverYear && YearOverYear.AlreadyAChange(series.Units))
+                    return $"{series.SeriesId} is already stated as a change ({series.Units}); read its levels, or pick the underlying level series with SearchEconomicIndicators.";
+
+                var today = DateOnly.FromDateTime(DateTime.UtcNow);
+                var end = today;
                 if (!string.IsNullOrWhiteSpace(endDate))
                 {
                     if (!McpOutput.TryParseDate(endDate, out var parsedEnd))
@@ -89,9 +105,9 @@ public class FredTools
 
                 maxResults = McpLimit.Clamp(maxResults);
 
-                // Stored history starts where the import began (2020 for most series), not
-                // where FRED's does; a range that reaches further back must say it was cut, or
-                // a short table reads as the complete answer.
+                // Stored history can start after FRED's (a series not yet filled back, or one capped
+                // by FredScraper:HistoryStart); a range that reaches further back must say it was
+                // cut, or a short table reads as the complete answer.
                 var earliestStored = await _observationRepository
                     .GetEarliestDate(series)
                     .FirstOrDefaultAsync();
@@ -116,24 +132,72 @@ public class FredTools
                     .Take(maxResults)
                     .ToListAsync();
 
+                // The year-earlier bases sit outside the range, so they never count toward it or its cut.
+                var inPoints = YearOverYear.InPoints(series.Units);
+                var bases = new Dictionary<DateOnly, FredObservation>();
+                if (yearOverYear && observations.Count > 0)
+                {
+                    var from = YearOverYear.EarliestBaseDate(observations.Min(o => o.Date));
+                    var to = YearOverYear.LatestBaseDate(observations.Max(o => o.Date));
+                    bases = (
+                        await _observationRepository
+                            .GetBySeries(series, from, to)
+                            .Where(o => o.Value != null)
+                            .ToListAsync()
+                    )
+                        .GroupBy(o => o.Date)
+                        .ToDictionary(g => g.Key, g => g.First());
+                }
+                FredObservation BaseOf(FredObservation observation) =>
+                    YearOverYear.Base(observation.Date, series.Frequency, bases);
+                decimal? ChangeOf(FredObservation observation) =>
+                    YearOverYear.Change(observation.Value, BaseOf(observation)?.Value, inPoints);
+                var changeUnit = inPoints ? "percentage points" : "percent";
+
+                // Format with InvariantCulture so the MCP markdown does not fork the
+                // decimal separator by host locale (e.g. de-DE would render 5,25).
+                static string Printed(decimal? value) =>
+                    value.HasValue
+                        ? McpFormat.Invariant(value.Value, McpFormat.PlainDecimal)
+                        : "N/A";
                 var table = MarkdownTable.Render(
                     observations.OrderBy(o => o.Date).ToList(),
                     $"No observations found for {series.SeriesId} ({series.Title}) in the specified date range.",
                     $"{series.Title} ({series.SeriesId})",
                     $"Units: {series.Units} | Frequency: {series.Frequency} | Seasonal Adj: {series.SeasonalAdjustment}"
-                        + SourceNote(series),
-                    "| Date | Value |",
-                    "|------|-------|",
+                        + SourceNote(series)
+                        + (yearOverYear ? $" | Change from a year earlier, in {changeUnit}" : ""),
+                    yearOverYear ? "| Date | Value | Year earlier | Change |" : "| Date | Value |",
+                    yearOverYear ? "|------|-------|--------------|--------|" : "|------|-------|",
                     obs =>
-                    {
-                        // Format with InvariantCulture so the MCP markdown does not fork the
-                        // decimal separator by host locale (e.g. de-DE would render 5,25).
-                        var valueStr = obs.Value.HasValue
-                            ? McpFormat.Invariant(obs.Value.Value, McpFormat.PlainDecimal)
-                            : "N/A";
-                        return $"| {obs.Date:yyyy-MM-dd} | {valueStr} |";
-                    }
+                        yearOverYear
+                            ? $"| {obs.Date:yyyy-MM-dd} | {Printed(obs.Value)} | {Printed(BaseOf(obs)?.Value)} | {Printed(ChangeOf(obs))} |"
+                            : $"| {obs.Date:yyyy-MM-dd} | {Printed(obs.Value)} |"
                 );
+
+                var withoutBase = yearOverYear
+                    ? observations.Count(o => o.Value.HasValue && BaseOf(o) == null)
+                    : 0;
+                var baseNote =
+                    withoutBase > 0
+                        ? $"{withoutBase} of these observations {(withoutBase == 1 ? "has" : "have")} no stored observation a year earlier, so their change reads N/A."
+                        : "";
+                if (baseNote.Length > 0)
+                    table += Environment.NewLine + $"_{baseNote}_" + Environment.NewLine;
+
+                // A series such as potential GDP is published years ahead; nothing can be measured
+                // after today, so a row dated later is the publisher's projection.
+                var projected = observations.Count(o => o.Date > today);
+                var projectionNote =
+                    projected > 0
+                        ? $"{projected} of these rows are dated after {today:yyyy-MM-dd}: the publisher's projections, not observations."
+                        : "";
+                if (projectionNote.Length > 0)
+                    table += Environment.NewLine + $"_{projectionNote}_" + Environment.NewLine;
+
+                var discontinuedNote = DiscontinuedNote(series);
+                if (discontinuedNote.Length > 0)
+                    table += Environment.NewLine + $"_{discontinuedNote}_" + Environment.NewLine;
 
                 // The kept rows are the NEWEST maxResults of the range (rendered
                 // ascending), so the shared "first N" truncation note would mislabel
@@ -148,10 +212,41 @@ public class FredTools
                         + Environment.NewLine;
                 }
 
+                // The card states the same cut and coverage, without the answer's advice on arguments.
+                if (observations.Count > 0)
+                {
+                    var notes = new List<string>();
+                    if (observations.Count < total)
+                        notes.Add(
+                            $"Showing the newest {observations.Count} of {total} observations in the range."
+                        );
+                    if (coverageNote.Length > 0)
+                        notes.Add(coverageNote.Trim().Trim('_'));
+                    if (baseNote.Length > 0)
+                        notes.Add(baseNote);
+                    if (projectionNote.Length > 0)
+                        notes.Add(projectionNote);
+                    if (discontinuedNote.Length > 0)
+                        notes.Add(discontinuedNote);
+                    var kept = observations.OrderBy(o => o.Date).ToList();
+                    McpResultCapture.Record(
+                        new EconomicIndicatorCapture(
+                            series,
+                            kept,
+                            start,
+                            end,
+                            total,
+                            notes,
+                            yearOverYear ? kept.Select(ChangeOf).ToList() : null,
+                            inPoints
+                        )
+                    );
+                }
+
                 return table + coverageNote;
             },
             "GetEconomicIndicator",
-            $"seriesId: {seriesId}"
+            $"seriesId: {seriesId}, transform: {transform}"
         );
     }
 
@@ -161,16 +256,14 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Get the latest values for key economic indicators across categories: interest rates, yield spreads, inflation, employment, GDP, money supply, sentiment, housing, exchange rates, and market indicators. Each row shows a series' latest stored observation with its date, plus the previous observation and the change between them for direction — check the Latest Date column for freshness. Returns a snapshot of current macro conditions for one country: the United States by default, or Canada with country=CA."
+        "Get the latest values for key economic indicators in one country: the United States by default, Canada with country=CA, the euro area with country=EZ. Covers interest rates, yield spreads, inflation, employment, GDP, money supply, sentiment, housing, exchange rates, market indicators, and government debt and deficits. Each row shows the latest observation with its date (check it for freshness), the previous one with its own date, and the change. Series their publisher no longer updates are left out."
     )]
     public Task<string> GetLatestEconomicIndicators(
         [Description(
-            "Category filter: InterestRates, YieldSpreads, CorporateBondSpreads, Inflation, Employment, GdpAndOutput, MoneySupply, Sentiment, Housing, ExchangeRates, Market (defaults to all)"
+            "InterestRates, YieldSpreads, CorporateBondSpreads, Inflation, Employment, GdpAndOutput, MoneySupply, Sentiment, Housing, ExchangeRates, Market or GovernmentFinance; omit for all"
         )]
             string category = null,
-        [Description(
-            "Country as an ISO code: US (default) or CA. A snapshot never mixes two countries' series."
-        )]
+        [Description("US (default), CA or EZ (euro area); one country per snapshot")]
             string country = "US"
     )
     {
@@ -226,14 +319,19 @@ public class FredTools
                     seriesQuery = _seriesRepository.GetAll();
                 }
 
-                var allSeries = await seriesQuery
+                var inCountry = await seriesQuery
                     .Where(s => s.CountryCode == countryCode)
                     .OrderBy(s => s.Category)
                     .ThenBy(s => s.SeriesId)
                     .ToListAsync();
+                // A series its publisher stopped updating would read as a current value.
+                var allSeries = inCountry.Where(s => !s.Discontinued).ToList();
+                var leftOut = inCountry.Count - allSeries.Count;
 
                 if (allSeries.Count == 0)
-                    return "No economic indicator series found in the database.";
+                    return leftOut > 0
+                        ? $"No series in this scope is still updated: {leftOut} series their publisher no longer updates are left out; GetEconomicIndicator reads their history."
+                        : "No economic indicator series found in the database.";
 
                 var latestObservations = await _observationRepository
                     .GetLatestPerSeries()
@@ -247,8 +345,8 @@ public class FredTools
                     countryCode == "US"
                         ? "Latest Economic Indicators:"
                         : $"Latest Economic Indicators ({countryCode}):",
-                    "| Series | Title | Latest Date | Value | Previous | Change | Units | Frequency |",
-                    "|--------|-------|-------------|-------|----------|--------|-------|-----------|"
+                    "| Series | Title | Latest Date | Value | Previous | Previous Date | Change | Units | Frequency |",
+                    "|--------|-------|-------------|-------|----------|---------------|--------|-------|-----------|"
                 );
 
                 var currentCategory = (FredSeriesCategory?)null;
@@ -258,7 +356,7 @@ public class FredTools
                     if (currentCategory != series.Category)
                     {
                         currentCategory = series.Category;
-                        result.AppendLine($"| **{series.Category}** | | | | | | | |");
+                        result.AppendLine($"| **{series.Category}** | | | | | | | | |");
                     }
 
                     latestObservations.TryGetValue(series.Id, out var latestObs);
@@ -267,6 +365,8 @@ public class FredTools
                     var dateStr = McpFormat.OrDash(latestObs?.Date, "yyyy-MM-dd");
                     var valueStr = McpFormat.OrDash(latestObs?.Value, McpFormat.PlainDecimal);
                     var previousStr = McpFormat.OrDash(previousObs?.Value, McpFormat.PlainDecimal);
+
+                    var previousDateStr = McpFormat.OrDash(previousObs?.Date, "yyyy-MM-dd");
 
                     decimal? change =
                         latestObs?.Value != null && previousObs?.Value != null
@@ -278,9 +378,16 @@ public class FredTools
                             : McpFormat.OrDash(change, McpFormat.PlainDecimal);
 
                     result.AppendLine(
-                        $"| {series.SeriesId} | {series.Title} | {dateStr} | {valueStr} | {previousStr} | {changeStr} | {series.Units} | {FrequencyName(series.Frequency)} |"
+                        $"| {series.SeriesId} | {series.Title} | {dateStr} | {valueStr} | {previousStr} | {previousDateStr} | {changeStr} | {series.Units} | {FrequencyName(series.Frequency)} |"
                     );
                 }
+
+                if (leftOut > 0)
+                    result
+                        .AppendLine()
+                        .AppendLine(
+                            $"_{leftOut} series their publisher no longer updates are left out; GetEconomicIndicator reads their history._"
+                        );
 
                 return result.ToString();
             },
@@ -295,15 +402,14 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Search the curated set of US macro series from FRED and Canadian series from FRED, the Bank of Canada and Statistics Canada that Equibles tracks (rates, inflation, employment, GDP, housing, market indicators) — not the full FRED catalog. Search first requires every punctuation-independent query word anywhere across the series ID, title, or category, then broadens to any word only when that strict search has no rows. Standard names such as fed funds rate, jobless claims, payrolls, yield curve, and core CPI are recognized. An empty query lists every tracked series. Results include seasonal adjustment, the latest observation date, and the UTC time Equibles last synced the series."
+        "Search the tracked economic series, not the full FRED catalog: US macro series from FRED, Canadian series from FRED, the Bank of Canada and Statistics Canada, the European Central Bank's euro reference rates, and the Central Reserve Bank of Peru's gold and silver quotations (rates, inflation, employment, GDP, housing, exchange rates, commodities, market indicators). Every word must match the series ID, title or category; any word when none does. Standard names such as fed funds rate, FOMC target range, jobless claims, payrolls, yield curve and core CPI are recognized. Results include seasonal adjustment, the latest observation date (marked when the series is no longer updated) and the UTC time it was last synced."
     )]
     public Task<string> SearchEconomicIndicators(
         [Description(
-            "Search query — series ID, title keyword, or category name (e.g., 'inflation', 'unemployment', 'GDP', 'FEDFUNDS'). Empty lists all tracked series."
+            "Series ID, title keyword or category ('inflation', 'unemployment', 'GDP', 'FEDFUNDS'); empty lists every series"
         )]
             string query,
-        [Description("Maximum number of results to return (default: 20, max: 500)")]
-            int maxResults = 20
+        [Description("Series to return (default 20, max 500)")] int maxResults = 20
     )
     {
         return _runner.Execute(
@@ -328,7 +434,7 @@ public class FredTools
 
                 var table = MarkdownTable.Render(
                     series,
-                    $"No match for '{query}' in the tracked, curated US and Canadian macro set. This result describes only the tracked set, not whether FRED publishes such a series. Try fewer words, a category name, or an empty query to list every tracked series.",
+                    $"No match for '{query}' in the tracked, curated US, Canadian and euro-area macro set. This result describes only the tracked set, not whether FRED publishes such a series. Try fewer words, a category name, or an empty query to list every tracked series.",
                     title,
                     // Seasonal adjustment decides whether two series are even comparable. The
                     // ObservationEnd dates the newest data point; LastUpdated is the separate
@@ -339,7 +445,7 @@ public class FredTools
                     s =>
                         $"| {MarkdownTable.EscapeCell(s.SeriesId, "-")} | {MarkdownTable.EscapeCell(s.Title, "-")} | {MarkdownTable.EscapeCell(s.Category.ToString(), "-")} | {MarkdownTable.EscapeCell(s.Frequency, "-")} | {MarkdownTable.EscapeCell(s.Units, "-")} "
                         + $"| {MarkdownTable.EscapeCell(s.SeasonalAdjustment, "-")} "
-                        + $"| {(s.ObservationEnd == null ? "-" : McpFormat.Invariant(s.ObservationEnd.Value, "yyyy-MM-dd"))} "
+                        + $"| {(s.ObservationEnd == null ? "-" : McpFormat.Invariant(s.ObservationEnd.Value, "yyyy-MM-dd"))}{(s.Discontinued ? " (no longer updated)" : "")} "
                         + $"| {McpFormat.OrDash(s.LastUpdated?.ToUniversalTime(), "O")} |"
                 );
 
@@ -362,23 +468,19 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Get the economic release calendar — scheduled (upcoming) and recent publication dates of US and Canadian macro data releases, each row naming its market, with the FRED series each release updates and an importance tier per release (High = the tier-1 scheduled market movers: CPI, PPI, Employment Situation, GDP, PCE, retail sales; Medium = other genuine scheduled prints; Low = daily rate/market levels like SOFR or VIX). FOMC meetings are NOT included — FRED's release feed has no real FOMC meeting dates; use the Federal Reserve's published meeting calendar for those. Defaults to the next 30 days. When a window holds more rows than maxResults, the lower tiers are left out first (the answer says how many), so the scheduled prints are never cut for daily rows. Use minImportance=high to see only the market movers, and GetEconomicIndicator to fetch a series' data after it prints."
+        "Get the economic release calendar: upcoming and recent publication dates of US and Canadian macro data releases (next 30 days by default), each with its market, the FRED series it updates and an importance tier (High = CPI, PPI, Employment Situation, GDP, PCE, retail sales; Medium = other scheduled prints; Low = daily rate/market levels like SOFR or VIX). FOMC meetings are NOT included; use the Federal Reserve's published meeting calendar. Over maxResults, the lower tiers are left out first, and the answer says how many. A window past the stored dates of a High or Medium release names that release and its last stored date. minImportance=high shows only the market movers; GetEconomicIndicator reads a series after it prints."
     )]
     public Task<string> GetEconomicCalendar(
-        [Description("Start date in YYYY-MM-DD format (defaults to today, UTC)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to 30 days after the start date)")]
+        [Description("First day, YYYY-MM-DD (default today, UTC)")] string startDate = null,
+        [Description("Last day, YYYY-MM-DD (default 30 days after the start)")]
             string endDate = null,
-        [Description(
-            "Minimum importance tier to include: low, medium, or high (defaults to low = everything that fits maxResults, lower tiers left out first)"
-        )]
+        [Description("Lowest importance to include: low (default), medium or high")]
             string minImportance = null,
         [Description(
-            "Maximum number of release dates to return (default: 100, max: 500, chronological; over the cap, lower importance tiers are left out before any date is cut)"
+            "Release dates to return, in date order (default 100, max 500); over the cap, lower importance is left out first"
         )]
             int maxResults = 100,
-        [Description("Market country code, US or CA (defaults to every market)")]
-            string country = null
+        [Description("US or CA; omit for every market")] string country = null
     )
     {
         return _runner.Execute(
@@ -426,6 +528,7 @@ public class FredTools
 
                 maxResults = McpLimit.Clamp(maxResults);
 
+                var scheduled = _releaseDateRepository.GetAll();
                 var inRange = _releaseDateRepository
                     .GetInRange(start, end)
                     .Where(d => d.FredRelease.Importance >= minTier);
@@ -447,6 +550,7 @@ public class FredTools
                         );
                     }
                     inRange = inRange.Where(d => d.FredRelease.CountryCode == countryCode);
+                    scheduled = scheduled.Where(d => d.FredRelease.CountryCode == countryCode);
                 }
 
                 var total = await inRange.CountAsync();
@@ -494,6 +598,42 @@ public class FredTools
                     })
                     .ToListAsync();
 
+                // Per release: one that is scheduled a year ahead would otherwise hide that
+                // another of its market, such as CPI, has no date stored for the window's end.
+                var notedTier =
+                    minTier > FredReleaseImportance.Medium ? minTier : FredReleaseImportance.Medium;
+                var ended = await scheduled
+                    .Where(d => d.FredRelease.Importance >= notedTier)
+                    .GroupBy(d => new
+                    {
+                        d.FredReleaseId,
+                        d.FredRelease.CountryCode,
+                        d.FredRelease.Name,
+                    })
+                    .Select(g => new
+                    {
+                        g.Key.CountryCode,
+                        g.Key.Name,
+                        LastDate = g.Max(d => d.Date),
+                    })
+                    .Where(schedule => schedule.LastDate < end)
+                    .ToListAsync();
+                var horizonNote =
+                    ended.Count == 0
+                        ? ""
+                        : "Stored schedule runs to: "
+                            + string.Join(
+                                "; ",
+                                ended
+                                    .OrderBy(s => s.CountryCode, StringComparer.Ordinal)
+                                    .ThenBy(s => s.LastDate)
+                                    .ThenBy(s => s.Name, StringComparer.Ordinal)
+                                    .Select(s =>
+                                        $"{s.CountryCode} {s.Name} {s.LastDate:yyyy-MM-dd}"
+                                    )
+                            )
+                            + ". Later dates of these releases are not stored, so a missing one does not mean nothing is due.";
+
                 // A truncated calendar must not present the requested range as fully
                 // covered — otherwise the tail of the window silently reads as
                 // "nothing scheduled". Name the last date actually shown in the header
@@ -505,7 +645,9 @@ public class FredTools
 
                 var table = MarkdownTable.Render(
                     entries,
-                    $"No economic releases between {start:yyyy-MM-dd} and {end:yyyy-MM-dd}.",
+                    horizonNote.Length > 0
+                        ? $"No economic releases are stored between {start:yyyy-MM-dd} and {end:yyyy-MM-dd}."
+                        : $"No economic releases between {start:yyyy-MM-dd} and {end:yyyy-MM-dd}.",
                     title,
                     "| Date | Market | Release | Period | Importance | Series Updated |",
                     "|------|--------|---------|--------|------------|----------------|",
@@ -528,6 +670,9 @@ public class FredTools
                         + Environment.NewLine;
                 }
 
+                if (horizonNote.Length > 0)
+                    table += Environment.NewLine + horizonNote + Environment.NewLine;
+
                 return table;
             },
             "GetEconomicCalendar",
@@ -537,7 +682,7 @@ public class FredTools
 
     // Previous and Change span one observation, so the row states how far apart observations are:
     // a daily rate and a quarterly output figure otherwise read as the same kind of move.
-    private static string FrequencyName(string code) =>
+    public static string FrequencyName(string code) =>
         code?.Trim().ToUpperInvariant() switch
         {
             "D" => "Daily",
@@ -557,11 +702,16 @@ public class FredTools
             ? ""
             : $" | Country: {series.CountryCode} | Source: {SourceName(series.Source)}";
 
-    private static string SourceName(IndicatorSource source) =>
-        source switch
-        {
-            IndicatorSource.BankOfCanada => "Bank of Canada",
-            IndicatorSource.StatisticsCanada => "Statistics Canada",
-            _ => "FRED",
-        };
+    public static string SourceName(IndicatorSource source) => source.NameForHumans();
+
+    // A rate the publisher stopped setting still reads its history, but never as a current value.
+    private static string DiscontinuedNote(FredSeries series) =>
+        series.Discontinued
+            ? $"{SourceName(series.Source)} no longer updates {series.SeriesId}"
+                + (
+                    series.ObservationEnd is { } end
+                        ? $"; its last observation is {McpFormat.Invariant(end, "yyyy-MM-dd")}."
+                        : "."
+                )
+            : "";
 }

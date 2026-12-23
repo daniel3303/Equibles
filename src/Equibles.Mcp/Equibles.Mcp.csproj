@@ -13,5 +13,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Equibles.CommonStocks.Data\Equibles.CommonStocks.Data.csproj" />
+    <ProjectReference Include="..\Equibles.Core\Equibles.Core.csproj" />
   </ItemGroup>
 </Project>

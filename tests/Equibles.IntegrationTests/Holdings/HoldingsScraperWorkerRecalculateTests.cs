@@ -17,7 +17,7 @@ namespace Equibles.IntegrationTests.Holdings;
 /// log + swallow so the daily cycle still terminates. A regression that promoted
 /// the failure to a re-throw would crash the worker every cycle the
 /// recalculator path is unhealthy — and the recalculator pipeline depends on
-/// Yahoo prices which routinely go missing.
+/// daily prices which routinely go missing.
 /// </summary>
 public class HoldingsScraperWorkerRecalculateTests
 {

@@ -1,3 +1,5 @@
+using Equibles.CommonStocks.Data.Models;
+
 namespace Equibles.EquityMarkets.Data.Catalog;
 
 // One venue family the directory and price lanes know how to serve; the code is the join key on every stored row.
@@ -7,8 +9,8 @@ public sealed record EquityMarket(
     string CountryCode,
     IReadOnlyList<string> MarketIdentifierCodes,
     string Currency,
-    string YahooSuffix,
-    string YahooExchangeCode,
+    // The suffix people write after a ticker on this market (".DE", B3's ".SA"); null where none is used.
+    string SymbolSuffix,
     string TimeZoneId,
     TimeOnly SessionOpen,
     TimeOnly SessionClose,
@@ -19,12 +21,32 @@ public sealed record EquityMarket(
     IReadOnlyList<string> FirdsVenueCodes = null,
     IReadOnlyList<string> HomeVenueCodes = null,
     string FirdsAuthority = "ESMA",
-    int? YahooNumericSymbolWidth = null,
     int? NumericTickerWidth = null,
     IReadOnlyList<string> ExtendedSessionCodes = null,
     bool HomeRequiresIssuerRequest = false
 )
 {
+    // Let a company-requested listing on another market join the same security as its home line by ISIN.
+    // A market without FIRDS and without this flag keeps its country's shares off the registered markets
+    // (IssuingCountriesHomedOutsideFirds).
+    public bool AllowsRequestedLinesElsewhere { get; init; }
+
+    // Keeps the market out of customer directories and price readers while its price source is being proven.
+    // The register-led pass stores confirmed lines and their claims as unverified listings.
+    // The first pass after opening verifies the lines.
+    public bool AwaitsPrices { get; init; }
+
+    // Set where a line of the market is never a company's main one, whatever happens to its other lines: a receipt trades
+    // a different unit from the share it stands for, so its price and counts never speak for the company.
+    public bool NeverPresents { get; init; }
+
+    // Set where callers write the market's tickers bare, as US tickers. A bare ticker names one of its lines only when no
+    // US listing holds the ticker.
+    public bool AnswersBareTickers { get; init; }
+
+    // The country a reader shows for the market, where the stored CountryCode is not a country of ISO 3166.
+    public string ShownCountryCode { get; init; } = CountryCode;
+
     // Venue codes that quote the market's own shares again in another session (Milan's after-hours MTAH);
     // such a line never prices the share, so it loses the presentation to its share's regular line.
     public IReadOnlyList<string> ExtendedSessionCodes { get; init; } = ExtendedSessionCodes ?? [];
@@ -37,6 +59,38 @@ public sealed record EquityMarket(
     // a FIRDS home share then needs a home-venue line that states the issuer requested admission.
     public bool HomeRequiresIssuerRequest { get; init; } = HomeRequiresIssuerRequest;
 
+    // CFI classes, beyond ordinary and preference shares, that can be a company's own listed equity on this market:
+    // equity and cooperative certificates FIRDS classes as other equity (EM), depositary receipts (ED) and a share the
+    // register classes as convertible (EC). A line of such a class passes the share checks only in the market's own
+    // register, on one of its FIRDS venues, with a home venue of the market as its relevant venue, and only while the
+    // register lists no share of its issuer under another ISIN: the receipt or certificate of a company whose shares
+    // trade is a second line of it, and stays refused as the same class anywhere else does.
+    public IReadOnlyList<string> OtherEquityClasses { get; init; } = [];
+
+    // Set where a company's ordinary share is its main listing, so a company presented by a preferred share moves to it.
+    // Never set where the preferred share can be the main, most traded line, as on B3.
+    public bool OrdinarySharePresents { get; init; }
+
+    // The security kinds the delayed-trades file DelayedTradeSource reads never prints, so a line of one has no delayed
+    // print; empty where the file prints every kind the market lists.
+    public IReadOnlyList<EquitySecurityKind> DelayedTradeUnprintedKinds { get; init; } = [];
+
+    // Whether the market's delayed-trades file can print a line of this kind; an unknown kind reads as printed.
+    public bool PrintsDelayedTrades(EquitySecurityKind? kind) =>
+        DelayedTradeSource != null
+        && !(kind is { } known && DelayedTradeUnprintedKinds.Contains(known));
+
+    // The source key of the venue's own session-results table (one ready-made bar per line and session), which
+    // repairs the daily price feed's bars of the market's settled sessions; null where the venue publishes none.
+    public string SessionResultsSource { get; init; }
+
+    // The source key of the venue's archive of one instrument's every session (IInstrumentHistorySource), from which the
+    // lines the market's register records as terminated since RetiredLinesSince are stored as withdrawn listings with
+    // their daily history; null where the market keeps no retired lines.
+    public string RetiredLineSource { get; init; }
+
+    public DateOnly? RetiredLinesSince { get; init; }
+
     // The operating code people write for a market whose lines are stored under segment codes only (Milan's XMIL);
     // it names the market for a reader and is never stored on a listing.
     public string OperatingCode { get; init; }
@@ -44,6 +98,28 @@ public sealed record EquityMarket(
     // The zone whose clock fixes the close when it is not the market's own (B3 closes on New York's clock);
     // SessionClose and ClosingAuctionEnd then state the market's clock while both zones keep standard time.
     public string CloseTimeZoneId { get; init; }
+
+    // The midday break on the market's own clock, when continuous trading stops between a morning and an afternoon
+    // session (Tokyo, Hong Kong, Singapore, Ho Chi Minh City, the Chinese exchanges); both null where trading runs
+    // through the day. A day that closes before the break starts, such as a Hong Kong half day, has no break.
+    public TimeOnly? MiddayBreakStart { get; init; }
+
+    public TimeOnly? MiddayBreakEnd { get; init; }
+
+    // Weekdays whose break differs from the usual one above, which every other weekday keeps (Jakarta breaks longer on
+    // Fridays). Only a market with a usual break has any.
+    public IReadOnlyDictionary<
+        DayOfWeek,
+        (TimeOnly Start, TimeOnly End)
+    > MiddayBreakOverrides { get; init; } =
+        new Dictionary<DayOfWeek, (TimeOnly Start, TimeOnly End)>();
+
+    // The midday break of one trading day on the market's own clock, start inclusive and end exclusive; null where
+    // trading runs through the day. Whether the day trades at all, or closes before the break, is the calendar's to say.
+    public (TimeOnly Start, TimeOnly End)? MiddayBreakOn(DateOnly day) =>
+        MiddayBreakOverrides.TryGetValue(day.DayOfWeek, out var own) ? own
+        : MiddayBreakStart is { } start && MiddayBreakEnd is { } end ? (start, end)
+        : null;
 
     // The last continuous print and the closing-auction end on the market's own clock for one trading day.
     public (TimeOnly SessionClose, TimeOnly ClosingAuctionEnd) CloseOn(DateOnly day)

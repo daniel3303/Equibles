@@ -1,0 +1,558 @@
+<?xml version="1.0"?>
+<ownershipDocument>
+
+    <schemaVersion>X0609</schemaVersion>
+
+    <documentType>4</documentType>
+
+    <periodOfReport>2026-11-20</periodOfReport>
+
+    <notSubjectToSection16>0</notSubjectToSection16>
+
+    <issuer>
+        <issuerCik>0001859836</issuerCik>
+        <issuerName>Yesway, Inc.</issuerName>
+        <issuerTradingSymbol>YSWY</issuerTradingSymbol>
+        <issuerForeignTradingSymbol></issuerForeignTradingSymbol>
+    </issuer>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001544244</rptOwnerCik>
+            <rptOwnerName>TRKLA THOMAS N.</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>C/O YESWAY, INC.</rptOwnerStreet1>
+            <rptOwnerStreet2>2301 EAGLE PARKWAY</rptOwnerStreet2>
+            <rptOwnerCity>FORT WORTH</rptOwnerCity>
+            <rptOwnerState>TX</rptOwnerState>
+            <rptOwnerZipCode>76177</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>1</isDirector>
+            <isOfficer>1</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle>See Remarks</officerTitle>
+            <otherText></otherText>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0002166604</rptOwnerCik>
+            <rptOwnerName>Brookwood Advisors, LLC</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>138 CONANT STREET, FLOOR 3</rptOwnerStreet1>
+            <rptOwnerStreet2></rptOwnerStreet2>
+            <rptOwnerCity>BEVERLY</rptOwnerCity>
+            <rptOwnerState>MA</rptOwnerState>
+            <rptOwnerZipCode>01915</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle></officerTitle>
+            <otherText></otherText>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001661375</rptOwnerCik>
+            <rptOwnerName>BW Gas &amp; Convenience Offshore Fund, L.P.</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>138 CONANT STREET, FLOOR 3</rptOwnerStreet1>
+            <rptOwnerStreet2></rptOwnerStreet2>
+            <rptOwnerCity>BEVERLY</rptOwnerCity>
+            <rptOwnerState>MA</rptOwnerState>
+            <rptOwnerZipCode>01915</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle></officerTitle>
+            <otherText></otherText>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001885832</rptOwnerCik>
+            <rptOwnerName>BW Gas &amp; Convenience Fund GP, LLC</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>138 CONANT STREET, FLOOR 3</rptOwnerStreet1>
+            <rptOwnerStreet2></rptOwnerStreet2>
+            <rptOwnerCity>BEVERLY</rptOwnerCity>
+            <rptOwnerState>MA</rptOwnerState>
+            <rptOwnerZipCode>01915</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle></officerTitle>
+            <otherText></otherText>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001794401</rptOwnerCik>
+            <rptOwnerName>BW Gas &amp; Convenience Offshore Fund II, L.P.</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>138 CONANT STREET, FLOOR 3</rptOwnerStreet1>
+            <rptOwnerStreet2></rptOwnerStreet2>
+            <rptOwnerCity>BEVERLY</rptOwnerCity>
+            <rptOwnerState>MA</rptOwnerState>
+            <rptOwnerZipCode>01915</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle></officerTitle>
+            <otherText></otherText>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001885833</rptOwnerCik>
+            <rptOwnerName>BW Gas &amp; Convenience Fund II GP, LLC</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>138 CONANT STREET, FLOOR 3</rptOwnerStreet1>
+            <rptOwnerStreet2></rptOwnerStreet2>
+            <rptOwnerCity>BEVERLY</rptOwnerCity>
+            <rptOwnerState>MA</rptOwnerState>
+            <rptOwnerZipCode>01915</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle></officerTitle>
+            <otherText></otherText>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001945256</rptOwnerCik>
+            <rptOwnerName>BW Gas &amp; Convenience Offshore Fund III, L.P.</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>138 CONANT STREET, FLOOR 3</rptOwnerStreet1>
+            <rptOwnerStreet2></rptOwnerStreet2>
+            <rptOwnerCity>BEVERLY</rptOwnerCity>
+            <rptOwnerState>MA</rptOwnerState>
+            <rptOwnerZipCode>01915</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle></officerTitle>
+            <otherText></otherText>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0002166530</rptOwnerCik>
+            <rptOwnerName>BW Gas &amp; Convenience Fund III GP, LLC</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>138 CONANT STREET, FLOOR 3</rptOwnerStreet1>
+            <rptOwnerStreet2></rptOwnerStreet2>
+            <rptOwnerCity>BEVERLY</rptOwnerCity>
+            <rptOwnerState>MA</rptOwnerState>
+            <rptOwnerZipCode>01915</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle></officerTitle>
+            <otherText></otherText>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0002166627</rptOwnerCik>
+            <rptOwnerName>Brookwood Financial Co., Inc.</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>138 CONANT STREET, FLOOR 3</rptOwnerStreet1>
+            <rptOwnerStreet2></rptOwnerStreet2>
+            <rptOwnerCity>BEVERLY</rptOwnerCity>
+            <rptOwnerState>MA</rptOwnerState>
+            <rptOwnerZipCode>01915</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle></officerTitle>
+            <otherText></otherText>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <aff10b5One>0</aff10b5One>
+
+    <nonDerivativeTable>
+        <nonDerivativeTransaction>
+            <securityTitle>
+                <value>Class A Common Stock</value>
+            </securityTitle>
+            <transactionDate>
+                <value>2026-11-20</value>
+            </transactionDate>
+            <deemedExecutionDate></deemedExecutionDate>
+            <transactionCoding>
+                <transactionFormType>4</transactionFormType>
+                <transactionCode>C</transactionCode>
+                <equitySwapInvolved>0</equitySwapInvolved>
+            </transactionCoding>
+            <transactionTimeliness></transactionTimeliness>
+            <transactionAmounts>
+                <transactionShares>
+                    <value>3388684</value>
+                    <footnoteId id="F1"/>
+                </transactionShares>
+                <transactionPricePerShare>
+                    <footnoteId id="F2"/>
+                </transactionPricePerShare>
+                <transactionAcquiredDisposedCode>
+                    <value>A</value>
+                </transactionAcquiredDisposedCode>
+            </transactionAmounts>
+            <postTransactionAmounts>
+                <sharesOwnedFollowingTransaction>
+                    <value>18474245</value>
+                </sharesOwnedFollowingTransaction>
+            </postTransactionAmounts>
+            <ownershipNature>
+                <directOrIndirectOwnership>
+                    <value>I</value>
+                </directOrIndirectOwnership>
+                <natureOfOwnership>
+                    <value>See Footnotes</value>
+                    <footnoteId id="F3"/>
+                    <footnoteId id="F4"/>
+                    <footnoteId id="F5"/>
+                    <footnoteId id="F6"/>
+                </natureOfOwnership>
+            </ownershipNature>
+        </nonDerivativeTransaction>
+        <nonDerivativeTransaction>
+            <securityTitle>
+                <value>Class B Common Stock</value>
+                <footnoteId id="F7"/>
+            </securityTitle>
+            <transactionDate>
+                <value>2026-11-20</value>
+            </transactionDate>
+            <deemedExecutionDate></deemedExecutionDate>
+            <transactionCoding>
+                <transactionFormType>4</transactionFormType>
+                <transactionCode>J</transactionCode>
+                <equitySwapInvolved>0</equitySwapInvolved>
+            </transactionCoding>
+            <transactionTimeliness></transactionTimeliness>
+            <transactionAmounts>
+                <transactionShares>
+                    <value>3388684</value>
+                    <footnoteId id="F1"/>
+                </transactionShares>
+                <transactionPricePerShare>
+                    <footnoteId id="F8"/>
+                </transactionPricePerShare>
+                <transactionAcquiredDisposedCode>
+                    <value>D</value>
+                </transactionAcquiredDisposedCode>
+            </transactionAmounts>
+            <postTransactionAmounts>
+                <sharesOwnedFollowingTransaction>
+                    <value>27412194</value>
+                </sharesOwnedFollowingTransaction>
+            </postTransactionAmounts>
+            <ownershipNature>
+                <directOrIndirectOwnership>
+                    <value>I</value>
+                </directOrIndirectOwnership>
+                <natureOfOwnership>
+                    <value>See Footnotes</value>
+                    <footnoteId id="F3"/>
+                    <footnoteId id="F4"/>
+                    <footnoteId id="F5"/>
+                    <footnoteId id="F6"/>
+                </natureOfOwnership>
+            </ownershipNature>
+        </nonDerivativeTransaction>
+        <nonDerivativeTransaction>
+            <securityTitle>
+                <value>Class A Common Stock</value>
+            </securityTitle>
+            <transactionDate>
+                <value>2026-11-23</value>
+            </transactionDate>
+            <deemedExecutionDate></deemedExecutionDate>
+            <transactionCoding>
+                <transactionFormType>4</transactionFormType>
+                <transactionCode>S</transactionCode>
+                <equitySwapInvolved>0</equitySwapInvolved>
+            </transactionCoding>
+            <transactionTimeliness></transactionTimeliness>
+            <transactionAmounts>
+                <transactionShares>
+                    <value>5000000</value>
+                    <footnoteId id="F9"/>
+                </transactionShares>
+                <transactionPricePerShare>
+                    <value>18.24</value>
+                </transactionPricePerShare>
+                <transactionAcquiredDisposedCode>
+                    <value>D</value>
+                </transactionAcquiredDisposedCode>
+            </transactionAmounts>
+            <postTransactionAmounts>
+                <sharesOwnedFollowingTransaction>
+                    <value>13474245</value>
+                </sharesOwnedFollowingTransaction>
+            </postTransactionAmounts>
+            <ownershipNature>
+                <directOrIndirectOwnership>
+                    <value>I</value>
+                </directOrIndirectOwnership>
+                <natureOfOwnership>
+                    <value>See Footnotes</value>
+                    <footnoteId id="F3"/>
+                    <footnoteId id="F4"/>
+                    <footnoteId id="F5"/>
+                    <footnoteId id="F6"/>
+                </natureOfOwnership>
+            </ownershipNature>
+        </nonDerivativeTransaction>
+        <nonDerivativeHolding>
+            <securityTitle>
+                <value>Class B Common Stock</value>
+                <footnoteId id="F7"/>
+            </securityTitle>
+            <postTransactionAmounts>
+                <sharesOwnedFollowingTransaction>
+                    <value>267804</value>
+                </sharesOwnedFollowingTransaction>
+            </postTransactionAmounts>
+            <ownershipNature>
+                <directOrIndirectOwnership>
+                    <value>D</value>
+                </directOrIndirectOwnership>
+            </ownershipNature>
+        </nonDerivativeHolding>
+        <nonDerivativeHolding>
+            <securityTitle>
+                <value>Class A Common Stock</value>
+            </securityTitle>
+            <postTransactionAmounts>
+                <sharesOwnedFollowingTransaction>
+                    <value>2160000</value>
+                </sharesOwnedFollowingTransaction>
+            </postTransactionAmounts>
+            <ownershipNature>
+                <directOrIndirectOwnership>
+                    <value>D</value>
+                </directOrIndirectOwnership>
+            </ownershipNature>
+        </nonDerivativeHolding>
+    </nonDerivativeTable>
+
+    <derivativeTable>
+        <derivativeTransaction>
+            <securityTitle>
+                <value>LLC Interests</value>
+            </securityTitle>
+            <conversionOrExercisePrice>
+                <footnoteId id="F2"/>
+            </conversionOrExercisePrice>
+            <transactionDate>
+                <value>2026-11-20</value>
+            </transactionDate>
+            <deemedExecutionDate></deemedExecutionDate>
+            <transactionCoding>
+                <transactionFormType>4</transactionFormType>
+                <transactionCode>C</transactionCode>
+                <equitySwapInvolved>0</equitySwapInvolved>
+            </transactionCoding>
+            <transactionTimeliness></transactionTimeliness>
+            <transactionAmounts>
+                <transactionShares>
+                    <value>3388684</value>
+                    <footnoteId id="F1"/>
+                </transactionShares>
+                <transactionPricePerShare>
+                    <value>0</value>
+                </transactionPricePerShare>
+                <transactionAcquiredDisposedCode>
+                    <value>D</value>
+                </transactionAcquiredDisposedCode>
+            </transactionAmounts>
+            <exerciseDate>
+                <footnoteId id="F2"/>
+            </exerciseDate>
+            <expirationDate>
+                <footnoteId id="F2"/>
+            </expirationDate>
+            <underlyingSecurity>
+                <underlyingSecurityTitle>
+                    <value>Class A Common Stock</value>
+                </underlyingSecurityTitle>
+                <underlyingSecurityShares>
+                    <value>3388684</value>
+                </underlyingSecurityShares>
+            </underlyingSecurity>
+            <postTransactionAmounts>
+                <sharesOwnedFollowingTransaction>
+                    <value>27412194</value>
+                </sharesOwnedFollowingTransaction>
+            </postTransactionAmounts>
+            <ownershipNature>
+                <directOrIndirectOwnership>
+                    <value>I</value>
+                </directOrIndirectOwnership>
+                <natureOfOwnership>
+                    <value>See Footnotes</value>
+                    <footnoteId id="F3"/>
+                    <footnoteId id="F4"/>
+                    <footnoteId id="F5"/>
+                    <footnoteId id="F6"/>
+                </natureOfOwnership>
+            </ownershipNature>
+        </derivativeTransaction>
+        <derivativeHolding>
+            <securityTitle>
+                <value>LLC Interests</value>
+            </securityTitle>
+            <conversionOrExercisePrice>
+                <footnoteId id="F2"/>
+            </conversionOrExercisePrice>
+            <exerciseDate>
+                <footnoteId id="F2"/>
+            </exerciseDate>
+            <expirationDate>
+                <footnoteId id="F2"/>
+            </expirationDate>
+            <underlyingSecurity>
+                <underlyingSecurityTitle>
+                    <value>Class A Common Stock</value>
+                </underlyingSecurityTitle>
+                <underlyingSecurityShares>
+                    <value>267804</value>
+                </underlyingSecurityShares>
+            </underlyingSecurity>
+            <postTransactionAmounts>
+                <sharesOwnedFollowingTransaction>
+                    <value>267804</value>
+                </sharesOwnedFollowingTransaction>
+            </postTransactionAmounts>
+            <ownershipNature>
+                <directOrIndirectOwnership>
+                    <value>D</value>
+                </directOrIndirectOwnership>
+            </ownershipNature>
+        </derivativeHolding>
+    </derivativeTable>
+
+    <footnotes>
+        <footnote id="F1">Reflects the following exchange of membership units of BW Ultimate Parent, LLC (the &quot;LLC Interests&quot;) to an equivalent number of shares of the Issuer's Class A common stock (&quot;Class A Common Stock&quot;) on November 20, 2026: (i) 1,030,996 LLC Interests to Class A Common Stock held by BW Gas &amp; Convenience Aggregator, L.P. (&quot;Aggregator I&quot;); (ii) 2,172,030 LLC Interests to Class A Common Stock held by BW Gas &amp; Convenience Aggregator II, L.P. (&quot;Aggregator II&quot;); and (iii) 185,658 LLC Interests to Class A Common Stock held by BW Gas &amp; Convenience Aggregator III, L.P. (&quot;Aggregator III&quot;).</footnote>
+        <footnote id="F2">The LLC Interests may be redeemed by the Reporting Person at any time at the option of the holder for shares of Class A Common Stock on a 1-to-1 basis, and a corresponding number of shares of the Issuer's Class B common stock (&quot;Class B Common Stock&quot;) will be forfeited in connection with the redemption. The LLC Interests have no expiration date.</footnote>
+        <footnote id="F3">The general partner of Aggregator I and BW Gas &amp; Convenience Offshore Fund, L.P. is BW Gas &amp; Convenience Fund GP, LLC. The general partner of Aggregator II and BW Gas &amp; Convenience Offshore Fund II, L.P. is BW Gas &amp; Convenience Fund II GP, LLC. The general partner of Aggregator III and BW Gas &amp; Convenience Offshore Fund III, L.P. is BW Gas &amp; Convenience Fund III GP, LLC. Collectively, BW Gas &amp; Convenience Fund GP, LLC, BW Gas &amp; Convenience Fund II GP, LLC and BW Gas &amp; Convenience Fund III GP, LLC are referred to as the general partners. Brookwood Advisors, LLC is the investment manager for each of the general partners and advises Aggregator I, Aggregator II, Aggregator III, BW Gas &amp; Convenience Offshore Fund, L.P., BW Gas &amp; Convenience Offshore Fund II, L.P. and BW Gas &amp; Convenience Offshore Fund III, L.P.</footnote>
+        <footnote id="F4">By virtue of his controlling interest in Brookwood Advisors, LLC, Mr. Trkla may be deemed to share beneficial ownership with respect to the shares beneficially owned by Brookwood Advisors, LLC. In addition, Mr. Trkla has a controlling interest in Brookwood Financial Co., Inc., and as a result, may be deemed to share beneficial ownership of the securities beneficially owned by Brookwood Financial Co.</footnote>
+        <footnote id="F5">Following the transactions on November 20 and November 23, 2026, consists of (i) 8,336,812 shares of Class B Common Stock and LLC Interests held of record by Aggregator I; (ii) 7,583,537 shares of Class A Common Stock held of record by BW Gas &amp; Convenience Offshore Fund, L.P.; (iii) 129,767 shares of Class A Common Stock held of record by BW Gas &amp; Convenience Fund GP, LLC; (iv) 17,563,405 shares of Class B Common Stock and LLC Interests held of record by Aggregator II; (v) 5,428,854 shares of Class A Common Stock held of record by BW Gas &amp; Convenience Offshore Fund II, L.P.; (vi) 314,813 shares of Class A Common Stock held of record by BW Gas &amp; Convenience Fund II GP, LLC; (continued in footnote 6)</footnote>
+        <footnote id="F6">(continued from footnote 5) (vii) 1,501,265 shares of Class B Common Stock and LLC Interests held of record by Aggregator III; (viii) 16,984 shares of Class A Common Stock held of record by BW Gas &amp; Convenience Offshore Fund III, L.P.; (ix) 290 shares of Class A Common Stock held of record by BW Gas &amp; Convenience Fund III GP, LLC and (x) 10,712 shares of Class B Common Stock and LLC Interests held of record by Brookwood Financial Co., Inc.</footnote>
+        <footnote id="F7">Shares of Class B Common Stock have no economic value and have one vote per share. One share of Class B Common Stock is issued for each LLC Interest held. Upon an exchange of LLC Interests for shares of Class A Common Stock, an equivalent number of shares of Class B Common Stock held by such holder will be automatically cancelled.</footnote>
+        <footnote id="F8">Represents a cancellation of shares of Class B Common Stock as a result of an exchange of an equivalent number of LLC Interests to shares of Class A Common Stock.</footnote>
+        <footnote id="F9">Represents the following shares of Class A Common Stock sold: (i) 937,840 shares of Class A Common Stock held by BW Gas &amp; Convenience Offshore Fund, L.P. (Offshore I); (ii) 671,375 shares of Class A Common Stock held by BW Gas &amp; Convenience Offshore Fund II, L.P. (Offshore II); (iii) 2,101 shares of Class A Common Stock held by BW Gas &amp; Convenience Offshore Fund III, L.P. (Offshore III); (iv) 1,030,996 shares of Class A Common Stock held by Aggregator I, (v) 2,172,030 shares of Class A Common Stock held by Aggregator II; and (vi) 185,658 shares of Class A Common Stock held by Aggregator III.</footnote>
+    </footnotes>
+
+    <remarks>Title: Chairman, President and Chief Executive Officer; Due to the limitations of the electronic filing system, BW Gas &amp; Convenience Aggregator, L.P., BW Gas &amp; Convenience Aggregator II, L.P., and BW Gas &amp; Convenience Aggregator III, L.P. are filing a separate Form 4.</remarks>
+
+    <ownerSignature>
+        <signatureName>/s/ Thomas N. Trkla</signatureName>
+        <signatureDate>2026-11-24</signatureDate>
+    </ownerSignature>
+
+    <ownerSignature>
+        <signatureName>Brookwood Advisors, LLC, /s/ Thomas N. Trkla, President, Chairman and Chief Executive Officer</signatureName>
+        <signatureDate>2026-11-24</signatureDate>
+    </ownerSignature>
+
+    <ownerSignature>
+        <signatureName>BW Gas &amp; Convenience Offshore Fund, L.P., By: BW Gas &amp; Convenience Fund GP, LLC, /s/ Thomas N. Trkla, Manager</signatureName>
+        <signatureDate>2026-11-24</signatureDate>
+    </ownerSignature>
+
+    <ownerSignature>
+        <signatureName>BW Gas &amp; Convenience Fund GP, LLC, /s/ Thomas N. Trkla, Manager</signatureName>
+        <signatureDate>2026-11-24</signatureDate>
+    </ownerSignature>
+
+    <ownerSignature>
+        <signatureName>BW Gas &amp; Convenience Offshore Fund II, L.P., By: BW Gas &amp; Convenience Fund II GP, LLC, /s/ Thomas N. Trkla, Manager</signatureName>
+        <signatureDate>2026-11-24</signatureDate>
+    </ownerSignature>
+
+    <ownerSignature>
+        <signatureName>BW Gas &amp; Convenience Fund II GP, LLC, /s/ Thomas N. Trkla, Manager</signatureName>
+        <signatureDate>2026-11-24</signatureDate>
+    </ownerSignature>
+
+    <ownerSignature>
+        <signatureName>BW Gas &amp; Convenience Offshore Fund III, L.P., By: BW Gas &amp; Convenience Fund III GP, LLC, /s/ Thomas N. Trkla, Manager</signatureName>
+        <signatureDate>2026-11-24</signatureDate>
+    </ownerSignature>
+
+    <ownerSignature>
+        <signatureName>BW Gas &amp; Convenience Fund III GP, LLC, /s/ Thomas N. Trkla, Manager</signatureName>
+        <signatureDate>2026-11-24</signatureDate>
+    </ownerSignature>
+
+    <ownerSignature>
+        <signatureName>Brookwood Financial Co., Inc., /s/ Thomas N. Trkla, Chairman, President and Chief Executive Officer</signatureName>
+        <signatureDate>2026-11-24</signatureDate>
+    </ownerSignature>
+</ownershipDocument>

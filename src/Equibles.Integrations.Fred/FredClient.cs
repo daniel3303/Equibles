@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Net;
 using Equibles.Core.AutoWiring;
 using Equibles.Integrations.Common.RateLimiter;
 using Equibles.Integrations.Common.Retry;
@@ -59,6 +61,59 @@ public class FredClient : IFredClient
         return response?.Series?.FirstOrDefault();
     }
 
+    public async Task<FredSeriesModification> GetSeriesModification(
+        string seriesId,
+        DateTimeOffset? ifModifiedSince
+    )
+    {
+        var url =
+            $"{ApiBaseUrl}/fred/series?series_id={seriesId}&api_key={_options.ApiKey}&file_type=json";
+        HttpResponseMessage response;
+        try
+        {
+            response = await Send(async () =>
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.IfModifiedSince = ifModifiedSince;
+                return await _httpClient.SendAsync(request);
+            });
+        }
+        // FRED answers an unchanged series with a bodiless 304, which the shared retry loop raises
+        // like any other status outside 2xx.
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotModified)
+        {
+            return FredSeriesModification.NotModified;
+        }
+
+        using (response)
+        {
+            var content = await ReadJson(response);
+            // FRED's Last-Modified equals the series' last_updated; the body's copy covers an
+            // answer without the header.
+            var lastModified =
+                response.Content.Headers.LastModified
+                ?? ParseLastUpdated(
+                    JsonConvert
+                        .DeserializeObject<FredSeriesResponse>(content)
+                        ?.Series?.FirstOrDefault()
+                        ?.LastUpdated
+                );
+            return new FredSeriesModification(true, lastModified);
+        }
+    }
+
+    // FRED states last_updated in its own Central time with an hour offset: "2026-12-04 07:50:38-06".
+    private static DateTimeOffset? ParseLastUpdated(string value) =>
+        DateTimeOffset.TryParseExact(
+            value,
+            "yyyy-MM-dd HH:mm:sszz",
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.None,
+            out var parsed
+        )
+            ? parsed
+            : null;
+
     public async Task<List<FredSeriesRecord>> SearchSeries(string searchText, int limit = 25)
     {
         if (string.IsNullOrWhiteSpace(searchText))
@@ -80,7 +135,8 @@ public class FredClient : IFredClient
 
     public async Task<List<FredObservationRecord>> GetObservations(
         string seriesId,
-        DateOnly? startDate = null
+        DateOnly? startDate = null,
+        DateOnly? endDate = null
     )
     {
         _logger.LogDebug(
@@ -106,6 +162,11 @@ public class FredClient : IFredClient
             if (startDate.HasValue)
             {
                 url += $"&observation_start={startDate.Value:yyyy-MM-dd}";
+            }
+
+            if (endDate.HasValue)
+            {
+                url += $"&observation_end={endDate.Value:yyyy-MM-dd}";
             }
 
             var content = await SendWithRetry(url);
@@ -201,8 +262,13 @@ public class FredClient : IFredClient
 
     private async Task<string> SendWithRetry(string url)
     {
-        using var response = await HttpRetry.Send(
-            () => _httpClient.GetAsync(url),
+        using var response = await Send(() => _httpClient.GetAsync(url));
+        return await ReadJson(response);
+    }
+
+    private Task<HttpResponseMessage> Send(Func<Task<HttpResponseMessage>> send) =>
+        HttpRetry.Send(
+            send,
             RateLimiter,
             MaxRetries,
             "Max retries exceeded for FRED API request",
@@ -222,6 +288,9 @@ public class FredClient : IFredClient
                     MaxRetries
                 )
         );
+
+    private static async Task<string> ReadJson(HttpResponseMessage response)
+    {
         var content = await response.Content.ReadAsStringAsync();
         // FRED's outage page arrives as a 200 HTML body. Parsing it as JSON failed once per
         // request and reported every curated series as its own error, hiding that the whole

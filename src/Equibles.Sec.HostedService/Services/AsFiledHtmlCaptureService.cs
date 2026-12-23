@@ -5,6 +5,7 @@ using Equibles.Sec.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Models;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -41,16 +42,19 @@ public class AsFiledHtmlCaptureService
     private readonly AsFiledHtmlCaptureOptions _options;
     private readonly ISecEdgarClient _secEdgarClient;
     private readonly ILogger<AsFiledHtmlCaptureService> _logger;
+    private readonly CancellationToken _hostStopping;
 
     public AsFiledHtmlCaptureService(
         IOptions<AsFiledHtmlCaptureOptions> options,
         ISecEdgarClient secEdgarClient,
-        ILogger<AsFiledHtmlCaptureService> logger
+        ILogger<AsFiledHtmlCaptureService> logger,
+        IHostApplicationLifetime hostLifetime = null
     )
     {
         _options = options.Value;
         _secEdgarClient = secEdgarClient;
         _logger = logger;
+        _hostStopping = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
     }
 
     /// <summary>The same form scope is used by live ingestion and the original-document backfill.</summary>
@@ -62,8 +66,9 @@ public class AsFiledHtmlCaptureService
     /// references. Returns <see cref="AsFiledHtmlCaptureResult.None"/> when capture is disabled or
     /// the filing has no displayable supported original. Throws on a malformed envelope — the caller
     /// decides whether that's a swallowed best-effort miss (live ingest) or a counted retry
-    /// (backfill). A per-image download failure is swallowed (the image is skipped), so one bad
-    /// asset never loses the stitched page.
+    /// (backfill). A per-image download failure is swallowed (the image is skipped and the result
+    /// marked <see cref="AsFiledHtmlCaptureResult.ImagesIncomplete"/>), so one bad asset never
+    /// loses the stitched page.
     /// </summary>
     public async Task<AsFiledHtmlCaptureResult> Capture(
         string submissionContent,
@@ -71,8 +76,37 @@ public class AsFiledHtmlCaptureService
         CancellationToken cancellationToken = default
     )
     {
-        if (!_options.Enabled)
+        var (bytes, imageFileNames) = Build(submissionContent, filing, _options.Enabled);
+        if (bytes == null)
             return AsFiledHtmlCaptureResult.None;
+
+        var (images, incomplete) = await DownloadImages(filing, imageFileNames, cancellationToken);
+        return AsFiledHtmlCaptureResult.Built(bytes, images) with { ImagesIncomplete = incomplete };
+    }
+
+    internal static AsFiledHtmlCaptureResult CaptureInHand(
+        string submissionContent,
+        FilingData filing,
+        AsFiledHtmlCaptureOptions options
+    )
+    {
+        var (bytes, imageFileNames) = Build(submissionContent, filing, options.Enabled);
+        return bytes == null
+            ? AsFiledHtmlCaptureResult.None
+            : AsFiledHtmlCaptureResult.Built(bytes, []) with
+            {
+                ImagesIncomplete = imageFileNames.Count > 0,
+            };
+    }
+
+    private static (byte[] Bytes, IReadOnlyList<string> ImageFileNames) Build(
+        string submissionContent,
+        FilingData filing,
+        bool enabled
+    )
+    {
+        if (!enabled)
+            return (null, []);
 
         if (
             !SecDocumentEnvelopeParser.TryBuildAsFiledHtml(
@@ -82,24 +116,18 @@ public class AsFiledHtmlCaptureService
                 out var imageFileNames
             )
         )
-        {
-            return AsFiledHtmlCaptureResult.None;
-        }
+            return (null, []);
 
         var bytes = Encoding.UTF8.GetBytes(html);
-        // Too big to ever serve — treat as nothing to stitch so we don't store a dead blob.
-        if (bytes.Length > MaxHtmlBytes)
-            return AsFiledHtmlCaptureResult.None;
-
-        var images = await DownloadImages(filing, imageFileNames, cancellationToken);
-        return AsFiledHtmlCaptureResult.Built(bytes, images);
+        // Keep the stored page within the reader's serve-time bound.
+        return bytes.Length > MaxHtmlBytes ? (null, []) : (bytes, imageFileNames);
     }
 
     // Fetches each referenced image from the filing's EDGAR folder through the shared rate-limited
     // SEC client (compliant UA, retries, request logging). Skips a missing (404 → empty), oversized,
     // or individually-failing image rather than aborting, and stops once the per-document count or
     // total-bytes cap is hit so an image-heavy deck can't run unbounded.
-    private async Task<IReadOnlyList<CapturedImage>> DownloadImages(
+    private async Task<(IReadOnlyList<CapturedImage> Images, bool Incomplete)> DownloadImages(
         FilingData filing,
         IReadOnlyList<string> fileNames,
         CancellationToken cancellationToken
@@ -110,9 +138,10 @@ public class AsFiledHtmlCaptureService
             || string.IsNullOrEmpty(filing.Cik)
             || string.IsNullOrEmpty(filing.AccessionNumber)
         )
-            return [];
+            return ([], false);
 
         var captured = new List<CapturedImage>();
+        var incomplete = false;
         long totalBytes = 0;
 
         foreach (var fileName in fileNames)
@@ -144,6 +173,12 @@ public class AsFiledHtmlCaptureService
                     cancellationToken
                 );
             }
+            catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+            {
+                // A host stop fails every remaining download at once; skipping them would store a
+                // page missing its images, stamped current and never captured again.
+                throw;
+            }
             catch (Exception ex)
             {
                 _logger.LogWarning(
@@ -152,6 +187,7 @@ public class AsFiledHtmlCaptureService
                     fileName,
                     filing.AccessionNumber
                 );
+                incomplete = true;
                 continue;
             }
 
@@ -183,7 +219,7 @@ public class AsFiledHtmlCaptureService
             captured.Add(new CapturedImage(fileName, bytes, contentType));
         }
 
-        return captured;
+        return (captured, incomplete);
     }
 
     // The MIME type for a bare image filename. The parser already filtered to these extensions;

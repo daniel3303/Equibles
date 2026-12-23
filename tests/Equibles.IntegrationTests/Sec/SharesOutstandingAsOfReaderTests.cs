@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CorporateActions.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
@@ -6,6 +7,7 @@ using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.TestSupport;
+using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.IntegrationTests.Sec;
 
@@ -75,5 +77,115 @@ public class SharesOutstandingAsOfReaderTests(ParadeDbFixture fixture)
         counts[issuer.Id]
             .Should()
             .Be(new SharesOutstandingAsOf(2_520, AsOf, IsClassSum: true, IsForeignForm: false));
+    }
+
+    [Fact]
+    public async Task OwnershipShareVersionTracksTheCountAndItsClassEvidenceForOneStock()
+    {
+        var issuer = EquityIssuerSeed.Create(Ticker: "META");
+        var other = EquityIssuerSeed.Create(Ticker: "OTHR");
+        var cover = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        DbContext.AddRange(issuer, other, cover);
+        var count = CoverCount(issuer, cover, 2_180m, (ClassAxis, "us-gaap:CommonClassAMember"));
+        DbContext.Add(count);
+        await DbContext.SaveChangesAsync();
+
+        var provider = new SharesOutstandingProvider(
+            new FinancialFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            new StockSplitRepository(DbContext)
+        );
+        var before = await provider.ReadOwnershipInputsVersion(issuer, CancellationToken.None);
+        DbContext.Add(CoverCount(other, cover, 340m));
+        await DbContext.SaveChangesAsync();
+        (await provider.ReadOwnershipInputsVersion(issuer, CancellationToken.None))
+            .Should()
+            .Be(before);
+
+        await DbContext
+            .Set<FinancialDimensionSetMember>()
+            .Where(member => member.DimensionSetKey == count.DimensionsKey)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(member => member.Axis, "dei:OtherAxis")
+            );
+        var changedClass = await provider.ReadOwnershipInputsVersion(
+            issuer,
+            CancellationToken.None
+        );
+        changedClass.Should().NotBe(before);
+
+        count.Form = DocumentType.TwentyF;
+        count.Value = 2_181m;
+        await DbContext.SaveChangesAsync();
+        (await provider.ReadOwnershipInputsVersion(issuer, CancellationToken.None))
+            .Should()
+            .NotBe(changedClass);
+    }
+
+    // JBS's 20-F states its classes in whole shares and its next 10-Q a thousand times over; the weighted
+    // average that settles which is right is an input to the count, so it moves the fingerprint too.
+    [Fact]
+    public async Task OwnershipShareVersionTracksTheWeightedAverageThatProvesADoubtedCount()
+    {
+        var issuer = EquityIssuerSeed.Create(Ticker: "JBS");
+        var cover = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        var average = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.IfrsFull,
+            Tag = "WeightedAverageShares",
+        };
+        DbContext.AddRange(issuer, cover, average);
+        (string, string) ClassA = ("ifrs-full:ClassesOfShareCapitalAxis", "jbs:ClassAMember");
+        (string, string) ClassB = ("ifrs-full:ClassesOfShareCapitalAxis", "jbs:ClassBMember");
+        var weighted = CoverCount(issuer, average, 1_068_508_877m);
+        FinancialFact[] annual =
+        [
+            CoverCount(issuer, cover, 773_666_610m, ClassA),
+            CoverCount(issuer, cover, 294_842_267m, ClassB),
+            weighted,
+        ];
+        FinancialFact[] quarter =
+        [
+            CoverCount(issuer, cover, 777_017_145_000m, ClassA),
+            CoverCount(issuer, cover, 294_842_267_000m, ClassB),
+        ];
+        foreach (var fact in annual)
+            Date(fact, new DateOnly(2025, 12, 31), new DateOnly(2026, 3, 25), "20-F");
+        foreach (var fact in quarter)
+            Date(fact, new DateOnly(2026, 9, 30), new DateOnly(2026, 11, 9), "10-Q");
+        DbContext.AddRange(annual);
+        DbContext.AddRange(quarter);
+        await DbContext.SaveChangesAsync();
+
+        SharesOutstandingProvider Provider() =>
+            new(
+                new FinancialFactRepository(DbContext),
+                new FinancialConceptRepository(DbContext),
+                new StockSplitRepository(DbContext)
+            );
+        (await Provider().GetCurrentSharesOutstanding(issuer)).Should().Be(1_071_859_412);
+        var before = await Provider().ReadOwnershipInputsVersion(issuer, CancellationToken.None);
+
+        weighted.Value = 2_137_017_754m;
+        await DbContext.SaveChangesAsync();
+
+        (await Provider().ReadOwnershipInputsVersion(issuer, CancellationToken.None))
+            .Should()
+            .NotBe(before);
+    }
+
+    private static void Date(FinancialFact fact, DateOnly asOf, DateOnly filed, string accession)
+    {
+        fact.PeriodStart = fact.PeriodEnd = asOf;
+        fact.FiledDate = filed;
+        fact.AccessionNumber = accession;
     }
 }

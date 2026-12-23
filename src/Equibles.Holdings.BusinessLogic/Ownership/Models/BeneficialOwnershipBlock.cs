@@ -7,6 +7,9 @@ public sealed class BeneficialOwnershipBlock
 {
     public string FilerName { get; init; }
     public string FilerCik { get; init; }
+
+    /// <summary>The stored <see cref="InstitutionalHolder.Cik"/> spelling for canonical links.</summary>
+    public string StoredFilerCik { get; init; }
     public FilingType FilingType { get; init; }
     public bool IsAmendment { get; init; }
     public DateOnly EventDate { get; init; }

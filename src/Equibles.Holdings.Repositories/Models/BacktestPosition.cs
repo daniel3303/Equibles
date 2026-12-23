@@ -23,6 +23,13 @@ public class BacktestPosition
     /// </summary>
     public bool Unpriced { get; set; }
 
-    /// <summary>A long position the clone can buy: not an option, valued, and priced.</summary>
-    public bool IsCloneable => !IsOption && !Unpriced && Value > 0;
+    /// <summary>
+    /// Set only on the copies a partial run simulates: the price history does not confirm a split
+    /// this portfolio would cross, so the rest is bought without the holding. Coverage counts it
+    /// as untracked, and <see cref="BacktestResult.LeftOut"/> names it.
+    /// </summary>
+    public bool LeftOut { get; set; }
+
+    /// <summary>A long position the clone can buy: not an option, valued, priced, and not left out.</summary>
+    public bool IsCloneable => !IsOption && !Unpriced && !LeftOut && Value > 0;
 }

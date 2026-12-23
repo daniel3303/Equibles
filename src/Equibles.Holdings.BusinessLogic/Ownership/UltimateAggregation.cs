@@ -15,6 +15,19 @@ public static class UltimateAggregation
         IReadOnlyDictionary<string, HolderRollup> rollups,
         Func<string, string> nameOfCik,
         long? sharesOutstanding
+    ) =>
+        Build(
+            rows,
+            rollups,
+            cik => nameOfCik(cik) is { } name ? (null, name) : ((string, string)?)null,
+            sharesOutstanding
+        );
+
+    public static List<UltimateHolderGroup> Build(
+        IReadOnlyList<StockHolderRow> rows,
+        IReadOnlyDictionary<string, HolderRollup> rollups,
+        Func<string, (string Cik, string Name)?> holderOfCik,
+        long? sharesOutstanding
     )
     {
         var summed = rows.Where(row => !row.Has(StockHolderRowFlags.NotSummed)).ToList();
@@ -27,10 +40,19 @@ public static class UltimateAggregation
                 var members = StockOwnershipPrecedence.Ordered(group).ToList();
                 var shares = members.Sum(row => row.Shares);
                 var own = members.FirstOrDefault(row => row.Cik == group.Key);
+                var ownHolder = members.FirstOrDefault(row =>
+                    row.Cik == group.Key && row.InstitutionalHolderId != null
+                );
+                var resolvedHolder = ownHolder == null ? holderOfCik(group.Key) : null;
                 return new UltimateHolderGroup
                 {
                     UltimateCik = members[0].RollupCik,
-                    Name = own?.Name ?? nameOfCik(group.Key) ?? members[0].Name,
+                    Name = own?.Name ?? resolvedHolder?.Name ?? members[0].Name,
+                    StoredHolderCik =
+                        ownHolder != null
+                            ? ownHolder.StoredHolderCik ?? ownHolder.Cik
+                            : resolvedHolder?.Cik,
+                    StoredHolderName = ownHolder != null ? ownHolder.Name : resolvedHolder?.Name,
                     Shares = shares,
                     Form13FShares = members
                         .Where(row => row.Source == StockHolderSource.Form13F)

@@ -20,9 +20,9 @@ namespace Equibles.IntegrationTests.Sec;
 /// <summary>
 /// Pins the foreign-private-issuer guard in FinancialFactsImportService.UpdateSharesOutstanding.
 /// A 20-F/40-F filer reports its cover-page count in ordinary shares — a different unit from the
-/// US-listed ADR the Yahoo importer maintains — so the financial-facts importer must NOT overwrite
+/// US-listed ADR the price importer maintains — so the financial-facts importer must NOT overwrite
 /// the stored ADR share base with it. Without the guard the importer wrote e.g. Latam Airlines'
-/// ~574B ordinary shares over Yahoo's correct ADR count, off by the ADR ratio and blowing up every
+/// ~574B ordinary shares over the price importer's correct ADR count, off by the ADR ratio and blowing up every
 /// ratio built on it (short interest % of shares, market cap, ownership %). Domestic filers still
 /// have their share count refreshed from the cover page as before.
 /// </summary>
@@ -156,7 +156,7 @@ public class FinancialFactsImportServiceForeignIssuerSharesTests : IAsyncLifetim
     [Fact]
     public async Task Import_ForeignPrivateIssuer_LeavesStoredAdrShareCountUntouched()
     {
-        // The ADR count the Yahoo importer already maintains for this 20-F filer.
+        // The ADR count the price importer already maintains for this 20-F filer.
         EquityIssuer stock = await Seed(606_407_693, "LTM");
 
         var sharesProvider = Substitute.For<ISharesOutstandingProvider>();

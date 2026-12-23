@@ -2,6 +2,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
@@ -29,6 +30,7 @@ public class FinancialFactsScraperWorker : BaseScraperWorker
     // Heaviest SEC walker (one request per tracked company) — staggered last so it
     // doesn't drain the shared EDGAR budget before the 13F real-time sweep runs.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(8);
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public FinancialFactsScraperWorker(
         ILogger<FinancialFactsScraperWorker> logger,
@@ -43,6 +45,34 @@ public class FinancialFactsScraperWorker : BaseScraperWorker
         _recheckInterval = TimeSpan.FromHours(options.Value.RecheckIntervalHours);
         _configuration = configuration;
     }
+
+    // A release that bumps the import contract leaves issuers imported under the older one; a restart must not wait
+    // a full interval to replay them. The attempt backoff still holds: an issuer cooling down does not count.
+    protected override async Task<DateTimeOffset?> ReadLastCycleCompletion(
+        CancellationToken stoppingToken
+    )
+    {
+        using (var scope = ScopeFactory.CreateScope())
+        {
+            var statuses = scope
+                .ServiceProvider.GetRequiredService<FinancialFactsSyncStatusRepository>()
+                .GetAll()
+                .AsNoTracking();
+            if (await OutdatedImportsDue(statuses, DateTime.UtcNow).AnyAsync(stoppingToken))
+                return null;
+        }
+        return await base.ReadLastCycleCompletion(stoppingToken);
+    }
+
+    /// <summary>Issuers imported under an older import contract whose attempt backoff has run out.</summary>
+    internal static IQueryable<FinancialFactsSyncStatus> OutdatedImportsDue(
+        IQueryable<FinancialFactsSyncStatus> statuses,
+        DateTime now
+    ) =>
+        statuses.Where(status =>
+            status.ImporterVersion < FinancialFactsImportService.CurrentImporterVersion
+            && (status.NextAttemptAt == null || status.NextAttemptAt <= now)
+        );
 
     protected override bool ValidateConfiguration() =>
         ValidateSecContactEmail(

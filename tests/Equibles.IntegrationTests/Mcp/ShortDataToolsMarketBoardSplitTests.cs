@@ -8,8 +8,8 @@ using Equibles.Finra.Data.Models;
 using Equibles.Finra.Mcp.Tools;
 using Equibles.Finra.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.Repositories;
-using Equibles.Yahoo.Repositories;
 using Microsoft.Extensions.Caching.Memory;
 using Xunit;
 
@@ -70,6 +70,46 @@ public class ShortDataToolsMarketBoardSplitTests : ParadeDbMcpTestBase
         result.Should().Contain("| QSA | 100,000 | +20,000 | 20,000 | 5.0 |");
         result.Should().Contain("| QSC | 50,000 | +10,000 | 10,000 | 5.0 |");
         result.Should().NotContain("QSB");
+    }
+
+    // A foreign company's over-the-counter line may carry the ticker of the company's own US listing:
+    // the board matches rows by issuer and ticker, so the line's row would pass for the listing's.
+    [Fact]
+    public async Task GetShortInterestSnapshot_LeavesOutTheOverTheCounterLineOfAUsListingsTicker()
+    {
+        var stock = AddStock("QSD", "Two Lines Co");
+        AddShortInterest(stock);
+        var line = new EquityListing
+        {
+            Security = new EquitySecurity { EquityIssuerId = stock.Id, Isin = "US1111111110" },
+            Ticker = "QSD",
+            MarketCountryCode = "QY",
+            MarketIdentifierCode = "OTCM",
+            Active = true,
+            IdentityState = EquityIdentityState.Verified,
+            TradingCurrency = "USD",
+            QuoteUnitMultiplier = 1m,
+            IdentitySourceUrl = "https://venue.test/listing",
+        };
+        DbContext.Add(line);
+        DbContext.Add(
+            new ShortInterest
+            {
+                Listing = line,
+                ListedTicker = "QSD",
+                SettlementDate = Settlement,
+                CurrentShortPosition = 777_000,
+                AverageDailyVolume = 1_000,
+                DaysToCover = 777m,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        await using var db = Fixture.CreateDbContext();
+
+        var result = await Sut(db).GetShortInterestSnapshot();
+
+        result.Should().Contain("| QSD | 50,000 | +10,000 | 10,000 | 5.0 |");
+        result.Should().NotContain("777");
     }
 
     private EquityIssuer AddStock(string ticker, string name)

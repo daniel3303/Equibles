@@ -4,6 +4,7 @@ using System.Text;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Holdings.BusinessLogic;
+using Equibles.Holdings.BusinessLogic.Contracts;
 using Equibles.Holdings.Mcp.Helpers;
 using Equibles.Holdings.Mcp.Models;
 using Equibles.Holdings.Repositories;
@@ -27,35 +28,32 @@ public class LatestFilingsTools
     private const int SummaryWindowDays = 14;
 
     private readonly InstitutionalHoldingRepository _holdingRepository;
+    private readonly IInstitutionLinkBuilder _institutionLinkBuilder;
     private readonly McpToolRunner _runner;
 
     public LatestFilingsTools(
         InstitutionalHoldingRepository holdingRepository,
         ErrorManager errorManager,
-        ILogger<LatestFilingsTools> logger
+        ILogger<LatestFilingsTools> logger,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
     )
     {
         _holdingRepository = holdingRepository;
+        _institutionLinkBuilder = institutionLinkBuilder;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
     [McpServerTool(Name = "GetLatest13FFilings", Title = "Latest 13F Filings", ReadOnly = true)]
     [Description(
-        "List the newest SEC 13F-HR filings loaded here, newest filing day first: filer, CIK, report quarter, SEC filing date, when the filing was loaded (UTC), original or amendment, tracked positions and tracked value. Opens with how many filings are loaded per recent filing day and when the newest of them was loaded, so you can tell whether a quarter's filings are in before reading a filer's holdings. Filter by reportDate (a quarter end) or filedSince. A filing appears only after it is filed with the SEC and loaded; a filer absent from the list has no newer 13F on file here."
+        "List the newest SEC 13F-HR filings loaded here, newest filing day first: filer, CIK, report quarter, SEC filing date, load time (UTC), original or amendment, tracked positions and value. Opens with filings loaded per recent day and when the newest was loaded, so you can tell whether a quarter's filings are in before reading a filer's holdings. A filer absent from the list has no newer 13F on file here."
     )]
     public Task<string> GetLatest13FFilings(
-        [Description(
-            "Quarter-end 13F report date in YYYY-MM-DD format to list only that quarter's filings (omit for every quarter)"
-        )]
+        [Description("Only filings for this quarter end, YYYY-MM-DD; omit for every quarter")]
             string reportDate = null,
-        [Description("Earliest SEC filing date in YYYY-MM-DD format (omit for no lower bound)")]
+        [Description("Earliest SEC filing date, YYYY-MM-DD; omit for no lower bound")]
             string filedSince = null,
-        [Description("Maximum number of filings to return (default: 20, clamped to 1-500)")]
-            int maxResults = 20,
-        [Description(
-            "Number of filings to skip before returning rows (default: 0, clamped to 0-100000). For the next page, add the returned row count to the current offset."
-        )]
-            int offset = 0
+        [Description("Filings to return (default 20; clamped to 1-500)")] int maxResults = 20,
+        [Description("Filings to skip, for paging (max 100000)")] int offset = 0
     )
     {
         return _runner.Execute(
@@ -110,7 +108,7 @@ public class LatestFilingsTools
                     page.RemoveAt(page.Count - 1);
 
                 var summary = await ReadSummary(filings);
-                return Render(page, offset, hasMore, summary, quarter);
+                return Render(page, offset, hasMore, summary, quarter, _institutionLinkBuilder);
             },
             "GetLatest13FFilings",
             $"reportDate: {reportDate}, filedSince: {filedSince}, maxResults: {maxResults}, offset: {offset}"
@@ -152,7 +150,8 @@ public class LatestFilingsTools
         int offset,
         bool hasMore,
         LatestFilingsSummary summary,
-        DateOnly? quarter
+        DateOnly? quarter,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
     )
     {
         var result = new StringBuilder();
@@ -176,12 +175,19 @@ public class LatestFilingsTools
             result.AppendLine(
                 $"Newest load among these filing days: {HolderFilingNotes.LoadedAt(newestLoad)}."
             );
+        var links = page.Select(filing =>
+                institutionLinkBuilder?.BuildInstitutionUrl(filing.FilerCik, filing.FilerName)
+            )
+            .ToList();
+        var withPage = links.Any(url => !string.IsNullOrEmpty(url));
         result.AppendLine();
         result.AppendLine(
             "| # | Filer | CIK | Report date | Filed | Loaded (UTC) | Form | Positions | Value ($M) |"
+                + (withPage ? " Page |" : "")
         );
         result.AppendLine(
             "|---|-------|-----|-------------|-------|--------------|------|-----------|-----------|"
+                + (withPage ? "------|" : "")
         );
         for (var index = 0; index < page.Count; index++)
         {
@@ -193,6 +199,7 @@ public class LatestFilingsTools
                     + $"{(filing.IsAmendment ? "13F-HR/A" : "13F-HR")} | "
                     + $"{McpFormat.WholeNumber(filing.PositionCount)} | "
                     + $"{McpFormat.Invariant(filing.TotalValue / 1_000_000m, "N1")} |"
+                    + (withPage ? $" {MarkdownTable.EscapeCell(links[index], "—")} |" : "")
             );
         }
         result.AppendLine();

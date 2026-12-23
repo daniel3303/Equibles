@@ -4,6 +4,7 @@ using System.Text;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Holdings.BusinessLogic;
+using Equibles.Holdings.BusinessLogic.Contracts;
 using Equibles.Holdings.BusinessLogic.Models;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
@@ -23,18 +24,24 @@ public class CloneBacktestTools
     private const int MaxWindowYears = 20;
 
     private readonly HoldingsCloneBacktestProvider _backtestProvider;
+    private readonly FundScoringManager _scoring;
     private readonly InstitutionalHolderRepository _holderRepository;
+    private readonly IInstitutionLinkBuilder _institutionLinkBuilder;
     private readonly McpToolRunner _runner;
 
     public CloneBacktestTools(
         HoldingsCloneBacktestProvider backtestProvider,
+        FundScoringManager scoring,
         InstitutionalHolderRepository holderRepository,
         ErrorManager errorManager,
-        ILogger<CloneBacktestTools> logger
+        ILogger<CloneBacktestTools> logger,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
     )
     {
         _backtestProvider = backtestProvider;
+        _scoring = scoring;
         _holderRepository = holderRepository;
+        _institutionLinkBuilder = institutionLinkBuilder;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -44,26 +51,21 @@ public class CloneBacktestTools
         ReadOnly = true
     )]
     [Description(
-        "Backtest how cloning an institutional filer's reported 13F portfolio would have performed against a market benchmark, either over a trailing window (windowYears) or an explicit fromDate/toDate range. Reconstructs the filer's portfolio at each quarterly 13F snapshot, rebalances on the SEC filing lag, and values each exact listed security on raw closing prices. Returns price return (dividends excluded), CAGR, and max drawdown for the clone and benchmark, plus price-return alpha. Returns are unavailable when a held security or benchmark crosses a captured split without a certified price basis; the requested window is not shortened to hide it."
+        "Backtest how cloning an institution's reported 13F portfolio would have performed against a market benchmark, over a trailing window (windowYears) or a fromDate/toDate range. Rebalances into each quarterly 13F snapshot on the SEC filing lag, at raw closing prices. Returns price return (dividends excluded), CAGR and max drawdown for the clone and benchmark, plus price-return alpha. Returns are unavailable when the benchmark, or holdings that together exceed 0.05% of a portfolio, cross a split without a certified price basis; below that they are left out and named. The window is never shortened to hide a split."
     )]
     public Task<string> GetInstitutionCloneBacktest(
         [Description(
-            "Institution name or SEC CIK (e.g., 'Berkshire Hathaway', '1067983', or zero-padded '0001067983'). Unique partials and verified aliases resolve; ambiguous partials return candidate CIKs."
+            "Institution name or SEC CIK ('Berkshire Hathaway', '1067983'). A unique partial name or verified alias resolves; an ambiguous one returns candidate CIKs"
         )]
             string institution,
-        [Description("Benchmark ticker to compare against (default: SPY)")]
-            string benchmark = "SPY",
+        [Description("Benchmark ticker (default SPY)")] string benchmark = "SPY",
         [Description(
-            "Trailing window length in years anchored at today (default: 3, clamped to 1-20; ignored when fromDate/toDate are supplied)"
+            "Years back from today (default 3; clamped to 1-20; ignored when fromDate or toDate is set)"
         )]
             int windowYears = DefaultWindowYears,
-        [Description(
-            "Optional window start in YYYY-MM-DD format for an anchored historical backtest (e.g. 2015-01-01); overrides windowYears"
-        )]
+        [Description("First day, YYYY-MM-DD, for a fixed historical window; overrides windowYears")]
             string fromDate = null,
-        [Description(
-            "Optional window end in YYYY-MM-DD format (defaults to today when only fromDate is given)"
-        )]
+        [Description("Last day, YYYY-MM-DD (default today when only fromDate is given)")]
             string toDate = null
     )
     {
@@ -96,7 +98,7 @@ public class CloneBacktestTools
                     if (resolution.Candidates.Count == 0)
                         return $"No match for '{institution}' in the tracked 13F filer set.";
                     return $"'{institution}' is ambiguous in the tracked 13F filer set: "
-                        + FormatCandidates(resolution.Candidates)
+                        + FormatCandidatesWithLinks(resolution.Candidates, _institutionLinkBuilder)
                         + ". Pass the intended SEC CIK or an exact filed name.";
                 }
                 var holder = resolution.Selected.Holder;
@@ -106,14 +108,41 @@ public class CloneBacktestTools
                 if (from >= to)
                     return $"fromDate {FormatDate(from)} must be before toDate {FormatDate(to)}.";
 
-                var outcome = await _backtestProvider.Run(holder.Cik, from, to, benchmark);
+                var outcome = await _backtestProvider.Run(
+                    holder.Cik,
+                    from,
+                    to,
+                    benchmark,
+                    allowPartial: true
+                );
 
                 if (outcome.BenchmarkNotFound)
                     return $"Benchmark ticker '{outcome.Benchmark}' is not known.";
 
                 if (outcome.Result.Points.Count == 0)
-                    return $"Could not backtest {holder.Name} (CIK {holder.Cik}): "
+                {
+                    var missingPage = _institutionLinkBuilder?.BuildInstitutionUrl(
+                        holder.Cik,
+                        holder.Name
+                    );
+                    var reason =
+                        $"Could not backtest {holder.Name} (CIK {holder.Cik}): "
                         + (outcome.Result.Reason ?? "no data available for the requested window.");
+                    // Scores exist for trailing windows only.
+                    var lastConfirmed = explicitFrom.HasValue
+                        ? null
+                        : await _scoring.GetLastConfirmed(
+                            holder,
+                            outcome.Result,
+                            windowYears,
+                            outcome.Benchmark
+                        );
+                    if (lastConfirmed != null)
+                        reason += $"\n{FormatLastConfirmed(lastConfirmed)}";
+                    return string.IsNullOrEmpty(missingPage)
+                        ? reason
+                        : $"{reason}\nPage: {missingPage}";
+                }
 
                 var notes = BuildNotes(
                     outcome,
@@ -122,15 +151,16 @@ public class CloneBacktestTools
                     requestedYears,
                     windowYears
                 );
-                return Render(holder, outcome, notes);
+                return Render(holder, outcome, notes, _institutionLinkBuilder);
             },
             "GetInstitutionCloneBacktest",
             $"institution: {institution}"
         );
     }
 
-    // The annotation lines that keep the numbers honest: a clamped windowYears and a window
-    // shortened by the available 13F history. Ambiguous filer names now fail before simulation.
+    // The annotation lines that keep the numbers honest: a clamped windowYears, a window shortened
+    // by the available 13F history, and the holdings a partial result leaves out. Ambiguous filer
+    // names now fail before simulation.
     private static List<string> BuildNotes(
         CloneBacktestOutcome outcome,
         DateOnly requestedFrom,
@@ -153,17 +183,32 @@ public class CloneBacktestTools
                     + $"{FormatDate(result.StartDate)} — the simulation covers ~{McpFormat.Invariant(coveredYears, "0.0")} years."
             );
         }
+        if (result.LeftOut != null)
+            notes.Add(result.LeftOut.Note);
         return notes;
     }
 
+    private static string FormatLastConfirmed(FundScore score) =>
+        $"Last confirmed: price return {FormatPercent(score.PortfolioTotalReturnPercent)} from "
+        + $"{FormatDate(score.WindowStart)} to {FormatDate(score.WindowEnd)} "
+        + $"({score.BenchmarkTicker} {FormatPercent(score.BenchmarkTotalReturnPercent)}).";
+
     private static string FormatCandidates(
         IReadOnlyList<InstitutionalHolderSearchMatch> candidates
+    ) => FormatCandidatesWithLinks(candidates, null);
+
+    internal static string FormatCandidatesWithLinks(
+        IReadOnlyList<InstitutionalHolderSearchMatch> candidates,
+        IInstitutionLinkBuilder institutionLinkBuilder
     ) =>
         string.Join(
             "; ",
             candidates.Select(c =>
-                $"{MarkdownTable.EscapeCell(c.Holder.Name, "—")} (CIK {c.Holder.Cik}, latest {FormatOptionalDate(c.LatestReportDate)}, tracked 13F value {FormatOptionalDollars(c.ReportedAum)}, positions {FormatOptionalCount(c.PositionCount)})"
-            )
+            {
+                var page = institutionLinkBuilder?.BuildInstitutionUrl(c.Holder.Cik, c.Holder.Name);
+                var pageSuffix = string.IsNullOrEmpty(page) ? "" : $", page {page}";
+                return $"{MarkdownTable.EscapeCell(c.Holder.Name, "—")} (CIK {c.Holder.Cik}, latest {FormatOptionalDate(c.LatestReportDate)}, tracked 13F value {FormatOptionalDollars(c.ReportedAum)}, positions {FormatOptionalCount(c.PositionCount)}{pageSuffix})";
+            })
         );
 
     private static string FormatOptionalDate(DateOnly? value) =>
@@ -178,7 +223,8 @@ public class CloneBacktestTools
     private static string Render(
         InstitutionalHolder holder,
         CloneBacktestOutcome outcome,
-        List<string> notes
+        List<string> notes,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
     )
     {
         var result = outcome.Result;
@@ -191,6 +237,9 @@ public class CloneBacktestTools
             $"Clone backtest of {holder.Name} (CIK {holder.Cik}) vs {outcome.BenchmarkName} "
                 + $"({outcome.Benchmark}), {FormatDate(result.StartDate)} to {FormatDate(result.EndDate)}:"
         );
+        var page = institutionLinkBuilder?.BuildInstitutionUrl(holder.Cik, holder.Name);
+        if (!string.IsNullOrEmpty(page))
+            output.AppendLine($"Page: {page}");
         foreach (var note in notes)
             output.AppendLine(note);
         output.AppendLine();
@@ -207,11 +256,12 @@ public class CloneBacktestTools
         output.AppendLine();
         output.AppendLine(
             $"Alpha vs benchmark (price return): {FormatPercent(alpha)}. "
-                + $"{result.Points.Count} daily points simulated."
+                + $"{result.Points.Count} calendar days simulated."
         );
         output.AppendLine(
-            "Raw closing prices are used, so dividends are excluded. Returns are unavailable when a held security "
-                + "or benchmark crosses a captured split without a certified price basis."
+            "Raw closing prices are used, so dividends are excluded. Returns are unavailable when the benchmark, or "
+                + $"holdings that together exceed {McpFormat.Invariant(HoldingsBacktestCalculator.MaxLeftOutPercent, "0.00")}% of a "
+                + "portfolio, cross a captured split without a certified price basis; below that they are left out and named."
         );
 
         // A clone is long-only, so a filer who expresses its thesis in options is only partly
@@ -234,6 +284,11 @@ public class CloneBacktestTools
                                 + "of value on average); both are excluded."
                             : "The remainder is option positions, which a long-only clone "
                                 + "cannot replicate and excludes."
+                    )
+                    + (
+                        result.LeftOut == null
+                            ? ""
+                            : " The holdings named above as left out are not tracked either."
                     )
             );
             if (!coverage.IsRepresentative)

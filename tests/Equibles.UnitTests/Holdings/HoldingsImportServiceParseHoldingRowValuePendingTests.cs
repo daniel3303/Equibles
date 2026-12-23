@@ -12,7 +12,7 @@ public class HoldingsImportServiceParseHoldingRowValuePendingTests
     // (commonStockId, reportDate) pair is absent from context.StockPrices the
     // parsed InstitutionalHolding must carry ValuePending = true AND Value = 0.
     // The two flags are paired by design — ValuePending signals the importer to
-    // backfill once Yahoo prices arrive, and Value = 0 keeps the row from
+    // backfill once daily prices arrive, and Value = 0 keeps the row from
     // counting toward portfolio totals until then. A refactor that flipped the
     // condition to `var valuePending = hasPrice` (or computed Value from the
     // unparsed price slot) would compile, pass every priced-row test, and

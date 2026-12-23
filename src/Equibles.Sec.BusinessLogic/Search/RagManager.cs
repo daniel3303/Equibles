@@ -1,10 +1,10 @@
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
+using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
 using Equibles.Sec.Repositories;
@@ -20,21 +20,32 @@ public class RagManager : IRagManager
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly ILogger<RagManager> _logger;
     private readonly IDocumentExcerptLinkBuilder _excerptLinkBuilder;
+    private readonly DocumentRepository _documentRepository;
+    private readonly IFileManager _fileManager;
+
+    // Each text is one read of the content store, one after the other, so a very wide search stops
+    // looking up table openings and says so.
+    private const int MaxDocumentTextsPerAnswer = 25;
 
     // The link builder is an OPTIONAL dependency by design: the framework registers no
     // implementation, and the DI container falls back to the default (null) when a
-    // deployment has not registered a public document viewer to link into.
+    // deployment has not registered a public document viewer to link into. Without the document
+    // repository and file manager, excerpts that start inside a table carry no opening rows.
     public RagManager(
         HybridChunkSearcher hybridChunkSearcher,
         EquityIssuerRepository commonStockRepository,
         ILogger<RagManager> logger,
-        IDocumentExcerptLinkBuilder excerptLinkBuilder = null
+        IDocumentExcerptLinkBuilder excerptLinkBuilder = null,
+        DocumentRepository documentRepository = null,
+        IFileManager fileManager = null
     )
     {
         _hybridChunkSearcher = hybridChunkSearcher;
         _commonStockRepository = commonStockRepository;
         _logger = logger;
         _excerptLinkBuilder = excerptLinkBuilder;
+        _documentRepository = documentRepository;
+        _fileManager = fileManager;
     }
 
     public async Task<List<Chunk>> SearchRelevantChunks(
@@ -190,16 +201,17 @@ public class RagManager : IRagManager
         return await SearchRelevantChunks(query, maxResults, [documentType]);
     }
 
-    public Task<string> BuildContext(
+    public async Task<string> BuildContext(
         List<Chunk> chunks,
         bool includeDocumentIds = false,
         int maxExcerptChars = 0,
-        bool includeExcerptLinks = false
+        bool includeExcerptLinks = false,
+        string query = null
     )
     {
         if (!chunks.Any())
         {
-            return Task.FromResult("No relevant financial documents found.");
+            return "No relevant financial documents found.";
         }
 
         var context = new StringBuilder();
@@ -217,8 +229,12 @@ public class RagManager : IRagManager
             c.Document.ReportingDate,
         });
 
+        var canReadTexts = _documentRepository != null && _fileManager != null;
+        var textsRead = 0;
         foreach (var group in groupedChunks)
         {
+            TableOpeningNotes tableNotes = null;
+            var textAsked = false;
             var firstChunk = group.First();
             // A filer that has not listed yet has no ticker; its heading is the name alone.
             context.AppendLine(
@@ -239,14 +255,27 @@ public class RagManager : IRagManager
 
             foreach (var chunk in group.OrderBy(c => c.StartPosition))
             {
-                var content = RenderExcerptContent(chunk.Content, maxExcerptChars);
+                var excerpt = PassageExcerpt.Around(chunk.Content, query, maxExcerptChars);
+                var content = RenderExcerptContent(excerpt);
                 if (!string.IsNullOrWhiteSpace(content))
                 {
                     context.AppendLine(
                         chunk.StartLineNumber > 0
-                            ? $"**Excerpt {chunk.Index + 1} (line ~{chunk.StartLineNumber.ToString("N0", CultureInfo.InvariantCulture)}):**"
+                            ? $"**Excerpt {chunk.Index + 1} (line ~{(chunk.StartLineNumber + excerpt.LinesAbove).ToString("N0", CultureInfo.InvariantCulture)}):**"
                             : $"**Excerpt {chunk.Index + 1}:**"
                     );
+                    if (canReadTexts && MayStartInTable(excerpt.Text))
+                    {
+                        if (!textAsked && textsRead < MaxDocumentTextsPerAnswer)
+                        {
+                            textAsked = true;
+                            textsRead++;
+                            tableNotes = await ReadTableNotes(group.Key.Id);
+                        }
+                        context.Append(
+                            textAsked ? tableNotes?.Above(chunk, excerpt) : OpeningNotLookedUp
+                        );
+                    }
                     context.AppendLine(content);
                     var link = BuildExcerptLink(chunk, includeExcerptLinks);
                     if (link != null)
@@ -261,7 +290,7 @@ public class RagManager : IRagManager
             context.AppendLine();
         }
 
-        return Task.FromResult(context.ToString());
+        return context.ToString();
     }
 
     // The link anchors on the chunk's line span in the normalized text — the same
@@ -280,41 +309,56 @@ public class RagManager : IRagManager
         return _excerptLinkBuilder.BuildExcerptUrl(chunk.Document, fromLine, toLine, chunk.Content);
     }
 
-    // Markdown image references in chunk content (slide-deck captures embed one per slide)
-    // add tokens without information for a text consumer — the file name is meaningless
-    // outside the original filing. Stripped at render time only; the stored chunk content
-    // is untouched.
-    private static readonly Regex ImageMarkdown = new(
-        @"!\[[^\]]*\]\([^)]*\)",
-        RegexOptions.Compiled
-    );
+    private static readonly string OpeningNotLookedUp =
+        "_May start inside a table; its opening rows were not looked up, so read the lines above with ReadDocumentLines._"
+        + Environment.NewLine;
 
-    private static string RenderExcerptContent(string content, int maxExcerptChars)
+    // Every row holds a pipe, so prose never costs a read of the document.
+    private static bool MayStartInTable(string excerpt)
     {
-        if (string.IsNullOrWhiteSpace(content))
-        {
-            return content;
-        }
-
-        content = ImageMarkdown.Replace(content, string.Empty).Trim();
-
-        if (maxExcerptChars <= 0 || content.Length <= maxExcerptChars)
-        {
-            return content;
-        }
-
-        // Cut at the last whitespace inside the budget so the excerpt never ends mid-word,
-        // and say the cut happened — a silently shortened excerpt would read as the chunk's
-        // full text.
-        var cut = content.LastIndexOf(' ', maxExcerptChars - 1);
-        if (cut <= 0)
-        {
-            cut = maxExcerptChars;
-        }
-
-        return content[..cut].TrimEnd()
-            + " […truncated — raise maxExcerptChars or use ReadDocumentLines for the full text]";
+        var lineEnd = excerpt.IndexOf('\n');
+        return (lineEnd < 0 ? excerpt : excerpt[..lineEnd]).Contains('|');
     }
+
+    // The excerpts answer the search without the opening rows, so a text that cannot be read costs
+    // only the notes.
+    private async Task<TableOpeningNotes> ReadTableNotes(Guid documentId)
+    {
+        try
+        {
+            var document = await _documentRepository.GetWithContent(documentId);
+            if (document?.Content == null)
+                return null;
+            var bytes = await _fileManager.GetContent(document.Content);
+            return bytes == null
+                ? null
+                : new TableOpeningNotes(Encoding.UTF8.GetString(bytes).Split('\n'));
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                exception,
+                "Reading the text of document {DocumentId} for its table headers failed",
+                documentId
+            );
+            return null;
+        }
+    }
+
+    // Says each cut happened — a silently shortened excerpt would read as the chunk's full text.
+    private static string RenderExcerptContent(PassageExcerpt excerpt)
+    {
+        var content = excerpt.CutAbove ? $"[…] {excerpt.Text}" : excerpt.Text;
+        if (excerpt.CutBelow)
+        {
+            return $"{content} […truncated — {FullTextAdvice}]";
+        }
+
+        return excerpt.CutAbove ? $"{content} [start truncated — {FullTextAdvice}]" : content;
+    }
+
+    private const string FullTextAdvice =
+        "raise maxExcerptChars or use ReadDocumentLines for the full text";
 
     // A venue symbol already names one listing; the repositories scope it by its issuer's documents.
     private async Task<string> ResolvePrimaryTicker(string ticker)

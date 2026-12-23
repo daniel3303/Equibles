@@ -4,10 +4,15 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Data;
+using Equibles.Holdings.BusinessLogic;
+using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.HostedService.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Newtonsoft.Json;
@@ -141,7 +146,7 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             Currency = "HKD",
             ExDate = new DateOnly(2026, 6, 12),
             AmountPerShare = 0.25m,
-            Source = CashDividendSource.Yahoo,
+            Source = CashDividendSource.ChartFeed,
         };
         var split = new StockSplit
         {
@@ -151,11 +156,14 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             EffectiveDate = new DateOnly(2019, 7, 30),
             Numerator = 8m,
             Denominator = 1m,
-            Source = StockSplitSource.Yahoo,
+            Source = StockSplitSource.ChartFeed,
             PriceAdjustmentAppliedTime = applied,
             ShareCountEvidence = StockSplitShareCountEvidence.Confirmed,
             ShareCountEvidenceAsOf = new DateOnly(2019, 9, 30),
             ShareCountEvidenceTime = applied,
+            PerShareEvidence = StockSplitPerShareEvidence.Moved,
+            PerShareEvidenceAsOf = new DateOnly(2020, 7, 9),
+            PerShareEvidenceTime = applied,
         };
         var retiredRow = await DbContext.Set<EquityIssuer>().SingleAsync(row => row.Id == retired);
         retiredRow.LegalEntityIdentifier = "5493001NTNQJDH60PM02";
@@ -196,10 +204,13 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         var movedSplit = await DbContext.Set<StockSplit>().SingleAsync(row => row.Id == split.Id);
         movedSplit.EquityIssuerId.Should().Be(survivor.Id);
         movedSplit.PriceAdjustmentAppliedTime.Should().Be(applied);
-        // The share-count verdict was judged against the retired issuer's counts, so it is judged again.
+        // Both verdicts were judged against the retired issuer's filings, so they are judged again.
         movedSplit.ShareCountEvidence.Should().BeNull();
         movedSplit.ShareCountEvidenceAsOf.Should().BeNull();
         movedSplit.ShareCountEvidenceTime.Should().BeNull();
+        movedSplit.PerShareEvidence.Should().BeNull();
+        movedSplit.PerShareEvidenceAsOf.Should().BeNull();
+        movedSplit.PerShareEvidenceTime.Should().BeNull();
         (await DbContext.Set<CompanyFilingSyncState>().SingleAsync())
             .EquityIssuerId.Should()
             .Be(survivor.Id);
@@ -246,6 +257,180 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             .Be("Alibaba Group Holding Ltd");
         (await DbContext.Set<EquityIssuer>().CountAsync()).Should().Be(1);
     }
+
+    // Beside the survivor's own figures the retired issuer's are withdrawn by report form, for a source whose
+    // accessions carry no prefix; only the named form goes.
+    [Fact]
+    public async Task RetiredFiguresOnAWithdrawnFormLeaveTheSurvivorsAsTheOneSource()
+    {
+        await using var services = Services();
+        var (retired, survivor, _) = await SeedDuplicate(services);
+        var concept = new FinancialConcept { Taxonomy = FactTaxonomy.IfrsFull, Tag = "Revenue" };
+        DbContext.Add(concept);
+        await DbContext.SaveChangesAsync();
+        var homeFact = Fact(retired, concept, "FILING-2026-0001");
+        homeFact.Form = DocumentType.EsefAnnualReport;
+        DbContext.AddRange(homeFact, Fact(survivor.Id, concept, "0001577552-26-000001"));
+        await DbContext.SaveChangesAsync();
+        var evidence = await Evidence();
+        var request = Request(retired, survivor.Id, evidence.Id);
+
+        var kept = await Manager().Merge(request);
+        kept.Executed.Should().BeFalse("the retired figures would be a second governing source");
+
+        var report = await Manager()
+            .Merge(
+                new EquityIssuerMergeRequest
+                {
+                    RetiredIssuerId = request.RetiredIssuerId,
+                    SurvivingIssuerId = request.SurvivingIssuerId,
+                    EvidenceKind = request.EvidenceKind,
+                    EvidenceSourceRecordIds = request.EvidenceSourceRecordIds,
+                    MergedBy = request.MergedBy,
+                    WithdrawnFactForms = [DocumentType.EsefAnnualReport.Value],
+                    Execute = true,
+                }
+            );
+
+        report.Refusals.Should().BeEmpty();
+        report.Executed.Should().BeTrue();
+        report.WithdrawnFacts.Should().Be(1);
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<FinancialFact>().SingleAsync())
+            .AccessionNumber.Should()
+            .Be("0001577552-26-000001");
+    }
+
+    // A survivor whose own figures stopped governs only the periods they state: the retired issuer's figures of
+    // those periods are withdrawn, its later ones follow, and a covered one the withdrawals did not name refuses.
+    [Fact]
+    public async Task ABoundedWithdrawalKeepsTheRetiredFiguresAfterTheSurvivorsRange()
+    {
+        await using var services = Services();
+        var (retired, survivor, _) = await SeedDuplicate(services);
+        var concept = new FinancialConcept { Taxonomy = FactTaxonomy.IfrsFull, Tag = "Revenue" };
+        DbContext.Add(concept);
+        await DbContext.SaveChangesAsync();
+        var covered = Fact(retired, concept, "VENUE-2024-0001");
+        var own = Fact(survivor.Id, concept, "0001577552-24-000001");
+        foreach (var fact in new[] { covered, own })
+        {
+            fact.PeriodStart = new DateOnly(2023, 4, 1);
+            fact.PeriodEnd = new DateOnly(2024, 3, 31);
+            fact.FiscalYear = 2024;
+        }
+        DbContext.AddRange(covered, own, Fact(retired, concept, "VENUE-2026-0001"));
+        await DbContext.SaveChangesAsync();
+        var evidence = await Evidence();
+        EquityIssuerMergeRequest Bounded(string prefix) =>
+            new()
+            {
+                RetiredIssuerId = retired,
+                SurvivingIssuerId = survivor.Id,
+                EvidenceKind = "gleif-related-isin",
+                EvidenceSourceRecordIds = [evidence.Id],
+                MergedBy = "operator@example.org",
+                WithdrawnFactPrefixes = [prefix],
+                SurvivorFiguresGovernThrough = new DateOnly(2024, 3, 31),
+                Execute = true,
+            };
+
+        var unnamed = await Manager().Merge(Bounded("OTHER-"));
+        unnamed
+            .Executed.Should()
+            .BeFalse("a covered figure the withdrawals did not name would follow into the range");
+
+        var report = await Manager().Merge(Bounded("VENUE-"));
+
+        report.Refusals.Should().BeEmpty();
+        report.Executed.Should().BeTrue();
+        report.WithdrawnFacts.Should().Be(1);
+        DbContext.ChangeTracker.Clear();
+        (
+            await DbContext
+                .Set<FinancialFact>()
+                .Where(fact => fact.EquityIssuerId == survivor.Id)
+                .Select(fact => fact.AccessionNumber)
+                .OrderBy(accession => accession)
+                .ToListAsync()
+        )
+            .Should()
+            .Equal("0001577552-24-000001", "VENUE-2026-0001");
+    }
+
+    // A US registration that supplied no figures takes the home issuer's, with the fiscal year end they were
+    // labelled against; they stay the company's one source.
+    [Fact]
+    public async Task FiguresFollowTheMergeIntoASurvivorThatHoldsNone()
+    {
+        await using var services = Services();
+        var (retired, survivor, _) = await SeedDuplicate(services);
+        var concept = new FinancialConcept { Taxonomy = FactTaxonomy.IfrsFull, Tag = "Revenue" };
+        DbContext.Add(concept);
+        await DbContext.SaveChangesAsync();
+        var homeFact = Fact(retired, concept, "FILING-2026-0001");
+        homeFact.Form = DocumentType.EsefAnnualReport;
+        DbContext.Add(homeFact);
+        await DbContext.SaveChangesAsync();
+        await DbContext
+            .Set<EquityIssuer>()
+            .Where(row => row.Id == retired)
+            .ExecuteUpdateAsync(setter =>
+                setter
+                    .SetProperty(row => row.LegalEntityIdentifier, HomeLei)
+                    .SetProperty(row => row.FiscalYearEndMonth, 3)
+                    .SetProperty(row => row.FiscalYearEndDay, 31)
+            );
+        await DbContext
+            .Set<EquityIssuer>()
+            .Where(row => row.Id == survivor.Id)
+            .ExecuteUpdateAsync(setter =>
+                setter
+                    .SetProperty(row => row.FiscalYearEndMonth, 3)
+                    .SetProperty(row => row.FiscalYearEndDay, 30)
+            );
+        var evidence = await Evidence();
+
+        var report = await Manager().Merge(Request(retired, survivor.Id, evidence.Id));
+
+        report.Refusals.Should().BeEmpty();
+        report.Executed.Should().BeTrue();
+        report.WithdrawnFacts.Should().Be(0);
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<FinancialFact>().SingleAsync())
+            .EquityIssuerId.Should()
+            .Be(survivor.Id);
+        var stored = await DbContext.Set<EquityIssuer>().SingleAsync(row => row.Id == survivor.Id);
+        stored.FiscalYearEndMonth.Should().Be(3);
+        stored.FiscalYearEndDay.Should().Be(31);
+
+        // The home report source keeps feeding the company under its home market, until its CIK supplies figures.
+        var candidates = await EsefCandidates();
+        candidates.Should().ContainKey(HomeLei).WhoseValue.MarketCountryCode.Should().Be("HK");
+        DbContext.Add(Fact(survivor.Id, concept, "SEC-2026-0001"));
+        await DbContext.SaveChangesAsync();
+        (await EsefCandidates()).Should().NotContainKey(HomeLei);
+    }
+
+    private const string HomeLei = "5493001KJTIIGC8Y1R12";
+
+    private Task<
+        Dictionary<string, EsefReportImportService.EsefCandidateIssuer>
+    > EsefCandidates() =>
+        new EsefReportImportService(
+            null,
+            new EquityIssuerRepository(DbContext),
+            new FinancialFactRepository(DbContext),
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+        ).LoadCandidateIssuers(CancellationToken.None);
 
     [Fact]
     public async Task PreviewReportsTheMergeAndWritesNothing()
@@ -300,6 +485,9 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                     : "VENUE-2026-0001"
             )
         );
+        // A retired fact no prefix withdraws refuses only beside the survivor's own figures.
+        if (defect is "governing-fact" or "blank-prefix")
+            DbContext.Add(Fact(survivor.Id, concept, "SURVIVOR-2026-0001"));
         if (defect == "duplicate-registration")
         {
             foreach (var issuer in new[] { retired, survivor.Id })
@@ -321,7 +509,7 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                     Currency = "HKD",
                     ExDate = new DateOnly(2026, 6, 12),
                     AmountPerShare = 0.25m,
-                    Source = CashDividendSource.Yahoo,
+                    Source = CashDividendSource.ChartFeed,
                 }
             );
         await DbContext.SaveChangesAsync();
@@ -437,8 +625,99 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             .Contain(["First", "Second"]);
     }
 
+    // The retired book's revision is above the survivor's, so a moved one could never be overwritten.
+    // A CUSIP rescan names the owner of a number beside its own issuer, in a list.
+    [Fact]
+    public async Task ARescanNamingTheRetiredIssuer_ShowsItsNoticeOnTheSurvivor()
+    {
+        var evidence = await Evidence();
+        var retired = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "OLD", Name: "Retired");
+        var survivor = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "NEW", Name: "Kept");
+        var requester = Guid.NewGuid();
+        DbContext.AddRange(
+            retired,
+            survivor,
+            new HoldingsCusipRescan
+            {
+                EquityIssuerId = requester,
+                AffectedIssuerIds = [requester, retired.Id],
+            },
+            new RealtimeSweepState
+            {
+                WorkerName = HoldingsImportCoverage.SweepWorkerName,
+                SweptThrough = DateOnly.FromDateTime(DateTime.UtcNow),
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        var coverage = new HoldingsImportCoverage(
+            new HoldingsImportFailureRepository(DbContext),
+            new ProcessedDataSetRepository(DbContext),
+            new RealtimeSweepStateRepository(DbContext),
+            new HoldingsCusipRescanRepository(DbContext)
+        );
+        (await coverage.GetIncompleteReason(default, survivor.Id)).Should().BeNull();
+
+        var report = await Manager().Merge(Request(retired.Id, survivor.Id, evidence.Id));
+
+        report.Executed.Should().BeTrue(string.Join("; ", report.Refusals));
+        (await coverage.GetIncompleteReason(default, survivor.Id))
+            .Should()
+            .Contain("being reconciled");
+        (await DbContext.Set<HoldingsCusipRescan>().AsNoTracking().SingleAsync())
+            .AffectedIssuerIds.Should()
+            .Equal(requester, survivor.Id);
+    }
+
+    [Fact]
+    public async Task ARetiredQuarterBookIsDroppedAndTheSurvivorsIsBuiltFromTheMovedPositions()
+    {
+        var quarter = new DateOnly(2026, 6, 30);
+        var retired = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "OLD", Name: "Old");
+        var survivor = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "NEW", Name: "New");
+        var holder = new InstitutionalHolder { Cik = "0000000042", Name = "Holder" };
+        var position = new InstitutionalHolding
+        {
+            EquityIssuerId = retired.Id,
+            InstitutionalHolder = holder,
+            ReportDate = quarter,
+            FilingDate = quarter.AddDays(30),
+            FilingType = FilingType.Form13F,
+            ShareType = ShareType.Shares,
+            Shares = 100,
+            Value = 1_000,
+            AccessionNumber = "0000000042-26-000001",
+        };
+        DbContext.AddRange(retired, survivor, holder, position);
+        DbContext.Add(new AumQuarterlySnapshot { ReportDate = quarter, StockCount = 1 });
+        DbContext.Add(
+            new StockQuarterlyActivity { EquityIssuerId = retired.Id, ReportDate = quarter }
+        );
+        await DbContext.SaveChangesAsync();
+        foreach (var shares in new[] { 200, 300, 400 })
+        {
+            position.Shares = shares;
+            await DbContext.SaveChangesAsync();
+        }
+        var books = new Stock13FQuarterSummaryRepository(DbContext);
+        (await books.RefreshBatch(CancellationToken.None)).Published.Should().Be(1);
+        var evidence = await Evidence();
+
+        var report = await Manager().Merge(Request(retired.Id, survivor.Id, evidence.Id));
+
+        report.Refusals.Should().BeEmpty();
+        (await DbContext.Set<Stock13FQuarterSummary>().CountAsync()).Should().Be(0);
+        (await books.RefreshBatch(CancellationToken.None)).Published.Should().Be(1);
+        (await books.ReadCurrent(survivor.Id, [quarter], CancellationToken.None))
+            .Should()
+            .ContainSingle()
+            .Which.Shares.Should()
+            .Equal(400);
+    }
+
     [Theory]
     [InlineData("keep-survivor")]
+    [InlineData("prefer-retired")]
+    [InlineData("prefer-retired-two-matches")]
     [InlineData("no-rule")]
     [InlineData("no-dependent-rekey")]
     [InlineData("unruled-column")]
@@ -480,6 +759,17 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                 await DbContext.Database.ExecuteSqlInterpolatedAsync(
                     $"INSERT INTO \"MergeProbeLoose\" VALUES ({Guid.NewGuid()}, {retired.Id})"
                 );
+            // A second unique index puts both retired rows on the survivor's one row.
+            if (variant == "prefer-retired-two-matches")
+            {
+                await DbContext.Database.ExecuteSqlRawAsync(
+                    "ALTER TABLE \"MergeProbeParent\" ADD COLUMN \"Code\" text; "
+                        + "CREATE UNIQUE INDEX \"IX_MergeProbeParent_Code\" ON \"MergeProbeParent\" (\"EquityIssuerId\", \"Code\");"
+                );
+                await DbContext.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE \"MergeProbeParent\" SET \"Code\" = 'x' WHERE \"Id\" IN ({kept}, {unique})"
+                );
+            }
             var rules = variant switch
             {
                 "no-rule" => [],
@@ -490,6 +780,10 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                         OnCollision = EquityReferenceCollision.KeepSurvivor,
                         RekeyDependents = variant != "no-dependent-rekey",
                         SoftReferences = [new EquityColumnReference("MergeProbeSoft", "ParentKey")],
+                        // Only the retired row meets it, so the survivor's row gives way.
+                        PreferRetiredWhere = variant.StartsWith("prefer-retired")
+                            ? $"\"Id\" = '{duplicate}'"
+                            : null,
                     },
                     new EquityReferenceRule("MergeProbeSoft")
                     {
@@ -526,13 +820,44 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                 childParent.Should().Be(kept);
                 softRows.Should().Equal(keptSoft);
             }
+            else if (variant == "prefer-retired")
+            {
+                // The survivor's row and its soft row go; the retired row, its child and its soft row move.
+                report.Refusals.Should().BeEmpty();
+                report
+                    .Remaps.Should()
+                    .Equal(
+                        new EquityKeyRemap("MergeProbeSoft", keptSoft, retiredSoft),
+                        new EquityKeyRemap("MergeProbeParent", kept, duplicate)
+                    );
+                parents.Should().Equal(survivor.Id, survivor.Id);
+                childParent.Should().Be(duplicate);
+                softRows.Should().Equal(retiredSoft);
+                (
+                    await DbContext
+                        .Database.SqlQueryRaw<Guid>(
+                            "SELECT \"Id\" AS \"Value\" FROM \"MergeProbeParent\" WHERE \"Url\" = 'a'"
+                        )
+                        .SingleAsync()
+                )
+                    .Should()
+                    .Be(duplicate);
+            }
             else
             {
                 report
                     .Refusals.Should()
                     .ContainSingle()
                     .Which.Should()
-                    .Contain(variant == "unruled-column" ? "MergeProbeLoose" : "MergeProbeParent");
+                    .Contain(
+                        variant switch
+                        {
+                            "unruled-column" => "MergeProbeLoose",
+                            "prefer-retired-two-matches" =>
+                                "two retired rows duplicate one survivor row",
+                            _ => "MergeProbeParent",
+                        }
+                    );
                 report.Executed.Should().BeFalse();
                 parents.Should().HaveCount(3);
                 childParent.Should().Be(duplicate);

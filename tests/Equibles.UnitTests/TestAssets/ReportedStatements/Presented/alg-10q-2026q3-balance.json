@@ -1,0 +1,480 @@
+{
+ "Rows": [
+  {
+   "Depth": 0,
+   "Label": "Current assets:",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "AssetsCurrentAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Cash and cash equivalents",
+   "Values": [
+    230650.0,
+    309659.0
+   ],
+   "Concept": "CashAndCashEquivalentsAtCarryingValue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Accounts receivable, net",
+   "Values": [
+    314015.0,
+    276866.0
+   ],
+   "Concept": "AccountsReceivableNetCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Inventories, net",
+   "Values": [
+    420051.0,
+    383252.0
+   ],
+   "Concept": "InventoryNet",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Prepaid expenses and other current assets",
+   "Values": [
+    13106.0,
+    11629.0
+   ],
+   "Concept": "PrepaidExpenseAndOtherAssetsCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Income tax receivable",
+   "Values": [
+    9427.0,
+    16687.0
+   ],
+   "Concept": "IncomeTaxesReceivable",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total current assets",
+   "Values": [
+    987249.0,
+    998093.0
+   ],
+   "Concept": "AssetsCurrent",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Rental equipment, net",
+   "Values": [
+    54516.0,
+    61102.0
+   ],
+   "Concept": "RentalEquipmentNet",
+   "IsTotal": false,
+   "Taxonomy": "alg",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Property, plant and equipment",
+   "Values": [
+    385127.0,
+    392029.0
+   ],
+   "Concept": "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetBeforeAccumulatedDepreciationAndAmortization",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Less:  Accumulated depreciation",
+   "Values": [
+    -229036.0,
+    -226052.0
+   ],
+   "Concept": "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAccumulatedDepreciationAndAmortization",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total property, plant and equipment, net",
+   "Values": [
+    156091.0,
+    165977.0
+   ],
+   "Concept": "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAfterAccumulatedDepreciationAndAmortization",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Goodwill",
+   "Values": [
+    270922.0,
+    214611.0
+   ],
+   "Concept": "Goodwill",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Intangible assets, net",
+   "Values": [
+    202531.0,
+    144932.0
+   ],
+   "Concept": "IntangibleAssetsNetExcludingGoodwill",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Deferred income taxes",
+   "Values": [
+    1264.0,
+    1264.0
+   ],
+   "Concept": "DeferredIncomeTaxAssetsNet",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other non-current assets",
+   "Values": [
+    27292.0,
+    20637.0
+   ],
+   "Concept": "OtherAssetsNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total assets",
+   "Values": [
+    1699865.0,
+    1606616.0
+   ],
+   "Concept": "Assets",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Current liabilities:",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "LiabilitiesCurrentAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Accounts payable",
+   "Values": [
+    142851.0,
+    125130.0
+   ],
+   "Concept": "AccountsPayableCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Income taxes payable",
+   "Values": [
+    4244.0,
+    2332.0
+   ],
+   "Concept": "AccruedIncomeTaxesCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Accrued liabilities",
+   "Values": [
+    83446.0,
+    75905.0
+   ],
+   "Concept": "AccruedLiabilitiesCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Current maturities of long-term debt",
+   "Values": [
+    5062.0,
+    15000.0
+   ],
+   "Concept": "LongTermDebtAndCapitalLeaseObligationsCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total current liabilities",
+   "Values": [
+    235603.0,
+    218367.0
+   ],
+   "Concept": "LiabilitiesCurrent",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Long-term debt, net of current maturities",
+   "Values": [
+    227252.0,
+    190748.0
+   ],
+   "Concept": "LongTermDebtAndCapitalLeaseObligations",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Long-term tax liability",
+   "Values": [
+    218.0,
+    470.0
+   ],
+   "Concept": "AccruedIncomeTaxesNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other long-term liabilities",
+   "Values": [
+    27105.0,
+    24113.0
+   ],
+   "Concept": "OtherLiabilitiesNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Deferred income taxes",
+   "Values": [
+    23341.0,
+    24215.0
+   ],
+   "Concept": "DeferredIncomeTaxLiabilitiesNet",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total liabilities",
+   "Values": [
+    513519.0,
+    457913.0
+   ],
+   "Concept": "Liabilities",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Stockholders\u2019 equity:",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "StockholdersEquityAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Common stock, $0.10 par value, 20,000,000 shares authorized; 12,111,787 and 12,073,713 outstanding at September 30, 2026 and December 31, 2025, respectively",
+   "Values": [
+    1211.0,
+    1207.0
+   ],
+   "Concept": "CommonStockValue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Additional paid-in-capital",
+   "Values": [
+    159795.0,
+    155427.0
+   ],
+   "Concept": "AdditionalPaidInCapitalCommonStock",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Treasury stock, at cost; 144,532 and 82,600 shares at September 30, 2026 and December 31, 2025, respectively",
+   "Values": [
+    -13926.0,
+    -4566.0
+   ],
+   "Concept": "TreasuryStockCommonValue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Retained earnings",
+   "Values": [
+    1095594.0,
+    1045733.0
+   ],
+   "Concept": "RetainedEarningsAccumulatedDeficit",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Accumulated other comprehensive loss",
+   "Values": [
+    -56328.0,
+    -49098.0
+   ],
+   "Concept": "AccumulatedOtherComprehensiveIncomeLossNetOfTax",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total stockholders\u2019 equity",
+   "Values": [
+    1186346.0,
+    1148703.0
+   ],
+   "Concept": "StockholdersEquity",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total liabilities and stockholders\u2019 equity",
+   "Values": [
+    1699865.0,
+    1606616.0
+   ],
+   "Concept": "LiabilitiesAndStockholdersEquity",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  }
+ ],
+ "Columns": [
+  {
+   "Label": "Sep. 30, 2026",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2026-09-30",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Dec. 31, 2025",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2025-12-31",
+   "PerShareScale": 1
+  }
+ ],
+ "ScaleNote": "USD ($) $ in Thousands"
+}

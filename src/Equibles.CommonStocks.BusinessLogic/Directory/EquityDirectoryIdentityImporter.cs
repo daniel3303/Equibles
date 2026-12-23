@@ -2,6 +2,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Identity;
+using Equibles.EquityMarkets.Data.Catalog;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -10,6 +11,16 @@ namespace Equibles.CommonStocks.BusinessLogic.Directory;
 [Service]
 public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
 {
+    /// <summary>
+    /// The rows of one pass whose import would store nothing new, each with the issuer it is stored under; a pass skips
+    /// them. Pass every row: one changed line of a company keeps all its lines in the import, because they share its name
+    /// and the listing it is presented by.
+    /// </summary>
+    public virtual Task<IReadOnlyDictionary<EquityDirectoryListingInput, Guid>> ReadUnchanged(
+        IReadOnlyCollection<EquityDirectoryListingInput> inputs,
+        CancellationToken cancellationToken = default
+    ) => new EquityDirectoryUnchangedRows(scopeFactory).Read(inputs, cancellationToken);
+
     public virtual async Task<Guid> ImportListing(
         EquityDirectoryListingInput input,
         CancellationToken cancellationToken = default
@@ -86,42 +97,102 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                     "Directory source conflicts with the issuer's legal identity."
                 );
             issuer.LegalEntityIdentifier ??= input.LegalEntityIdentifier;
-            // Only the source that supplied the current name may replace it, and SEC names always govern.
-            if (
-                string.IsNullOrWhiteSpace(issuer.Name)
-                || issuer.Cik == null
-                    && input.ReplacedIssuerNames.Contains(
-                        issuer.Name,
-                        StringComparer.OrdinalIgnoreCase
-                    )
-            )
-                issuer.Name = input.IssuerName;
+            issuer.Name = Name(issuer, input);
         }
-        issuer.NameAliases = issuer
-            .NameAliases.Concat(input.IssuerNameAliases)
-            .Append(input.IssuerName)
-            .Select(name => name.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        issuer.NameAliases = NameAliases(issuer, input);
         var security = instruments.Security(issuer);
         var listing = instruments.Listing(security);
-        var existingListingId = listing?.Id ?? Guid.Empty;
+        var registerLed = input.Source == EquityMarketCatalog.RegisterDirectorySource;
+        var market = registerLed
+            ? EquityMarketCatalog.ByMarketIdentifierCode(input.MarketIdentifierCode)
+            : null;
+        IReadOnlyList<string> symbolVenues =
+            market?.MarketIdentifierCodes ?? [input.MarketIdentifierCode];
         if (
-            await listings
-                .GetAll()
-                .AnyAsync(
-                    row =>
-                        row.Active
-                        && row.MarketIdentifierCode == input.MarketIdentifierCode
-                        && row.Ticker == input.Ticker
-                        && row.Id != existingListingId,
-                    cancellationToken
-                )
+            registerLed
+            && (
+                listing == null
+                    && security.Listings.Any(row =>
+                        row.Active && symbolVenues.Contains(row.MarketIdentifierCode)
+                    )
+                || listing != null
+                    && listing.Ticker != input.Ticker
+                    && listing.SourceIdentifiers.Any(claim =>
+                        claim.IsDirectoryListed && claim.Source != input.Source
+                    )
+            )
         )
+            throw new InvalidDataException(
+                "A register claim cannot displace another directory's line."
+            );
+        var retired = input.DelistedOn.HasValue;
+        // The register's terminated record and a live line of the share on the venue disagree: a suspension, a return
+        // or a reused code, never a delisting to record.
+        if (retired && listing is { Active: true })
+            throw new InvalidDataException(
+                "A line the register records as terminated is still listed on this venue."
+            );
+        // A home line is offered the presentation only in the pass that makes it presentable (created, re-admitted or
+        // verified), so a company already presented beside its home line is never moved by a later pass.
+        var presentable =
+            listing != null
+            && EquityPresentationRule.IsEligible(
+                security,
+                listing,
+                input.ExtendedSessionMarketIdentifierCodes
+            );
+        var replaced = await EndReplacedLine(issuers, listings, issuer, input, cancellationToken);
+        var existingListingId = listing?.Id ?? Guid.Empty;
+        // A withdrawn line claims no symbol, so it never contends with the venue's live lines for one.
+        var owners = retired
+            ? []
+            : await listings
+                .GetAll()
+                .Where(row =>
+                    row.Active
+                    && symbolVenues.Contains(row.MarketIdentifierCode)
+                    && row.Ticker == input.Ticker
+                    && row.Id != existingListingId
+                )
+                .ToListAsync(cancellationToken);
+        // The venue's own directory capture requoted this security's line in another unit: that line ends here and
+        // this row is its successor. Any other owner of the symbol, and a unit conflict from any other input, still
+        // refuses the write, or two sources disagreeing on a unit would end each other's line every pass.
+        var requoted = owners
+            .Where(row =>
+                input.DirectorySnapshotId.HasValue
+                && row.EquitySecurityId == security.Id
+                && EquityDirectoryInstrumentIdentity.QuotedInAnotherUnit(row, input)
+            )
+            .ToList();
+        if (
+            registerLed
+            && input.TakeSuspendedRegisterTicker
+            && owners is [var prior]
+            && prior.IdentityState != EquityIdentityState.Verified
+            && prior.SourceIdentifiers.Any(claim => claim.IsDirectoryListed)
+            && prior.SourceIdentifiers.All(claim =>
+                !claim.IsDirectoryListed || claim.Source == input.Source
+            )
+        )
+        {
+            // Release the venue's unique symbol before writing its new owner, under the same directory lock.
+            prior.Active = false;
+            prior.IsDirectoryListed = false;
+            await issuers.SaveChanges();
+            owners.Clear();
+        }
+        if (owners.Count != requoted.Count)
             throw new InvalidDataException(
                 "Directory symbol is already owned by another listing on this venue."
             );
-        if (listing == null)
+        foreach (var ended in requoted)
+        {
+            ended.Active = false;
+            ended.IsDirectoryListed = false;
+        }
+        var created = listing == null;
+        if (created)
         {
             listing = new EquityListing
             {
@@ -144,8 +215,12 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             throw new InvalidDataException(
                 "Directory quotation units conflict with the existing listing."
             );
+        // A register's admission date for a retired line may count from another event than a directory's, so it only fills
+        // a gap. A register claim also keeps its first date across a proven share continuation.
         if (
-            input.ListedOn.HasValue
+            !retired
+            && !registerLed
+            && input.ListedOn.HasValue
             && listing.ListedOn.HasValue
             && input.ListedOn != listing.ListedOn
         )
@@ -154,24 +229,60 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             );
         listing.ListedOn ??= input.ListedOn;
         listing.MarketCountryCode ??= input.MarketCountryCode;
-        listing.Ticker = input.Ticker;
         listing.TradingCurrency ??= input.TradingCurrency;
         listing.QuoteUnitMultiplier ??= input.QuoteUnitMultiplier;
-        listing.Active = true;
-        listing.IsDirectoryListed = true;
-        listing.IdentitySourceUrl = input.SourceUrl;
-        if (listing.TradingCurrency != null && listing.QuoteUnitMultiplier != null)
-            listing.IdentityState = EquityIdentityState.Verified;
+        if (retired)
+            Withdraw(listing, input, created);
+        else
+        {
+            if (registerLed)
+            {
+                listing.MarketIdentifierCode = input.MarketIdentifierCode;
+                listing.DelistedOn = null;
+            }
+            listing.Ticker = input.Ticker;
+            listing.Active = true;
+            listing.IsDirectoryListed = true;
+            listing.IdentitySourceUrl = input.SourceUrl;
+            if (
+                listing.TradingCurrency != null
+                && listing.QuoteUnitMultiplier != null
+                && !AwaitsPrices(listing)
+            )
+                listing.IdentityState = EquityIdentityState.Verified;
+        }
+        // The first directory row seen sets the presentation; the rule moves it only off a line that cannot present. A
+        // company known only by a retired line is presented by it, as a withdrawn line presents its company today.
         if (issuer.Presentation == null)
             issuer.Presentation = new EquityIssuerPresentation
             {
                 Issuer = issuer,
                 Listing = listing,
             };
-        else if (
-            DisplacesExtendedSessionPresentation(issuer.Presentation, security, listing, input)
-        )
-            issuer.Presentation.Listing = listing;
+        if (replaced != null)
+        {
+            if (listing.IdentityState != EquityIdentityState.Verified)
+                throw new InvalidDataException(
+                    "The line that replaces a renumbered share's cannot be verified."
+                );
+            if (ReferenceEquals(issuer.Presentation.Listing, replaced))
+                issuer.Presentation.Listing = listing;
+        }
+        if (!retired)
+        {
+            if (input.HomeListing && !presentable)
+                EquityPresentationRule.PresentHomeLine(
+                    issuer,
+                    listing,
+                    input.ExtendedSessionMarketIdentifierCodes,
+                    registerLed
+                );
+            EquityPresentationRule.Apply(
+                [issuer],
+                input.ExtendedSessionMarketIdentifierCodes,
+                input.MarketCurrencies
+            );
+        }
         var recordId = await evidence.Append(
             input.Source,
             input.SourceUrl,
@@ -193,6 +304,103 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         await transaction.CommitAsync(cancellationToken);
         return listing.Id;
     }
+
+    // The line the share had on the venue under its former ISIN, ended without a date, as a directory withdraws one; null
+    // where it has none. The ending is saved before the symbol is taken again, because one active line owns it there.
+    private static async Task<EquityListing> EndReplacedLine(
+        EquityIssuerRepository issuers,
+        EquityListingRepository listings,
+        EquityIssuer issuer,
+        EquityDirectoryListingInput input,
+        CancellationToken cancellationToken
+    )
+    {
+        if (input.ReplacesIsin == null)
+            return null;
+        var replaced = await listings
+            .GetAll()
+            .Where(row =>
+                row.Active
+                && row.MarketIdentifierCode == input.MarketIdentifierCode
+                && row.Security.Isin == input.ReplacesIsin
+            )
+            .ToListAsync(cancellationToken);
+        if (replaced.Count == 0)
+            return null;
+        if (replaced.Count > 1 || replaced[0].Security.EquityIssuerId != issuer.Id)
+            throw new InvalidDataException(
+                "The renumbered share's line is not one line of this issuer on the venue."
+            );
+        replaced[0].Active = false;
+        replaced[0].IsDirectoryListed = false;
+        await issuers.SaveChanges();
+        return replaced[0];
+    }
+
+    // A retired line is stored withdrawn on its last session. A line of the share the directory withdrew keeps its ticker,
+    // its source and its identity state and only gains the date; a new line takes the source's short name. Either is
+    // verified only with its quotation unit and a confirmed legal identity, the evidence a live line is admitted on.
+    private static void Withdraw(
+        EquityListing listing,
+        EquityDirectoryListingInput input,
+        bool created
+    )
+    {
+        if (listing.DelistedOn is { } recorded && recorded != input.DelistedOn)
+            throw new InvalidDataException(
+                "The register's delisting date conflicts with the recorded one."
+            );
+        listing.Active = false;
+        listing.IsDirectoryListed = false;
+        listing.DelistedOn = input.DelistedOn;
+        if (!created)
+            return;
+        listing.Ticker = input.Ticker;
+        listing.IdentitySourceUrl = input.SourceUrl;
+        if (
+            listing.TradingCurrency != null
+            && listing.QuoteUnitMultiplier != null
+            && input.LegalEntityIdentifier != null
+            && !AwaitsPrices(listing)
+        )
+            listing.IdentityState = EquityIdentityState.Verified;
+    }
+
+    // Every venue reader serves verified lines only, so a line left unverified here reaches none of them.
+    internal static bool AwaitsPrices(EquityListing listing) =>
+        EquityMarketCatalog.CodesAwaitingPrices.Contains(listing.MarketIdentifierCode);
+
+    // Only the source that supplied the current name may replace it, and SEC names always govern.
+    internal static string Name(EquityIssuer issuer, EquityDirectoryListingInput input) =>
+        string.IsNullOrWhiteSpace(issuer.Name)
+        || issuer.Cik == null
+            && input.ReplacedIssuerNames.Contains(issuer.Name, StringComparer.OrdinalIgnoreCase)
+            ? input.IssuerName
+            : issuer.Name;
+
+    internal static List<string> NameAliases(
+        EquityIssuer issuer,
+        EquityDirectoryListingInput input
+    ) =>
+        issuer
+            .NameAliases.Concat(input.IssuerNameAliases)
+            .Append(input.IssuerName)
+            .Select(name => name.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    // The ISINs whose holders are candidates for the row's issuer, beside the issuers its identifiers name.
+    internal static IReadOnlyCollection<string> RelatedIsins(EquityDirectoryListingInput input) =>
+        input.LegalEntityIdentifier != null ? input.RelatedIsins
+        : input.Isin != null ? [input.Isin]
+        : [];
+
+    internal static List<string> EmbeddedCusips(IEnumerable<string> isins) =>
+        isins
+            .Select(InternationalSecurityIdentifiers.EmbeddedCusip)
+            .Where(cusip => cusip != null)
+            .Distinct()
+            .ToList();
 
     private static async Task<EquityIssuer> ResolveIssuer(
         EquityIssuerRepository repository,
@@ -221,26 +429,14 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                     .Select(row => row.Id)
                     .ToListAsync(cancellationToken)
             );
-        var related =
-            input.LegalEntityIdentifier == null
-                ? input.Isin == null
-                    ? new List<string>()
-                    : new List<string> { input.Isin }
-                : input.RelatedIsins;
-        // ISO 6166 embeds the national CUSIP only in US/CA ISINs; this never classifies the security.
-        var cusips = related
-            .Where(isin =>
-                isin.StartsWith("US", StringComparison.Ordinal)
-                || isin.StartsWith("CA", StringComparison.Ordinal)
-            )
-            .Select(isin => isin.Substring(2, 9))
-            .Distinct()
-            .ToList();
+        var related = RelatedIsins(input);
+        var cusips = EmbeddedCusips(related);
         candidates.UnionWith(
             await repository
                 .GetSecurities()
                 .Where(row =>
                     input.Isin != null && row.Isin == input.Isin
+                    || input.ReplacesIsin != null && row.Isin == input.ReplacesIsin
                     || input.LegalEntityIdentifier != null
                         && (
                             row.Isin != null && related.Contains(row.Isin)
@@ -280,22 +476,5 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 "Directory identifiers resolve to conflicting issuers; refusing an inferred merge."
             );
         return candidates.Count == 0 ? null : await repository.Get(candidates.Single());
-    }
-
-    // The first directory row seen sets the presentation; a regular line replaces its own share's extended-session line.
-    internal static bool DisplacesExtendedSessionPresentation(
-        EquityIssuerPresentation presentation,
-        EquitySecurity security,
-        EquityListing listing,
-        EquityDirectoryListingInput input
-    )
-    {
-        var sessionCodes = input.ExtendedSessionMarketIdentifierCodes;
-        var presented = security.Listings.FirstOrDefault(row =>
-            row.Id == presentation.EquityListingId
-        );
-        return presented != null
-            && sessionCodes.Contains(presented.MarketIdentifierCode, StringComparer.Ordinal)
-            && !sessionCodes.Contains(listing.MarketIdentifierCode, StringComparer.Ordinal);
     }
 }

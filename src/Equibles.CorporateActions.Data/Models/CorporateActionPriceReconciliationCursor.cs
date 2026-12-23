@@ -11,6 +11,12 @@ public class CorporateActionPriceReconciliationCursor
 {
     public const string DefaultName = "CorporateActions.PriceReconciliation";
 
+    /// <summary>
+    /// The row of the daily round over the series with a new split. Its <see cref="UpdatedAt"/> holds that day at midnight
+    /// UTC, not the time of the last move.
+    /// </summary>
+    public const string NewSplitsName = "CorporateActions.PriceReconciliation.NewSplits";
+
     [Key]
     [MaxLength(100)]
     public string Name { get; set; }

@@ -7,7 +7,7 @@ public class SenateDisclosureClientExponentialBackoffTests
 {
     // Seventh client in the ExponentialBackoff cross-client convention family
     // (Cftc #2259, Finra #2260, Fred #2261, Cboe #2262, Sec.TransientBackoff
-    // #2263, YahooFinance #2264 already pinned at attempt=2 → 8s). This pin
+    // #2263, price client #2264 already pinned at attempt=2 → 8s). This pin
     // covers SenateDisclosureClient's private copy of the same
     // `2^(attempt+1) seconds` formula.
     //

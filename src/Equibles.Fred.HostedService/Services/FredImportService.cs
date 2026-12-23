@@ -4,6 +4,7 @@ using Equibles.Core.Configuration;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Fred.Data.Models;
+using Equibles.Fred.HostedService.Configuration;
 using Equibles.Fred.Repositories;
 using Equibles.Integrations.Fred;
 using Equibles.Integrations.Fred.Contracts;
@@ -25,18 +26,25 @@ public class FredImportService : IImporter
     // annual updates restate up to five years of PCE and GDP.
     public const int RevisionLookbackYears = 5;
 
+    private static readonly HashSet<string> FullHistorySeries = CuratedSeriesRegistry
+        .Series.Where(s => s.Source == IndicatorSource.Fred && s.RefreshFullHistory)
+        .Select(s => s.SeriesId)
+        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<FredImportService> _logger;
     private readonly IFredClient _fredClient;
     private readonly WorkerOptions _workerOptions;
     private readonly ErrorReporter _errorReporter;
+    private readonly DateOnly? _historyStart;
 
     public FredImportService(
         IServiceScopeFactory scopeFactory,
         ILogger<FredImportService> logger,
         IFredClient fredClient,
         IOptions<WorkerOptions> workerOptions,
-        ErrorReporter errorReporter
+        ErrorReporter errorReporter,
+        IOptions<FredScraperOptions> scraperOptions = null
     )
     {
         _scopeFactory = scopeFactory;
@@ -44,6 +52,9 @@ public class FredImportService : IImporter
         _fredClient = fredClient;
         _workerOptions = workerOptions.Value;
         _errorReporter = errorReporter;
+        _historyStart = scraperOptions?.Value.HistoryStart is { } historyStart
+            ? DateOnly.FromDateTime(historyStart)
+            : null;
     }
 
     public async Task Import(CancellationToken cancellationToken)
@@ -97,6 +108,92 @@ public class FredImportService : IImporter
         if (series == null)
             return;
 
+        await ImportRecent(series, cancellationToken);
+        if (!curated.RefreshFullHistory)
+            await BackfillHistory(curated, series, cancellationToken);
+    }
+
+    // The incremental import starts a new series at Worker:MinSyncDate, which left no year-ago base for its first
+    // year and no long-run history. Each series is filled back once, below its earliest stored observation, to its
+    // own first observation (or FredScraper:HistoryStart when that is later).
+    private async Task BackfillHistory(
+        CuratedSeries curated,
+        FredSeries series,
+        CancellationToken cancellationToken
+    )
+    {
+        if (series.ObservationStart is not { } seriesStart)
+            return;
+        var floor = HistoryFloor(seriesStart);
+
+        DateOnly earliest;
+        using (var scope = _scopeFactory.CreateScope())
+        {
+            var obsRepo = scope.ServiceProvider.GetRequiredService<FredObservationRepository>();
+            earliest = await obsRepo.GetEarliestDate(series).FirstOrDefaultAsync(cancellationToken);
+        }
+        if (earliest == default || floor >= earliest)
+            return;
+
+        var records = await _fredClient.GetObservations(
+            curated.SeriesId,
+            floor,
+            earliest.AddDays(-1)
+        );
+        // Saved newest first, batch by batch: a fill cut short leaves one block ending at the stored start, so the
+        // next cycle resumes below it. Oldest first would store the series' first date and hide the gap for good.
+        var older = ParseObservationDates(records)
+            .Where(parsed => parsed.Date >= floor && parsed.Date < earliest)
+            .GroupBy(parsed => parsed.Date)
+            .Select(group => group.First())
+            .OrderByDescending(parsed => parsed.Date)
+            .ToList();
+        if (older.Count == 0)
+        {
+            // FRED serves nothing before the stored start (a licensed series keeps a rolling window): the stored
+            // start becomes the series' own, so the next cycle does not ask again.
+            if (floor == seriesStart)
+                await SetObservationStart(series.Id, earliest);
+            return;
+        }
+
+        var inserted = await BatchPersister.Persist<FredObservation, FredObservationRepository>(
+            older
+                .Select(parsed => new FredObservation
+                {
+                    FredSeriesId = series.Id,
+                    Date = parsed.Date,
+                    Value = ParseFredValue(parsed.Record.Value),
+                })
+                .ToList(),
+            InsertBatchSize,
+            _scopeFactory
+        );
+        _logger.LogInformation(
+            "Backfilled {Count} observations for FRED series {SeriesId} from {From} to {To}",
+            inserted,
+            curated.SeriesId,
+            older[^1].Date,
+            older[0].Date
+        );
+    }
+
+    private DateOnly HistoryFloor(DateOnly seriesStart) =>
+        _historyStart is { } configured && configured > seriesStart ? configured : seriesStart;
+
+    private async Task SetObservationStart(Guid seriesId, DateOnly observationStart)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var seriesRepo = scope.ServiceProvider.GetRequiredService<FredSeriesRepository>();
+        var dbSeries = await seriesRepo.Get(seriesId);
+        dbSeries.ObservationStart = observationStart;
+        await seriesRepo.SaveChanges();
+    }
+
+    // Re-reads a stored series from its latest observation back over the revision window. Virtual as the release
+    // checks' test seam.
+    public virtual async Task ImportRecent(FredSeries series, CancellationToken cancellationToken)
+    {
         DateOnly startDate;
         using (var scope = _scopeFactory.CreateScope())
         {
@@ -106,12 +203,18 @@ public class FredImportService : IImporter
                 .FirstOrDefaultAsync(cancellationToken);
 
             startDate = SyncDateResolver.Resolve(latestDate, _workerOptions);
-            // FRED revises history: a monthly PCE release restates the preceding months and the
-            // annual update reaches back years, so a stored series is re-read over a trailing
-            // window and changed values rewritten. Appending from the latest date alone froze the
-            // first vintage of every observation.
-            if (latestDate != default && latestDate != DateOnly.MaxValue)
+            // The Chicago Fed can revise the entire NFCI history with a weekly release.
+            // Use the same history floor on the initial sync and on revisions.
+            if (
+                FullHistorySeries.Contains(series.SeriesId)
+                && series.ObservationStart is { } seriesStart
+            )
             {
+                startDate = HistoryFloor(seriesStart);
+            }
+            else if (latestDate != default && latestDate != DateOnly.MaxValue)
+            {
+                // Appending alone would freeze the first vintage of each observation.
                 var revisionWindowStart = latestDate.AddYears(-RevisionLookbackYears);
                 if (revisionWindowStart < startDate)
                     startDate = revisionWindowStart;
@@ -119,7 +222,7 @@ public class FredImportService : IImporter
 
             _logger.LogDebug(
                 "FRED series {SeriesId}: latest stored={LatestDate}, startDate={StartDate}",
-                curated.SeriesId,
+                series.SeriesId,
                 latestDate,
                 startDate
             );
@@ -129,23 +232,23 @@ public class FredImportService : IImporter
         {
             _logger.LogDebug(
                 "FRED series {SeriesId} is up to date (startDate {StartDate} > today)",
-                curated.SeriesId,
+                series.SeriesId,
                 startDate
             );
             return;
         }
 
-        var records = await _fredClient.GetObservations(curated.SeriesId, startDate);
+        var records = await _fredClient.GetObservations(series.SeriesId, startDate);
         _logger.LogDebug(
             "FRED API returned {Count} observations for {SeriesId} from {StartDate}",
             records.Count,
-            curated.SeriesId,
+            series.SeriesId,
             startDate
         );
 
         if (records.Count == 0)
         {
-            _logger.LogDebug("No new observations for FRED series {SeriesId}", curated.SeriesId);
+            _logger.LogDebug("No new observations for FRED series {SeriesId}", series.SeriesId);
             return;
         }
 
@@ -155,7 +258,7 @@ public class FredImportService : IImporter
         {
             _logger.LogDebug(
                 "No parseable dates in FRED API response for {SeriesId}",
-                curated.SeriesId
+                series.SeriesId
             );
             return;
         }
@@ -181,7 +284,7 @@ public class FredImportService : IImporter
 
             _logger.LogDebug(
                 "FRED series {SeriesId}: API returned {ApiCount} observations ({MinDate} to {MaxDate}), {ExistingCount} already in DB",
-                curated.SeriesId,
+                series.SeriesId,
                 records.Count,
                 minApiDate,
                 maxApiDate,
@@ -232,7 +335,7 @@ public class FredImportService : IImporter
         {
             _logger.LogDebug(
                 "FRED series {SeriesId}: skipped {Skipped} unchanged observations",
-                curated.SeriesId,
+                series.SeriesId,
                 skipped
             );
         }
@@ -240,7 +343,7 @@ public class FredImportService : IImporter
         _logger.LogInformation(
             "Imported {Count} observations for FRED series {SeriesId} ({Revised} revised)",
             totalInserted,
-            curated.SeriesId,
+            series.SeriesId,
             revised
         );
     }

@@ -44,7 +44,7 @@ public class SecFinancialFactsServiceCollectionExtensionsTests
     //
     // This is the cross-module "scraper module DI wiring" pin pattern
     // already in place for FRED / SEC / Holdings / CFTC / Congress /
-    // Yahoo / FINRA / Cboe. FinancialFacts was the last unpinned
+    // FINRA / Cboe. FinancialFacts was the last unpinned
     // module in the family.
     [Fact]
     public void AddSecFinancialFactsWorker_RegistersFinancialFactsScraperWorkerAsIHostedService()

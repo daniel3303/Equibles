@@ -41,6 +41,16 @@ public static class CommonEquityReferenceRules
             OnCollision = EquityReferenceCollision.KeepSurvivor,
             RecordRemaps = false,
         },
+        new("EquityListingSymbolStart")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+            RecordRemaps = false,
+        },
+        new("EquityListingFormerSymbol")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+            RecordRemaps = false,
+        },
         new("EquityIssuerPresentation") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         // The owner trigger forbids re-pointing a recorded corporate action, so one follows by re-insertion
         // under the survivor listing; an action already recorded there for the same date stands.
@@ -60,6 +70,9 @@ public static class CommonEquityReferenceRules
                 "ShareCountEvidence",
                 "ShareCountEvidenceAsOf",
                 "ShareCountEvidenceTime",
+                "PerShareEvidence",
+                "PerShareEvidenceAsOf",
+                "PerShareEvidenceTime",
             ],
         },
         // A reconciliation cursor names its last listing without a foreign key.
@@ -68,14 +81,15 @@ public static class CommonEquityReferenceRules
 
     public static IReadOnlyList<EquityReferenceRule> All { get; } =
     [
-        // Facts left after the withdrawn sources belong to a governing source the survivor lacks.
+        // Facts left after the withdrawn sources are a second governing source beside the survivor's own; the
+        // merge manager drops this rule when the survivor holds none, so the retired issuer's follow it.
         new("FinancialFact") { RefuseAnyRow = true },
         // Issuer-scoped observations of another venue would join the survivor's price series.
         new("UnattributedDailyStockPrice") { RefuseAnyRow = true },
         // Listing-bound actions are re-inserted once their security belongs to the survivor; issuer-level
         // actions would join the survivor's share-count restatement, so they refuse.
         new("CashDividend") { Reinsert = true, RefuseRowsWithout = "EquityListingId" },
-        // A share-count verdict was judged against the retired issuer's counts, so it is judged again.
+        // Both evidence verdicts were judged against the retired issuer's filings, so they are judged again.
         new("StockSplit")
         {
             Reinsert = true,
@@ -85,21 +99,41 @@ public static class CommonEquityReferenceRules
                 "ShareCountEvidence",
                 "ShareCountEvidenceAsOf",
                 "ShareCountEvidenceTime",
+                "PerShareEvidence",
+                "PerShareEvidenceAsOf",
+                "PerShareEvidenceTime",
             ],
         },
         // Per-issuer state and evidence the survivor already keeps for the same company.
         new("EquityIssuerPresentation") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("CompanyFilingSyncState") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("FinancialFactsSyncStatus") { OnCollision = EquityReferenceCollision.KeepSurvivor },
+        new("BalanceSheetJudgementState") { OnCollision = EquityReferenceCollision.KeepSurvivor },
+        // A refusal of the same filing's fact is the same refusal; the survivor's stands.
+        new("FinancialFactRefusal") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("EquityIssuerTickerEvidence") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("HoldingLabelConvergenceState") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         // A presence mask is derived from holdings; the next rebuild of each quarter restores a dropped bit.
+        // Which annual report's subsidiary list is in use is state of one issuer; the survivor's own stands.
+        new("GovernmentSubcontractOwnerList")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+        },
         new("HolderStockPresence") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         // Cost slots, signals and overlap peers are derived the same way and rebuilt with their quarter.
         new("HolderPositionCostBasis") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("StockQuarterlyHolderSignals") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("StockQuarterlyHolderOverlap") { OnCollision = EquityReferenceCollision.KeepSurvivor },
+        // A book carries the revision of its own issuer's positions, a count per issuer: moved, it could match the
+        // survivor's count and be served, or exceed it, which the builder never overwrites.
+        new("Stock13FQuarterSummary") { DropRetired = true },
+        // Verdicts weigh all of an issuer's numbers against its main share, so the survivor's are judged again.
+        new("CusipHandoverVerdict") { DropRetired = true },
         new("HoldingsCusipRescan"),
+        // A subcontract pair names its prime and its subcontractor without foreign keys, as a party names the company
+        // it resolved to; each follows its company.
+        new("GovernmentSubcontract"),
+        new("GovernmentSubcontractParty"),
         // A collision here means two records disagree about the same filing or listing; an operator decides.
         new("EquityListingRetirementEvidence"),
         new("IssuerSecurityRegistration"),

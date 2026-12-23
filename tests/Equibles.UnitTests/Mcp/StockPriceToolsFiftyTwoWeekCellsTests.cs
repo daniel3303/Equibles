@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Reflection;
-using Equibles.Yahoo.Mcp.Tools;
+using Equibles.Prices.Mcp.Tools;
 
 namespace Equibles.UnitTests.Mcp;
 
@@ -21,24 +21,60 @@ public class StockPriceToolsFiftyTwoWeekCellsTests
             BindingFlags.NonPublic | BindingFlags.Static
         );
 
-    private static (string High, string Low, string OffHigh, string AboveLow, bool Starred) Build(
+    private static (
+        string High,
+        string Low,
+        string OffHigh,
+        string AboveLow,
+        bool Starred,
+        string HighDate,
+        string LowDate
+    ) Build(
         decimal close,
         decimal high,
         decimal low,
         DateOnly oldest,
         DateOnly cutoff,
-        bool splitLimited = false
+        bool splitLimited = false,
+        DateOnly? highDate = null,
+        DateOnly? lowDate = null
     )
     {
-        var cells = Method().Invoke(null, [close, high, low, oldest, cutoff, splitLimited]);
+        var cells = Method()
+            .Invoke(
+                null,
+                [
+                    close,
+                    high,
+                    low,
+                    oldest,
+                    cutoff,
+                    splitLimited,
+                    highDate ?? cutoff,
+                    lowDate ?? cutoff,
+                ]
+            );
         var type = cells.GetType();
         return (
             (string)type.GetProperty("High").GetValue(cells),
             (string)type.GetProperty("Low").GetValue(cells),
             (string)type.GetProperty("OffHigh").GetValue(cells),
             (string)type.GetProperty("AboveLow").GetValue(cells),
-            (bool)type.GetProperty("Starred").GetValue(cells)
+            (bool)type.GetProperty("Starred").GetValue(cells),
+            (string)type.GetProperty("HighDate").GetValue(cells),
+            (string)type.GetProperty("LowDate").GetValue(cells)
         );
+    }
+
+    private static string EmptyCell(string name)
+    {
+        var type = typeof(StockPriceTools).GetNestedType(
+            "FiftyTwoWeekCells",
+            BindingFlags.NonPublic
+        );
+        var empty = type.GetField("Empty", BindingFlags.Public | BindingFlags.Static)
+            .GetValue(null);
+        return (string)type.GetProperty(name).GetValue(empty);
     }
 
     private static readonly DateOnly Cutoff = new(2025, 8, 4);
@@ -129,9 +165,55 @@ public class StockPriceToolsFiftyTwoWeekCellsTests
     }
 
     [Fact]
+    public void ExtremeDates_RenderAsIsoDatesBesideTheirBounds()
+    {
+        var cells = Build(
+            318.27m,
+            993.74m,
+            244.34m,
+            Cutoff,
+            Cutoff,
+            highDate: new DateOnly(2026, 6, 4),
+            lowDate: new DateOnly(2026, 11, 5)
+        );
+
+        cells.High.Should().Be("993.74");
+        cells.HighDate.Should().Be("2026-06-04");
+        cells.Low.Should().Be("244.34");
+        cells.LowDate.Should().Be("2026-11-05");
+    }
+
+    [Fact]
+    public void StarredRange_KeepsItsDatesUnstarred()
+    {
+        // The star qualifies the range's span, not the session that set the extreme.
+        var cells = Build(
+            90m,
+            120m,
+            60m,
+            Cutoff.AddDays(30),
+            Cutoff,
+            splitLimited: true,
+            highDate: new DateOnly(2025, 9, 10),
+            lowDate: new DateOnly(2025, 10, 1)
+        );
+
+        cells.Starred.Should().BeTrue();
+        cells.HighDate.Should().Be("2025-09-10");
+        cells.LowDate.Should().Be("2025-10-01");
+    }
+
+    [Fact]
+    public void MissingRange_LeavesBothDatesAsThePlaceholder()
+    {
+        EmptyCell("HighDate").Should().Be("—");
+        EmptyCell("LowDate").Should().Be("—");
+    }
+
+    [Fact]
     public void PlaceholderRow_MatchesTheWidenedColumnCount()
     {
-        // The placeholder must always carry the same cell count as the 10-column header, or a
+        // The placeholder must always carry the same cell count as the 12-column header, or a
         // ticker fallback renders a broken markdown table with no other signal.
         var method = typeof(StockPriceTools).GetMethod(
             "PlaceholderRow",
@@ -139,7 +221,7 @@ public class StockPriceToolsFiftyTwoWeekCellsTests
         );
         var row = (string)method.Invoke(null, ["ZZZZ", "No data"]);
 
-        row.Count(c => c == '|').Should().Be(11);
+        row.Count(c => c == '|').Should().Be(13);
     }
 
     [Fact]

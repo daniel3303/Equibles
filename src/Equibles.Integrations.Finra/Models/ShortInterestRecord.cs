@@ -33,4 +33,8 @@ public class ShortInterestRecord
 
     [JsonProperty("marketClassCode")]
     public string MarketClassCode { get; set; }
+
+    /// <summary>"S" when the security split in the settlement's cycle, null otherwise.</summary>
+    [JsonProperty("stockSplitFlag")]
+    public string StockSplitFlag { get; set; }
 }

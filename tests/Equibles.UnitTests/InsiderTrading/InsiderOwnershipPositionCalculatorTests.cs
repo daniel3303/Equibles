@@ -123,7 +123,7 @@ public class InsiderOwnershipPositionCalculatorTests
                 EffectiveDate = SplitDate,
                 Numerator = 10,
                 Denominator = 1,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             }
         );
         db.AddRange(

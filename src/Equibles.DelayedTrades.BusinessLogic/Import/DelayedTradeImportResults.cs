@@ -17,7 +17,11 @@ public sealed record DelayedTradeIntradayResult(
     int UnmatchedKeys,
     int DroppedAsFresh,
     int RowsWritten
-);
+)
+{
+    /// <summary>The companion files this read did not read; their lines kept their readings.</summary>
+    public IReadOnlyList<DelayedTradeUnreadFile> UnreadFiles { get; init; } = [];
+}
 
 public enum DelayedTradeSettleOutcome
 {
@@ -39,6 +43,21 @@ public sealed record DelayedTradeSettleResult(
 {
     /// <summary>The session sinks that threw on this session; the settle itself stands.</summary>
     public IReadOnlyList<DelayedTradeSinkFailure> SinkFailures { get; init; } = [];
+
+    /// <summary>
+    /// The companion files the session was settled without. The rest of the session stands and is marked; the
+    /// marker counts them (<see cref="DelayedTradeImportPartition.UnreadFileCount"/>), so the next settle derives
+    /// the session again once they read.
+    /// </summary>
+    public IReadOnlyList<DelayedTradeUnreadFile> UnreadFiles { get; init; } = [];
+
+    public bool IsWhole => UnreadFiles.Count == 0;
 }
 
 public sealed record DelayedTradeSinkFailure(string Sink, Exception Exception);
+
+/// <summary>
+/// A companion file a read went without: <see cref="Failure"/> says why it could not be read, and is null for a file
+/// still holding another session, which is waited for rather than reported.
+/// </summary>
+public sealed record DelayedTradeUnreadFile(string SourceUrl, Exception Failure);

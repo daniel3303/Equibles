@@ -161,7 +161,7 @@ public class FilingItemsBackfillService
 
     private IQueryable<Document> PendingEightKs() =>
         _documentRepository
-            .GetAll()
+            .GetLiveDocuments()
             .Where(d =>
                 (d.DocumentType == DocumentType.EightK || d.DocumentType == DocumentType.EightKa)
                 && d.Items == null

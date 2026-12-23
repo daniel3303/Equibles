@@ -8,7 +8,7 @@ public class RetryBackoffExponentialTests
     // shift is load-bearing: dropping it halves every interval (f(0)=1s) and turns an upstream
     // throttle into a hard ban. Two points lock the whole family: f(0)=2 alone passes for the
     // plausible 2^n+1 typo (also 2), so f(1)=4 is needed to rule it out (2^1+1=3≠4). Existing
-    // coverage only counts Yahoo retries; the arithmetic itself was never pinned.
+    // coverage only counts price-client retries; the arithmetic itself was never pinned.
     [Fact]
     public void Exponential_FirstTwoAttempts_FollowDocumentedTwoToThePowerNPlusOne()
     {

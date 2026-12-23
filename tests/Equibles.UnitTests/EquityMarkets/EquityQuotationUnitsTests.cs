@@ -12,6 +12,14 @@ public class EquityQuotationUnitsTests
     [InlineData("JPY", "JPY", 1)]
     [InlineData("INR", "INR", 1)]
     [InlineData("BRL", "BRL", 1)]
+    [InlineData("KRW", "KRW", 1)]
+    [InlineData("AUD", "AUD", 1)]
+    [InlineData("SGD", "SGD", 1)]
+    [InlineData("TWD", "TWD", 1)]
+    [InlineData("IDR", "IDR", 1)]
+    [InlineData("VND", "VND", 1)]
+    [InlineData("CZK", "CZK", 1)]
+    [InlineData("HUF", "HUF", 1)]
     [InlineData("GBp", "GBP", 0.01)]
     [InlineData("GBX", "GBP", 0.01)]
     public void KnownTokens_ResolveToIsoCurrencyAndMajorUnitMultiplier(
@@ -29,7 +37,7 @@ public class EquityQuotationUnitsTests
     [Theory]
     [InlineData("gbp")]
     [InlineData("ZAc")]
-    [InlineData("KRW")]
+    [InlineData("ZAR")]
     [InlineData("")]
     [InlineData(null)]
     public void UnknownTokens_NeverGuessAScale(string token)

@@ -9,6 +9,7 @@ using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -37,18 +38,25 @@ public class FiscalCalendarEvidenceReader(
         var stock = await db.Set<EquityIssuer>()
             .AsNoTracking()
             .SingleAsync(issuer => issuer.Id == issuerId, cancellationToken);
-        var annualDates = await db.Set<Document>()
+        var liveDocuments = new DocumentRepository(db).GetLiveDocuments();
+        var annualReports = await liveDocuments
             .Where(d =>
                 d.EquityIssuerId == stock.Id
                 && (
                     d.DocumentType == DocumentType.TenK
                     || d.DocumentType == DocumentType.TwentyF
                     || d.DocumentType == DocumentType.FortyF
+                    || d.DocumentType == DocumentType.NCsr
                 )
             )
-            .Select(d => d.ReportingForDate)
+            .Select(d => new { d.ReportingForDate, Fund = d.DocumentType == DocumentType.NCsr })
             .Distinct()
             .ToListAsync(cancellationToken);
+        var annualDates = annualReports.Select(r => r.ReportingForDate).Distinct().ToList();
+        var companyAnnualDates = annualReports
+            .Where(r => !r.Fund)
+            .Select(r => r.ReportingForDate)
+            .ToHashSet();
         var stored = await db.Set<FinancialFact>()
             .Where(f =>
                 f.EquityIssuerId == stock.Id
@@ -58,6 +66,7 @@ public class FiscalCalendarEvidenceReader(
                     f.Form == DocumentType.TenK
                     || f.Form == DocumentType.TwentyF
                     || f.Form == DocumentType.FortyF
+                    || f.Form == DocumentType.NCsr
                 )
                 && f.PeriodEnd >= f.PeriodStart.AddDays(350)
                 && f.PeriodEnd <= f.PeriodStart.AddDays(380)
@@ -66,7 +75,7 @@ public class FiscalCalendarEvidenceReader(
             .Select(f => new { f.PeriodStart, f.PeriodEnd })
             .Distinct()
             .ToListAsync(cancellationToken);
-        var annualPeriods = stored
+        var reportedAnnualPeriods = stored
             .Select(f => (Start: f.PeriodStart, End: f.PeriodEnd))
             .Concat(
                 incomingAnnualPeriods.Where(p =>
@@ -80,12 +89,23 @@ public class FiscalCalendarEvidenceReader(
         var calendarChanged =
             stock.FiscalYearEndMonth is >= 1 and <= 12
             && stock.FiscalYearEndDay is >= 1 and <= 31
-            && annualPeriods.Any(p => !MatchesCurrentCalendar(p.End, stock));
+            && reportedAnnualPeriods.Any(p =>
+                !HistoricalFiscalCalendar.EndsOnCalendar(
+                    p.End,
+                    stock.FiscalYearEndMonth,
+                    stock.FiscalYearEndDay
+                )
+            );
+        // A fund's N-CSR span places the calendar only once the spans show a change, when it gives the year a fund's
+        // later filings follow; otherwise it agrees with the stored year end, and leaving it out keeps the fingerprint.
+        var annualPeriods = calendarChanged
+            ? reportedAnnualPeriods
+            : reportedAnnualPeriods.Where(p => companyAnnualDates.Contains(p.End)).ToArray();
         if (calendarChanged)
         {
             // Retain metadata for gaps between ordinary annual spans, including transition
             // years, even after a later annual report adopts the current calendar.
-            var candidates = await db.Set<Document>()
+            var candidates = await liveDocuments
                 .Where(d =>
                     d.EquityIssuerId == stock.Id
                     && (
@@ -112,7 +132,7 @@ public class FiscalCalendarEvidenceReader(
             // Read every gap in bounded batches so long histories cannot starve newer filings.
             foreach (var batch in evidenceIds.Chunk(CalendarDocumentBatchSize))
             {
-                var documents = await db.Set<Document>()
+                var documents = await liveDocuments
                     .AsNoTracking()
                     .Where(d =>
                         batch.Contains(d.Id)
@@ -166,29 +186,4 @@ public class FiscalCalendarEvidenceReader(
         !string.IsNullOrWhiteSpace(left)
         && !string.IsNullOrWhiteSpace(right)
         && left.Trim().TrimStart('0') == right.Trim().TrimStart('0');
-
-    private static bool MatchesCurrentCalendar(DateOnly annualEnd, EquityIssuer stock)
-    {
-        if (
-            stock.FiscalYearEndMonth is not (>= 1 and <= 12)
-            || stock.FiscalYearEndDay is not (>= 1 and <= 31)
-        )
-            return false;
-        var month = stock.FiscalYearEndMonth.Value;
-        var day = Math.Min(
-            stock.FiscalYearEndDay.Value,
-            DateTime.DaysInMonth(annualEnd.Year, month)
-        );
-        return new[] { annualEnd.Year - 1, annualEnd.Year, annualEnd.Year + 1 }
-            .Where(year => year is >= 1 and <= 9999)
-            .Any(year =>
-                Math.Abs(
-                    new DateOnly(
-                        year,
-                        month,
-                        Math.Min(day, DateTime.DaysInMonth(year, month))
-                    ).DayNumber - annualEnd.DayNumber
-                ) <= 14
-            );
-    }
 }

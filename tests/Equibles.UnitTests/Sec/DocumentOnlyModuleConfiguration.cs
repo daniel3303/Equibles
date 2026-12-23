@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace Equibles.UnitTests.Sec;
 
 /// <summary>
-/// Registers only <see cref="Document"/> for in-memory tests — excludes
+/// Registers document entities for in-memory tests and excludes
 /// <c>Chunk</c> whose <c>Pgvector.Vector</c> property is incompatible
 /// with the in-memory EF Core provider.
 /// </summary>
@@ -24,6 +24,7 @@ internal sealed class DocumentOnlyModuleConfiguration : IModuleConfiguration
             b.Property(e => e.DocumentType).HasConversion(conv);
             b.Ignore(e => e.Chunks);
         });
+        builder.Entity<SecArchiveDocument>().HasKey(a => a.DocumentId);
         // Read by the scraper's event-driven reconciliation.
         builder.Entity<CompanyFilingSyncState>();
     }

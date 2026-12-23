@@ -226,6 +226,71 @@ public class JsonXbrlParserTests
         parse.Should().Throw<InvalidDataException>();
     }
 
+    private static string LegrandFixture =>
+        File.ReadAllText(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "TestAssets",
+                "Esef",
+                "legrand-2025-json-excerpt.json"
+            )
+        );
+
+    // Legrand tags its fixed-asset purchases with its own concept from FY2023, so its JSON years lost capex.
+    [Fact]
+    public void Parse_IncludeExtensions_KeepsTheFilersConsolidatedConcepts()
+    {
+        var facts = new JsonXbrlParser().Parse(
+            LegrandFixture,
+            "969500XXRPGD7HCAFA90",
+            new DateOnly(2025, 12, 31),
+            includeExtensions: true
+        );
+
+        facts
+            .Where(fact => fact.Tag == "AcquisitionActifsImmobilises")
+            .OrderBy(fact => fact.PeriodEnd)
+            .Select(fact => (fact.Taxonomy, fact.Namespace, fact.PeriodEnd, fact.Value))
+            .Should()
+            .Equal(
+                ("Legrand", "http://www.legrandgroup.com", new DateOnly(2024, 12, 31), 210300000m),
+                ("Legrand", "http://www.legrandgroup.com", new DateOnly(2025, 12, 31), 221100000m)
+            );
+        facts.Should().ContainSingle(fact => fact.Taxonomy == "ifrs-full");
+        facts.Should().NotContain(fact => fact.Tag == "IssuanceConvertibleInstruments");
+    }
+
+    [Fact]
+    public void Parse_WithoutIncludeExtensions_KeepsOnlyIfrsFacts()
+    {
+        new JsonXbrlParser()
+            .Parse(LegrandFixture)
+            .Should()
+            .ContainSingle()
+            .Which.Tag.Should()
+            .Be("CashFlowsFromUsedInInvestingActivities");
+    }
+
+    // A filer concept dated after the indexed year (a subsequent event) must not refuse the report.
+    [Fact]
+    public void Parse_IncludeExtensions_LaterFilerConceptLeavesTheIssuerGateToIfrsFacts()
+    {
+        var root = JObject.Parse(LegrandFixture);
+        var facts = (JObject)root["facts"];
+        var later = (JObject)facts.Properties().First().Value.DeepClone();
+        later["dimensions"]["period"] = "2026-01-01T00:00:00/2026-04-01T00:00:00";
+        facts["later"] = later;
+
+        var parsed = new JsonXbrlParser().Parse(
+            root.ToString(),
+            "969500XXRPGD7HCAFA90",
+            new DateOnly(2025, 12, 31),
+            includeExtensions: true
+        );
+
+        parsed.Should().Contain(fact => fact.PeriodEnd == new DateOnly(2026, 3, 31));
+    }
+
     private static JObject SingleFact()
     {
         var root = JObject.Parse(Fixture);

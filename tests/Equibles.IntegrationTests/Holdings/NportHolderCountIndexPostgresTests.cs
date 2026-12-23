@@ -9,8 +9,13 @@ using Npgsql;
 namespace Equibles.IntegrationTests.Holdings;
 
 [Collection(ParadeDbCollection.Name)]
-public class NportHolderCountIndexPostgresTests(ParadeDbFixture fixture)
+public class NportHolderCountIndexPostgresTests(ParadeDbFixture fixture) : IAsyncLifetime
 {
+    // The plans below are costed for empty, never-analyzed tables, as the migration leaves them.
+    public Task InitializeAsync() => fixture.ResetAsync();
+
+    public Task DisposeAsync() => Task.CompletedTask;
+
     [Fact]
     public async Task EquityIdentityCountUsesTheCoveringIndex()
     {
@@ -77,6 +82,37 @@ public class NportHolderCountIndexPostgresTests(ParadeDbFixture fixture)
             )
             .SingleAsync();
         leftovers.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task MigratedDatabase_CoversIsinPositionsAndDropsTheIsinOnlyIndex()
+    {
+        await using var db = fixture.CreateDbContext();
+        var definition = await db
+            .Database.SqlQueryRaw<string>(
+                """
+                SELECT pg_get_indexdef(c.oid) AS "Value"
+                FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
+                WHERE c.relname = 'IX_NportHolding_PositionsByIsin' AND i.indisvalid
+                """
+            )
+            .SingleAsync();
+        definition
+            .Should()
+            .Contain(
+                "(\"Isin\", \"NportFilingId\") INCLUDE (\"Id\", \"Balance\", \"Units\", \"ValueUsd\", \"PercentValue\", \"PayoffProfile\") WHERE (\"Isin\" IS NOT NULL)"
+            );
+        // Contract step: the Isin-only index is gone once the covering index serves every ISIN read.
+        var legacyLeft = await db
+            .Database.SqlQueryRaw<int>(
+                """
+                SELECT count(*)::int AS "Value"
+                FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
+                WHERE c.relname = 'IX_NportHolding_IsinFiling'
+                """
+            )
+            .SingleAsync();
+        legacyLeft.Should().Be(0);
     }
 
     // The series-reports read must start from the series' filings and serve its latest-per-period

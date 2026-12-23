@@ -9,7 +9,7 @@ namespace Equibles.UnitTests.Sec;
 /// EDGAR's company_tickers_exchange.json carries ticker rows with a null
 /// exchange — private or pre-listing registrants (SpaceX is listed as "SPCX",
 /// exchange null). Those symbols are recycled by real instruments on
-/// exchanges, so creating a company from such a row lets the Yahoo enrichment
+/// exchanges, so creating a company from such a row lets the price-feed enrichment
 /// attach another instrument's prices and market cap (the $1.77T SpaceX
 /// phantom, EquiblesCommercial#2515). Pin: exchange-null rows never produce a
 /// company or a ticker; a company keeps only its exchange-listed rows.

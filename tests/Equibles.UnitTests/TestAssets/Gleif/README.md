@@ -28,3 +28,8 @@
 - Captured unchanged on 2026-11-03 for `GleifIdentityClient.GetUmbrellaFundLei`:
   - `ishares-sp500-umbrella-fund.json` comes from `https://api.gleif.org/api/v1/lei-records/5493006ESS9BM09FB892/umbrella-fund`. The sub-fund is iShares Core S&P 500 UCITS ETF (FIRDS's issuer LEI for `IE00B5BMR087`); its umbrella is ISHARES VII PUBLIC LIMITED COMPANY (`549300Q7FFITMZ2PFZ28`), the LEI GLEIF's ISIN lookup names for the same ISIN.
   - `apple-umbrella-fund-404.json` is the 404 body from `/api/v1/lei-records/HWUPKR0MPOU8FGXBT394/umbrella-fund`, which GLEIF returns for an entity with no umbrella.
+- Captured unchanged on 2026-12-09 for `GleifEntityClient.GetFundManager`, `GetUmbrellaFund` and `GetIsinIssuer`:
+  - `ishares-world-fund-manager.json` comes from `https://api.gleif.org/api/v1/lei-records/549300QS4Q1IT6XCA514/fund-manager`. The fund is iShares Core MSCI World UCITS ETF; its manager is BLACKROCK ASSET MANAGEMENT IRELAND LIMITED (`5493004330BCAPB3GT42`).
+  - `ishares-world-umbrella-fund.json` comes from `/api/v1/lei-records/549300QS4Q1IT6XCA514/umbrella-fund`. It names ISHARES III PUBLIC LIMITED COMPANY (`549300PZLRJB7M8H1057`).
+  - `blackrock-isin-issuer.json` comes from `/api/v1/lei-records?filter[isin]=US09290D1019`. Its one record is BlackRock, Inc. (`529900VBK42Y5HHRMD23`).
+  - `bassett-isin-issuer.json` comes from `/api/v1/lei-records?filter[isin]=US0702031040` and holds no record, although FIRDS files that share on two trading venues under the LEIs of the firms that had it admitted there.

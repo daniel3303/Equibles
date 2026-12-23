@@ -168,6 +168,55 @@ public class DocumentPersistenceServiceReplaceContentTests : ParadeDbMcpTestBase
         remainingChunks.Should().Be(0);
     }
 
+    // Two passes rebuild one document from the same old text: the later commit must not undo the first.
+    [Fact]
+    public async Task ReplaceContent_BodyReplacedSinceLoad_ThrowsAndChangesNothing()
+    {
+        EquityIssuer apple = await SeedCompany();
+        await BuildSut()
+            .Save(
+                company: apple,
+                content: "old line"u8.ToArray(),
+                fileName: "AAPL-8k.txt",
+                documentType: DocumentType.EightK,
+                reportingDate: new DateOnly(2024, 3, 15),
+                reportingForDate: new DateOnly(2023, 12, 31),
+                sourceUrl: "https://example.test/filing"
+            );
+        DbContext.ChangeTracker.Clear();
+        var stale = await DbContext.Set<Document>().Include(d => d.Content).SingleAsync();
+        var chunkedAt = new DateTime(2024, 3, 16, 0, 0, 0, DateTimeKind.Utc);
+        Guid firstContentId;
+        await using (var first = Fixture.CreateDbContext())
+        {
+            var file = new File
+            {
+                Name = "AAPL-8k",
+                Extension = "txt",
+                ContentType = "text/plain",
+                FileContent = new FileContent { Bytes = "first"u8.ToArray() },
+            };
+            first.Add(file);
+            await first.SaveChangesAsync();
+            await first
+                .Set<Document>()
+                .ExecuteUpdateAsync(setters =>
+                    setters
+                        .SetProperty(d => d.ContentId, file.Id)
+                        .SetProperty(d => d.ChunkedAt, chunkedAt)
+                );
+            firstContentId = file.Id;
+        }
+
+        var act = () => BuildSut().ReplaceContent(stale, "second"u8.ToArray());
+
+        await act.Should().ThrowAsync<DbUpdateConcurrencyException>();
+        await using var verify = Fixture.CreateDbContext();
+        var saved = await verify.Set<Document>().SingleAsync();
+        saved.ContentId.Should().Be(firstContentId);
+        saved.ChunkedAt.Should().Be(chunkedAt);
+    }
+
     [Fact]
     public async Task ResetChunks_ClearsChunkedMarkerAndDeletesChunks()
     {

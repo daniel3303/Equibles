@@ -44,10 +44,14 @@ public class DelayedTradeImportPartition
     public int CurrencyMismatchCount { get; set; }
 
     public int BarsInserted { get; set; }
-    public int BarsOverwroteYahoo { get; set; }
+    public int BarsOverwroteFeedBar { get; set; }
     public int BarsRederived { get; set; }
     public int BarsSkippedBasis { get; set; }
     public int BarsSkippedInvalid { get; set; }
     public int BarsSkippedIdentity { get; set; }
     public int BarsUnsettled { get; set; }
+
+    // Companion files the session was derived without (a funds file that failed, or still held another session):
+    // the session's other lines are settled, and a settle that finds them readable derives the session again.
+    public int UnreadFileCount { get; set; }
 }

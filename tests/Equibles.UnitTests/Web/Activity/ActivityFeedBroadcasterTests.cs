@@ -26,7 +26,7 @@ public class ActivityFeedBroadcasterTests
     public void Subscribe_AfterPublish_ReplaysBufferedEvents()
     {
         var first = MakeActivity("SEC", "first");
-        var second = MakeActivity("Yahoo", "second");
+        var second = MakeActivity("Prices", "second");
         _sut.Publish(first);
         _sut.Publish(second);
 

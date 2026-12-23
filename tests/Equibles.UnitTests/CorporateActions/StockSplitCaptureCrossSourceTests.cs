@@ -33,7 +33,7 @@ public class StockSplitCaptureCrossSourceTests
         await context.SaveChangesAsync();
         var manager = NewManager(context);
 
-        (await Capture(manager, stock, Reported(ChartedDate, StockSplitSource.Yahoo)))
+        (await Capture(manager, stock, Reported(ChartedDate, StockSplitSource.ChartFeed)))
             .Should()
             .Be(0);
 
@@ -51,7 +51,7 @@ public class StockSplitCaptureCrossSourceTests
     {
         var (context, stock) = await SeedIssuer();
         await using var _ = context;
-        var stored = Stored(stock, ChartedDate, StockSplitSource.Yahoo, Utc(2026, 8, 12));
+        var stored = Stored(stock, ChartedDate, StockSplitSource.ChartFeed, Utc(2026, 8, 12));
         context.Add(stored);
         await context.SaveChangesAsync();
         var manager = NewManager(context);
@@ -80,7 +80,7 @@ public class StockSplitCaptureCrossSourceTests
             Stored(
                 stock,
                 new DateOnly(2026, 8, 3),
-                StockSplitSource.Yahoo,
+                StockSplitSource.ChartFeed,
                 Utc(2026, 8, 4),
                 numerator: 101m,
                 denominator: 100m
@@ -163,7 +163,7 @@ public class StockSplitCaptureCrossSourceTests
                 stock,
                 Reported(
                     ExecutedDate.AddDays(1),
-                    StockSplitSource.Yahoo,
+                    StockSplitSource.ChartFeed,
                     (decimal)numerator,
                     (decimal)denominator
                 )
@@ -190,7 +190,7 @@ public class StockSplitCaptureCrossSourceTests
         var stored = Stored(
             stock,
             ExecutedDate.AddDays(1),
-            StockSplitSource.Yahoo,
+            StockSplitSource.ChartFeed,
             Utc(2026, 9, 3),
             numerator: 2m,
             denominator: 3m
@@ -227,7 +227,7 @@ public class StockSplitCaptureCrossSourceTests
             Stored(
                 stock,
                 ExecutedDate,
-                StockSplitSource.Yahoo,
+                StockSplitSource.ChartFeed,
                 Utc(2026, 9, 2),
                 numerator: 751m,
                 denominator: 1000m
@@ -241,7 +241,7 @@ public class StockSplitCaptureCrossSourceTests
                 stock,
                 Reported(
                     ExecutedDate.AddDays(2),
-                    StockSplitSource.Yahoo,
+                    StockSplitSource.ChartFeed,
                     numerator: 75m,
                     denominator: 100m
                 )

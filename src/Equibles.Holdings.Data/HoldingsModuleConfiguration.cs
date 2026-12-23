@@ -7,8 +7,35 @@ namespace Equibles.Holdings.Data;
 
 public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
 {
+    // The stock shell's recent-filing badge; named here for the migration that builds it and the
+    // plan test that proves the planner reads it.
+    public const string FilingActivityIndex = "IX_InstitutionalHolding_FilingActivity";
+
+    // The same badge for one listed security; named here for the migration that builds it and
+    // the plan test that proves the planner reads it.
+    public const string ListingFilingActivityIndex =
+        "IX_InstitutionalHolding_ListingFilingActivity";
+    public const string ListingFilingActivityLabelCollation = "C";
+
+    // One listed security's rows inside an issuer, and an issuer's Schedule 13D and 13G rows; named
+    // here for the migration that builds them and the plan tests that prove the planner reads them.
+    public const string ListingQuarterIndex = "IX_InstitutionalHolding_ListingQuarter";
+    public const string Schedule13DGByIssuerIndex = "IX_InstitutionalHolding_Schedule13DGByIssuer";
+
+    // The holder list's 13F common-share rows and each quarter's 13F filings; named here for the
+    // migration that builds them and the plan tests that prove the planner reads them.
+    public const string StockQuarterPositionsIndex =
+        "IX_InstitutionalHolding_StockQuarterPositions";
+    public const string Quarter13FFilingsIndex = "IX_InstitutionalFiling_Quarter13F";
+
     public void ConfigureEntities(ModelBuilder builder)
     {
+        builder
+            .HasDbFunction(
+                typeof(HoldingsDbFunctions).GetMethod(nameof(HoldingsDbFunctions.HashText))!
+            )
+            .HasName("hashtextextended")
+            .IsBuiltIn();
         builder
             .Entity<InstitutionalHolding>()
             .HasOne(row => row.Issuer)
@@ -106,18 +133,146 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
             .HasFilter("\"FilingType\" = 0 AND \"OptionType\" IS NULL")
             .IsCreatedConcurrently();
 
-        // Covering index for the stock shell's recent-filing badge:
-        // WHERE CommonStockId = @stock AND FilingDate >= @since, followed by
-        // COUNT(DISTINCT AccessionNumber/InstitutionalHolderId). The ReportDate
-        // index above made Postgres read every historical position for a stock and
-        // heap-filter FilingDate; during 13F ingest pressure this exhausted the
-        // portal's 30-second command timeout (#6049). Lead with the exact range
-        // predicate and carry both distinct-count keys so the query stays bounded
-        // to the recent filing window and can run index-only.
+        // The holder list's 13F common-share rows of an issuer, or of one listed security, at a
+        // few quarter ends, with every column the lane and its cache fingerprint read, so both
+        // stay inside the index: the heap visit per row was most of a large stock's cold read.
+        // The label follows the quarter, so a series of a fund trust seeks its own rows instead
+        // of walking its siblings'. It covers the common-value index above, which can go once
+        // production shows no scans of it.
         builder
             .Entity<InstitutionalHolding>()
-            .HasIndex(h => new { h.EquityIssuerId, h.FilingDate })
-            .IncludeProperties(h => new { h.AccessionNumber, h.InstitutionalHolderId })
+            .HasIndex(
+                h => new
+                {
+                    h.EquityIssuerId,
+                    h.ReportDate,
+                    h.ListedTicker,
+                    h.InstitutionalHolderId,
+                },
+                StockQuarterPositionsIndex
+            )
+            .HasDatabaseName(StockQuarterPositionsIndex)
+            .IncludeProperties(h => new
+            {
+                h.ShareType,
+                h.Shares,
+                h.Value,
+                h.ValuePending,
+                h.ValueUnavailable,
+                h.FilingDate,
+                h.AccessionNumber,
+            })
+            .HasFilter("\"FilingType\" = 0 AND \"OptionType\" IS NULL")
+            .IsCreatedConcurrently();
+
+        // Each quarter's 13F filings with what decides whether a filer reported, so the holder
+        // list's cache fingerprint reads them without visiting the table.
+        builder
+            .Entity<InstitutionalFiling>()
+            .HasIndex(f => f.ReportDate, Quarter13FFilingsIndex)
+            .HasDatabaseName(Quarter13FFilingsIndex)
+            .IncludeProperties(f => new
+            {
+                f.AccessionNumber,
+                f.InstitutionalHolderId,
+                f.IsAmendment,
+                f.PositionCount,
+                f.DeclaredTotalValue,
+            })
+            .HasFilter("\"FilingType\" = 0")
+            .IsCreatedConcurrently();
+
+        // Covering index for the stock shell's recent-filing badge (EquityIssuerId = @issuer AND
+        // FilingDate >= @since, counting distinct accessions and holders): the range predicate leads,
+        // so the read stays inside the recent filing window instead of every position the stock ever
+        // had, which exhausted the portal's command timeout under 13F ingest (#6049). It carries the
+        // count keys and the badge's filters (FilingType, ListedTicker), so the read runs index-only.
+        // It serves the whole-issuer badge; one listed security's badge reads the index below.
+        builder
+            .Entity<InstitutionalHolding>()
+            .HasIndex(h => new { h.EquityIssuerId, h.FilingDate }, FilingActivityIndex)
+            .HasDatabaseName(FilingActivityIndex)
+            .IncludeProperties(h => new
+            {
+                h.AccessionNumber,
+                h.InstitutionalHolderId,
+                h.FilingType,
+                h.ListedTicker,
+            })
+            .IsCreatedConcurrently();
+
+        // The recent-filing badge of one listed security (EquityIssuerId = @issuer AND ListedTicker
+        // = @ticker or IS NULL, AND FilingDate >= @since). The index above orders an issuer's rows
+        // by filing date only, so the badge of one fund series, or of a trust's own listing, walked
+        // the recent rows of every sibling series: tens of thousands of entries to count a few
+        // hundred. Here the label leads the date, so each label's window is one range. The label
+        // key is collated on purpose, so a read naming a ticker seeks it by label only when it names
+        // that collation, as the badge does: left plain it matched every listing read by ticker,
+        // and at an estimate of one row the planner chose it over the listing index and read a
+        // label's whole history to find one quarter. Rows with no ticker match under any collation.
+        builder
+            .Entity<InstitutionalHolding>()
+            .HasIndex(
+                h => new
+                {
+                    h.EquityIssuerId,
+                    h.ListedTicker,
+                    h.FilingDate,
+                },
+                ListingFilingActivityIndex
+            )
+            .HasDatabaseName(ListingFilingActivityIndex)
+            .UseCollation(null, ListingFilingActivityLabelCollation, null)
+            .IncludeProperties(h => new
+            {
+                h.AccessionNumber,
+                h.InstitutionalHolderId,
+                h.FilingType,
+            })
+            .IsCreatedConcurrently();
+
+        // One listed security's rows inside an issuer (ListedTicker = @ticker), by filing type and
+        // quarter. A fund trust files hundreds of series under one issuer, and the issuer-keyed
+        // indexes above order them by quarter only: finding one series' newest 13F quarter walked
+        // every series' rows, the whole trust when the series held none, and outlived the command
+        // timeout. Key columns only, so the btree stores each listing and quarter once.
+        builder
+            .Entity<InstitutionalHolding>()
+            .HasIndex(
+                h => new
+                {
+                    h.EquityIssuerId,
+                    h.ListedTicker,
+                    h.FilingType,
+                    h.ReportDate,
+                },
+                ListingQuarterIndex
+            )
+            .HasDatabaseName(ListingQuarterIndex)
+            .IsCreatedConcurrently();
+
+        // An issuer's Schedule 13D and 13G rows, which are a few in every thousand holdings and
+        // otherwise read through the filing-type index: every such row of every issuer, a heap
+        // visit each. It carries what the beneficial-ownership read selects, so that read stays
+        // inside the index, and its filter is that read's own filing-type clause, which the
+        // planner must match to use it.
+        builder
+            .Entity<InstitutionalHolding>()
+            .HasIndex(h => new { h.EquityIssuerId, h.ListedTicker }, Schedule13DGByIssuerIndex)
+            .HasDatabaseName(Schedule13DGByIssuerIndex)
+            .IncludeProperties(h => new
+            {
+                h.InstitutionalHolderId,
+                h.FilingType,
+                h.ReportDate,
+                h.FilingDate,
+                h.AccessionNumber,
+                h.IsAmendment,
+                h.Shares,
+                h.PercentOfClass,
+                h.Id,
+            })
+            .HasFilter("\"FilingType\" IN (1, 2)")
             .IsCreatedConcurrently();
 
         // Covering index for the per-holder portfolio rollups on the holder page
@@ -314,9 +469,11 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
         builder.Entity<ProcessedDataSet>();
         builder.Entity<ProcessedDataSetAccession>();
         builder.Entity<HoldingsCusipRescan>();
+        builder.Entity<HoldingsRescanFiling>();
         builder.Entity<ProcessedFiling>();
         builder.Entity<HoldingsImportFailure>();
         builder.Entity<HoldingLabelConvergenceState>();
+        builder.Entity<HolderListChange>();
         builder.Entity<InstitutionalFiling>();
         builder.Entity<RealtimeSweepState>();
         builder.Entity<BeneficialOwnershipFiling>();
@@ -450,6 +607,7 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
         // key and ReportDate index as attributes on the entity; no Fluent config
         // is needed beyond registering it.
         builder.Entity<StockQuarterlyActivity>();
+        builder.Entity<Stock13FQuarterSummary>();
 
         // Combined-lane twin for the open filing window (carry-forward view); same
         // attribute-declared composite key and index. See the entity for why it is

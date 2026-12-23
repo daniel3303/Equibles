@@ -40,6 +40,9 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     // this sweep has no external budget to compete for.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(5);
 
+    protected override bool UsesCycleGate => true;
+    protected override bool SkipStartupCycleWhenFresh => true;
+
     public XbrlFactsExtractionWorker(
         ILogger<XbrlFactsExtractionWorker> logger,
         IServiceScopeFactory scopeFactory,
@@ -54,6 +57,75 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
 
     protected override async Task DoWork(CancellationToken stoppingToken)
     {
+        await DrainDocuments(stoppingToken);
+        await JudgeDueBalanceSheets(stoppingToken);
+    }
+
+    // A release of a new balance-sheet evaluator leaves issuers judged by the older one; a restart must not wait
+    // a full interval to judge them again.
+    protected override async Task<DateTimeOffset?> ReadLastCycleCompletion(
+        CancellationToken stoppingToken
+    )
+    {
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var gate = scope.ServiceProvider.GetRequiredService<BalanceSheetRefusalGate>();
+        if ((await gate.IssuersDue(1, [], stoppingToken)).Count > 0)
+            return null;
+        return await base.ReadLastCycleCompletion(stoppingToken);
+    }
+
+    // Issuers with stored filing-XBRL balance sheets an older evaluator judged, or none did, are judged again
+    // from what is stored: only those issuers, never a re-parse of their documents. An issuer Company Facts
+    // returns nothing for reaches the evaluator only here and through its own new fills.
+    private async Task JudgeDueBalanceSheets(CancellationToken stoppingToken)
+    {
+        var batchSize = Math.Max(1, _options.BatchSize);
+        var failed = new List<Guid>();
+        var judged = 0;
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            var gate = scope.ServiceProvider.GetRequiredService<BalanceSheetRefusalGate>();
+            var due = await gate.IssuersDue(batchSize, failed, stoppingToken);
+            foreach (var issuerId in due)
+            {
+                try
+                {
+                    await using (await gate.Hold(issuerId, stoppingToken))
+                        await gate.JudgeFills(issuerId, [], stoppingToken);
+                    judged++;
+                }
+                catch (Exception ex)
+                    when (ex is not OperationCanceledException
+                        || !stoppingToken.IsCancellationRequested
+                    )
+                {
+                    failed.Add(issuerId);
+                    Logger.LogWarning(
+                        ex,
+                        "Balance-sheet judgement failed for issuer {IssuerId}; will retry next cycle.",
+                        issuerId
+                    );
+                    await ErrorReporter.Report(
+                        ErrorSource,
+                        "XbrlFactsExtraction.JudgeBalanceSheets",
+                        ex,
+                        $"issuerId: {issuerId}"
+                    );
+                }
+            }
+            if (due.Count < batchSize)
+                break;
+        }
+        if (judged > 0)
+            Logger.LogInformation(
+                "XBRL facts extraction cycle: balance sheets of {Issuers} issuer(s) judged again.",
+                judged
+            );
+    }
+
+    private async Task DrainDocuments(CancellationToken stoppingToken)
+    {
         var batchSize = Math.Max(1, _options.BatchSize);
 
         while (!stoppingToken.IsCancellationRequested)
@@ -67,10 +139,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             // rows soonest while the historical drain catches up behind them.
             var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
             var checkpoints = db.Set<FinancialFactsSyncStatus>();
-            var batch = await SelectDueDocuments(
-                    documentRepository.GetByXbrlStatus(XbrlCaptureStatus.Captured),
-                    checkpoints
-                )
+            var registrations = db.Set<IssuerSecurityRegistration>();
+            var batch = await SelectDueDocuments(documentRepository, checkpoints, registrations)
                 .OrderByDescending(d => d.ReportingDate)
                 .Take(batchSize)
                 .ToListAsync(stoppingToken);
@@ -166,13 +236,27 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     // Below TargetedReplayFloor everything reruns. Between the floor and CurrentVersion two kinds
     // rerun: 10-Q/10-K filings filed since TargetedReplayFiledSince or newer than their issuer's
     // Company Facts watermark (the documents a Company Facts gap can still affect), and standalone
-    // instances. A whole-corpus re-drain would re-parse every captured filing for nothing.
+    // instances. A whole-corpus re-drain would re-parse every captured filing for nothing. Every
+    // captured periodic financial report below PrecisionReplayVersion reruns too, once.
+    internal static IQueryable<Document> SelectDueDocuments(
+        DocumentRepository documents,
+        IQueryable<FinancialFactsSyncStatus> checkpoints,
+        IQueryable<IssuerSecurityRegistration> registrations
+    ) =>
+        SelectDueDocuments(
+            documents.GetLiveDocuments().Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
+            checkpoints,
+            registrations
+        );
+
     internal static IQueryable<Document> SelectDueDocuments(
         IQueryable<Document> documents,
-        IQueryable<FinancialFactsSyncStatus> checkpoints
+        IQueryable<FinancialFactsSyncStatus> checkpoints,
+        IQueryable<IssuerSecurityRegistration> registrations
     )
     {
         var filedSince = XbrlFactExtractionService.TargetedReplayFiledSince;
+        var coverNameFiledSince = XbrlFactExtractionService.CoverNameReplayFiledSince;
         return documents.Where(d =>
             (
                 d.XbrlFactsVersion < XbrlFactExtractionService.TargetedReplayFloor
@@ -180,11 +264,36 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             )
             || (
                 d.XbrlType == XbrlType.StandaloneXbrl
-                && d.XbrlFactsVersion < XbrlFactExtractionService.CurrentVersion
+                && d.XbrlFactsVersion < XbrlFactExtractionService.PeriodicReplayVersion
                 && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
             )
             || (
-                d.XbrlFactsVersion < XbrlFactExtractionService.CurrentVersion
+                d.XbrlType == XbrlType.JsonXbrl
+                && d.XbrlFactsVersion < XbrlFactExtractionService.JsonReplayVersion
+                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+            )
+            || (
+                (d.XbrlType == null || d.XbrlType == XbrlType.InlineIxbrl)
+                && d.XbrlFactsVersion < XbrlFactExtractionService.CoverNameReplayVersion
+                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && (d.DocumentType == DocumentType.EightK || d.DocumentType == DocumentType.EightKa)
+                && d.ReportingDate >= coverNameFiledSince
+            )
+            // A co-registrant copy of a combined filing re-reads its cover rows' attribution. Both accessions are
+            // stated present so the provider compares them directly: its null-safe comparison cannot reach the
+            // other copy through the accession index, and this test runs once per filing the scan passes.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.CoRegistrantReplayVersion
+                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && d.AccessionNumber != null
+                && documents.Any(other =>
+                    other.AccessionNumber != null
+                    && other.AccessionNumber == d.AccessionNumber
+                    && other.EquityIssuerId != d.EquityIssuerId
+                )
+            )
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.PeriodicReplayVersion
                 && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
                 // XbrlFactExtractionService.DomesticPeriodicForms, spelled out for EF.
                 && (
@@ -199,6 +308,39 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                         s.EquityIssuerId == d.EquityIssuerId
                         && s.LastFiledDateSeen >= d.ReportingDate
                     )
+                )
+            )
+            // Every captured periodic financial report re-reads once so its stored facts take the
+            // reported precision; Form 8-K / 8-K/A stays out.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.PrecisionReplayVersion
+                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && (
+                    d.DocumentType == DocumentType.TenK
+                    || d.DocumentType == DocumentType.TenKa
+                    || d.DocumentType == DocumentType.TenQ
+                    || d.DocumentType == DocumentType.TenQa
+                    || d.DocumentType == DocumentType.TwentyF
+                    || d.DocumentType == DocumentType.TwentyFa
+                    || d.DocumentType == DocumentType.FortyF
+                    || d.DocumentType == DocumentType.FortyFa
+                    || d.DocumentType == DocumentType.SixK
+                    || d.DocumentType == DocumentType.SixKa
+                    || d.DocumentType == DocumentType.EsefAnnualReport
+                    || d.DocumentType == DocumentType.EsefReport
+                )
+            )
+            // The filing behind a stored 12(b) row naming a right re-reads once, whatever its form or age: the row
+            // may be the right's own line or the line of the share it is attached to, and only the cover tells.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.RightTitleReplayVersion
+                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && d.AccessionNumber != null
+                && registrations.Any(r =>
+                    r.AccessionNumber != null
+                    && r.AccessionNumber == d.AccessionNumber
+                    && r.EquityIssuerId == d.EquityIssuerId
+                    && r.Title.ToLower().Contains("right")
                 )
             )
             || checkpoints.Any(s =>

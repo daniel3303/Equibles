@@ -4,8 +4,6 @@ using Newtonsoft.Json.Linq;
 
 namespace Equibles.Fred.HostedService.Canada;
 
-public sealed record IndicatorPoint(DateOnly Date, decimal? Value);
-
 // The observation formats of the Bank of Canada's Valet API and Statistics Canada's Web Data
 // Service. Each answer must be about the series asked for; dates and numbers are read as stated,
 // never through the machine's culture.

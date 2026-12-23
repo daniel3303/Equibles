@@ -1,6 +1,8 @@
 using Equibles.DelayedTrades.BusinessLogic.Configuration;
 using Equibles.DelayedTrades.BusinessLogic.Import;
+using Equibles.DelayedTrades.BusinessLogic.RetiredLines;
 using Equibles.DelayedTrades.BusinessLogic.Schedule;
+using Equibles.DelayedTrades.BusinessLogic.SessionResults;
 using Equibles.DelayedTrades.Repositories;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.EquityMarkets.Repositories;
@@ -12,7 +14,12 @@ using Equibles.Integrations.DelayedTrades;
 namespace Equibles.DelayedTrades.HostedService;
 
 // A quiet control loop: every catalog market with a delayed-trades source is polled inside its own session,
-// settled after midnight local and re-checked once a day; every outcome lands on the market's registration row.
+// settled after midnight local and re-checked once a day (a venue publishing parts is polled more often from
+// earlier and never re-checked); every outcome lands on the market's registration row. A market whose catalog entry
+// names a session-results source has its settled sessions compared with the venue's own results on a slower cadence,
+// and once a local day its closed dates of any age swept of the feed's placeholder bars (SessionResultsRepairService).
+// A market whose catalog entry names a retired-line source has the lines its register records as terminated stored as
+// withdrawn listings with their history, a few an hour (RetiredLineService): the same venue archive, pace and ledgers.
 public class DelayedTradeScraperWorker(
     IServiceScopeFactory scopeFactory,
     IOptions<DelayedTradeScraperOptions> options,
@@ -23,6 +30,10 @@ public class DelayedTradeScraperWorker(
     private readonly Dictionary<string, DelayedTradeMarketState> _states = new(
         StringComparer.Ordinal
     );
+    private readonly Dictionary<string, DateTime> _sessionResultsRunAt = new(
+        StringComparer.Ordinal
+    );
+    private readonly Dictionary<string, DateTime> _retiredLinesRunAt = new(StringComparer.Ordinal);
     private DateOnly? _prunedOn;
     private DateOnly? _seededOn;
 
@@ -73,6 +84,15 @@ public class DelayedTradeScraperWorker(
                 .EnsureSeeded(EquityMarketCatalog.All, stoppingToken);
             _seededOn = today;
         }
+        Dictionary<string, bool> readsParts;
+        await using (var scope = scopeFactory.CreateAsyncScope())
+            readsParts = scope
+                .ServiceProvider.GetServices<IDelayedTradeSource>()
+                .ToDictionary(
+                    source => source.SourceKey,
+                    source => source is IIncrementalDelayedTradeSource,
+                    StringComparer.Ordinal
+                );
         foreach (var market in EquityMarketCatalog.All)
         {
             stoppingToken.ThrowIfCancellationRequested();
@@ -84,11 +104,44 @@ public class DelayedTradeScraperWorker(
                 DelayedTradeClock.Zone(market),
                 utcNow,
                 options.Value,
-                state
+                state,
+                readsParts.GetValueOrDefault(market.DelayedTradeSource)
             );
             if (plan.IsEmpty)
                 continue;
             await RunMarket(market, plan, state, utcNow, stoppingToken);
+        }
+        var repairInterval = TimeSpan.FromMinutes(
+            Math.Max(1, options.Value.SessionResultsPassMinutes)
+        );
+        foreach (var market in EquityMarketCatalog.All)
+        {
+            stoppingToken.ThrowIfCancellationRequested();
+            if (market.SessionResultsSource == null)
+                continue;
+            if (
+                _sessionResultsRunAt.TryGetValue(market.Code, out var ranAt)
+                && utcNow - ranAt < repairInterval
+            )
+                continue;
+            _sessionResultsRunAt[market.Code] = utcNow;
+            await RunSessionResultsRepair(market, utcNow, stoppingToken);
+        }
+        var retiredInterval = TimeSpan.FromMinutes(
+            Math.Max(1, options.Value.RetiredLinesPassMinutes)
+        );
+        foreach (
+            var market in EquityMarketCatalog.All.Where(market => market.RetiredLineSource != null)
+        )
+        {
+            stoppingToken.ThrowIfCancellationRequested();
+            if (
+                _retiredLinesRunAt.TryGetValue(market.Code, out var ranAt)
+                && utcNow - ranAt < retiredInterval
+            )
+                continue;
+            _retiredLinesRunAt[market.Code] = utcNow;
+            await RunRetiredLines(market, utcNow, stoppingToken);
         }
         if (_prunedOn != today)
         {
@@ -128,7 +181,6 @@ public class DelayedTradeScraperWorker(
 
         if (plan.Settle || plan.Recheck)
         {
-            var rederive = plan.Recheck && !plan.Settle;
             state.LastSettleAttemptUtc = utcNow;
             if (plan.Recheck)
                 state.LastRecheckDate = DelayedTradeClock.LocalDate(
@@ -140,7 +192,7 @@ public class DelayedTradeScraperWorker(
                 var result = await importer.SettleSession(
                     market,
                     source,
-                    rederive,
+                    plan.Rederive,
                     utcNow,
                     stoppingToken
                 );
@@ -156,6 +208,7 @@ public class DelayedTradeScraperWorker(
                         failure.Exception.ToSummaryMessage(),
                         failure.Exception.ToString()
                     );
+                error = await ReportUnread($"SettleSession({market.Code})", result.UnreadFiles);
                 switch (result.Outcome)
                 {
                     case DelayedTradeSettleOutcome.Imported:
@@ -176,7 +229,8 @@ public class DelayedTradeScraperWorker(
                             state.SettledThroughDate,
                             result.SessionDate,
                             target,
-                            targetSeenIntraday
+                            targetSeenIntraday,
+                            result.IsWhole
                         );
                         settledDate = result.SessionDate;
                         break;
@@ -209,6 +263,8 @@ public class DelayedTradeScraperWorker(
                 var result = await importer.PollIntraday(market, source, utcNow, stoppingToken);
                 if (result.Outcome != DelayedTradeIntradayOutcome.NoSession)
                     capturedAt = utcNow;
+                var unread = await ReportUnread($"PollIntraday({market.Code})", result.UnreadFiles);
+                error ??= unread;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -238,6 +294,128 @@ public class DelayedTradeScraperWorker(
         row.DelayedTradesLastError = error is { Length: > 1000 } ? error[..1000] : error;
         row.UpdatedAt = DateTime.UtcNow;
         await registrations.SaveChanges();
+    }
+
+    // An unreadable page or a refused session ends the pass and leaves its date due; only an unexpected fault is reported.
+    private async Task RunSessionResultsRepair(
+        EquityMarket market,
+        DateTime utcNow,
+        CancellationToken stoppingToken
+    )
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var source = scope
+            .ServiceProvider.GetServices<ISessionResultsSource>()
+            .FirstOrDefault(candidate => candidate.SourceKey == market.SessionResultsSource);
+        if (source == null)
+        {
+            logger.LogWarning(
+                "{Market} names session-results source {Source}, which is not registered",
+                market.Code,
+                market.SessionResultsSource
+            );
+            return;
+        }
+        try
+        {
+            var pass = await scope
+                .ServiceProvider.GetRequiredService<SessionResultsRepairService>()
+                .Repair(market, source, utcNow, stoppingToken);
+            if (pass.Error != null)
+                logger.LogWarning(
+                    "{Market} session-results repair stopped after {Requested} dates ({Marked} marked): {Error}",
+                    market.Code,
+                    pass.Requested,
+                    pass.Marked,
+                    pass.Error
+                );
+        }
+        catch (Exception exception)
+            when (exception is not OperationCanceledException
+                || !stoppingToken.IsCancellationRequested
+            )
+        {
+            logger.LogError(exception, "{Market} session-results repair failed", market.Code);
+            await errorReporter.Report(
+                ErrorSource.DelayedTradeScraper,
+                $"SessionResultsRepair({market.Code})",
+                exception
+            );
+        }
+    }
+
+    // The retired-line source must serve both the venue's session tables (the short names) and its per-instrument
+    // archive. An unreadable page ends the pass and leaves its line due; only an unexpected fault is reported.
+    private async Task RunRetiredLines(
+        EquityMarket market,
+        DateTime utcNow,
+        CancellationToken stoppingToken
+    )
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var history = scope
+            .ServiceProvider.GetServices<IInstrumentHistorySource>()
+            .FirstOrDefault(candidate => candidate.SourceKey == market.RetiredLineSource);
+        var sessions = scope
+            .ServiceProvider.GetServices<ISessionResultsSource>()
+            .FirstOrDefault(candidate => candidate.SourceKey == market.RetiredLineSource);
+        if (history == null || sessions == null)
+        {
+            logger.LogWarning(
+                "{Market} names retired-line source {Source}, which is not registered for both session tables and instrument histories",
+                market.Code,
+                market.RetiredLineSource
+            );
+            return;
+        }
+        try
+        {
+            var pass = await scope
+                .ServiceProvider.GetRequiredService<RetiredLineService>()
+                .Run(market, sessions, history, utcNow, stoppingToken);
+            if (pass.Error != null)
+                logger.LogWarning(
+                    "{Market} retired-line pass stopped after {Requested} requests ({Stored} stored, {Refused} refused): {Error}",
+                    market.Code,
+                    pass.Requested,
+                    pass.Stored,
+                    pass.Refused,
+                    pass.Error
+                );
+        }
+        catch (Exception exception)
+            when (exception is not OperationCanceledException
+                || !stoppingToken.IsCancellationRequested
+            )
+        {
+            logger.LogError(exception, "{Market} retired-line pass failed", market.Code);
+            await errorReporter.Report(
+                ErrorSource.DelayedTradeScraper,
+                $"RetiredLines({market.Code})",
+                exception
+            );
+        }
+    }
+
+    // A companion file that failed is reported, and named on the market's row, while every other line of the session
+    // is read; one still holding another session is waited for and reported nowhere.
+    private async Task<string> ReportUnread(
+        string operation,
+        IReadOnlyList<DelayedTradeUnreadFile> unreadFiles
+    )
+    {
+        string error = null;
+        foreach (var unread in unreadFiles.Where(unread => unread.Failure != null))
+        {
+            await errorReporter.Report(
+                ErrorSource.DelayedTradeScraper,
+                $"{operation} {unread.SourceUrl}",
+                unread.Failure.ToSummaryMessage(),
+                unread.Failure.ToString()
+            );
+            error ??= $"{unread.SourceUrl} not read: {unread.Failure.Message}";
+        }
+        return error;
     }
 
     private DelayedTradeMarketState State(string code)

@@ -61,6 +61,22 @@ public static class FactSplitBasis
     }
 
     /// <summary>
+    /// Classifies a fact by the concept it was reported under, and an anchored stand-in, which carries no stored
+    /// concept, by its definition's alias: a count a source states on its date is a literal count on that date.
+    /// </summary>
+    public static FactSplitKind Classify(
+        FinancialFact fact,
+        FinancialConceptAliases.ConceptRef concept
+    ) =>
+        AnchoredStandIns.Of(fact) is { } standIn
+            ? ClassifyStatementFigure(
+                standIn.Alias,
+                fact.Unit,
+                standIn.PeriodType == FactPeriodType.Instant
+            )
+            : Classify(concept, fact.Unit);
+
+    /// <summary>
     /// Classifies a figure read from a report without XBRL concepts, known only by its alias. Such
     /// reports are IFRS: IAS 33 restates per-share values and weighted-average counts, but the
     /// period-end share count stays the legal count on its date (a later split is non-adjusting).

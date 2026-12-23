@@ -29,4 +29,13 @@ internal static class CurrentShareEvidenceDates
         );
 
     internal static readonly Func<FinancialFact, bool> IsEligible = Eligible.Compile();
+
+    // An amended report usually repeats the cover page of the report it amends, so one filed after a
+    // later report states an older count: Fastly's 10-K/A of November 2026 gave February's shares,
+    // six days after its 10-Q gave October's.
+    internal static bool MayRepeatAnOlderCoverPage(DocumentType form) =>
+        form == DocumentType.TenKa
+        || form == DocumentType.TenQa
+        || form == DocumentType.TwentyFa
+        || form == DocumentType.FortyFa;
 }
