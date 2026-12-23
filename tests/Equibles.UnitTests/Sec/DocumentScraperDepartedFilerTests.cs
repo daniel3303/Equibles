@@ -606,6 +606,44 @@ public class DocumentScraperDepartedFilerTests
         )
         + $"FILER:\n\tCOMPANY DATA:\n\t\tCENTRAL INDEX KEY:\t\t\t{filerCik}\n</SEC-HEADER>\n<DOCUMENT>body</DOCUMENT>";
 
+    [Fact]
+    public async Task ScrapeDocuments_DepartedPass_KeepsArchiveSlicesOffItsIssuerOnly()
+    {
+        using var harness = new Harness();
+        harness.SeedDeparted("OLD", DepartedCik, DelistedOn);
+        harness.EdgarAnswers(DepartedCik, Filing(DepartedCik, "0000111111-24-000001"));
+        (bool Own, bool Other, bool Open) during = default;
+        harness
+            .SecEdgarClient.When(client => client.GetCompanyMetadata(DepartedCik))
+            .Do(_ =>
+                during = (
+                    MayEnter(harness.ArchiveSignal, DepartedCik),
+                    MayEnter(harness.ArchiveSignal, "0000222222"),
+                    IsOpen(harness.ArchiveSignal)
+                )
+            );
+
+        await harness.Scrape();
+
+        during.Should().Be((false, true, true));
+        MayEnter(harness.ArchiveSignal, DepartedCik).Should().BeTrue();
+        IsOpen(harness.ArchiveSignal).Should().BeTrue();
+
+        // A cycle that fails while discovering leaves archive work closed until one succeeds.
+        harness.FailDiscovery();
+        await harness.Scrape();
+        IsOpen(harness.ArchiveSignal).Should().BeFalse();
+    }
+
+    private static bool MayEnter(SecArchiveWorkSignal signal, string cik)
+    {
+        using var permit = signal.TryEnterArchive(cik, TimeSpan.Zero);
+        return permit != null;
+    }
+
+    private static bool IsOpen(SecArchiveWorkSignal signal) =>
+        signal.WaitUntilAvailableAsync(CancellationToken.None).IsCompleted;
+
     private sealed class Harness : IDisposable
     {
         private readonly EquiblesFinancialDbContext _dbContext;
@@ -623,6 +661,8 @@ public class DocumentScraperDepartedFilerTests
             Substitute.For<IDocumentPersistenceService>();
         private readonly IFilingDiscoveryService _discovery =
             Substitute.For<IFilingDiscoveryService>();
+
+        public SecArchiveWorkSignal ArchiveSignal { get; } = new();
 
         public Harness()
         {
@@ -868,6 +908,11 @@ public class DocumentScraperDepartedFilerTests
             _dbContext.ChangeTracker.Clear();
         }
 
+        public void FailDiscovery() =>
+            _discovery
+                .DiscoverCompaniesWithNewFilings(default, default)
+                .ThrowsAsyncForAnyArgs(new InvalidOperationException("Simulated failure"));
+
         public List<string> SavedAccessions() => _saved;
 
         public List<string> Passes() => _passes;
@@ -942,6 +987,7 @@ public class DocumentScraperDepartedFilerTests
                 Substitute.For<ILogger<DocumentScraper>>(),
                 new ErrorReporter(scopeFactory, Substitute.For<ILogger<ErrorReporter>>()),
                 lifetime,
+                ArchiveSignal,
                 _clock
             );
         }

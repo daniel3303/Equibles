@@ -1,4 +1,5 @@
 using System.Globalization;
+using Equibles.Sec.Data.Models;
 
 namespace Equibles.Sec.BusinessLogic;
 
@@ -9,36 +10,36 @@ public sealed record SecSubmissionFiler(string Cik, string FileNumber);
 /// The filers and filing date a submission's SEC-HEADER states. Reads both layouts EDGAR serves: the
 /// tagged <c>.hdr.sgml</c> (<c>&lt;CIK&gt;</c>, <c>&lt;FILE-NUMBER&gt;</c>) and the header of a full
 /// <c>.txt</c> submission (<c>CENTRAL INDEX KEY:</c>, <c>SEC FILE NUMBER:</c>). Blocks other than
-/// FILER (a subject company, a reporting owner) are never read as a filer.
+/// FILER (a subject company, a reporting owner) are never read as a filer; <see cref="Parties"/>
+/// lists every block under its own role.
 /// </summary>
 public sealed class SecSubmissionFilers
 {
-    private static readonly string[] TaggedBlocks =
+    private static readonly (string Tag, string Label, SecSubmissionPartyRole Role)[] Blocks =
     [
-        "<FILER>",
-        "<SUBJECT-COMPANY>",
-        "<FILED-BY>",
-        "<REPORTING-OWNER>",
-        "<ISSUER>",
-    ];
-
-    private static readonly string[] TextBlocks =
-    [
-        "FILER:",
-        "SUBJECT COMPANY:",
-        "FILED BY:",
-        "REPORTING-OWNER:",
-        "ISSUER:",
+        ("<FILER>", "FILER:", SecSubmissionPartyRole.Filer),
+        ("<SUBJECT-COMPANY>", "SUBJECT COMPANY:", SecSubmissionPartyRole.SubjectCompany),
+        ("<FILED-BY>", "FILED BY:", SecSubmissionPartyRole.FiledBy),
+        ("<REPORTING-OWNER>", "REPORTING-OWNER:", SecSubmissionPartyRole.ReportingOwner),
+        ("<ISSUER>", "ISSUER:", SecSubmissionPartyRole.Issuer),
     ];
 
     public IReadOnlyList<SecSubmissionFiler> Filers { get; }
 
+    /// <summary>Every block that names a CIK, in header order. Only a FILER block is also in <see cref="Filers"/>.</summary>
+    public IReadOnlyList<SecSubmissionPartyEvidence> Parties { get; }
+
     /// <summary>The FILING-DATE (FILED AS OF DATE) the header states, or null when absent.</summary>
     public DateOnly? FilingDate { get; }
 
-    private SecSubmissionFilers(IReadOnlyList<SecSubmissionFiler> filers, DateOnly? filingDate)
+    private SecSubmissionFilers(
+        IReadOnlyList<SecSubmissionFiler> filers,
+        IReadOnlyList<SecSubmissionPartyEvidence> parties,
+        DateOnly? filingDate
+    )
     {
         Filers = filers;
+        Parties = parties;
         FilingDate = filingDate;
     }
 
@@ -46,22 +47,28 @@ public sealed class SecSubmissionFilers
     public static SecSubmissionFilers Parse(string submission)
     {
         var filers = new List<SecSubmissionFiler>();
+        var parties = new List<SecSubmissionPartyEvidence>();
         DateOnly? filingDate = null;
         if (string.IsNullOrEmpty(submission))
-            return new SecSubmissionFilers(filers, null);
+            return new SecSubmissionFilers(filers, parties, null);
 
         var header = HeaderOf(submission);
         string cik = null;
         string fileNumber = null;
-        var inFiler = false;
+        string name = null;
+        SecSubmissionPartyRole? role = null;
+        var blockOrdinal = -1;
 
         void Close()
         {
-            if (inFiler && cik != null)
+            if (role == SecSubmissionPartyRole.Filer && cik != null)
                 filers.Add(new SecSubmissionFiler(cik, fileNumber));
-            inFiler = false;
+            if (role is { } stated && Canonical(cik) is { Length: <= 10 } canonical)
+                parties.Add(new(stated, canonical, blockOrdinal, name, fileNumber));
+            role = null;
             cik = null;
             fileNumber = null;
+            name = null;
         }
 
         foreach (
@@ -71,21 +78,25 @@ public sealed class SecSubmissionFilers
                 .Where(line => line.Length > 0)
         )
         {
-            var block =
-                TaggedBlocks.FirstOrDefault(tag =>
-                    line.Equals(tag, StringComparison.OrdinalIgnoreCase)
-                )
-                ?? TextBlocks.FirstOrDefault(label =>
-                    line.Equals(label, StringComparison.OrdinalIgnoreCase)
-                );
-            if (block != null)
+            var opened = Array.FindIndex(
+                Blocks,
+                block =>
+                    line.Equals(block.Tag, StringComparison.OrdinalIgnoreCase)
+                    || line.Equals(block.Label, StringComparison.OrdinalIgnoreCase)
+            );
+            if (opened >= 0)
             {
                 Close();
-                inFiler = block is "<FILER>" or "FILER:";
+                role = Blocks[opened].Role;
+                blockOrdinal++;
                 continue;
             }
 
-            if (line.Equals("</FILER>", StringComparison.OrdinalIgnoreCase))
+            if (
+                Blocks.Any(block =>
+                    line.Equals($"</{block.Tag[1..]}", StringComparison.OrdinalIgnoreCase)
+                )
+            )
             {
                 Close();
                 continue;
@@ -108,7 +119,7 @@ public sealed class SecSubmissionFilers
                 continue;
             }
 
-            if (!inFiler)
+            if (role == null)
                 continue;
 
             if ((ValueAfter(line, "<CIK>") ?? ValueAfter(line, "CENTRAL INDEX KEY:")) is { } c)
@@ -117,10 +128,18 @@ public sealed class SecSubmissionFilers
                 (ValueAfter(line, "<FILE-NUMBER>") ?? ValueAfter(line, "SEC FILE NUMBER:")) is { } f
             )
                 fileNumber ??= f;
+            else if (
+                (
+                    ValueAfter(line, "<CONFORMED-NAME>")
+                    ?? ValueAfter(line, "COMPANY CONFORMED NAME:")
+                ) is
+                { } n
+            )
+                name ??= n;
         }
 
         Close();
-        return new SecSubmissionFilers(filers, filingDate);
+        return new SecSubmissionFilers(filers, parties, filingDate);
     }
 
     /// <summary>
@@ -146,7 +165,7 @@ public sealed class SecSubmissionFilers
     }
 
     // Only the header is read, so a quoted tag in a document body never counts.
-    private static string HeaderOf(string submission)
+    public static string HeaderOf(string submission)
     {
         var end = submission.IndexOf("</SEC-HEADER>", StringComparison.OrdinalIgnoreCase);
         if (end < 0)

@@ -43,6 +43,9 @@ public class DocumentScraper : IDocumentScraper
     // error, so each catch-all lets that cancellation through instead of stamping the company.
     private readonly CancellationToken _hostStopping;
 
+    // Null in a host that runs no archive work.
+    private readonly ISecArchiveWorkSignal _archiveSignal;
+
     // Annual foreign-filer forms tried (in order) when SEC metadata and 10-Ks are both
     // absent. 20-F first, then 40-F — Canadian cross-listed companies file 40-F instead.
     private static readonly DocumentType[] ForeignFilerAnnualForms =
@@ -91,6 +94,7 @@ public class DocumentScraper : IDocumentScraper
         ILogger<DocumentScraper> logger,
         ErrorReporter errorReporter,
         IHostApplicationLifetime hostLifetime = null,
+        ISecArchiveWorkSignal archiveSignal = null,
         TimeProvider clock = null
     )
     {
@@ -103,6 +107,7 @@ public class DocumentScraper : IDocumentScraper
         _logger = logger;
         _errorReporter = errorReporter;
         _hostStopping = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
+        _archiveSignal = archiveSignal;
         _clock = clock ?? TimeProvider.System;
         _retryPipeline = BuildRetryPipeline();
     }
@@ -125,6 +130,7 @@ public class DocumentScraper : IDocumentScraper
 
             if (_options.UseEventDrivenDiscovery)
             {
+                _archiveSignal?.BeginDiscovery();
                 var (discovered, reconciliation) = await SelectEventDrivenTargets(
                     companiesUntracked,
                     cancellationToken
@@ -137,7 +143,8 @@ public class DocumentScraper : IDocumentScraper
                         ),
                     company => ProcessTarget(company, stampSyncState: true, result),
                     company => ProcessFreshTarget(company, result),
-                    cancellationToken
+                    cancellationToken,
+                    _archiveSignal
                 );
                 await ProcessPreemptingReconciliation(
                     discovered,
@@ -178,10 +185,13 @@ public class DocumentScraper : IDocumentScraper
         }
         catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
         {
+            _archiveSignal?.BeginDiscovery();
             throw;
         }
         catch (Exception ex)
         {
+            // Nothing archived may run on a cycle that failed; the next complete one opens it again.
+            _archiveSignal?.BeginDiscovery();
             _logger.LogError(ex, "Error during document scraping process");
             RecordError(result, "General error", ex);
             await ReportError("ScrapeDocuments", ex);
@@ -294,6 +304,9 @@ public class DocumentScraper : IDocumentScraper
                 return;
             await preemption.ProcessFresh(company);
         }
+        if (cancellationToken.IsCancellationRequested)
+            return;
+        preemption.CompleteInitialFreshPass();
         foreach (var company in reconciliation)
         {
             if (cancellationToken.IsCancellationRequested)
@@ -312,6 +325,7 @@ public class DocumentScraper : IDocumentScraper
         ScrapingResult result
     )
     {
+        using var claim = ClaimFromArchive(company);
         var startedAt = UtcNow;
         if (!await WithoutDepartedPass(() => ProcessCompanyDocumentsWithScope(company, result)))
             return;
@@ -321,6 +335,9 @@ public class DocumentScraper : IDocumentScraper
 
         result.CompaniesProcessed++;
     }
+
+    private IDisposable ClaimFromArchive(EquityIssuer company) =>
+        _archiveSignal?.ClaimIssuer([company.Cik, .. company.SecondaryCiks ?? []]);
 
     // A pass that left older filings unread is no sync: stamping it would park that backlog behind the
     // whole reconciliation queue.
@@ -608,6 +625,7 @@ public class DocumentScraper : IDocumentScraper
         ScrapingResult result
     )
     {
+        using var claim = ClaimFromArchive(company);
         var startedAt = UtcNow;
         var pass = new DepartedFilerPass(filedThrough);
         _departedPass = pass;
