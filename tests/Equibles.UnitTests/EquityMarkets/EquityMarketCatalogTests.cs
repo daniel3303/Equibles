@@ -89,6 +89,27 @@ public class EquityMarketCatalogTests
         market.UseRegularWeekOutsideCalendar.Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(7, 30, true, true)]
+    [InlineData(7, 31, true, false)]
+    [InlineData(8, 1, false, false)]
+    [InlineData(8, 2, false, true)]
+    [InlineData(8, 3, true, true)]
+    public void IsRegularTradingDay_FollowsTheMarketWeek(
+        int month,
+        int day,
+        bool mondayToFriday,
+        bool sundayToThursday
+    )
+    {
+        var current = EquityMarketCatalog.ByMarketIdentifierCode("XLON");
+        var sundayMarket = current with { RegularTradingWeek = EquityTradingWeek.SundayToThursday };
+        var date = new DateOnly(2026, month, day);
+
+        current.IsRegularTradingDay(date).Should().Be(mondayToFriday);
+        sundayMarket.IsRegularTradingDay(date).Should().Be(sundayToThursday);
+    }
+
     [Fact]
     public void VenueCodes_PlaceEveryHomeVenueInExactlyOneMarketAndFileXetraBySegment()
     {
