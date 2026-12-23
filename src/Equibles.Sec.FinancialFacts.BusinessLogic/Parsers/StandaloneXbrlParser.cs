@@ -425,6 +425,44 @@ public class StandaloneXbrlParser
         return text.ToString();
     }
 
+    /// <summary>
+    /// The first prefix declared for the current element's namespace, on the element itself or else on
+    /// the root: what <c>XElement.GetPrefixOfNamespace</c> answers. Facts are stored under this alias, so
+    /// one written with a second prefix of its taxonomy, or in the default namespace, keeps it.
+    /// </summary>
+    private static string FirstDeclaredPrefix(
+        XmlReader reader,
+        List<(string Prefix, string Namespace)> rootPrefixes
+    )
+    {
+        var elementNamespace = reader.NamespaceURI;
+        var ownPrefixes = ReadDeclaredPrefixes(reader);
+        foreach (var (prefix, declared) in ownPrefixes)
+        {
+            if (declared == elementNamespace)
+                return prefix;
+        }
+        foreach (var (prefix, declared) in rootPrefixes)
+        {
+            if (declared == elementNamespace && !ownPrefixes.Exists(own => own.Prefix == prefix))
+                return prefix;
+        }
+        return null;
+    }
+
+    /// <summary>The prefixes the current element declares, in document order.</summary>
+    private static List<(string Prefix, string Namespace)> ReadDeclaredPrefixes(XmlReader reader)
+    {
+        var prefixes = new List<(string Prefix, string Namespace)>();
+        while (reader.MoveToNextAttribute())
+        {
+            if (reader.Prefix == "xmlns")
+                prefixes.Add((reader.LocalName, reader.Value));
+        }
+        reader.MoveToElement();
+        return prefixes;
+    }
+
     private static List<ParsedXbrlFact> ReadFacts(
         string xml,
         Dictionary<string, ParsedContext> contexts,
@@ -436,14 +474,15 @@ public class StandaloneXbrlParser
         using var reader = CreateReader(xml);
         if (!TryMoveToXbrlRoot(reader))
             return facts;
+        var rootPrefixes = ReadDeclaredPrefixes(reader);
 
         // NOT `while (reader.Read())`. TryReadFact consumes a fact element with
-        // ReadElementContentAsString, which leaves the reader on the node AFTER
-        // that element - so a Read() at the top of every iteration skips whatever
-        // follows, which on a fact-dense document is the next fact. Measured on a
-        // 2000-fact fixture: 1000 facts came back, every other one dropped.
-        // Advance explicitly instead: fact elements advance themselves, and
-        // anything rejected is stepped over with Skip().
+        // ReadElementText, which leaves the reader on the node AFTER that element -
+        // so a Read() at the top of every iteration skips whatever follows, which on
+        // a fact-dense document is the next fact. Measured on a 2000-fact fixture:
+        // 1000 facts came back, every other one dropped. Advance explicitly instead:
+        // fact elements advance themselves, and anything rejected is stepped over
+        // with Skip().
         while (!reader.EOF)
         {
             if (reader.NodeType != XmlNodeType.Element || reader.Depth != 1)
@@ -452,7 +491,7 @@ public class StandaloneXbrlParser
                 continue;
             }
 
-            if (!TryReadFact(reader, contexts, units, out var fact, out var consumed))
+            if (!TryReadFact(reader, rootPrefixes, contexts, units, out var fact, out var consumed))
             {
                 // Only skip an element the fact reader left in place. A reject AFTER
                 // the content read has already advanced past it, and skipping again
@@ -477,6 +516,7 @@ public class StandaloneXbrlParser
     /// </summary>
     private static bool TryReadFact(
         XmlReader reader,
+        List<(string Prefix, string Namespace)> rootPrefixes,
         Dictionary<string, ParsedContext> contexts,
         Dictionary<string, string> units,
         out ParsedXbrlFact fact,
@@ -504,13 +544,8 @@ public class StandaloneXbrlParser
         if (!units.TryGetValue(unitRef, out var unit))
             return false;
 
-        // The element's own prefix is the taxonomy alias. XDocument's
-        // GetPrefixOfNamespace walked up to the declaration; XmlReader's Prefix is
-        // the prefix actually used on this element, the same alias for any document
-        // that declares it in scope. An unprefixed (default-namespace) element is
-        // rejected in both.
-        var taxonomy = reader.Prefix;
-        if (string.IsNullOrEmpty(taxonomy))
+        var taxonomy = FirstDeclaredPrefix(reader, rootPrefixes);
+        if (taxonomy == null)
             return false;
 
         // Everything derivable from attributes must be captured before the content

@@ -139,4 +139,41 @@ public class StandaloneXbrlParserStreamingTests
         facts.Should().NotBeEmpty();
         facts.Should().Contain(f => f.Tag == "Y" && f.Value == 5m);
     }
+
+    // Extraction knows the standard taxonomies by the first prefix a filing declares for them, so a
+    // fact written with a second prefix, or in the default namespace, must not become a company's own tag.
+    [Theory]
+    [InlineData("xmlns:us-gaap='TAXONOMY' xmlns:g='TAXONOMY'", "g:Revenues", "", "us-gaap")]
+    [InlineData("xmlns:g='TAXONOMY' xmlns:us-gaap='TAXONOMY'", "us-gaap:Revenues", "", "g")]
+    [InlineData("xmlns='TAXONOMY' xmlns:us-gaap='TAXONOMY'", "Revenues", "", "us-gaap")]
+    [InlineData("xmlns:us-gaap='TAXONOMY'", "f:Revenues", "xmlns:f='TAXONOMY'", "f")]
+    [InlineData(
+        "xmlns:us-gaap='TAXONOMY' xmlns:g='TAXONOMY'",
+        "g:Revenues",
+        "xmlns:us-gaap='http://example.com/other'",
+        "g"
+    )]
+    public void Parse_NamespaceWithSeveralPrefixes_NamesTheFactAfterTheFirstDeclared(
+        string rootDeclarations,
+        string element,
+        string ownDeclaration,
+        string taxonomy
+    )
+    {
+        var xml =
+            $"<xbrli:xbrl xmlns:xbrli='{XbrliNs}' {rootDeclarations}>"
+            + "<xbrli:context id='c'><xbrli:entity><xbrli:identifier scheme='s'>1</xbrli:identifier></xbrli:entity>"
+            + "<xbrli:period><xbrli:instant>2024-01-01</xbrli:instant></xbrli:period></xbrli:context>"
+            + "<xbrli:unit id='u'><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>"
+            + $"<{element} {ownDeclaration} contextRef='c' unitRef='u'>5</{element}>"
+            + "</xbrli:xbrl>";
+
+        var facts = new StandaloneXbrlParser().Parse(xml.Replace("TAXONOMY", UsGaapNs));
+
+        var fact = facts.Should().ContainSingle().Subject;
+        fact.Taxonomy.Should().Be(taxonomy);
+        fact.Tag.Should().Be("Revenues");
+        fact.Namespace.Should().Be(UsGaapNs);
+        fact.Value.Should().Be(5m);
+    }
 }
