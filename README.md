@@ -428,7 +428,7 @@ This self-hosted build exposes 74 tools over MCP. The hosted server at `https://
 - GetCrowdfundingOfferings — every crowdfunding notice of an issuer or offering, with reported financials (Form C, C-U, C-AR)
 - GetFailsToDeliver — SEC FTD data
 - SearchFunds — strict-first tokenized fund/registrant/ticker search with verified share-class aliases
-- GetFundProfile — fund profile + NPORT-P holdings with explicit reported-versus-stored coverage counts
+- GetFundProfile — fund profile + NPORT-P holdings, latest or for an earlier month, with explicit reported-versus-stored coverage counts
 
 **Fundamentals (XBRL)**
 
