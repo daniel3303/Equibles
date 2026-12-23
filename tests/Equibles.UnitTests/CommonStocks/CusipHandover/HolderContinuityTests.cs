@@ -82,21 +82,103 @@ public class HolderContinuityTests
         continuity.MovedOn.Should().Be(new DateOnly(2024, 12, 31));
         continuity.Moved.Shown.Should().BeTrue();
         continuity.Moved.SameCount.Should().Be(28);
+        continuity.ReadsMoved.Should().BeTrue();
+        continuity.Read.Should().Be(continuity.Moved);
     }
 
+    // Filers of the old and the next number at each quarter-end of real changes, as the archives have them.
     [Theory]
-    [InlineData(8, true)]
-    [InlineData(4, false)]
-    public void Compare_FilersReportTheOldNumberAYearLater_IsUsedLate(int filers, bool usedLate)
+    [InlineData("1945/5 1943/7 1632/181 134/1940 56/2142 41/2181 40/2250", 0, 0, false)]
+    [InlineData("564/3 671/5 606/44 36/699 18/748 19/947 33/883", 0, 0, false)]
+    [InlineData("53/0 51/0 53/1 4/24 1/5 0/0 5/21", 0, 0, false)]
+    [InlineData("0/0 11/0 20/0 3/15 5/32 3/37 4/55", 0, 0, false)]
+    // The next number existed before the change.
+    [InlineData("178/24 182/24 184/24 2/20 1/19 0/22 0/20", 0, 2, false)]
+    [InlineData("98/36 101/42 106/41 1/118 1/128 0/141 0/146", 0, 2, false)]
+    // The old number did not end.
+    [InlineData("29/0 18/0 17/0 6/0 5/0 7/0 7/0", 0, 0, true)]
+    [InlineData("0/0 0/0 20/0 7/188 11/182 10/180 7/187", 0, 0, true)]
+    // The holders moved one quarter-end beside the nominal pair.
+    [InlineData("986/3 997/5 67/846 14/1011 10/1010 9/1063 10/1171", 997, 0, false)]
+    [InlineData("141/0 154/0 5/126 2/174 2/158 3/175 2/187", 154, 0, false)]
+    [InlineData("20/0 21/0 21/0 22/1 1/22 1/20 1/21", 22, 0, false)]
+    // The next number is ahead only once the old one is empty.
+    [InlineData("141/0 141/0 116/0 2/2 0/1 0/1 0/0", 0, 0, false)]
+    [InlineData("25/0 25/0 27/0 0/0 0/13 0/13 0/12", 0, 0, false)]
+    public void Compare_RealWindow_ReadsOnePairAndSeesWhichNumbersWereInUse(
+        string window,
+        int movedBefore,
+        int quartersInUseBefore,
+        bool isUsedLate
+    )
     {
-        _old[Before] = Filers(30, Odd);
-        _new[After] = Filers(30, Odd);
-        _old[new(2025, 9, 30)] = Filers(filers, Odd);
+        Report(window);
 
         var continuity = Compare();
 
-        continuity.LateFilers.Should().Be(filers);
-        continuity.IsUsedLate.Should().Be(usedLate);
+        continuity.ReadsMoved.Should().Be(movedBefore > 0);
+        continuity.Read.Before.Should().Be(movedBefore > 0 ? movedBefore : _old[Before].Count);
+        continuity.QuartersInUseBefore.Should().Be(quartersInUseBefore);
+        continuity.AreHeldTogether.Should().Be(quartersInUseBefore > 0);
+        continuity.IsUsedLate.Should().Be(isUsedLate);
+    }
+
+    [Theory]
+    // One in twenty of the old number's filers, and five of them.
+    [InlineData("100/0 100/5 100/0 0/100 0/100 0/100 0/100", true, false)]
+    [InlineData("101/0 101/5 101/0 0/101 0/101 0/101 0/101", false, false)]
+    [InlineData("10/0 10/4 10/0 0/10 0/10 0/10 0/10", false, false)]
+    // One in five of the most the old number had, at either of the last two quarter-ends.
+    [InlineData("25/0 10/0 10/0 0/10 0/10 5/10 0/10", false, true)]
+    [InlineData("26/0 10/0 10/0 0/10 0/10 5/10 5/10", false, false)]
+    [InlineData("10/0 10/0 10/0 0/10 9/10 4/10 4/10", false, false)]
+    public void Compare_NumberInUse_NeedsFiveFilersAndAShareOfTheOldNumbers(
+        string window,
+        bool areHeldTogether,
+        bool isUsedLate
+    )
+    {
+        Report(window);
+
+        var continuity = Compare();
+
+        (continuity.AreHeldTogether, continuity.IsUsedLate)
+            .Should()
+            .Be((areHeldTogether, isUsedLate));
+    }
+
+    // Moved at the last quarter-end before the change: the pair is read from the one before it, so the
+    // other number's filers there do not count as earlier use.
+    [Theory]
+    [InlineData("100/0 50/6 10/40 0/90 0/90 0/90 0/90", true, false)]
+    [InlineData("101/0 50/6 10/40 0/90 0/90 0/90 0/90", false, true)]
+    [InlineData("100/6 90/6 10/40 0/90 0/90 0/90 0/90", true, true)]
+    public void Compare_HoldersMovedEarly_ReadsThatPairWhileHalfTheFilersWereLeft(
+        string window,
+        bool readsMoved,
+        bool areHeldTogether
+    )
+    {
+        Report(window);
+
+        var continuity = Compare();
+
+        (continuity.ReadsMoved, continuity.AreHeldTogether)
+            .Should()
+            .Be((readsMoved, areHeldTogether));
+    }
+
+    [Fact]
+    public void Compare_FilersReportTheOldNumberAYearLater_AreCountedAndDecideNothing()
+    {
+        _old[Before] = Filers(30, Odd);
+        _new[After] = Filers(30, Odd);
+        _old[new(2025, 9, 30)] = Filers(8, Odd);
+
+        var continuity = Compare();
+
+        (continuity.LateFilers, continuity.LateQuarters).Should().Be((8, 1));
+        continuity.IsUsedLate.Should().BeFalse();
         continuity.AreHeldTogether.Should().BeFalse();
     }
 
@@ -111,10 +193,11 @@ public class HolderContinuityTests
 
         var continuity = Compare();
 
-        continuity.QuartersTogether.Should().Be(Quarters.Count);
-        continuity.AreHeldTogether.Should().BeTrue();
+        continuity.QuartersInUseBefore.Should().Be(2);
+        continuity.IsUsedLate.Should().BeTrue();
         continuity.MovedOn.Should().Be(Quarters[0]);
         continuity.Moved.Should().BeNull("nothing earlier is known of the other number");
+        continuity.ReadsMoved.Should().BeFalse();
     }
 
     [Fact]
@@ -184,6 +267,17 @@ public class HolderContinuityTests
 
     private HolderContinuity Compare() =>
         HolderContinuity.Compare(_old, _new, Before, After, Quarters);
+
+    // "old/next" filers at each quarter-end of the window.
+    private void Report(string window)
+    {
+        foreach (var (quarter, counts) in Quarters.Zip(window.Split(' ')))
+        {
+            var filers = counts.Split('/').Select(int.Parse).ToArray();
+            _old[quarter] = Filers(filers[0], Odd);
+            _new[quarter] = Filers(filers[1], Odd, 5000);
+        }
+    }
 
     private static long Odd(int filer) => 1003 + 200L * filer;
 

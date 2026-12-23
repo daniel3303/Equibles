@@ -229,11 +229,14 @@ public class CusipHolderContinuityService(
         row.MovedShown = moved?.Shown;
         row.MovedShownForSuccession = moved?.ShownForSuccession;
         row.MovedCancelledShare = moved?.CancelledShare;
+        row.ReadsMoved = continuity.ReadsMoved;
+        row.MostFilersBefore = continuity.MostFilersBefore;
+        row.QuartersInUseBefore = continuity.QuartersInUseBefore;
+        row.AreHeldTogether = continuity.AreHeldTogether;
+        row.MostFilersAtEnd = continuity.MostFilersAtEnd;
+        row.IsUsedLate = continuity.IsUsedLate;
         row.LateFilers = continuity.LateFilers;
         row.LateQuarters = continuity.LateQuarters;
-        row.IsUsedLate = continuity.IsUsedLate;
-        row.QuartersHeldTogether = continuity.QuartersTogether;
-        row.AreHeldTogether = continuity.AreHeldTogether;
         row.OldQuarters = continuity.OldQuarters;
         row.RuleVersion = HolderContinuity.Version;
     }

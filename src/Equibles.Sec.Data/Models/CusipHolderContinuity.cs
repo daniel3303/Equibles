@@ -78,16 +78,32 @@ public class CusipHolderContinuity
 
     public CancelledShareBar? MovedCancelledShare { get; set; }
 
+    /// <summary>
+    /// The change is judged on the figures at <see cref="MovedOn"/>, not on those at
+    /// <see cref="QuarterBefore"/> and <see cref="QuarterAfter"/>.
+    /// </summary>
+    public bool ReadsMoved { get; set; }
+
+    /// <summary>The most filers of the old number at a quarter-end of the window up to <see cref="QuarterBefore"/>.</summary>
+    public int MostFilersBefore { get; set; }
+
+    /// <summary>
+    /// At how many quarter-ends of the window, before the old side of the pair judged, the other number
+    /// was already in use.
+    /// </summary>
+    public int QuartersInUseBefore { get; set; }
+
+    public bool AreHeldTogether { get; set; }
+
+    /// <summary>The most filers of the old number at the last two quarter-ends of the window.</summary>
+    public int MostFilersAtEnd { get; set; }
+
+    public bool IsUsedLate { get; set; }
+
     /// <summary>The most filers of the old number at any one quarter-end from the third after the change on.</summary>
     public int LateFilers { get; set; }
 
     public int LateQuarters { get; set; }
-
-    public bool IsUsedLate { get; set; }
-
-    public int QuartersHeldTogether { get; set; }
-
-    public bool AreHeldTogether { get; set; }
 
     /// <summary>The quarter-ends at which anyone reports the old number.</summary>
     public int OldQuarters { get; set; }
