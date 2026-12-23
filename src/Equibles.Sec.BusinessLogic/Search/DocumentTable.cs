@@ -96,34 +96,33 @@ internal sealed class DocumentTable
         bool Unseen(int candidate) => candidate < row || (cutMidRow && candidate == row);
 
         var rows = new SortedSet<int>(_opening.Where(Unseen));
-        var pastOpening = _firstFigureRow < row;
-        var uncertain =
-            (FirstRowLeftOut is { } leftOut && Unseen(leftOut))
-            || (_firstFigureRow <= row && (_opening.Count == 0 || !NamesColumns));
-        if (!pastOpening)
-            return (rows.ToList(), uncertain);
+        var openingCapped = FirstRowLeftOut is { } leftOut && Unseen(leftOut);
+        var openingNamesColumns = _opening.Count > 0 && NamesColumns;
+        var uncertain = openingCapped || (_firstFigureRow <= row && !openingNamesColumns);
 
-        var above = _textRows.Keys.Where(Unseen).Reverse().ToList();
-        var nearest = new[]
-        {
-            above.Cast<int?>().FirstOrDefault(key => _textRows[key.Value].IsLabel),
-            above.Cast<int?>().FirstOrDefault(key => _textRows[key.Value].StartsSection),
-        };
         var chars = 0;
-        foreach (var heading in nearest.OfType<int>())
+        foreach (var part in NearestHeadings(Unseen).Where(part => !rows.Contains(part)))
         {
-            foreach (var part in WithNeighbours(heading).Where(Unseen))
-            {
-                if (rows.Contains(part))
-                    continue;
-                chars += _lines[part].Length;
-                if (chars <= MaxHeadingChars)
-                    rows.Add(part);
-                else
-                    uncertain = true;
-            }
+            chars += _lines[part].Length;
+            if (chars <= MaxHeadingChars)
+                rows.Add(part);
+            else
+                uncertain = true;
         }
         return (rows.ToList(), uncertain);
+    }
+
+    private IEnumerable<int> NearestHeadings(Func<int, bool> unseen)
+    {
+        var above = _textRows.Where(textRow => unseen(textRow.Key)).Reverse().ToList();
+        var label = above.Where(textRow => textRow.Value.IsLabel).Take(1);
+        var section = above.Where(textRow => textRow.Value.StartsSection).Take(1);
+        return label
+            .Concat(section)
+            .SelectMany(heading => WithNeighbours(heading.Key))
+            .Where(unseen)
+            .Distinct()
+            .ToList();
     }
 
     // The heading first, so a cap drops its neighbours before it. A stacked header is often two rows:
