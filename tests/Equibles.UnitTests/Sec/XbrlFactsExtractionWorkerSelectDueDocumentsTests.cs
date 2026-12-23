@@ -177,6 +177,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     {
         var document = Filing(XbrlFactExtractionService.TargetedReplayFloor, "TenQ", "2026-07-29");
         document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        document.XbrlFactsAttemptVersion = XbrlFactExtractionService.CurrentVersion;
 
         XbrlFactsExtractionWorker
             .SelectDueDocuments(
