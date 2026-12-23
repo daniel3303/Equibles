@@ -208,6 +208,17 @@ public class IsinShareClassLookupImporterTests(ParadeDbFixture fixture)
                 ],
             }
         );
+        var paris = await DbContext
+            .Set<EquityListing>()
+            .SingleAsync(line => line.MarketIdentifierCode == "XPAR");
+        paris.IsSecondLine = true;
+        await DbContext.SaveChangesAsync();
+
+        (await importer.Refresh(CancellationToken.None))
+            .Should()
+            .Be(0, "a second line does not make a share trade outside the US");
+
+        paris.IsSecondLine = false;
         await DbContext.SaveChangesAsync();
 
         (await importer.Refresh(CancellationToken.None)).Should().Be(1);

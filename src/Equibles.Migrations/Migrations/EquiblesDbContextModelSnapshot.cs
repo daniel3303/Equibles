@@ -707,6 +707,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<bool>("IsReferenceListed")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IsSecondLine")
+                        .HasColumnType("boolean");
+
                     b.Property<DateOnly?>("ListedOn")
                         .HasColumnType("date");
 
@@ -724,6 +727,10 @@ namespace Equibles.Migrations.Migrations
                     b.Property<decimal?>("QuoteUnitMultiplier")
                         .HasPrecision(18, 8)
                         .HasColumnType("numeric(18,8)");
+
+                    b.Property<string>("SecondLineIsin")
+                        .HasMaxLength(12)
+                        .HasColumnType("character varying(12)");
 
                     b.Property<string>("Ticker")
                         .IsRequired()
@@ -8723,6 +8730,92 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("SecArchiveDocument");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.Data.Models.SecArchiveProgress", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AssociationOnlyCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("AwaitingChunksCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("CallerScope")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Checkpoint")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Cik")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<int>("ConsecutiveFailures")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly>("FiledFrom")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("FiledThrough")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime?>("LastProgressAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("LastVerifiedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("LeaseExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("LeaseToken")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Phase")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<int>("SelectedCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SelectionDigest")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("SelectionKey")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<int>("SelectionVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("UnresolvedCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("VerifiedCount")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CallerScope", "SelectionKey")
+                        .IsUnique();
+
+                    b.HasIndex("CallerScope", "NextAttemptAt", "LeaseExpiresAt");
+
+                    b.ToTable("SecArchiveProgress");
+                });
+
             modelBuilder.Entity("Equibles.Sec.Data.Models.SecFilerProfile", b =>
                 {
                     b.Property<Guid>("Id")
@@ -8841,6 +8934,66 @@ namespace Equibles.Migrations.Migrations
                         .IsUnique();
 
                     b.ToTable("SecFilingArtifact");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.Data.Models.SecSubmissionParty", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AccessionNumber")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<int>("BlockOrdinal")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Cik")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<string>("ConformedName")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("EvidenceDigest")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("FileNumber")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateOnly>("FilingDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Form")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("HeaderSource")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Cik", "FilingDate");
+
+                    b.HasIndex("AccessionNumber", "Role", "Cik", "BlockOrdinal")
+                        .IsUnique();
+
+                    b.ToTable("SecSubmissionParty");
                 });
 
             modelBuilder.Entity("Equibles.Sec.Data.Models.TranscriptCheckStatus", b =>

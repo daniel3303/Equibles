@@ -172,6 +172,29 @@ public class EquityIssuerVenuePresentationTests : ParadeDbMcpTestBase
         (await Presentations())[issuer.Id].MarketIdentifierCode.Should().Be("XHEL");
     }
 
+    // An over-the-counter US line yields only to a full line: a Xetra quotation the company never requested is no home,
+    // though an EEA share on an EEA market otherwise is one.
+    [Fact]
+    public async Task ASecondLineIsNeverTheHomeListing()
+    {
+        var issuer = Abroad("CABGY", "1014", "DK0010181759", ("XETR", "DE", "CBGB"));
+        issuer
+            .Presentation.Listing.Security.Listings.Single(line =>
+                line.MarketIdentifierCode == "XETR"
+            )
+            .IsSecondLine = true;
+        await Seed(issuer);
+        Observe("1014", "CABGY", "OTC", Newest, Newest);
+        await DbContext.SaveChangesAsync();
+
+        (await Presentations()).Should().BeEmpty();
+
+        AddLine(issuer, "XCSE", "DK", "CARL-B");
+        await DbContext.SaveChangesAsync();
+
+        (await Presentations())[issuer.Id].MarketIdentifierCode.Should().Be("XCSE");
+    }
+
     private Task<
         IReadOnlyDictionary<Guid, Equibles.CommonStocks.Repositories.Models.EquityVenuePresentation>
     > Presentations() => new EquityIssuerRepository(DbContext).GetVenuePresentations();

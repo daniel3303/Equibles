@@ -25,11 +25,13 @@ public class FinancialFactComparisonReader
     private readonly IReadOnlyList<IStandInFactSource> _standInSources;
     private readonly IAnnualFinancialFactsReader _annualFactsReader;
     private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
+    private readonly RevenueTotalsOptIn _revenueTotalsOptIn;
 
     // The net income reader is optional: a host without one reads every issuer's filed net income. The anchor
     // repository is optional too: without it, capital expenditures read only the lines the alias names. Without a host
     // source, a stand-in that reads no anchors gives nothing. Without an annual facts reader, every issuer's annual
-    // figures are its facts', where the statement repository proves the years later reports restated.
+    // figures are its facts', where the statement repository proves the years later reports restated. Without the
+    // opt-in, revenue keeps the figure under the alias's first tag.
     public FinancialFactComparisonReader(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
@@ -38,9 +40,11 @@ public class FinancialFactComparisonReader
         IEnumerable<IStandInFactSource> standInSources = null,
         FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
         IAnnualFinancialFactsReader annualFactsReader = null,
-        ReportedFinancialStatementRepository reportedStatementRepository = null
+        ReportedFinancialStatementRepository reportedStatementRepository = null,
+        RevenueTotalsOptIn revenueTotalsOptIn = null
     )
     {
+        _revenueTotalsOptIn = revenueTotalsOptIn;
         _reportedStatementRepository = reportedStatementRepository;
         _annualFactsReader = annualFactsReader;
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
@@ -111,6 +115,7 @@ public class FinancialFactComparisonReader
         // period compared shows the figure GetFinancialFact shows (RevenueTotalProof).
         var revenueTotals = foldsRevenue
             ? await RevenueTotalFacts.Load(
+                _revenueTotalsOptIn,
                 _financialFactRepository,
                 _financialConceptRepository,
                 stockIds
