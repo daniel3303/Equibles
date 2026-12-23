@@ -85,6 +85,43 @@ public class ReleaseStatementMatcherTests
     }
 
     [Fact]
+    public void Match_PerShareRowInATableOfThousands_IsReadInFull()
+    {
+        // Basic and diluted were equal last year, so only their labels tell the two rows apart.
+        foreach (
+            var (tag, label) in new[]
+            {
+                ("EarningsPerShareBasic", "Basic"),
+                ("EarningsPerShareDiluted", "Diluted"),
+            }
+        )
+        {
+            AddFact(tag, Q3Start2025, Q3End2025, 0.35m, SecFiscalPeriod.Q3);
+            AddFact(tag, YearStart2025, Q3End2025, 1.06m, SecFiscalPeriod.Q3);
+            ReplaceFacts(tag, f => f with { Unit = "USD/shares" });
+            AddLine(tag, label);
+        }
+
+        var figures = Match(
+            IncomeStatement
+                + """
+
+                | Earnings per common share attributable to CareTrust REIT, Inc.: |  |  |  |  |  |
+                |  | Basic | 0.35 | 0.35 | 1.09 | 1.06 |
+                |  | Diluted | 0.35 | 0.35 | 1.08 | 1.06 |
+                """
+        );
+
+        var quarter = Figure(figures, "EarningsPerShareDiluted", Q3Start2026, Q3End2026);
+        quarter.Value.Should().Be(0.35m);
+        quarter.SourceLabel.Should().Be("Diluted");
+        Figure(figures, "EarningsPerShareDiluted", YearStart2026, Q3End2026)
+            .Value.Should()
+            .Be(1.08m);
+        Figure(figures, "Revenues", Q3Start2026, Q3End2026).Value.Should().Be(176_360_000m);
+    }
+
+    [Fact]
     public void Match_LineOutsideTheStandardCatalog_IsNotPlaced()
     {
         Match(IncomeStatement)
