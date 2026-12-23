@@ -220,7 +220,7 @@ public class SplitShareCountEvidenceReconciler
                 changed.Add(verdict.Split.Id);
         }
         var newPerShare = SplitPerShareEvidence
-            .Evaluate(splits, perShareFigures)
+            .Evaluate(splits, perShareFigures, counts)
             .Where(verdict =>
                 verdict.Evidence != verdict.Split.PerShareEvidence
                 || verdict.AsOf != verdict.Split.PerShareEvidenceAsOf

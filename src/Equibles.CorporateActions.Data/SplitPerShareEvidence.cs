@@ -22,6 +22,10 @@ public static class SplitPerShareEvidence
     private const int MinimumPrintedDecimals = 2;
     private const int MinimumPrintedUnits = 3;
 
+    // Buybacks do not shrink a count this far, so a fall towards such a ratio is the reverse split. A
+    // rise proves nothing: an offering or a merger brings one too.
+    private const double ReverseSplitFactor = 1.5;
+
     private enum Testimony
     {
         Silent,
@@ -36,10 +40,15 @@ public static class SplitPerShareEvidence
         List<PerShareComparative> After
     );
 
-    /// <summary>Returns one verdict per row, for the issuer's complete split history.</summary>
+    /// <summary>
+    /// Returns one verdict per row, for the issuer's complete split history. The cover-page
+    /// <paramref name="counts"/> decide nothing here: they only withhold "unmoved" from a reverse split
+    /// that did shrink the count, because some issuers file their old comparatives unrestated.
+    /// </summary>
     public static List<SplitPerShareVerdict> Evaluate(
         IReadOnlyCollection<StockSplit> splits,
-        IReadOnlyCollection<PerShareComparative> comparatives
+        IReadOnlyCollection<PerShareComparative> comparatives,
+        IReadOnlyCollection<ShareCountObservation> counts
     )
     {
         var events = SplitEvents.Group(splits);
@@ -65,6 +74,8 @@ public static class SplitPerShareEvidence
                 (rows, index) =>
                     Judge(
                         rows,
+                        events,
+                        counts,
                         index == 0 ? DateOnly.MinValue : events[index - 1][^1].EffectiveDate,
                         index == events.Count - 1
                             ? DateOnly.MaxValue
@@ -78,6 +89,8 @@ public static class SplitPerShareEvidence
 
     private static IEnumerable<SplitPerShareVerdict> Judge(
         List<StockSplit> rows,
+        List<List<StockSplit>> events,
+        IReadOnlyCollection<ShareCountObservation> counts,
         DateOnly previousEvent,
         DateOnly nextEvent,
         List<List<PerShareComparative>> lines,
@@ -100,6 +113,11 @@ public static class SplitPerShareEvidence
             .OfType<Straddle>()
             .ToList();
         var restatedEarly = clear.SelectMany(line => EarlyRefilings(line, start)).ToList();
+        var spans = lines
+            .Select(line => SpanOf(line, start, end, rows, events))
+            .OfType<Span>()
+            .ToList();
+        var countRatio = CountRatio(counts, start, end);
 
         // Statements of periods that ended before the event may still be on the old basis however
         // late they are filed; statements of a later period cannot be.
@@ -150,7 +168,10 @@ public static class SplitPerShareEvidence
                     StockSplitPerShareEvidence.Moved,
                     moved.Values.Max()
                 )
-            : unmoved.Count >= MinimumPeriods && moved.Count == 0
+            : unmoved.Count >= MinimumPeriods
+            && moved.Count == 0
+            && !spans.Exists(span => span.Restates(ratio))
+            && !ShrankTheCount(ratio, countRatio)
                 ? new SplitPerShareVerdict(
                     row,
                     StockSplitPerShareEvidence.Unmoved,
@@ -191,6 +212,85 @@ public static class SplitPerShareEvidence
             return null;
         return new Straddle(before.PeriodStart, before.PeriodEnd, before, after);
     }
+
+    // A line filed before the event and again after it with other events between. It cannot say alone
+    // that this event moved, but a figure restated by every ratio together, and not by the others
+    // without this one, denies that it did not: 1:3 then 1:7 restated by 21.
+    private readonly record struct Span(decimal Before, decimal After, decimal OtherRatios)
+    {
+        public bool Restates(decimal ratio) =>
+            Compare(Before, After, OtherRatios * ratio) == Testimony.Moved
+            && Compare(Before, After, OtherRatios) != Testimony.Moved;
+    }
+
+    private static Span? SpanOf(
+        List<PerShareComparative> line,
+        DateOnly start,
+        DateOnly end,
+        List<StockSplit> rows,
+        List<List<StockSplit>> events
+    )
+    {
+        var earlier = line.FindLastIndex(figure => figure.FiledDate < start);
+        var later = line.FindIndex(figure => figure.FiledDate > end);
+        if (earlier < 0 || later < 0)
+            return null;
+        var before = line[earlier];
+        var after = line[later];
+        var others = events
+            .Where(other =>
+                other != rows
+                && other[^1].EffectiveDate >= before.FiledDate
+                && other[0].EffectiveDate <= after.FiledDate
+            )
+            .ToList();
+        if (others.Count == 0)
+            return null;
+        var product = 1m;
+        foreach (var other in others)
+        {
+            // A filing among an event's own days, or an event of no known ratio, leaves the product open.
+            if (
+                other[0].EffectiveDate <= before.FiledDate
+                || other[^1].EffectiveDate >= after.FiledDate
+                || other.Select(SplitEvents.Ratio).OfType<decimal>().ToList()
+                    is not { Count: > 0 } ratios
+                || ratios.Exists(ratio => !SplitEvents.IsSameBasis(ratio, ratios[0]))
+            )
+                return null;
+            product *= ratios[0];
+        }
+        return new Span(before.Value, after.Value, product);
+    }
+
+    // The issuer's count after the event over the one before it, or null without both. The earlier one
+    // must be filed before the event too: a cover page can state the new count early.
+    private static double? CountRatio(
+        IReadOnlyCollection<ShareCountObservation> counts,
+        DateOnly start,
+        DateOnly end
+    )
+    {
+        var before = counts
+            .Where(count => count.AsOf < start && count.FiledDate < start && count.Shares > 0m)
+            .OrderByDescending(count => count.AsOf)
+            .ThenByDescending(count => count.FiledDate)
+            .Select(count => (double?)count.Shares)
+            .FirstOrDefault();
+        var after = counts
+            .Where(count => count.AsOf >= end && count.Shares > 0m)
+            .OrderBy(count => count.AsOf)
+            .ThenByDescending(count => count.FiledDate)
+            .Select(count => (double?)count.Shares)
+            .FirstOrDefault();
+        return after / before;
+    }
+
+    // More than half of the way to the ratio: new shares are often issued around a reverse split.
+    private static bool ShrankTheCount(decimal ratio, double? countRatio) =>
+        countRatio is { } observed
+        && (double)ratio <= 1 / ReverseSplitFactor
+        && Math.Log(observed) <= Math.Log((double)ratio) / 2;
 
     // Consecutive filings of one line whose later one came just before the stored date: a source can
     // date a split some weeks late, and the filing in between already restates.

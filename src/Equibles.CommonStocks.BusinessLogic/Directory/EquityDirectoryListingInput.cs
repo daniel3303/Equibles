@@ -28,6 +28,11 @@ public class EquityDirectoryListingInput
     // Names this source supplied as IssuerName before; an issuer still carrying one takes IssuerName.
     public List<string> ReplacedIssuerNames { get; set; } = [];
     public string LegalEntityIdentifier { get; set; }
+
+    // A home share admitted on conflicting legal entities is provisional until the exact authorities agree.
+    public bool ProvisionalIssuer { get; set; }
+    public bool ConfirmedIssuerByBothSources { get; set; }
+
     public List<string> RelatedIsins { get; set; } = [];
     public string Isin { get; set; }
 
