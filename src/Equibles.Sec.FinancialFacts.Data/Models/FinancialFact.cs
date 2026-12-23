@@ -140,6 +140,14 @@ public class FinancialFact
     public Guid AliasRankConceptId => AliasPlaceConceptId ?? FinancialConceptId;
 
     /// <summary>
+    /// The figures a worked-out quarter was subtracted from and by, null for every stored fact. A rule
+    /// that judges a figure by the filing that states it judges these instead
+    /// (<see cref="Statements.RevenueTotals.Comparable"/>).
+    /// </summary>
+    [NotMapped]
+    public IReadOnlyList<FinancialFact> WorkedOutFrom { get; init; }
+
+    /// <summary>
     /// A consolidated copy filed under another fiscal stamp, for read models that re-home a figure;
     /// a copy, never a mutation, since the source rows may be EF-tracked.
     /// </summary>
@@ -163,6 +171,7 @@ public class FinancialFact
             DimensionsKey = DimensionsKey,
             Source = Source,
             AliasPlaceConceptId = AliasPlaceConceptId,
+            WorkedOutFrom = WorkedOutFrom,
         };
 
     /// <summary>A copy that ranks in its alias where <paramref name="conceptId"/> does, never a mutation of a tracked row.</summary>

@@ -119,6 +119,205 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         latest.Should().Contain("1,154,442").And.Contain("381,853");
     }
 
+    // Materion's first quarters: 2018 states the total beside a part, 2017 only the part, which its own
+    // cost and gross profit contradict. Both figures stay shown.
+    [Fact]
+    public async Task Load_AnotherFilingStatesOnlyThePart_RefusesTheComparison()
+    {
+        var issuer = await SeedMaterion();
+
+        var totals = await Load(new FinancialFactRepository(DbContext), issuer);
+        var shown = await Sut().GetFinancialFact("LE", "revenue");
+
+        totals.Comparable(await Read(totals, issuer)).Should().BeFalse();
+        shown.Should().Contain("303,467").And.Contain("16,502");
+    }
+
+    // Lichen's 2024 report adds up to the same tag that names a part a year later.
+    [Fact]
+    public async Task Load_TheOtherFilingAddsUpToItsFigure_AllowsTheComparison()
+    {
+        var issuer = AddIssuer();
+        Annual(
+            issuer,
+            "0001185185-26-001520",
+            2025,
+            ("Revenues", 809),
+            ("RevenueFromContractWithCustomerIncludingAssessedTax", 24_518),
+            ("GrossProfit", 9_137),
+            ("CostOfRevenue", 15_381)
+        );
+        Annual(
+            issuer,
+            "0001213900-25-036244",
+            2024,
+            ("Revenues", 41_477),
+            ("GrossProfit", 25_674),
+            ("CostOfRevenue", 15_803)
+        );
+        await DbContext.SaveChangesAsync();
+
+        var totals = await Load(new FinancialFactRepository(DbContext), issuer);
+        var figures = await Read(totals, issuer);
+
+        figures.Select(f => f.Value).Should().BeEquivalentTo([24_518_000m, 41_477_000m]);
+        totals.Comparable(figures).Should().BeTrue();
+    }
+
+    // Sonendo's 2023 report states two cost tags that differ, so only its income statement can show the
+    // figure is the total. Its second revenue tag, which states the same figure, is left out here.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Load_OnlyTheStatementNamesTheOtherFigure_FollowsTheStatement(bool stored)
+    {
+        const string before = "0000950170-24-029257";
+        var issuer = AddIssuer();
+        Annual(
+            issuer,
+            "0000950170-25-045214",
+            2024,
+            ("Revenues", 33_200),
+            ("RevenueFromContractWithCustomerExcludingAssessedTax", 31_702),
+            ("GrossProfit", 11_842),
+            ("CostOfRevenue", 19_860)
+        );
+        Annual(
+            issuer,
+            before,
+            2023,
+            ("Revenues", 43_865),
+            ("GrossProfit", 10_722),
+            ("CostOfRevenue", 33_143),
+            ("CostOfGoodsAndServicesSold", 31_559)
+        );
+        if (stored)
+            AddStatement(issuer, before, new(2024, 3, 13), new(2023, 12, 31), "Revenues", 43_865);
+        await DbContext.SaveChangesAsync();
+
+        var totals = await Load(new FinancialFactRepository(DbContext), issuer);
+
+        totals.Comparable(await Read(totals, issuer)).Should().Be(stored);
+    }
+
+    // The figure of each period as a reader picks it, the alias's first tag first.
+    private async Task<List<FinancialFact>> Read(RevenueTotals totals, EquityIssuer issuer)
+    {
+        var concepts = await DbContext
+            .Set<FinancialConcept>()
+            .ToDictionaryAsync(c => c.Id, c => c.Tag);
+        var ranks = RevenueTotalProof
+            .RevenueConcepts.Select((c, rank) => (c.Tag, Rank: rank))
+            .ToDictionary(c => c.Tag, c => c.Rank);
+        var priority = concepts
+            .Where(c => ranks.ContainsKey(c.Value))
+            .ToDictionary(c => c.Key, c => ranks[c.Value]);
+        var revenue = await new FinancialFactRepository(DbContext)
+            .GetConsolidatedByIssuerIds([issuer.Id])
+            .Where(f => priority.Keys.Contains(f.FinancialConceptId))
+            .ToListAsync();
+        return totals
+            .Read(revenue)
+            .GroupBy(f => (f.PeriodStart, f.PeriodEnd))
+            .Select(period => FinancialFactSeriesShaper.PickBestFact(period, priority))
+            .ToList();
+    }
+
+    private EquityIssuer AddIssuer()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "LE",
+            Name: "Test issuer"
+        );
+        DbContext.Add(issuer);
+        return issuer;
+    }
+
+    private async Task<EquityIssuer> SeedMaterion()
+    {
+        var issuer = AddIssuer();
+        Figures(
+            issuer,
+            ("0001104657-19-000039", new(2019, 4, 25), SecFiscalPeriod.Q1),
+            new(2018, 1, 1),
+            new(2018, 3, 30),
+            ("Revenues", 11_680),
+            ("RevenueFromContractWithCustomerExcludingAssessedTax", 303_467),
+            ("GrossProfit", 58_280),
+            ("CostOfGoodsAndServicesSold", 245_187)
+        );
+        Figures(
+            issuer,
+            ("0001104657-18-000032", new(2018, 4, 26), SecFiscalPeriod.Q1),
+            new(2017, 1, 1),
+            new(2017, 3, 31),
+            ("Revenues", 16_502),
+            ("GrossProfit", 43_156),
+            ("CostOfGoodsSold", 197_513)
+        );
+        await DbContext.SaveChangesAsync();
+        return issuer;
+    }
+
+    private void Annual(
+        EquityIssuer issuer,
+        string accession,
+        int year,
+        params (string Tag, decimal Thousands)[] figures
+    ) =>
+        Figures(
+            issuer,
+            (accession, new(year + 1, 3, 1), SecFiscalPeriod.FullYear),
+            new(year, 1, 1),
+            new(year, 12, 31),
+            figures
+        );
+
+    private void Figures(
+        EquityIssuer issuer,
+        (string Accession, DateOnly Filed, SecFiscalPeriod Period) filing,
+        DateOnly start,
+        DateOnly end,
+        params (string Tag, decimal Thousands)[] figures
+    ) =>
+        DbContext.AddRange(
+            figures.Select(figure => new FinancialFact
+            {
+                EquityIssuerId = issuer.Id,
+                FinancialConcept = Concept(figure.Tag),
+                Unit = "USD",
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = start,
+                PeriodEnd = end,
+                Value = figure.Thousands * 1_000,
+                FiscalYear = start.Year,
+                FiscalPeriod = filing.Period,
+                Form =
+                    filing.Period == SecFiscalPeriod.FullYear
+                        ? DocumentType.TenK
+                        : DocumentType.TenQ,
+                FiledDate = filing.Filed,
+                AccessionNumber = filing.Accession,
+                DimensionsKey = "",
+            })
+        );
+
+    private FinancialConcept Concept(string tag)
+    {
+        var concept = DbContext.Set<FinancialConcept>().Local.FirstOrDefault(c => c.Tag == tag);
+        if (concept != null)
+            return concept;
+        concept = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = tag,
+            Label = tag,
+        };
+        DbContext.Add(concept);
+        return concept;
+    }
+
     private Task<RevenueTotals> Load(FinancialFactRepository repository, EquityIssuer issuer) =>
         RevenueTotalFacts.Load(repository, new FinancialConceptRepository(DbContext), [issuer.Id]);
 
@@ -231,7 +430,14 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                 50_957
             );
             if (withStatements)
-                AddStatement(issuer, accession, filed);
+                AddStatement(
+                    issuer,
+                    accession,
+                    filed,
+                    YearEnd,
+                    "RevenueFromContractWithCustomerExcludingAssessedTax",
+                    1_362_935
+                );
         }
         await DbContext.SaveChangesAsync();
         return issuer;
@@ -269,8 +475,15 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             );
     }
 
-    // The annual report's only revenue line, "Net revenue".
-    private void AddStatement(EquityIssuer issuer, string accession, DateOnly filed)
+    // The annual report's only revenue line.
+    private void AddStatement(
+        EquityIssuer issuer,
+        string accession,
+        DateOnly filed,
+        DateOnly yearEnd,
+        string tag,
+        decimal thousands
+    )
     {
         var content = new FileContent { Bytes = Encoding.UTF8.GetBytes("10-K") };
         DbContext.Add(
@@ -291,15 +504,15 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                     DocumentType = DocumentType.TenK,
                     AccessionNumber = accession,
                     ReportingDate = filed,
-                    ReportingForDate = YearEnd,
+                    ReportingForDate = yearEnd,
                     LineCount = 1,
                 },
                 AccessionNumber = accession,
                 Kind = ReportedStatementKind.Income,
-                RoleUri = "http://www.landsend.com/role/income",
-                FiscalYear = 2024,
+                RoleUri = "http://www.example.com/role/income",
+                FiscalYear = yearEnd.AddDays(-60).Year,
                 FiscalPeriod = SecFiscalPeriod.FullYear,
-                PrimaryPeriodEnd = YearEnd,
+                PrimaryPeriodEnd = yearEnd,
                 Form = DocumentType.TenK,
                 FiledDate = filed,
                 Scale = 1_000,
@@ -310,8 +523,8 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                         [
                             new()
                             {
-                                Label = "Jan. 31, 2025",
-                                PeriodEnd = YearEnd,
+                                Label = "Year",
+                                PeriodEnd = yearEnd,
                                 Duration = "12 Months Ended",
                                 Currency = "USD",
                                 Scale = 1_000,
@@ -323,8 +536,8 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                             {
                                 Label = "Net revenue",
                                 Taxonomy = "us-gaap",
-                                Concept = "RevenueFromContractWithCustomerExcludingAssessedTax",
-                                Values = [1_362_935],
+                                Concept = tag,
+                                Values = [thousands],
                             },
                         ],
                     }

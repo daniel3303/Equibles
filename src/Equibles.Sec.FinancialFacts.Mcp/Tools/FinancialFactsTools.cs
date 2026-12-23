@@ -266,8 +266,14 @@ public class FinancialFactsTools
                 }
                 if (noOwnConcepts && facts.Count == 0)
                     return NothingIngested();
+                var revenueTotals = RevenueTotals.None;
                 if (BankTopLine.IsRevenue(conceptRefs))
                 {
+                    revenueTotals = await RevenueTotalFacts.Load(
+                        _financialFactRepository,
+                        _financialConceptRepository,
+                        [stock.Id]
+                    );
                     var bankComponents = await LoadBankTopLineComponents(issuerFacts);
                     (facts, conceptPriority) = BankTopLine.Fold(
                         facts,
@@ -275,11 +281,7 @@ public class FinancialFactsTools
                         bankComponents.NoninterestIncome,
                         conceptPriority,
                         bankComponents.InterestExpense,
-                        await RevenueTotalFacts.Load(
-                            _financialFactRepository,
-                            _financialConceptRepository,
-                            [stock.Id]
-                        )
+                        revenueTotals
                     );
                 }
                 // The operating-expenses and total-costs lines continue through a filer's
@@ -341,6 +343,7 @@ public class FinancialFactsTools
                     facts,
                     conceptPriority,
                     hostNetIncome,
+                    revenueTotals,
                     asOriginallyReported,
                     formFilter,
                     derived
@@ -432,6 +435,7 @@ public class FinancialFactsTools
                                 facts,
                                 conceptPriority,
                                 hostNetIncome,
+                                revenueTotals,
                                 false,
                                 null,
                                 new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance)
@@ -556,6 +560,7 @@ public class FinancialFactsTools
         List<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
         NetIncomeReading hostNetIncome,
+        RevenueTotals revenueTotals,
         bool asOriginallyReported,
         DocumentType formFilter,
         HashSet<FinancialFact> derived
@@ -582,6 +587,7 @@ public class FinancialFactsTools
                 StatementQuarterDerivation.IsNonNegative(
                     FinancialConceptAliases.Canonical(concept)
                 ),
+                revenueTotals,
                 derived
             );
         return PickFlowRows(facts, conceptPriority, asOriginallyReported, formFilter);
@@ -713,6 +719,7 @@ public class FinancialFactsTools
         List<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
         bool nonNegative,
+        RevenueTotals revenueTotals,
         HashSet<FinancialFact> derived
     )
     {
@@ -727,7 +734,12 @@ public class FinancialFactsTools
         derived.UnionWith(withQuarters.Where(f => !filed.Contains(f)));
         var picked = PickFlowRows(withQuarters, conceptPriority, false, null);
         var shown = new HashSet<FinancialFact>(picked, ReferenceEqualityComparer.Instance);
-        var withFourth = DerivedFourthQuarter.Append(picked, nonNegative, withQuarters);
+        var withFourth = DerivedFourthQuarter.Append(
+            picked,
+            nonNegative,
+            withQuarters,
+            revenueTotals
+        );
         derived.UnionWith(withFourth.Where(f => !shown.Contains(f)));
         return withFourth;
     }

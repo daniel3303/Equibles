@@ -11,13 +11,20 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// </summary>
 public sealed class RevenueTotals
 {
-    public static readonly RevenueTotals None = new([]);
+    public static readonly RevenueTotals None = new([], new HashSet<RevenueFigure>());
 
     private readonly Dictionary<RevenueFiling, RevenueTotalClaim> _claims;
+    private readonly IReadOnlySet<RevenueFigure> _standing;
 
-    public RevenueTotals(IEnumerable<RevenueTotalClaim> claims)
+    /// <param name="claims">The proven totals to read.</param>
+    /// <param name="standing">The figures under a part's tag that are a total in their own filing.</param>
+    public RevenueTotals(
+        IEnumerable<RevenueTotalClaim> claims,
+        IReadOnlySet<RevenueFigure> standing
+    )
     {
         _claims = claims.ToDictionary(claim => claim.Filing);
+        _standing = standing;
     }
 
     public IReadOnlyCollection<RevenueTotalClaim> Claims => _claims.Values;
@@ -27,6 +34,36 @@ public sealed class RevenueTotals
         _claims.TryGetValue(filing, out var claim) && claim.PartConceptIds.Contains(conceptId)
             ? claim.Total
             : null;
+
+    /// <summary>
+    /// Whether revenue figures of one issuer may be compared or added up: growth against the year-ago
+    /// period, a trailing window, a quarter worked out from longer figures. False where one figure is a
+    /// proven total whose own filing states another tag as a part of it, and another figure is read under
+    /// that very tag with nothing in its own filing to show it is the total there. Tags that merely
+    /// differ are never refused. The figures themselves stay shown; only the arithmetic goes.
+    /// </summary>
+    /// <param name="figures">Every figure the result is made of, as shown; a worked-out quarter is judged by the figures it comes from.</param>
+    public bool Comparable(params IEnumerable<FinancialFact> figures) =>
+        _claims.Count == 0 || Comparable(figures.SelectMany(Stated));
+
+    /// <summary>The same question for a reader that holds each figure's filing and tag, not its fact.</summary>
+    public bool Comparable(params IEnumerable<RevenueFigure> figures)
+    {
+        if (_claims.Count == 0)
+            return true;
+
+        var read = figures.ToList();
+        var parts = read.Where(figure => !_standing.Contains(figure)).ToList();
+        return !read.Any(figure =>
+            _claims.TryGetValue(figure.Filing, out var claim)
+            && claim.TotalConceptId == figure.ConceptId
+            && parts.Any(part =>
+                part.Filing.IssuerId == figure.Filing.IssuerId
+                && part.Filing.Unit == figure.Filing.Unit
+                && claim.PartConceptIds.Contains(part.ConceptId)
+            )
+        );
+    }
 
     /// <summary>
     /// <paramref name="facts"/> with each proven total in its part's place: the part leaves, and a copy
@@ -58,5 +95,14 @@ public sealed class RevenueTotals
                 read.Add(fact.InPlaceOf(claim.PlaceConceptId));
         }
         return read;
+    }
+
+    private static IEnumerable<RevenueFigure> Stated(FinancialFact fact)
+    {
+        if (fact.WorkedOutFrom is { } sources)
+            return sources.SelectMany(Stated);
+        return RevenueFiling.TryOf(fact, out var filing)
+            ? [new RevenueFigure(filing, fact.FinancialConceptId)]
+            : [];
     }
 }
