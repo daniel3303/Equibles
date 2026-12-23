@@ -173,6 +173,40 @@ public class RevenueBreakdownColumnBasisTests
         );
     }
 
+    [Fact]
+    public void BuildAxisSeries_ProvenRename_KeepsTheSelectedBasisAndFilingEvidence()
+    {
+        var older = new DateOnly(2022, 1, 30);
+        var latest = new DateOnly(2023, 2, 2);
+        const string retired = "example:CommercialMember";
+        const string current = "example:CommercialSegmentMember";
+        var filing = new Guid("a5d5cf2d-eb6c-44bd-bfd8-f87e2fe5decd");
+        var rows = new List<DimensionalRevenueRow>
+        {
+            Row(2019, older, "USD", Segments[0], retired, 60m, false),
+            Row(2020, older, "USD", Segments[0], retired, 70m, false),
+            Row(2021, older, "USD", Segments[0], retired, 80m, false),
+            Row(2021, older, "USD", Segments[0], retired, 100m, true),
+            Row(2019, latest, "USD", Segments[0], current, 60m, false),
+            Row(2020, latest, "USD", Segments[0], current, 70m, false),
+            Row(2021, latest, "USD", Segments[0], current, 100m, true) with
+            {
+                DocumentIds = [filing],
+            },
+        };
+        foreach (var order in Orders(rows))
+        {
+            var member = Build(order, Totals(Total(2021, "USD", 100m)))
+                .Members.Should()
+                .ContainSingle()
+                .Which;
+            member.Member.Should().Be(current);
+            member.Values.Should().Equal(60m, 70m, 100m);
+            member.QualifiedByPeriod.Should().Equal(false, false, true);
+            member.DocumentIdsByPeriod[2].Should().Equal(filing);
+        }
+    }
+
     [Theory]
     [InlineData(
         "CNY",
