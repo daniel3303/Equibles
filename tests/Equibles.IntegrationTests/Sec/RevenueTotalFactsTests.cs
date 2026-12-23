@@ -12,6 +12,7 @@ using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
+using Microsoft.EntityFrameworkCore;
 using Xunit;
 using File = Equibles.Media.Data.Models.File;
 
@@ -180,7 +181,9 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             ("Revenues", 33_200),
             ("RevenueFromContractWithCustomerExcludingAssessedTax", 31_702),
             ("GrossProfit", 11_842),
-            ("CostOfRevenue", 19_860)
+            ("CostOfRevenue", 19_860),
+            ("OperatingExpenses", 41_208),
+            ("OperatingIncomeLoss", -29_366)
         );
         Annual(
             issuer,
@@ -189,7 +192,9 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             ("Revenues", 43_865),
             ("GrossProfit", 10_722),
             ("CostOfRevenue", 33_143),
-            ("CostOfGoodsAndServicesSold", 31_559)
+            ("CostOfGoodsAndServicesSold", 31_559),
+            ("OperatingExpenses", 68_465),
+            ("OperatingIncomeLoss", -57_743)
         );
         if (stored)
             AddStatement(issuer, before, new(2024, 3, 13), new(2023, 12, 31), "Revenues", 43_865);
@@ -197,6 +202,7 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
 
         var totals = await Load(new FinancialFactRepository(DbContext), issuer);
 
+        totals.Claims.Should().ContainSingle().Which.Total.Should().Be(31_702_000);
         totals.Comparable(await Read(totals, issuer)).Should().Be(stored);
     }
 
