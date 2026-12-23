@@ -63,4 +63,10 @@ public sealed record AnnualFact
     public Guid? FinancialConceptId { get; init; }
 
     public AnnualFactFlags Flags { get; init; }
+
+    /// <summary>
+    /// The year as its own report states it, where this figure is a later annual report's (LaterReportRevenue): a
+    /// statement and a revenue breakdown show it beside that report's other lines. Null for every other year.
+    /// </summary>
+    public AnnualFact InOwnReport { get; init; }
 }

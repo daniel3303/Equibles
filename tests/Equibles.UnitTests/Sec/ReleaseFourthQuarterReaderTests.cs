@@ -83,6 +83,21 @@ public class ReleaseFourthQuarterReaderTests
             ),
             // Dilution cannot improve the figure.
             YearEndReleases.Caris.Replace("| Diluted | $ | 0.28", "| Diluted | $ | 0.31"),
+            // The six months give the same income where the third quarter earned nothing.
+            YearEndReleases.Caris.Replace("Three Months Ended", "Two Quarters Ended"),
+            YearEndReleases.Caris.Replace("Three Months Ended", "First Three Quarters Ended"),
+            YearEndReleases.Caris.Replace("Three Months Ended", "Six Months Ended"),
+            YearEndReleases.Caris.Replace("Three Months Ended", "Fourth Quarter To Date"),
+            // Plural over one date: how many quarters is not said.
+            YearEndReleases
+                .Caris.Replace("Three Months Ended", "Quarters Ended")
+                .Replace("2025 |  | 2024 |  | 2025", "2025 |  |  |  | 2025"),
+            // The whole statement, or the section the rows stand in, is adjusted.
+            YearEndReleases.Caris.Replace("Three Months Ended", "Non GAAP Three Months Ended"),
+            YearEndReleases.Caris.Replace(
+                @"| Net income \(loss\) per share",
+                "| Non GAAP measures: |  |  |  |  |  |  |  |  |\n| Net income \\(loss\\) per share"
+            ),
         };
 
     [Theory]
@@ -90,6 +105,46 @@ public class ReleaseFourthQuarterReaderTests
     public void Read_FigureTheStatementDoesNotProve_ReadsNone(string release)
     {
         ReleaseFourthQuarterReader.Read(release, new(2026, 3, 5)).Should().BeNull();
+    }
+
+    /// <summary>"Quarters Ended" over two dated columns states one quarter in each.</summary>
+    [Fact]
+    public void Read_PluralHeaderOverOneQuarterAColumn_ReadsTheQuarter()
+    {
+        var release = YearEndReleases.Caris.Replace("Three Months Ended", "Quarters Ended");
+
+        ReleaseFourthQuarterReader.Read(release, new(2026, 2, 26)).DilutedEps.Should().Be(0.28m);
+    }
+
+    [Theory]
+    [InlineData("Basic (undiluted)")]
+    [InlineData("Undiluted")]
+    [InlineData("Un-diluted")]
+    [InlineData("Non-diluted")]
+    [InlineData("Non GAAP diluted EPS")]
+    [InlineData("Non-GAAP diluted")]
+    [InlineData("Diluted, pro forma")]
+    public void Read_RowThatIsNoGaapDilutedFigure_StatesNoDilutedOne(string label)
+    {
+        var release = YearEndReleases.Caris.Replace(
+            "| Diluted | $ | 0.28",
+            $"| {label} | $ | 0.29"
+        );
+
+        ReleaseFourthQuarterReader.Read(release, new(2026, 2, 26))?.DilutedEps.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("Fully diluted")]
+    [InlineData("Assuming dilution")]
+    public void Read_DilutedRowInOtherWords_ReadsIt(string label)
+    {
+        var release = YearEndReleases.Caris.Replace(
+            "| Diluted | $ | 0.28",
+            $"| {label} | $ | 0.28"
+        );
+
+        ReleaseFourthQuarterReader.Read(release, new(2026, 2, 26)).DilutedEps.Should().Be(0.28m);
     }
 
     [Fact]

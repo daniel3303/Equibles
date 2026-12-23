@@ -148,6 +148,36 @@ public class FinancialStatementToolsStatedAnnualLinesTests
         lines[0].Fact.Value.Should().Be(90m);
     }
 
+    // The statement stays one filing's column: its costs are the year's own report's.
+    [Fact]
+    public void StatedAnnualLines_AYearALaterReportRestates_ShowsItsOwnReportsFigure()
+    {
+        var (selected, latest) = Statement(("revenue", Fact(100m)), ("cost-of-revenue", Fact(60m)));
+        var annual = Stated(
+            new()
+            {
+                [AnnualFactsMetric.Revenue] =
+                [
+                    Figure(70m, YearEnd) with
+                    {
+                        InOwnReport = Figure(100m, YearEnd),
+                    },
+                ],
+            }
+        );
+
+        var lines = FinancialStatementTools.StatedAnnualLines(
+            Issuer,
+            2025,
+            selected,
+            latest,
+            annual
+        );
+
+        lines[0].Fact.Value.Should().Be(100m);
+        annual.FigureOf(lines[0].Fact).FiledValue.Should().Be(100m);
+    }
+
     [Fact]
     public void StatedAnnualLines_MetricNotStated_KeepsTheFact()
     {

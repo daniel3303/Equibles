@@ -4,6 +4,8 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Configuration;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Data;
+using Equibles.Errors.Data.Models;
+using Equibles.Errors.Repositories;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.BusinessLogic.Intelligence;
 using Equibles.Holdings.BusinessLogic.Intelligence.Models;
@@ -68,6 +70,9 @@ public class HolderIntelligenceRefreshServiceTests : IAsyncLifetime
         services.AddScoped<FinancialConceptRepository>();
         services.AddScoped<SharesOutstandingAsOfReader>();
         services.AddScoped<ProcessedDataSetRepository>();
+        services.AddScoped<FundScoreRepository>();
+        services.AddScoped<WorkerCycleRepository>();
+        services.AddScoped<FundScoringStatus>();
         services.AddHolderBenchmarks();
         services.AddScoped<HolderIntelligenceRefreshService>();
         _provider = services.BuildServiceProvider();
@@ -1475,6 +1480,62 @@ public class HolderIntelligenceRefreshServiceTests : IAsyncLifetime
             .BeFalse("peers are kept for the newest four closed quarters only");
     }
 
+    // Without a recent scoring round only a part of the scores may be left, whose top fifth is
+    // another set of managers. The rebuild keeps what the quarter measured last, and a stock that
+    // was not measured then stays unmeasured.
+    [Fact]
+    public async Task RebuildQuarter_NoRecentScoringRound_KeepsTheStoredTopScoreFigures()
+    {
+        await Seed(seed =>
+            seed.AddRange(
+                Filing(_holder, Q2),
+                Holding(_apple, _holder, Q2, 100, 1_000),
+                Filing(_holder, Q3),
+                Holding(_apple, _holder, Q3, 150, 1_800),
+                new FundScore
+                {
+                    InstitutionalHolderId = _holder.Id,
+                    WindowYears = FundScoringManager.DefaultWindowYears,
+                    BenchmarkTicker = FundScoringManager.DefaultBenchmark,
+                    WindowEnd = DateOnly.FromDateTime(DateTime.UtcNow),
+                },
+                new WorkerCycle
+                {
+                    WorkerName = FundScoringManager.RoundName(
+                        FundScoringManager.DefaultWindowYears,
+                        FundScoringManager.DefaultBenchmark
+                    ),
+                    CompletedAt = DateTimeOffset.UtcNow,
+                }
+            )
+        );
+        await Rebuild(Q3);
+        (await TopScoreBuyers(Q3)).Should().Equal((_apple.Id, 1));
+
+        await Seed(seed =>
+        {
+            seed.Set<WorkerCycle>().Single().CompletedAt =
+                DateTimeOffset.UtcNow - FundScoringStatus.MaxRoundAge - TimeSpan.FromHours(1);
+            seed.Remove(seed.Set<FundScore>().Single());
+            seed.Add(Holding(_microsoft, _holder, Q3, 50, 500));
+        });
+        await Rebuild(Q3);
+
+        (await TopScoreBuyers(Q3))
+            .Should()
+            .BeEquivalentTo([(_apple.Id, (int?)1), (_microsoft.Id, null)]);
+    }
+
+    private async Task<List<(Guid, int?)>> TopScoreBuyers(DateOnly reportDate)
+    {
+        await using var read = _fixture.CreateDbContext();
+        var rows = await read.Set<StockQuarterlyHolderSignals>()
+            .Where(row => row.ReportDate == reportDate)
+            .Select(row => new { row.EquityIssuerId, row.TopScoreBuyers })
+            .ToListAsync();
+        return rows.Select(row => (row.EquityIssuerId, row.TopScoreBuyers)).ToList();
+    }
+
     [Fact]
     public async Task RebuildQuarter_AFailedPublishKeepsThePublishedSignals()
     {
@@ -1905,6 +1966,8 @@ public class HolderIntelligenceRefreshServiceTests : IAsyncLifetime
                 new FinancialFactRepository(dbContext),
                 new FinancialConceptRepository(dbContext)
             ),
+            new FundScoreRepository(dbContext),
+            new FundScoringStatus(new WorkerCycleRepository(dbContext)),
             NullLogger<HolderIntelligenceRefreshService>.Instance
         )
     {

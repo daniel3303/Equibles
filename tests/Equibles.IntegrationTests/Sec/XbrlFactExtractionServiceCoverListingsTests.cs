@@ -232,6 +232,72 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
             .Be(1);
     }
 
+    // Reading the filing again is the whole correction of a line an earlier read named after its attached right.
+    [Theory]
+    [InlineData(
+        "regis-8k-2026-12-07.htm.gz",
+        "EightK",
+        "RGS",
+        "716643",
+        "Common Stock, $0.05 par value"
+    )]
+    [InlineData(
+        "descartes-40f-2024-01-31.htm.gz",
+        "FortyF",
+        "DSGX",
+        "1050140",
+        "Common Shares, no par value"
+    )]
+    public async Task Extract_FilingThatNamedALineAfterItsAttachedRight_RestoresTheShare(
+        string fixture,
+        string form,
+        string ticker,
+        string cik,
+        string shareTitle
+    )
+    {
+        const string RightTitle = "Rights to Purchase Preferred Stock";
+        EquityIssuer stock = SeedStock(ticker, cik);
+        var envelope = System.Text.Encoding.UTF8.GetString(
+            GzipCompressor.Decompress(
+                System.IO.File.ReadAllBytes(
+                    System.IO.Path.Combine("TestAssets", "Sec", "AttachedRights", fixture)
+                )
+            )
+        );
+        var document = await SeedDocument(
+            stock,
+            envelope,
+            accession: "0000000001-26-000003",
+            reportingDate: new DateOnly(2026, 12, 7),
+            type: DocumentType.FromValue(form)
+        );
+        stock.Presentation.Listing.Security.RegistrationType = ListedSecurityType.Rights;
+        stock.Presentation.Listing.Security.RegistrationTitle = RightTitle;
+        DbContext.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = stock.Id,
+                TradingSymbol = ticker,
+                Title = RightTitle,
+                AccessionNumber = document.AccessionNumber,
+                FiledDate = document.ReportingDate,
+            }
+        );
+        await DbContext.SaveChangesAsync(CancellationToken.None);
+
+        await BuildSut().Extract(document, CancellationToken.None);
+
+        var row = await DbContext
+            .Set<IssuerSecurityRegistration>()
+            .AsNoTracking()
+            .SingleAsync(r => r.EquityIssuerId == stock.Id, CancellationToken.None);
+        row.Title.Should().Be(shareTitle);
+        var security = (await ReloadStock(stock)).Presentation.Listing.Security;
+        security.RegistrationType.Should().Be(ListedSecurityType.CommonShares);
+        security.RegistrationTitle.Should().Be(shareTitle);
+    }
+
     [Fact]
     public async Task Extract_AfterLegacyOwnerRetirement_PersistsNativeEvidenceAndClassification()
     {
@@ -320,7 +386,8 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         EquityIssuer stock,
         string envelope,
         string accession,
-        DateOnly reportingDate
+        DateOnly reportingDate,
+        DocumentType type = null
     )
     {
         var compressed = GzipCompressor.Compress(System.Text.Encoding.UTF8.GetBytes(envelope));
@@ -345,7 +412,7 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         {
             EquityIssuerId = stock.Id,
             Content = contentFile,
-            DocumentType = DocumentType.TenQ,
+            DocumentType = type ?? DocumentType.TenQ,
             ReportingDate = reportingDate,
             ReportingForDate = reportingDate.AddMonths(-1),
             AccessionNumber = accession,

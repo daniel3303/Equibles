@@ -18,6 +18,9 @@ updates:
     labels:
       - "type: dependencies"
     ignore:
+      # Major versions are a planned change made by hand, such as the move to .NET 11. Security updates ignore this rule.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
       # SixLabors.ImageSharp 3.2.0 and 4.x enforce a Six Labors license key on
       # Release builds. Stay on 3.1.x; untrusted decodes exclude TIFF.
       - dependency-name: "SixLabors.ImageSharp"
@@ -86,6 +89,9 @@ updates:
     open-pull-requests-limit: 3
     labels:
       - "type: dependencies"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       github-actions:
         patterns:
@@ -102,3 +108,6 @@ updates:
     open-pull-requests-limit: 3
     labels:
       - "type: dependencies"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]

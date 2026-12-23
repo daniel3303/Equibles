@@ -11,6 +11,10 @@ public class EquityDirectoryWithdrawalInput
     public string Isin { get; set; }
     public string Ticker { get; set; }
 
+    // An effective register end revokes this exact claim. A line with another current claim stays listed.
+    public string ListingIdentifier { get; set; }
+    public DateOnly? EffectiveEnd { get; set; }
+
     // As EquityDirectorySnapshotInput states them, for the line that takes over the company's presentation.
     public IReadOnlyCollection<string> ExtendedSessionMarketIdentifierCodes { get; set; } = [];
     public IReadOnlyDictionary<string, string> MarketCurrencies { get; set; } =

@@ -35,6 +35,17 @@ public static class InternationalSecurityIdentifiers
         return sum % 10 == 0;
     }
 
+    // ISO 6166 embeds the national CUSIP only in US and Canadian ISINs; null for any other. It never
+    // classifies the security.
+    public static string EmbeddedCusip(string isin) =>
+        isin?.Length == 12
+        && (
+            isin.StartsWith("US", StringComparison.Ordinal)
+            || isin.StartsWith("CA", StringComparison.Ordinal)
+        )
+            ? isin.Substring(2, 9)
+            : null;
+
     // ANNA's jurisdictions without a national agency whose substitute is CUSIP Global Services, so their ISINs embed a
     // CINS whose first six characters number the issuer. US and Canadian CUSIPs keep their own SEC identity paths.
     private static readonly HashSet<string> CusipNumberedJurisdictions =

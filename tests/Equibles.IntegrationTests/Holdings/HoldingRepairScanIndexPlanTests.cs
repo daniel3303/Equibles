@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Configuration;
 using Equibles.Data;
+using Equibles.Errors.Repositories;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Extensions;
@@ -263,6 +264,9 @@ public class HoldingRepairScanIndexPlanTests(ParadeDbFixture fixture) : IAsyncLi
         services.AddScoped<FinancialFactRepository>();
         services.AddScoped<FinancialConceptRepository>();
         services.AddScoped<SharesOutstandingAsOfReader>();
+        services.AddScoped<FundScoreRepository>();
+        services.AddScoped<WorkerCycleRepository>();
+        services.AddScoped<FundScoringStatus>();
         services.AddHolderBenchmarks();
         services.AddScoped<HolderIntelligenceRefreshService>();
         await using var provider = services.BuildServiceProvider();
