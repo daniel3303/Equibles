@@ -53,6 +53,22 @@ public class AttachedRightCoverTests
             );
     }
 
+    [Theory]
+    [InlineData("6.50% Series A Preferred Stock", ListedSecurityType.PreferredShares)]
+    [InlineData("Units, each consisting of one share and one warrant", ListedSecurityType.Units)]
+    public void RowsBySymbol_ARightUnderAnotherSecuritysSymbol_ThatSecurityNamesTheLine(
+        string title,
+        ListedSecurityType type
+    )
+    {
+        var html = Cover(
+            Tagged("Rights", "Preferred Stock Purchase Rights", "ACME-P"),
+            Tagged("Line", title, "ACME-P")
+        );
+
+        Rows(html).Should().ContainSingle().Which.Should().Be(("ACMEP", title, type));
+    }
+
     [Fact]
     public void RowsBySymbol_AWarrantAndARightShareASymbol_TheFirstRowStands()
     {

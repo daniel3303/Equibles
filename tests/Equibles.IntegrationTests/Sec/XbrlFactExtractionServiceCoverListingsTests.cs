@@ -234,15 +234,23 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
 
     // Reading the filing again is the whole correction of a line an earlier read named after its attached right.
     [Theory]
-    [InlineData("regis-8k-2026-12-07.htm.gz", "RGS", "716643", "Common Stock, $0.05 par value")]
+    [InlineData(
+        "regis-8k-2026-12-07.htm.gz",
+        "EightK",
+        "RGS",
+        "716643",
+        "Common Stock, $0.05 par value"
+    )]
     [InlineData(
         "descartes-40f-2024-01-31.htm.gz",
+        "FortyF",
         "DSGX",
         "1050140",
         "Common Shares, no par value"
     )]
     public async Task Extract_FilingThatNamedALineAfterItsAttachedRight_RestoresTheShare(
         string fixture,
+        string form,
         string ticker,
         string cik,
         string shareTitle
@@ -261,7 +269,8 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
             stock,
             envelope,
             accession: "0000000001-26-000003",
-            reportingDate: new DateOnly(2026, 12, 7)
+            reportingDate: new DateOnly(2026, 12, 7),
+            type: DocumentType.FromValue(form)
         );
         stock.Presentation.Listing.Security.RegistrationType = ListedSecurityType.Rights;
         stock.Presentation.Listing.Security.RegistrationTitle = RightTitle;
@@ -377,7 +386,8 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         EquityIssuer stock,
         string envelope,
         string accession,
-        DateOnly reportingDate
+        DateOnly reportingDate,
+        DocumentType type = null
     )
     {
         var compressed = GzipCompressor.Compress(System.Text.Encoding.UTF8.GetBytes(envelope));
@@ -402,7 +412,7 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         {
             EquityIssuerId = stock.Id,
             Content = contentFile,
-            DocumentType = DocumentType.TenQ,
+            DocumentType = type ?? DocumentType.TenQ,
             ReportingDate = reportingDate,
             ReportingForDate = reportingDate.AddMonths(-1),
             AccessionNumber = accession,
