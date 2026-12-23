@@ -55,8 +55,20 @@ public class StockSplit
     public DateTime? ShareCountEvidenceTime { get; set; }
 
     /// <summary>
+    /// Whether the issuer's own comparatives restated per-share figures by this ratio; null when they
+    /// cannot tell. Only financial facts follow it: a depositary ratio change leaves earnings per
+    /// ordinary share alone and still halves a holder's units.
+    /// </summary>
+    public StockSplitPerShareEvidence? PerShareEvidence { get; set; }
+
+    /// <summary>The filing date of the last comparative that decided the per-share evidence.</summary>
+    public DateOnly? PerShareEvidenceAsOf { get; set; }
+
+    public DateTime? PerShareEvidenceTime { get; set; }
+
+    /// <summary>
     /// Mirrors the revision trigger: a changed event definition needs another price reconciliation
-    /// and another share-count verdict.
+    /// and both evidence verdicts.
     /// </summary>
     public void InvalidateRevisedDefinition()
     {
@@ -64,6 +76,9 @@ public class StockSplit
         ShareCountEvidence = null;
         ShareCountEvidenceAsOf = null;
         ShareCountEvidenceTime = null;
+        PerShareEvidence = null;
+        PerShareEvidenceAsOf = null;
+        PerShareEvidenceTime = null;
     }
 
     /// <summary>

@@ -50,6 +50,7 @@ public class StockPriceTools
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly StockSplitRepository _stockSplitRepository;
     private readonly McpToolRunner _runner;
+    private readonly ILogger<StockPriceTools> _logger;
 
     // Injected as a sequence so the dependency stays optional: a deployment that releases every
     // stored bar to every caller registers nothing and resolves an empty one.
@@ -64,6 +65,9 @@ public class StockPriceTools
     // Optional as-traded closes; with none registered the daily table keeps its columns.
     private readonly IDailyRawCloseSource _rawCloses;
 
+    // Optional closes newer than the stored bars; with none registered the latest-close answer keeps to the bars.
+    private readonly INewerCloseSource _newerCloses;
+
     public StockPriceTools(
         EquityDailyStockPriceRepository priceRepository,
         EquityIssuerRepository commonStockRepository,
@@ -73,16 +77,19 @@ public class StockPriceTools
         IEnumerable<IDailyBarRelease> releases = null,
         IEnumerable<ITechnicalIndicatorMarket> markets = null,
         IRetiredTickerSource retiredTickers = null,
-        IEnumerable<IDailyRawCloseSource> rawCloses = null
+        IEnumerable<IDailyRawCloseSource> rawCloses = null,
+        IEnumerable<INewerCloseSource> newerCloses = null
     )
     {
         _retiredTickers = retiredTickers;
         _rawCloses = rawCloses?.FirstOrDefault();
+        _newerCloses = newerCloses?.FirstOrDefault();
         _priceRepository = priceRepository;
         _commonStockRepository = commonStockRepository;
         _stockSplitRepository = stockSplitRepository;
         _release = releases?.FirstOrDefault();
         _markets = markets?.ToList() ?? [];
+        _logger = logger;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -250,7 +257,7 @@ public class StockPriceTools
         ReadOnly = true
     )]
     [Description(
-        "Get each ticker's newest settled daily close (USD for US listings; MIC:TICKER in its own trading currency, named in a note), with one-session change, volume, and trailing 52-week closing range. Settled history, not an intraday quote. Rows can have different dates while a session settles; use the Date column. A former ticker answers under the company's current one, named in a note. Change is omitted when the prior trading session is absent; for a MIC:TICKER row it compares with the previous traded close, omitted when that close is more than 12 days older or a session in between shows no trades. Split-limited or partial 52-week ranges are marked. 52W High Date and 52W Low Date give the latest session closing at each extreme."
+        "Get each ticker's newest settled daily close (USD for US listings; MIC:TICKER in its own trading currency, named in a note), with one-session change, volume, and trailing 52-week closing range. Settled history, not an intraday quote. Rows can have different dates while a session settles; use the Date column. A former ticker answers under the company's current one, named in a note. Change is omitted when the prior trading session is absent; for a MIC:TICKER row it compares with the previous traded close, omitted when that close is more than 12 days older or a session in between shows no trades. Split-limited or partial 52-week ranges are marked. 52W High Date and 52W Low Date give the latest session closing at each extreme. A MIC:TICKER listing whose newest session has only its close so far also gets a row under Newer closes: that is its latest close, without open, high, low or volume."
     )]
     public Task<string> GetLatestClosingPrices(
         [Description(
@@ -348,6 +355,8 @@ public class StockPriceTools
                 // Quote unit of each venue row, named in a note because the table has no currency column.
                 var venueUnits = new Dictionary<string, string>(StringComparer.Ordinal);
                 var placeholderByTicker = new Dictionary<string, string>();
+                // Venue listings without a traded bar to show, which can still have a newer close.
+                var venuesWithoutBar = new Dictionary<Guid, PricedListing>();
                 // A bare ticker listed only outside the US is named in one note with its MIC:TICKER spellings.
                 var venueSpellings = new List<string>();
                 // A bare ticker answered by its sole listing outside the US, and one a retired US listing held.
@@ -425,7 +434,9 @@ public class StockPriceTools
                         .ToListAsync();
                     if (latestTwo.Count == 0)
                     {
-                        if (hold == null || !await Traded(listing).AnyAsync())
+                        if (listing.Venue != null)
+                            venuesWithoutBar[listing.Venue.Id] = listing;
+                        else if (hold == null || !await Traded(listing).AnyAsync())
                             AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
                         placeholderByTicker[ticker] = "No data";
                         continue;
@@ -464,6 +475,7 @@ public class StockPriceTools
                 var splitsByIssuer = new IssuerSplitIndex(batchSplits);
                 // Two spellings of one venue listing (SAP.DE and XETR:SAP) answer one row.
                 var answeredVenueListings = new HashSet<Guid>();
+                var venueRows = new List<(string Symbol, Guid ListingId, DateOnly? Date)>();
                 foreach (var ticker in tickerList)
                 {
                     if (!latestByTicker.TryGetValue(ticker, out var selection))
@@ -612,9 +624,22 @@ public class StockPriceTools
                     splitLimitedWindow |= rangeWindow.IsSplitLimited;
 
                     rowDates.Add(price.Date);
+                    if (listing.Venue != null)
+                        venueRows.Add((rowSymbol, listing.Venue.Id, price.Date));
                     result.AppendLine(
                         $"| {rowSymbol} | {price.Date:yyyy-MM-dd} | {McpFormat.Price(price.Close)} | {changeCell} | {changePctCell} | {McpFormat.WholeNumber(price.Volume)} | {cells.High} | {cells.Low} | {cells.OffHigh} | {cells.AboveLow} | {cells.HighDate} | {cells.LowDate} |"
                     );
+                }
+
+                foreach (var (listingId, listing) in venuesWithoutBar)
+                    venueRows.Add((listing.Symbol, listingId, null));
+                var newerListings = await AppendNewerCloses(result, venueRows, hold);
+                foreach (var (listingId, listing) in venuesWithoutBar)
+                {
+                    if (newerListings.Contains(listingId))
+                        venueUnits[listing.Symbol] = QuoteUnit(listing.Venue);
+                    else if (hold == null || !await Traded(listing).AnyAsync())
+                        AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
                 }
 
                 if (venueUnits.Count > 0)
@@ -769,6 +794,68 @@ public class StockPriceTools
             "GetLatestClosingPrices",
             $"tickers: {string.Join(",", tickers ?? [])}"
         );
+    }
+
+    // Kept apart from the rows above: their volume and 52-week range belong to the full bar's session.
+    // A row without a date is a listing with no traded bar to show. Returns the listings it stated a close for.
+    private async Task<IReadOnlySet<Guid>> AppendNewerCloses(
+        StringBuilder result,
+        IReadOnlyCollection<(string Symbol, Guid ListingId, DateOnly? Date)> rows,
+        DailyBarHold hold
+    )
+    {
+        if (_newerCloses == null || rows.Count == 0)
+            return new HashSet<Guid>();
+
+        IReadOnlyDictionary<Guid, NewerClose> closes;
+        try
+        {
+            closes = await _newerCloses.GetNewerCloses(
+                rows.Select(row => row.ListingId).ToList(),
+                hold
+            );
+        }
+        // The source is optional: its failure costs the extra table, never the prices already read.
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _logger.LogWarning(exception, "Newer closes could not be read; the stored bars answer");
+            return new HashSet<Guid>();
+        }
+        var newer = rows.Where(row =>
+                closes.TryGetValue(row.ListingId, out var close)
+                && close.Close > 0
+                && (row.Date == null || close.Date > row.Date)
+                && (hold == null || close.Date < hold.Session)
+            )
+            .ToList();
+        if (newer.Count == 0)
+            return new HashSet<Guid>();
+
+        result.AppendLine();
+        result.AppendLine(
+            "Newer closes (close only: open, high, low and volume are not available yet; each is that "
+                + "listing's latest settled close, and the table above keeps its newest full daily bar, or No data where it has none):"
+        );
+        result.AppendLine();
+        result.AppendLine("| Ticker | Date | Close | Change | Change % |");
+        result.AppendLine("|--------|------|-------|--------|----------|");
+        foreach (var row in newer)
+        {
+            var close = closes[row.ListingId];
+            var change = close.PreviousClose is > 0 ? close.Close - close.PreviousClose : null;
+            var changeCell = change == null ? "—" : McpFormat.SignedPrice(change.Value);
+            var percentCell =
+                change == null
+                    ? "—"
+                    : McpFormat.Invariant(
+                        change.Value / close.PreviousClose.Value * 100m,
+                        "+0.00;-0.00;0.00"
+                    ) + "%";
+            result.AppendLine(
+                $"| {row.Symbol} | {close.Date:yyyy-MM-dd} | {McpFormat.Price(close.Close)} | {changeCell} | {percentCell} |"
+            );
+        }
+        return newer.Select(row => row.ListingId).ToHashSet();
     }
 
     public Task<string> GetLatestClosingPrices(string tickers) =>

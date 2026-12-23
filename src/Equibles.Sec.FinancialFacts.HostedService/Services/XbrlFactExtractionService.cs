@@ -102,16 +102,39 @@ public class XbrlFactExtractionService
     // Version 17: stored facts take the reported precision (FinancialFact.Decimals), and a covered 10-Q/10-K's
     // stored consolidated totals take the filing's precision where the value is the same. The replay is every
     // captured periodic financial report, ESEF reports annual or not included (PrecisionReplayVersion).
-    // Version 18: a consolidated fact a report states at several precisions is stored at the most precise one
+    // Version 18: a right registered under a share's own symbol no longer names that share's line (AttachedRight).
+    // The replay is every filing a stored 12(b) row naming a right was read from (RightTitleReplayVersion).
+    // Version 19: a consolidated fact a report states at several precisions is stored at the most precise one
     // instead of being dropped (XbrlDuplicateFacts). The replay is every captured periodic financial report
     // again: which of them Company Facts leaves to this lane is not known without a probe per document.
-    public const int CurrentVersion = 18;
+    public const int CurrentVersion = 19;
+
+    /// <summary>The version the filings behind stored 12(b) rows naming a right were last re-read at.</summary>
+    public const int RightTitleReplayVersion = 18;
 
     /// <summary>
     /// The version every captured periodic financial report was last re-read at, for its facts' reported
     /// precision and for the facts it states at several precisions.
     /// </summary>
-    public const int PrecisionReplayVersion = 18;
+    public const int PrecisionReplayVersion = 19;
+
+    /// <summary>
+    /// Starts one reading of a document: a company calendar that changed makes it unread, and the
+    /// failures an earlier version counted, or its stop at evidence still missing for one period, do
+    /// not count against this one.
+    /// </summary>
+    public static void BeginAttempt(Document document, string calendarFingerprint)
+    {
+        if (document.XbrlCalendarEvidenceFingerprint != calendarFingerprint)
+        {
+            document.XbrlFactsAttempts = 0;
+            document.XbrlFactsVersion = 0;
+        }
+        document.XbrlCalendarEvidenceFingerprint = calendarFingerprint;
+        if (document.XbrlFactsAttemptVersion < CurrentVersion)
+            document.XbrlFactsAttempts = 0;
+        document.XbrlFactsAttemptVersion = CurrentVersion;
+    }
 
     /// <summary>The version recent Form 8-K / 8-K/A inline envelopes were last re-read at for cover renames.</summary>
     public const int CoverNameReplayVersion = 16;
@@ -309,7 +332,7 @@ public class XbrlFactExtractionService
             // The filer's own concepts are kept, as the inline route keeps them: a report that tags its capex line
             // itself otherwise lost that line in every year it arrived as JSON.
             parsed = new JsonXbrlParser()
-                .Parse(envelope, includeExtensions: true)
+                .Parse(envelope, includeExtensions: true, chooseAmongRoundings: true)
                 .Where(fact =>
                     fact.Taxonomy == "ifrs-full" || IsFilerExtensionNamespace(fact.Namespace)
                 )
@@ -366,7 +389,7 @@ public class XbrlFactExtractionService
         if (!periodicFill)
             await TakeCoveredTotalsPrecision(
                 document,
-                CollapseToNaturalKey(periodicTotals),
+                CollapseToNaturalKey(periodicTotals, unanimousOnly: true),
                 cancellationToken
             );
         var persistable = CollapseToNaturalKey(SelectPersistable(parsed, document, periodicFill));
@@ -841,10 +864,13 @@ public class XbrlFactExtractionService
     /// <c>decimals</c>). A consolidated standard fact whose renderings
     /// conflict beyond their precision (<see cref="XbrlDuplicateFacts"/>) is
     /// dropped: it is not a recoverable missing value, and document order
-    /// must never choose it.
+    /// must never choose it. With <paramref name="unanimousOnly"/> it is dropped when any two values
+    /// differ, for a caller that writes to rows already stored; so are figures restated from two
+    /// currencies, which are no roundings of one amount.
     /// </summary>
     internal static List<PersistableXbrlFact> CollapseToNaturalKey(
-        List<PersistableXbrlFact> candidates
+        List<PersistableXbrlFact> candidates,
+        bool unanimousOnly = false
     ) =>
         candidates
             .GroupBy(c =>
@@ -860,7 +886,9 @@ public class XbrlFactExtractionService
             .Select(g =>
                 g.Key.Taxonomy == FactTaxonomy.Custom || g.Key.DimensionsKey != ""
                     ? g.OrderByDescending(c => c.Fact.Decimals ?? int.MinValue).First()
-                    : XbrlDuplicateFacts.MostPreciseConsistent(g.ToList(), c => c.Fact)
+                : unanimousOnly || g.Any(c => c.Fact.HasRestatedUnit)
+                    ? XbrlDuplicateFacts.Unanimous(g.ToList(), c => c.Fact)
+                : XbrlDuplicateFacts.MostPreciseConsistent(g.ToList(), c => c.Fact)
             )
             .Where(c => c != null)
             .ToList();
@@ -1065,11 +1093,8 @@ public class XbrlFactExtractionService
         );
         var carriesFinancialStatements = FinancialStatementForms.Contains(document.DocumentType);
 
-        // One candidate per normalized symbol; the first rendering in the
-        // filing wins when a symbol repeats.
-        var incoming = new Dictionary<string, ParsedSecurityListing>(StringComparer.Ordinal);
-        foreach (
-            var listing in titled.Where(listing =>
+        var incoming = RowsBySymbol(
+            titled.Where(listing =>
                 CoverRowOwnership.IsIssuersRow(
                     listing,
                     issuer,
@@ -1080,8 +1105,7 @@ public class XbrlFactExtractionService
                     carriesFinancialStatements
                 )
             )
-        )
-            incoming.TryAdd(NormalizeTradingSymbol(listing.TradingSymbol), listing);
+        );
 
         var ownSymbols = incoming.Keys.ToList();
         evidenceRepository.Delete(
@@ -1180,6 +1204,27 @@ public class XbrlFactExtractionService
         }
 
         await listedRepository.SaveChanges();
+    }
+
+    /// <summary>
+    /// One row per normalized symbol. The first rendering in the filing wins when a symbol repeats, except
+    /// that a right gives way to the share it is attached to (<see cref="AttachedRight"/>).
+    /// </summary>
+    internal static Dictionary<string, ParsedSecurityListing> RowsBySymbol(
+        IEnumerable<ParsedSecurityListing> listings
+    )
+    {
+        var rows = new Dictionary<string, ParsedSecurityListing>(StringComparer.Ordinal);
+        foreach (var listing in listings)
+        {
+            var symbol = NormalizeTradingSymbol(listing.TradingSymbol);
+            if (
+                !rows.TryAdd(symbol, listing)
+                && AttachedRight.YieldsTo(rows[symbol].Title, listing.Title)
+            )
+                rows[symbol] = listing;
+        }
+        return rows;
     }
 
     // A co-registrant the cover names by file number only is the one issuer that stores its own copy

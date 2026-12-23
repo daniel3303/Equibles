@@ -329,7 +329,8 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
         IQueryable<Document> Due() =>
             XbrlFactsExtractionWorker.SelectDueDocuments(
                 DbContext.Set<Document>(),
-                DbContext.Set<FinancialFactsSyncStatus>()
+                DbContext.Set<FinancialFactsSyncStatus>(),
+                DbContext.Set<IssuerSecurityRegistration>()
             );
         (await Due().CountAsync()).Should().Be(0);
         checkpoint.CalendarEvidenceFingerprint = new string('b', 64);
@@ -341,6 +342,9 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
         await DbContext.SaveChangesAsync();
         (await Due().CountAsync()).Should().Be(1);
         document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        await DbContext.SaveChangesAsync();
+        (await Due().CountAsync()).Should().Be(1, "an earlier version counted those attempts");
+        document.XbrlFactsAttemptVersion = XbrlFactExtractionService.CurrentVersion;
         await DbContext.SaveChangesAsync();
         (await Due().CountAsync()).Should().Be(0);
     }
