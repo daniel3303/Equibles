@@ -18,11 +18,13 @@ public class InstitutionsController : BaseController
     private const string ScoreBenchmark = FundScoringManager.DefaultBenchmark;
 
     private readonly InstitutionalHolderRepository _holderRepository;
+    private readonly FundScoreRepository _fundScoreRepository;
     private readonly EquiblesFinancialDbContext _dbContext;
     private readonly SmartMoneyIndexManager _smartMoneyIndexManager;
 
     public InstitutionsController(
         InstitutionalHolderRepository holderRepository,
+        FundScoreRepository fundScoreRepository,
         EquiblesFinancialDbContext dbContext,
         SmartMoneyIndexManager smartMoneyIndexManager,
         ILogger<InstitutionsController> logger
@@ -30,6 +32,7 @@ public class InstitutionsController : BaseController
         : base(logger)
     {
         _holderRepository = holderRepository;
+        _fundScoreRepository = fundScoreRepository;
         _dbContext = dbContext;
         _smartMoneyIndexManager = smartMoneyIndexManager;
     }
@@ -146,13 +149,7 @@ public class InstitutionsController : BaseController
         // subquery. The unique index makes it 1:0..1; a missing score reads as null. Kept as a
         // subquery (not a second GroupJoin) so it composes onto the aggregate join above without
         // an untranslatable join-of-a-join.
-        var scoresQuery = _dbContext
-            .Set<FundScore>()
-            .Where(s =>
-                s.WindowYears == ScoreWindowYears
-                && s.BenchmarkTicker == ScoreBenchmark
-                && s.CalculationVersion == FundScore.CurrentCalculationVersion
-            );
+        var scoresQuery = _fundScoreRepository.GetCurrent(ScoreWindowYears, ScoreBenchmark);
 
         var ordered = sort switch
         {

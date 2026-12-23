@@ -4,6 +4,9 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
+using Equibles.Errors.Data;
+using Equibles.Errors.Data.Models;
+using Equibles.Errors.Repositories;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data;
 using Equibles.Holdings.Data.Models;
@@ -29,10 +32,13 @@ public class SmartMoneyIndexManagerTests : IDisposable
             new HoldingsModuleConfiguration(),
             new CorporateActionsModuleConfiguration(),
             new CommonStocksModuleConfiguration(),
-            new PricesModuleConfiguration()
+            new PricesModuleConfiguration(),
+            new ErrorsModuleConfiguration()
         );
+        SetLastScoringRound(DateTimeOffset.UtcNow);
         _manager = new SmartMoneyIndexManager(
             new FundScoreRepository(_dbContext),
+            new FundScoringStatus(new WorkerCycleRepository(_dbContext)),
             new InstitutionalHolderRepository(_dbContext),
             new InstitutionalHoldingRepository(_dbContext),
             new EquityIssuerRepository(_dbContext),
@@ -109,6 +115,23 @@ public class SmartMoneyIndexManagerTests : IDisposable
         result.Constituents.Should().BeEmpty();
         result.FundCount.Should().Be(0);
         result.Reason.Should().Contain("No fund scores");
+    }
+
+    // Scoring stands still: the scores still in date are a part of them, and a basket of their top
+    // funds would be another index under the same name.
+    [Fact]
+    public async Task Build_LastScoringRoundDaysAgo_ReturnsReasonInsteadOfABasketOfTheRest()
+    {
+        SeedBenchmark();
+        EquityIssuer a = AddStock("AAA", "Alpha Co", 100m, 200m);
+        SeedFund("0000000001", alpha: 30m, (a, 100));
+        SeedFund("0000000002", alpha: 20m, (a, 100));
+        SetLastScoringRound(DateTimeOffset.UtcNow.AddDays(-4));
+
+        var result = await _manager.Build(AsOf, minConsensus: 2, benchmarkTicker: "SPY");
+
+        result.Constituents.Should().BeEmpty();
+        result.Reason.Should().Contain("not available until the fund scores");
     }
 
     [Fact]
@@ -279,14 +302,27 @@ public class SmartMoneyIndexManagerTests : IDisposable
                     InstitutionalHolderId = holder.Id,
                     WindowYears = 3,
                     BenchmarkTicker = "SPY",
-                    WindowStart = new DateOnly(2023, 1, 2),
-                    WindowEnd = AsOf,
+                    WindowStart = DateOnly.FromDateTime(DateTime.UtcNow).AddYears(-3),
+                    WindowEnd = DateOnly.FromDateTime(DateTime.UtcNow),
                     AlphaPercent = alpha,
                 }
             );
 
         _dbContext.SaveChanges();
         return holder;
+    }
+
+    private void SetLastScoringRound(DateTimeOffset completedAt)
+    {
+        var name = FundScoringManager.RoundName(3, "SPY");
+        var round = _dbContext.Set<WorkerCycle>().Find(name);
+        if (round == null)
+        {
+            round = new WorkerCycle { WorkerName = name };
+            _dbContext.Add(round);
+        }
+        round.CompletedAt = completedAt;
+        _dbContext.SaveChanges();
     }
 
     private void AddPrice(EquityIssuer stock, DateOnly date, decimal close)

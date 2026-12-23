@@ -61,9 +61,9 @@ public class FundScoringManager
     /// <paramref name="benchmarkTicker"/>. Returns the saved score, or null when there isn't
     /// enough data to simulate (unknown benchmark, no 13F snapshots in range, missing benchmark
     /// prices, or a non-finite result). Recomputes in place — an existing score for the same
-    /// (holder, window, benchmark) is updated rather than duplicated. A stored score is deleted
-    /// only when the filer has no 13F snapshots left to score (e.g. a Schedule 13D/G-only
-    /// filer); transient failures keep the previous score in place.
+    /// (holder, window, benchmark) is updated rather than duplicated. A visit without a score
+    /// deletes the stored one when the filer has no 13F snapshots left to score (e.g. a Schedule
+    /// 13D/G-only filer) or when that score no longer holds; any other failure keeps it.
     /// </summary>
     public async Task<FundScore> ScoreHolder(
         InstitutionalHolder holder,
@@ -95,10 +95,19 @@ public class FundScoringManager
             // is below the annualization floor so CAGR is null — leaving that stale row lets a
             // pre-floor artifact (a ~19-day window annualized to +96,699%) dominate the alpha
             // leaderboard (#3407). Transient failures (a benchmark price gap, a non-finite /
-            // out-of-range simulation) keep the previous score: deleting on those would wipe
-            // the whole leaderboard over a one-cycle data hiccup.
+            // out-of-range simulation, an unconfirmed split) keep the previous score while it
+            // holds: deleting on those would wipe the whole leaderboard over a one-cycle data hiccup.
             if (ShouldDeleteStaleScore(result, has13FSnapshots))
                 await DeleteExistingScore(holder, windowYears, benchmarkTicker);
+            else
+                await DeleteScoreThatNoLongerHolds(
+                    holder,
+                    asOf,
+                    windowYears,
+                    benchmarkTicker,
+                    benchmarkStock,
+                    result
+                );
             return null;
         }
 
@@ -243,6 +252,68 @@ public class FundScoringManager
         await _fundScoreRepository.SaveChanges();
     }
 
+    private async Task DeleteScoreThatNoLongerHolds(
+        InstitutionalHolder holder,
+        DateOnly asOf,
+        int windowYears,
+        string benchmarkTicker,
+        EquityIssuer benchmarkStock,
+        BacktestResult result
+    )
+    {
+        var score = await _fundScoreRepository.GetByHolderForUpdate(
+            holder,
+            windowYears,
+            benchmarkTicker
+        );
+        // No reader sees a score of an older version, and the filer's next one overwrites it.
+        if (score?.CalculationVersion != FundScore.CurrentCalculationVersion)
+            return;
+
+        var holds =
+            score.WindowEnd >= asOf.AddDays(-FundScoreRepository.MaxAgeDays)
+            && (
+                result?.HasUncertifiedSplitPrices != true
+                || await PrecedesSplits(score, holder, benchmarkStock, result)
+            );
+        if (holds)
+            return;
+
+        _fundScoreRepository.Delete(score);
+        await _fundScoreRepository.SaveChanges();
+    }
+
+    // An unconfirmed split refuses today's window, not the one the stored score measured, as long
+    // as that window ended before the split and its own closes are still the ones it was measured on.
+    private async Task<bool> PrecedesSplits(
+        FundScore score,
+        InstitutionalHolder holder,
+        EquityIssuer benchmarkStock,
+        BacktestResult result
+    )
+    {
+        if (result.BlockingSplits.Any(split => split.EffectiveDate <= score.WindowEnd))
+            return false;
+
+        var from = WindowStart(score.WindowEnd, score.WindowYears);
+        var reportDates = await _holdingRepository.Get13FReportDatesByHolder(holder).ToListAsync();
+        reportDates.Sort();
+        var relevant = SelectRelevantSnapshotDates(reportDates, from, score.WindowEnd);
+        var stockIds = await _holdingRepository
+            .Get13FHistoryByHolder(holder)
+            .Where(h => relevant.Contains(h.ReportDate) && h.OptionType == null && h.Value > 0)
+            .Select(h => h.EquityIssuerId)
+            .Distinct()
+            .ToListAsync();
+        stockIds.Add(benchmarkStock.Id);
+        return !await _priceLoader.RestatedSince(
+            stockIds,
+            from,
+            score.WindowEnd,
+            score.CreationTime
+        );
+    }
+
     // All snapshots whose rebalance date falls in [from, to], plus the latest one whose rebalance
     // precedes `from` so the simulation can open with an already-held portfolio.
     private static List<DateOnly> SelectRelevantSnapshotDates(
@@ -300,15 +371,13 @@ public class FundScoringManager
         && result.TruncatedAt == null
         && result.EndDate.DayNumber - result.StartDate.DayNumber >= MinScoreWindowDays;
 
-    // Whether an unstorable result should also evict the existing stored score. Prune when
-    // the filer has no 13F snapshots to score, OR the window is too short to annualize (CAGR
-    // null) — both are structural and won't recompute into a real score, so a stale annualized
-    // artifact must not linger on the leaderboard (#3407). A merely out-of-range / non-finite
-    // result is treated as transient and keeps the previous score.
+    // Whether an unstorable result should also evict the existing stored score, whatever that one
+    // measured. Prune when the filer has no 13F snapshots to score, OR the window is too short to
+    // annualize (CAGR null) — both are structural and won't recompute into a real score, so a
+    // stale annualized artifact must not linger on the leaderboard (#3407). An out-of-range /
+    // non-finite result and an unconfirmed split are transient and leave it to what the score measured.
     private static bool ShouldDeleteStaleScore(BacktestResult result, bool has13FSnapshots) =>
-        !has13FSnapshots
-        || result?.HasUncertifiedSplitPrices == true
-        || IsTooShortToAnnualize(result);
+        !has13FSnapshots || IsTooShortToAnnualize(result);
 
     // The backtest ran (produced points) but the scored portfolio's own series was below
     // HoldingsBacktestCalculator.MinAnnualizationDays, so its CAGR could not be computed.

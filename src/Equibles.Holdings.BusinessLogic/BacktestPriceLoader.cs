@@ -93,13 +93,7 @@ public class BacktestPriceLoader
             listingKeys.Add(benchmarkKey);
 
         var priceWindowFrom = PriceWindowStart(from);
-        var splits = await _splitRepository
-            .GetAll()
-            .Where(split =>
-                stockIds.Contains(split.EquityIssuerId)
-                && split.EffectiveDate > priceWindowFrom
-                && split.EffectiveDate <= to
-            )
+        var splits = await SplitsInWindow(stockIds, priceWindowFrom, to)
             .ToListAsync(cancellationToken);
         var splitsByIssuer = new IssuerSplitIndex(splits);
 
@@ -316,6 +310,40 @@ public class BacktestPriceLoader
         from > DateOnly.MinValue.AddDays(PriceLookbackDays)
             ? from.AddDays(-PriceLookbackDays)
             : DateOnly.MinValue;
+
+    // A split up to the first loaded day leaves every close of the window on one basis.
+    private IQueryable<StockSplit> SplitsInWindow(
+        IReadOnlyCollection<Guid> stockIds,
+        DateOnly priceWindowFrom,
+        DateOnly to
+    ) =>
+        _splitRepository
+            .GetAll()
+            .Where(split =>
+                stockIds.Contains(split.EquityIssuerId)
+                && split.EffectiveDate > priceWindowFrom
+                && split.EffectiveDate <= to
+            );
+
+    /// <summary>
+    /// Whether a backtest over <paramref name="from"/>..<paramref name="to"/> would read other
+    /// closes of <paramref name="stockIds"/> now than at <paramref name="calculatedAt"/>: a split
+    /// inside its price window was captured or confirmed since.
+    /// </summary>
+    public async Task<bool> RestatedSince(
+        IReadOnlyCollection<Guid> stockIds,
+        DateOnly from,
+        DateOnly to,
+        DateTime calculatedAt,
+        CancellationToken cancellationToken = default
+    ) =>
+        await SplitsInWindow(stockIds, PriceWindowStart(from), to)
+            .AnyAsync(
+                split =>
+                    split.CreationTime > calculatedAt
+                    || split.PriceAdjustmentAppliedTime > calculatedAt,
+                cancellationToken
+            );
 
     /// <summary>
     /// Whether the <paramref name="listedTicker"/> listing of <paramref name="stock"/> has any
