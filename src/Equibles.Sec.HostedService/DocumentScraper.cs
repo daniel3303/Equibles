@@ -701,8 +701,7 @@ public class DocumentScraper : IDocumentScraper
         }
 
         if (
-            CikNormalizer.Canonicalize(metadata.FilerCik)
-            != CikNormalizer.Canonicalize(company.Cik)
+            CikNormalizer.Canonicalize(metadata.FilerCik) != CikNormalizer.Canonicalize(company.Cik)
         )
         {
             _logger.LogWarning(
