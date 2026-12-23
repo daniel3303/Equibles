@@ -104,17 +104,20 @@ public static partial class RevenueBreakdownCore
             .Where(row => row.PeriodEnd == latestEnd)
             .Max(row => row.PeriodStart);
         var units = filing.GroupBy(row => row.Unit, StringComparer.Ordinal).ToList();
-        var preferredTotals = units
-            .Select(unit => exactTotals?.ForSpan(latestStart, latestEnd, unit.Key).FirstOrDefault())
-            .OfType<ConsolidatedRevenueRow>()
-            .ToList();
+        if (units.Count == 1)
+        {
+            return units[0].Key;
+        }
+        var preferredTotals = exactTotals?.PreferredByUnit(latestStart, latestEnd).ToList() ?? [];
         if (preferredTotals.Count > 0)
         {
             var preferred = RevenueBreakdownTotals.Order(preferredTotals).First();
+            var tiedUnits = units.Select(unit => unit.Key).ToHashSet(StringComparer.Ordinal);
             var preferredUnits = preferredTotals
                 .Where(total =>
                     total.ConceptRank == preferred.ConceptRank
                     && total.FiledDate == preferred.FiledDate
+                    && tiedUnits.Contains(total.Unit)
                 )
                 .ToList();
             if (preferredUnits.Count == 1)

@@ -247,6 +247,29 @@ public class RevenueBreakdownColumnBasisTests
     }
 
     [Fact]
+    public void BuildAxisSeries_PreferredTotalIsInAnUntiedUnit_UsesCoverageAmongTiedUnits()
+    {
+        var filed = new DateOnly(2026, 4, 30);
+        var usd = Row(2025, filed, "USD", Segments[0], "vfs:CarSegmentMember", 4m, false);
+        var vnd = usd with { Unit = "VND", Value = 100m };
+        var totals = Totals(
+            Total(2025, "CAD", 3m),
+            Total(2025, "USD", 4m) with
+            {
+                ConceptRank = 3,
+            }
+        );
+        var comparative = vnd with
+        {
+            PeriodStart = Start(2024),
+            PeriodEnd = End(2024),
+            FiscalYear = 2024,
+        };
+
+        Build([usd, vnd, comparative], totals).Unit.Should().Be("VND");
+    }
+
+    [Fact]
     public void BuildAxisSeries_UnitCoverageTies_UsesMemberCountThenOrdinalCode()
     {
         var filed = new DateOnly(2026, 4, 30);

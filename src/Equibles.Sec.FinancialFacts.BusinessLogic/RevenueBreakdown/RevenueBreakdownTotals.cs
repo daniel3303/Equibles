@@ -18,6 +18,11 @@ public sealed class RevenueBreakdownTotals(IEnumerable<ConsolidatedRevenueRow> r
         string unit
     ) => _bySpan.GetValueOrDefault((start, end, unit)) ?? [];
 
+    internal IEnumerable<ConsolidatedRevenueRow> PreferredByUnit(DateOnly? start, DateOnly end) =>
+        _bySpan
+            .Where(entry => entry.Key.Start == start && entry.Key.End == end)
+            .Select(entry => entry.Value[0]);
+
     // Dates and ranks have accounting significance. The remaining fields only make duplicate stored facts reproducible.
     public static IOrderedEnumerable<ConsolidatedRevenueRow> Order(
         IEnumerable<ConsolidatedRevenueRow> rows
