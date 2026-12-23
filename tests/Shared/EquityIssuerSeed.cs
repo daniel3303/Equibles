@@ -129,6 +129,7 @@ internal static class EquityIssuerSeed
             TradingCurrency = currency,
             QuoteUnitMultiplier = 1m,
             IdentityState = EquityIdentityState.Verified,
+            IdentitySourceUrl = "https://example.test/directory",
             IsDirectoryListed = true,
         };
         security.Listings.Add(home);

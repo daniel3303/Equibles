@@ -12,7 +12,8 @@ public class EquityIssuerPresentation
     public Guid EquityListingId { get; set; }
 
     // Two navigations reach EquityListing, so a context that discovers this type without the CommonStocks module (any
-    // module whose entity points at an issuer) needs the pairing stated here.
+    // module whose entity points at an issuer) needs the pairing stated here. This is the line readers are shown: a read of
+    // the line a US CUSIP, symbol or position label belongs to takes UsEquityDirectory.MainLine.
     [ForeignKey(nameof(EquityListingId))]
     [InverseProperty(nameof(EquityListing.Presentation))]
     public virtual EquityListing Listing { get; set; }

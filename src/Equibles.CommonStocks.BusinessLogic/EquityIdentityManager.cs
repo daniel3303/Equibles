@@ -1342,7 +1342,7 @@ public class EquityIdentityManager
                 {
                     EquityIssuerId = commonStock.Id,
                     Cusip = cusip,
-                    EquitySecurityId = commonStock.Presentation.Listing.Security.Id,
+                    EquitySecurityId = UsEquityDirectory.MainLine(commonStock).Security.Id,
                     FirstSettledOn = dates?.FirstSettledOn,
                     LastSettledOn = dates?.LastSettledOn,
                 }
