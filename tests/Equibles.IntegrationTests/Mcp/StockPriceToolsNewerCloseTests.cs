@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.Core.Contracts;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Prices.Data.Models;
 using Equibles.Prices.Mcp.Contracts;
@@ -59,7 +60,16 @@ public class StockPriceToolsNewerCloseTests : ParadeDbMcpTestBase
         }
     }
 
-    private async Task<Guid> Seed()
+    private sealed class FailingSource(Exception failure) : INewerCloseSource
+    {
+        public Task<IReadOnlyDictionary<Guid, NewerClose>> GetNewerCloses(
+            IReadOnlyCollection<Guid> listingIds,
+            DailyBarHold hold,
+            CancellationToken cancellationToken = default
+        ) => throw failure;
+    }
+
+    private async Task<Guid> Seed(long volume = 1_000)
     {
         EquityIssuer issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
             Ticker: "ABCD",
@@ -85,7 +95,7 @@ public class StockPriceToolsNewerCloseTests : ParadeDbMcpTestBase
                     Low = close,
                     Close = close,
                     AdjustedClose = close,
-                    Volume = 1_000,
+                    Volume = volume,
                 }
             );
         await DbContext.SaveChangesAsync();
@@ -139,5 +149,32 @@ public class StockPriceToolsNewerCloseTests : ParadeDbMcpTestBase
         held.Calls.Should().ContainSingle().Which.Hold.Should().Be(hold);
         heldResult.Should().NotContain(Heading).And.NotContain("460.00");
         storedResult.Should().NotContain(Heading).And.NotContain("460.00");
+    }
+
+    [Fact]
+    public async Task AListingWithoutATradedBarStillStatesItsClose()
+    {
+        await Seed(volume: 0);
+        var source = new FixedSource(new NewerClose(NextDay, 460m, 450m));
+
+        var outcome = AnswerOutcome.Begin();
+        var result = await Sut(source).GetLatestClosingPrices(["XLON:ABCD"]);
+
+        result.Should().Contain("| XLON:ABCD | — | No data |");
+        result.Should().Contain("| XLON:ABCD | 2026-04-09 | 460.00 | +10.00 | +2.22% |");
+        result.Should().Contain("XLON:ABCD in GBP");
+        outcome.Read().Outcome.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task AFailingSourceLeavesTheStoredAnswer()
+    {
+        await Seed();
+        var before = await Sut(null).GetLatestClosingPrices(["XLON:ABCD"]);
+
+        var after = await Sut(new FailingSource(new InvalidOperationException("source down")))
+            .GetLatestClosingPrices(["XLON:ABCD"]);
+
+        after.Should().Be(before);
     }
 }

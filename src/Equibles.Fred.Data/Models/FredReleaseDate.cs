@@ -3,8 +3,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Fred.Data.Models;
 
-// A scheduled or realized publication date of a release. FRED's future dates come from its
-// release calendar (include_release_dates_with_no_data=true); other publishers' from their schedules.
+// A scheduled or realized publication date of a release. A US release's upcoming dates come from its
+// agency's own schedule, then FRED's release calendar (include_release_dates_with_no_data=true), then
+// the budget office's yearly schedule; other countries' from their publishers.
 [Index(nameof(FredReleaseId), nameof(Date), IsUnique = true)]
 [Index(nameof(Date))]
 public class FredReleaseDate

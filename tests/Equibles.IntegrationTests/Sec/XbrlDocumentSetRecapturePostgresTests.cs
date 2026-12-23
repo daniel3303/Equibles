@@ -276,7 +276,8 @@ public class XbrlDocumentSetRecapturePostgresTests(ParadeDbFixture fixture)
             await XbrlFactsExtractionWorker
                 .SelectDueDocuments(
                     new DocumentRepository(DbContext),
-                    DbContext.Set<FinancialFactsSyncStatus>()
+                    DbContext.Set<FinancialFactsSyncStatus>(),
+                    DbContext.Set<IssuerSecurityRegistration>()
                 )
                 .Select(d => d.Id)
                 .ToListAsync()
