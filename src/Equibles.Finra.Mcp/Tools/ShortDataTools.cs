@@ -476,7 +476,7 @@ public class ShortDataTools
                     return "No short interest data available.";
 
                 var query = _shortInterestRepository
-                    .GetBySettlementDate(latestDate)
+                    .GetUsBySettlementDate(latestDate)
                     .Include(s => s.Listing.Security.Issuer.Presentation.Listing)
                     .Where(s => s.DaysToCover != null)
                     .Where(s => s.AverageDailyVolume != null && s.AverageDailyVolume > 0);

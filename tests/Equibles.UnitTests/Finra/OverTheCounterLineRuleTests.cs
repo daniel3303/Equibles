@@ -3,7 +3,7 @@ using Equibles.Sec.Data.Models;
 
 namespace Equibles.UnitTests.Finra;
 
-public class OverTheCounterLineStartRuleTests
+public class OverTheCounterLineRuleTests
 {
     private const string Own = "641069406";
     private static readonly DateOnly First = new(2024, 5, 28);
@@ -39,10 +39,10 @@ public class OverTheCounterLineStartRuleTests
 
     [Fact]
     public void Start_NoSpanOfItsOwn_IsNone() =>
-        OverTheCounterLineStarts.Start(Own, [Other(First, Last)]).Should().BeNull();
+        OverTheCounterLineRule.Start(Own, [Other(First, Last)]).Should().BeNull();
 
     private static DateOnly? Start(params FailToDeliverCusipSpan[] others) =>
-        OverTheCounterLineStarts.Start(Own, [Span(Own, First, Last), .. others]);
+        OverTheCounterLineRule.Start(Own, [Span(Own, First, Last), .. others]);
 
     private static FailToDeliverCusipSpan Other(DateOnly first, DateOnly last) =>
         Span($"{first.DayNumber:D9}", first, last);

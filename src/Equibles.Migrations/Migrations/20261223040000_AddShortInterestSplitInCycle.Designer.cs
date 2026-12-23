@@ -14,7 +14,7 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261223031600_AddShortInterestSplitInCycle")]
+    [Migration("20261223040000_AddShortInterestSplitInCycle")]
     partial class AddShortInterestSplitInCycle
     {
         /// <inheritdoc />
@@ -9330,6 +9330,9 @@ namespace Equibles.Migrations.Migrations
                         .HasColumnType("integer");
 
                     b.Property<int>("MatcherVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("StatedQuarterVersion")
                         .HasColumnType("integer");
 
                     b.HasKey("Id");
