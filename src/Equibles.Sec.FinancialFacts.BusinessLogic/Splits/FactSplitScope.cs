@@ -15,7 +15,10 @@ internal static class FactSplitScope
     {
         if (split.ShareCountEvidence == StockSplitShareCountEvidence.Confirmed)
             return false;
-        if (split.PerShareEvidence == StockSplitPerShareEvidence.Unmoved)
+        if (
+            split.PerShareEvidence == StockSplitPerShareEvidence.Unmoved
+            && (kind != FactSplitKind.ObservedShareCount || IsBeyondCapitalReturn(split))
+        )
             return true;
         // Restated per-share figures prove their own unit moved, whatever the counts say: an issuer
         // reporting per receipt restates them for a ratio change that leaves its share count alone.
@@ -25,6 +28,15 @@ internal static class FactSplitScope
                 && split.PerShareEvidence == StockSplitPerShareEvidence.Moved
             );
     }
+
+    // A consolidation that comes with a cash return leaves earlier earnings per share unrestated and
+    // still cancels shares (IAS 33.29: Thomson Reuters' 0.964 of 2023 took 476 to 453 million), so
+    // unmoved earnings prove an unmoved literal count only at a ratio no such return reaches.
+    private const decimal CapitalReturnFactor = 1.5m;
+
+    private static bool IsBeyondCapitalReturn(StockSplit split) =>
+        SplitEvents.Ratio(split) is { } ratio
+        && (ratio >= CapitalReturnFactor || ratio <= 1m / CapitalReturnFactor);
 
     public static List<StockSplit> ForListing(
         FactSplitKind kind,

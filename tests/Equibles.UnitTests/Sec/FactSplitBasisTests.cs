@@ -570,4 +570,25 @@ public class FactSplitBasisTests
         restated.Value.Should().Be(4.96m);
         restated.Unresolved.Should().BeFalse();
     }
+
+    [Fact]
+    public void Restate_ThomsonReutersConsolidationWithACashReturn_StillMovesTheLiteralCount()
+    {
+        // Earnings per share are not restated for it (IAS 33.29), yet the shares were cancelled.
+        var split = JudgedSplit(
+            new DateOnly(2026, 5, 4),
+            1m,
+            1.015682m,
+            StockSplitPerShareEvidence.Unmoved
+        );
+        DateOnly yearEnd = new(2025, 12, 31),
+            filed = new(2026, 3, 5);
+        FactSplitRestatement Shown(decimal value, FactSplitKind kind) =>
+            FactSplitBasis.Restate(value, kind, yearEnd, filed, [split], ListingId);
+
+        Shown(3.34m, FactSplitKind.PerShare).Value.Should().Be(3.34m);
+        Shown(444_962_490m, FactSplitKind.ObservedShareCount)
+            .Value.Should()
+            .BeApproximately(438_092_326m, 1m);
+    }
 }
