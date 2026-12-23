@@ -3,6 +3,7 @@ using Equibles.CommonStocks.BusinessLogic.Websites;
 using Equibles.Core.AutoWiring;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.XbrlFilings;
+using Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
 using Equibles.Sec.HostedService.Contracts;
 using Equibles.Sec.HostedService.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,6 +21,7 @@ public static class ServiceCollectionExtensions
         services.TryAddScoped(provider =>
             (ISecFullTextSearchClient)provider.GetRequiredService<ISecEdgarClient>()
         );
+        services.TryAddScoped<CusipHandoverEvidenceLoader>();
 
         // The European filing index and the reports it addresses. The client paces itself and never follows
         // a redirect off its origin; the timeout is generous because one report ran to 125 MB.

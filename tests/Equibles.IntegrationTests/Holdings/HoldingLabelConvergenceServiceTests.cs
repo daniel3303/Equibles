@@ -422,6 +422,97 @@ public class HoldingLabelConvergenceServiceTests : IAsyncLifetime
             .Be(ended ? null : "CMDY");
     }
 
+    [Theory]
+    [InlineData(CusipHandoverReason.OldNotCommon)]
+    [InlineData(CusipHandoverReason.MainNotCommon)]
+    [InlineData(CusipHandoverReason.SameCoverPage)]
+    [InlineData(CusipHandoverReason.SiblingIsMain)]
+    [InlineData(CusipHandoverReason.TradedTogether)]
+    public async Task Converge_RetiredClassRefusedAsTheMainShares_TakesItsRowsOnce(
+        CusipHandoverReason reason
+    )
+    {
+        // Nothing but the verdict says the two are different classes.
+        await RetireClassA(coRegistered: false);
+        var classA = await SeedHolding(ClassACusip, null, shares: 3);
+        (await CreateService().Converge(CancellationToken.None)).Should().Be(0);
+        var before = await StoredFingerprint();
+        await SeedVerdict(CusipHandoverOutcome.Refused, reason);
+
+        (await CreateService().Converge(CancellationToken.None)).Should().Be(1);
+
+        (await Reload(classA)).ListedTicker.Should().Be("BF-A");
+        var after = await StoredFingerprint();
+        after.Should().NotBe(before);
+        (await CreateService().Converge(CancellationToken.None)).Should().Be(0);
+        (await StoredFingerprint()).Should().Be(after);
+    }
+
+    [Theory]
+    [InlineData(CusipHandoverOutcome.Refused, CusipHandoverReason.Bankruptcy, null)]
+    [InlineData(CusipHandoverOutcome.Undecided, CusipHandoverReason.NoProof, null)]
+    [InlineData(
+        CusipHandoverOutcome.Refused,
+        CusipHandoverReason.OldNotCommon,
+        CusipWithdrawalProof.InDoubt
+    )]
+    public async Task Converge_VerdictNamesNoClassOfTheIssuer_LeavesTheRows(
+        CusipHandoverOutcome outcome,
+        CusipHandoverReason reason,
+        CusipWithdrawalProof? withdrawal
+    )
+    {
+        await RetireClassA(coRegistered: false);
+        var classA = await SeedHolding(ClassACusip, null, shares: 3);
+        await SeedVerdict(outcome, reason, withdrawal);
+
+        (await CreateService().Converge(CancellationToken.None)).Should().Be(0);
+
+        (await Reload(classA)).ListedTicker.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Converge_RefusedPairOnASymbolThatStillTrades_ChangesNoFingerprint()
+    {
+        await CreateService().Converge(CancellationToken.None);
+        var before = await StoredFingerprint();
+        await SeedVerdict(CusipHandoverOutcome.Refused, CusipHandoverReason.TradedTogether);
+
+        await CreateService().Converge(CancellationToken.None);
+
+        (await StoredFingerprint()).Should().Be(before);
+    }
+
+    private async Task SeedVerdict(
+        CusipHandoverOutcome outcome,
+        CusipHandoverReason reason,
+        CusipWithdrawalProof? withdrawal = null
+    )
+    {
+        await using var seed = FreshContext();
+        seed.Add(
+            new CusipHandoverVerdict
+            {
+                EquityIssuerId = _issuerId,
+                ListedTicker = "BF-A",
+                Cusip = ClassACusip,
+                Verdict = outcome,
+                Reason = reason,
+                WithdrawalProof = withdrawal,
+                EvaluatedAt = DateTime.UtcNow,
+            }
+        );
+        await seed.SaveChangesAsync();
+    }
+
+    private async Task<string> StoredFingerprint()
+    {
+        await using var read = FreshContext();
+        return await read.Set<HoldingLabelConvergenceState>()
+            .Select(state => state.Fingerprint)
+            .SingleAsync();
+    }
+
     private async Task RetireClassA(bool coRegistered, string statedCusip = ClassACusip)
     {
         await using var seed = FreshContext();

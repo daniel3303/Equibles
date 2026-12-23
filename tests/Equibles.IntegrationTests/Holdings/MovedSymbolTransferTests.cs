@@ -8,6 +8,7 @@ using Equibles.Core.Contracts;
 using Equibles.Data;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.HostedService;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
@@ -35,6 +36,7 @@ public class MovedSymbolTransferTests : IAsyncLifetime
 
     private readonly ParadeDbFixture _fixture;
     private readonly List<EquiblesFinancialDbContext> _contexts = [];
+    private readonly HoldingsRealtimeReplaySignal _signal = new();
     private readonly ILogger<ListedCusipTransferService> _logger = Substitute.For<
         ILogger<ListedCusipTransferService>
     >();
@@ -88,6 +90,7 @@ public class MovedSymbolTransferTests : IAsyncLifetime
         var result = await Transfer();
 
         result.Should().Be(new Result(1, 1, 1, 0));
+        RecoveryWasRequested().Should().BeFalse();
         var moved = await Reload(fund);
         moved.EquityIssuerId.Should().Be(bitwise);
         moved.ListedTicker.Should().BeNull();
@@ -142,6 +145,7 @@ public class MovedSymbolTransferTests : IAsyncLifetime
             .ListedTicker.Should()
             .Be("HISF");
         (await Queued()).Should().Equal((staying.AccessionNumber, StoredReplay));
+        RecoveryWasRequested().Should().BeTrue();
     }
 
     [Fact]
@@ -475,6 +479,7 @@ public class MovedSymbolTransferTests : IAsyncLifetime
 
         await new ReusedSymbolClaimService(
             ScopeFactory(),
+            _signal,
             Substitute.For<ILogger<ReusedSymbolClaimService>>()
         ).Reconcile(CancellationToken.None);
 
@@ -546,6 +551,7 @@ public class MovedSymbolTransferTests : IAsyncLifetime
 
         await new ReusedSymbolClaimService(
             ScopeFactory(),
+            _signal,
             Substitute.For<ILogger<ReusedSymbolClaimService>>()
         ).Reconcile(CancellationToken.None);
 
@@ -795,13 +801,17 @@ public class MovedSymbolTransferTests : IAsyncLifetime
             )
             .Select(call => call.GetArguments()[2]!.ToString());
 
+    private bool RecoveryWasRequested() =>
+        _signal.WaitForRecoveryAsync(CancellationToken.None).IsCompletedSuccessfully;
+
     private Task<Result> Transfer(DateTime? historyFloor = null) =>
         new ListedCusipTransferService(
             ScopeFactory(),
             _logger,
             new HoldingsCorpusCoverage(
                 Options.Create(new WorkerOptions { MinSyncDate = historyFloor })
-            )
+            ),
+            _signal
         ).Transfer(CancellationToken.None);
 
     private EquiblesFinancialDbContext FreshContext()
