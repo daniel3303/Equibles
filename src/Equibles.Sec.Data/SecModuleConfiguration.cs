@@ -180,6 +180,12 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
             .OnDelete(DeleteBehavior.Restrict);
         builder.Entity<NCenServiceProvider>();
         builder.Entity<NCenDataSetImport>();
+        builder.Entity<ProspectusDataSetImport>();
+        builder
+            .Entity<FundClassFee>()
+            .Property(row => row.SetAside)
+            .HasConversion<string>()
+            .HasMaxLength(32);
         builder.Entity<NCenRegistrantReport>();
         builder.Entity<NCenFundReport>();
         builder.Entity<NCenFundAdviser>();

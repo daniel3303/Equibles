@@ -1,0 +1,232 @@
+using System.IO.Compression;
+using System.Text;
+using Equibles.Sec.HostedService.Helpers;
+using Equibles.Sec.HostedService.Models;
+
+namespace Equibles.UnitTests.Sec;
+
+/// <summary>
+/// The prospectus data set parser over real rows sliced from SEC's archives of 2025 Q4, 2026 Q2,
+/// October 2026 and November 2026.
+/// </summary>
+public class ProspectusDataSetParserTests
+{
+    [Fact]
+    public void Parse_KeepsTheFiledUnits_AndLeavesUntaggedLinesNull()
+    {
+        var fee = Fee("2026-11", "C000033067");
+
+        fee.TotalExpenses.Should().Be(0.0387m);
+        fee.ManagementFee.Should().Be(0.0100m);
+        fee.OtherExpenses.Should().Be(0.0287m);
+        fee.DistributionFee.Should().Be(0m);
+        fee.NetExpenses.Should().BeNull();
+        fee.FeeWaiver.Should().BeNull();
+        fee.NonPlanDistributionFee.Should().BeNull();
+        fee.ProspectusDate.Should().BeNull();
+        fee.EffectiveDate.Should().BeNull();
+        fee.WaiverEndDate.Should().BeNull();
+        fee.SeriesId.Should().Be("S000012125");
+        fee.ClassName.Should().Be("SERIES ONE CLASS D");
+        fee.Cik.Should().Be("5138");
+        fee.FormType.Should().Be("485BPOS");
+        fee.FilingDate.Should().Be(new DateOnly(2026, 11, 25));
+    }
+
+    [Fact]
+    public void Parse_AWaiver_KeepsGrossAndNetApart_WithItsEndDate()
+    {
+        var fee = Fee("2026-11", "C000276796");
+
+        fee.TotalExpenses.Should().Be(0.0042m);
+        fee.FeeWaiver.Should().Be(-0.0019m);
+        fee.NetExpenses.Should().Be(0.0023m);
+        fee.WaiverEndDate.Should().Be(new DateOnly(2027, 7, 31));
+        fee.ProspectusDate.Should().Be(new DateOnly(2026, 11, 2));
+    }
+
+    [Fact]
+    public void Parse_AProposedProspectus_IsLeftOut()
+    {
+        var data = Parse("2026-11");
+
+        data.ProposalCount.Should().Be(2);
+        data.AccessionNumbers.Should().Contain(["0001171520-26-000326", "0002109839-26-000013"]);
+        data.Fees.Select(fee => fee.ClassId).Should().NotContain(["C000264573", "C000276008"]);
+        data.UnknownForms.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Parse_AFormItDoesNotKnow_IsLeftOutAndNamed()
+    {
+        var data = Parse(
+            "2026-11",
+            (table, line) => table == "sub" ? line.Replace("\t485BPOS\t", "\tPOS AMI\t") : line
+        );
+
+        data.UnknownForms.Should().OnlyContain(form => form == "POS AMI").And.HaveCount(3);
+        data.Fees.Should().OnlyContain(fee => fee.FormType == "497");
+    }
+
+    // The data set names C000265930 on the rows of all three classes; only the context tells them apart.
+    [Fact]
+    public void Parse_ReadsTheClassFromTheTaggedContext_NotFromTheClassColumn()
+    {
+        var fees = Parse("2025q4").Fees;
+
+        fees.Select(fee => (fee.ClassId, fee.TotalExpenses, fee.NetExpenses, fee.IsSeriesProven))
+            .Should()
+            .BeEquivalentTo([
+                ("C000212343", (decimal?)0.0226m, (decimal?)0.0091m, false),
+                ("C000265930", (decimal?)0.0236m, (decimal?)0.0098m, true),
+                ("C000212344", (decimal?)0.0253m, (decimal?)0.0116m, false),
+            ]);
+        fees.Should().OnlyContain(fee => fee.SeriesId == "S000065632" && !fee.HasConflictingValues);
+        fees.Should().OnlyContain(fee => fee.WaiverEndDate == new DateOnly(2026, 8, 1));
+    }
+
+    [Fact]
+    public void Parse_AClassTaggedUnderAnotherSeriesThanSecRecords_IsLeftOut()
+    {
+        var data = Parse(
+            "2026-11",
+            (table, line) =>
+                table == "num"
+                    ? line.Replace("LegalEntity=S000105981", "LegalEntity=S000105982")
+                    : line
+        );
+
+        data.UnattributedCount.Should().Be(1);
+        data.Fees.Should().NotContain(fee => fee.ClassId == "C000276796");
+    }
+
+    [Fact]
+    public void Parse_OneFilingWithTwoValuesForALine_IsMarked_AndTheLineStaysEmpty()
+    {
+        var fee = Fee("2026-10", "C000254617");
+
+        fee.HasConflictingValues.Should().BeTrue();
+        fee.ManagementFee.Should().BeNull();
+        fee.TotalExpenses.Should().Be(0.0060m);
+    }
+
+    [Fact]
+    public void Parse_SeveralProspectusesInOneFiling_AreDatedOnlyWhenOneDateCanApply()
+    {
+        Fee("2026-11", "C000243953").ProspectusDate.Should().Be(new DateOnly(2026, 11, 27));
+
+        var differing = Parse("2026q2")
+            .Fees.Where(fee => fee.AccessionNumber == "0001104659-26-043871");
+        differing.Should().HaveCount(2).And.OnlyContain(fee => fee.ProspectusDate == null);
+
+        var named = Parse(
+            "2026q2",
+            (table, line) =>
+                table == "num"
+                    ? line.Replace(
+                        "Class=C000261610;DocumentInformationDocument=",
+                        "Class=C000261610;DocumentInformationDocument=CalamosAutocallableIncomeETF;Was="
+                    )
+                    : line
+        );
+        named
+            .Fees.Single(fee => fee.ClassId == "C000261610")
+            .ProspectusDate.Should()
+            .Be(new DateOnly(2025, 11, 28));
+    }
+
+    [Fact]
+    public void Parse_RecordsWhenTheFilerStatesFinerFiguresThanTheDataSetKeeps()
+    {
+        Fee("2026-11", "C000048838").FiledDecimals.Should().Be(6);
+        Fee("2026-11", "C000033067").FiledDecimals.Should().BeNull();
+    }
+
+    [Fact]
+    public void Parse_AMissingColumnOrAShortRow_IsRefused()
+    {
+        var renamed = () =>
+            Parse(
+                "2026-11",
+                (table, line) => table == "num" ? line.Replace("otherdims", "dims") : line
+            );
+        renamed.Should().Throw<InvalidDataException>().WithMessage("*num*otherdims*");
+
+        var shortened = () =>
+            Parse("2026-11", (table, line) => table == "scn" ? line.Replace("\tAMRGX", "") : line);
+        shortened.Should().Throw<InvalidDataException>().WithMessage("*scn line*fields*");
+    }
+
+    [Theory]
+    [InlineData("C000266406")] // management fee 0.65 beside a total of 0.0065
+    [InlineData("C000266407")] // 0.75 for both
+    [InlineData("C000274889")] // 0.05 for 0.05%
+    public void IsImplausible_APercentageTaggedAsAFraction_IsFound(string classId)
+    {
+        ProspectusFeeScale.IsImplausible(Fee("2026q2", classId)).Should().BeTrue();
+    }
+
+    [Fact]
+    public void IsImplausible_AnOrdinaryOrExpensiveTable_IsNot()
+    {
+        Parse("2026-11").Fees.Should().OnlyContain(fee => !ProspectusFeeScale.IsImplausible(fee));
+        // A fund of business development companies, as filed on 2025-07: 13.49% in all.
+        ProspectusFeeScale
+            .IsImplausible(
+                new ProspectusFeeData
+                {
+                    ManagementFee = 0.0075m,
+                    AcquiredFundFees = 0.1274m,
+                    TotalExpenses = 0.1349m,
+                }
+            )
+            .Should()
+            .BeFalse();
+        // A new share class whose waiver takes back nearly everything.
+        ProspectusFeeScale
+            .IsImplausible(
+                new ProspectusFeeData
+                {
+                    ManagementFee = 0.0095m,
+                    OtherExpenses = 1.0244m,
+                    TotalExpenses = 1.0339m,
+                    NetExpenses = 0.0095m,
+                }
+            )
+            .Should()
+            .BeFalse();
+    }
+
+    private static ProspectusFeeData Fee(string dataSet, string classId) =>
+        Parse(dataSet).Fees.Single(fee => fee.ClassId == classId);
+
+    private static ProspectusDataSetData Parse(
+        string dataSet,
+        Func<string, string, string> rewrite = null
+    )
+    {
+        using var zip = new MemoryStream();
+        using (var archive = new ZipArchive(zip, ZipArchiveMode.Create, leaveOpen: true))
+            foreach (var table in (string[])["sub", "scn", "num", "txt"])
+            {
+                var lines = File.ReadAllLines(
+                    Path.Combine(
+                        AppContext.BaseDirectory,
+                        "TestAssets",
+                        "Prospectus",
+                        dataSet,
+                        table + ".tsv"
+                    )
+                );
+                using var writer = new StreamWriter(
+                    archive.CreateEntry(table + ".tsv").Open(),
+                    new UTF8Encoding(false)
+                );
+                foreach (var line in lines)
+                    writer.Write((rewrite == null ? line : rewrite(table, line)) + "\n");
+            }
+        zip.Position = 0;
+        using var read = new ZipArchive(zip, ZipArchiveMode.Read);
+        return ProspectusDataSetParser.Parse(read);
+    }
+}

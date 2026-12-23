@@ -1,0 +1,10 @@
+adsh	tag	version	ddate	qtrs	series	class	measure	document	otherdims	lang	iprx	dcml	dimn	escaped	srclen	txtlen	footnote	footlen	context	value
+0000930413-26-001131	ProspectusDate	oef/2025	20251231	0						en-US	0	32767	0	0	10	10		0	Context_20251231_20251231	2026-04-28
+0000930413-26-001131	DocumentType	dei/2025	20251231	0						en-US	0	32767	0	0	7	7		0	Context_20251231_20251231	485BPOS
+0001104659-26-043871	ProspectusDate	oef/2026	20260331	0				CalamosAutocallableIncomeETF	DocumentInformationDocument=CalamosAutocallableIncomeETF;	en-US	0	32767	1	0	10	10		0	c1	2025-11-28
+0001104659-26-043871	ProspectusDate	oef/2026	20260331	0				CalamosNasdaqAutocallableIncomeETF	DocumentInformationDocument=CalamosNasdaqAutocallableIncomeETF;	en-US	0	32767	1	0	10	10		0	c2	2025-11-14
+0001104659-26-043871	DocumentType	dei/2026	20260331	0						en-US	0	32767	0	0	3	3		0	c0	497
+0001771146-26-000829	ProspectusDate	oef/2025	20260430	0						en-US	0	32767	0	0	10	10		0	c-1	2026-04-30
+0001771146-26-000829	DocumentType	dei/2025	20260430	0						en-US	0	32767	0	0	7	7		0	c-1	485BPOS
+0002078265-26-000269	DocumentType	dei/2025	20260531	0						en-US	0	32767	0	0	3	3		0	P05_29_2026To05_29_2026	497
+0002078265-26-000269	ProspectusDate	oef/2025	20260531	0						en-US	0	32767	0	0	10	10		0	P05_29_2026To05_29_2026	2026-05-29
