@@ -403,6 +403,29 @@ public class ShortInterestImportServiceOverTheCounterTests : ParadeDbMcpTestBase
         flags[plain].Should().BeFalse();
     }
 
+    // The volume markers are keyed by this hash, so a line entering it would re-import every date.
+    [Fact]
+    public async Task VolumeScope_IsUnchangedByTheOverTheCounterLines()
+    {
+        Us("HAVE");
+        Us("DUAL-B");
+        await Save();
+        var before = await VolumeScope();
+
+        OverTheCounter("NSRGY");
+        await Save();
+
+        (await VolumeScope()).Should().Be(before);
+    }
+
+    private async Task<string> VolumeScope()
+    {
+        var (lines, _) = await new TickerMapService(
+            Scope()
+        ).BuildUnfilteredNativeListed(CancellationToken.None, StringComparer.Ordinal);
+        return FinraImportScope.ResolveListingImportScope(lines, []);
+    }
+
     private Guid Us(string ticker, bool active = true)
     {
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
@@ -529,18 +552,7 @@ public class ShortInterestImportServiceOverTheCounterTests : ParadeDbMcpTestBase
 
     private Task Import(IFinraClient client, params string[] tickersToSync)
     {
-        var scopeFactory = ServiceScopeSubstitute.Create(
-            (typeof(EquityIssuerRepository), new EquityIssuerRepository(DbContext)),
-            (typeof(EquityListingRepository), new EquityListingRepository(DbContext)),
-            (typeof(ShortInterestRepository), new ShortInterestRepository(DbContext)),
-            (
-                typeof(OverTheCounterLineStarts),
-                new OverTheCounterLineStarts(
-                    new EquityListingRepository(DbContext),
-                    new FailToDeliverCusipSpanRepository(DbContext)
-                )
-            )
-        );
+        var scopeFactory = Scope();
         return new ShortInterestImportService(
             scopeFactory,
             Substitute.For<ILogger<ShortInterestImportService>>(),
@@ -559,4 +571,18 @@ public class ShortInterestImportServiceOverTheCounterTests : ParadeDbMcpTestBase
             )
         ).Import(CancellationToken.None);
     }
+
+    private IServiceScopeFactory Scope() =>
+        ServiceScopeSubstitute.Create(
+            (typeof(EquityIssuerRepository), new EquityIssuerRepository(DbContext)),
+            (typeof(EquityListingRepository), new EquityListingRepository(DbContext)),
+            (typeof(ShortInterestRepository), new ShortInterestRepository(DbContext)),
+            (
+                typeof(OverTheCounterLineStarts),
+                new OverTheCounterLineStarts(
+                    new EquityListingRepository(DbContext),
+                    new FailToDeliverCusipSpanRepository(DbContext)
+                )
+            )
+        );
 }
