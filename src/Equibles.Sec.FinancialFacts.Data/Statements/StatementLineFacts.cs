@@ -269,7 +269,7 @@ public static class StatementLineFacts
         var statement = facts.ToList();
         var units = new SeriesUnits(statement);
         return statement
-            .GroupBy(f => f.FinancialConceptId)
+            .GroupBy(f => f.AliasRankConceptId)
             .Select(g => new
             {
                 ConceptId = g.Key,
@@ -605,11 +605,24 @@ public static class StatementLineFacts
             )
             {
                 if (!StatementQuarterDerivation.IsDerived(fact))
-                    return (reference, fact);
+                    return (StatedUnder(reference, conceptId, fact), fact);
                 if (derivedFallback.Item2 == null)
                     derivedFallback = (reference, fact);
             }
         }
         return derivedFallback;
+
+        // A total standing in a part's place is named by the tag its filing states it under.
+        FinancialConceptAliases.ConceptRef StatedUnder(
+            FinancialConceptAliases.ConceptRef place,
+            Guid placeId,
+            FinancialFact fact
+        ) =>
+            fact.FinancialConceptId == placeId
+                ? place
+                : concepts.FirstOrDefault(concept =>
+                    conceptIdByKey.TryGetValue((concept.Taxonomy, concept.Tag), out var id)
+                    && id == fact.FinancialConceptId
+                ) ?? place;
     }
 }

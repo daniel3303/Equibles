@@ -55,18 +55,21 @@ public static class BankTopLine
     /// newest period alone. Each fiscal year keeps one
     /// measure, so a derived fourth quarter (the year less its first three quarters) never subtracts
     /// one measure from the other. Revenue figures their own filing shows to be slices of the top
-    /// line drop first (<see cref="RevenueSlices"/>).
+    /// line drop first (<see cref="RevenueSlices"/>), and <paramref name="totals"/> puts each proven
+    /// total in its part's place (<see cref="RevenueTotalProof"/>).
     /// </summary>
     public static (List<FinancialFact> Facts, Dictionary<Guid, int> Priority) Fold(
         IReadOnlyCollection<FinancialFact> revenue,
         IReadOnlyCollection<FinancialFact> netInterestIncome,
         IReadOnlyCollection<FinancialFact> noninterestIncome,
         IReadOnlyDictionary<Guid, int> revenuePriority,
-        IReadOnlyCollection<FinancialFact> interestExpense = null
+        IReadOnlyCollection<FinancialFact> interestExpense = null,
+        RevenueTotals totals = null
     )
     {
-        // Every revenue read passes here, so a figure its own filing shows is a slice leaves first.
-        revenue = RevenueSlices.Without(revenue);
+        // Every revenue read passes here, so a figure its own filing shows is a slice leaves first,
+        // then a part its own filing proves is one gives its place to the total.
+        revenue = (totals ?? RevenueTotals.None).Read(RevenueSlices.Without(revenue));
         var priority = new Dictionary<Guid, int>(revenuePriority);
         var sums = Sums(netInterestIncome, noninterestIncome);
         if (sums.Count == 0)
@@ -155,7 +158,7 @@ public static class BankTopLine
             .Where(IsConsolidatedDuration)
             .OrderByDescending(f => f.PeriodEnd)
             .ThenBy(Span)
-            .ThenBy(f => revenuePriority.GetValueOrDefault(f.FinancialConceptId, int.MaxValue))
+            .ThenBy(f => revenuePriority.GetValueOrDefault(f.AliasRankConceptId, int.MaxValue))
             .ThenByDescending(f => f.FiledDate)
             .ThenByDescending(f => f.AccessionNumber, StringComparer.Ordinal)
             .FirstOrDefault();

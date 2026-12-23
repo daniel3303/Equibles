@@ -12,7 +12,8 @@ public class IsinShareClassLookupRepository(EquiblesFinancialDbContext dbContext
     /// issuer holds no CIK (only such an issuer can be the venue half of a company that also trades in
     /// the US under an SEC registration), or whose security trades outside the US while its issuer holds
     /// an active US line on a security without an ISIN (the same share's US line, split from it). A US
-    /// share's ISIN beside the issuer's other US lines, such as its preferreds, is never one.
+    /// share's ISIN beside the issuer's other US lines, such as its preferreds, is never one, and a second line does
+    /// not make a US share trade outside the US.
     /// </summary>
     public Task<List<string>> GetDue(DateTime now, int take, CancellationToken cancellationToken) =>
         DbContext
@@ -22,7 +23,7 @@ public class IsinShareClassLookupRepository(EquiblesFinancialDbContext dbContext
                 && (
                     security.Issuer.Cik == null
                     || security.Listings.Any(listing =>
-                        listing.Active && listing.MarketCountryCode != "US"
+                        listing.Active && !listing.IsSecondLine && listing.MarketCountryCode != "US"
                     )
                         && security.Issuer.Securities.Any(other =>
                             other.Isin == null

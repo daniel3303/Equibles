@@ -1,0 +1,963 @@
+using System.Text;
+using System.Text.Json;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.CorporateActions.Repositories;
+using Equibles.IntegrationTests.Helpers;
+using Equibles.IntegrationTests.Mcp.Server;
+using Equibles.Mcp;
+using Equibles.Media.Data.Models;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.Mcp.Captures;
+using Equibles.Sec.FinancialFacts.Mcp.Tools;
+using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.Repositories;
+using Equibles.Web.Services;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit;
+using File = Equibles.Media.Data.Models.File;
+
+namespace Equibles.IntegrationTests.Sec;
+
+/// <summary>
+/// The revenue totals a filer's own statements prove (RevenueTotalProof), on real Postgres so the
+/// loader's queries are what runs. Figures are Lands' End's for fiscal 2024, in thousands: its Revenues
+/// tag holds one part of the net revenue its statements show.
+/// </summary>
+[Collection(ParadeDbCollection.Name)]
+public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
+{
+    private const string FirstAnnual = "0000950170-25-046044";
+    private const string SecondAnnual = "0001193125-26-126210";
+    private static readonly DateOnly Start = new(2024, 2, 3);
+    private static readonly DateOnly YearEnd = new(2025, 1, 31);
+    private static readonly RevenueTotalsOptIn OptIn = new();
+
+    /// <summary>
+    /// What a host registers beside the tools. An annual facts reader states no year of its own while the
+    /// host's switch for it is off, and the year while it is on.
+    /// </summary>
+    public enum Host
+    {
+        Bare,
+        SilentAnnualReader,
+        AnnualReader,
+        OptedIn,
+        OptedInWithSilentAnnualReader,
+        OptedInWithAnnualReader,
+    }
+
+    [Fact]
+    public async Task Load_EveryPeriodOfTheYearIsProven_ProvesEachFiling()
+    {
+        var issuer = await Seed();
+
+        var totals = await Load(new FinancialFactRepository(DbContext), issuer);
+
+        totals.Claims.Should().HaveCount(7);
+        totals
+            .Claims.Where(claim => claim.Filing.End == YearEnd)
+            .Select(claim => (claim.Filing.AccessionNumber, claim.Total))
+            .Should()
+            .BeEquivalentTo([(FirstAnnual, 1_362_935_000m), (SecondAnnual, 1_362_935_000m)]);
+    }
+
+    // The annual report's costs leave out the cost of sales, so without its statement nothing settles
+    // the year, and the quarters inside it keep the tag the year keeps.
+    [Fact]
+    public async Task Load_TheAnnualStatementIsNotStored_LeavesTheWholeYear()
+    {
+        var issuer = await Seed(withStatements: false);
+
+        var totals = await Load(new FinancialFactRepository(DbContext), issuer);
+
+        totals.Claims.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Load_KnownOnADay_ReadsOnlyTheFilingsKnownThen()
+    {
+        var issuer = await Seed();
+        var repository = new FinancialFactRepository(DbContext).KnownOn(new DateOnly(2025, 4, 1));
+
+        var totals = await Load(repository, issuer);
+
+        totals
+            .Claims.Should()
+            .ContainSingle()
+            .Which.Filing.AccessionNumber.Should()
+            .Be(FirstAnnual);
+    }
+
+    [Fact]
+    public async Task GetFinancialFact_ProvenYear_ShowsTheTotalAndItsFourthQuarter()
+    {
+        await Seed();
+
+        var latest = await Sut().GetFinancialFact("LE", "revenue");
+        var original = await Sut().GetFinancialFact("LE", "revenue", asOriginallyReported: true);
+        var compared = await Sut().CompareFinancialFact("LE", "revenue", 2024);
+
+        latest.Should().Contain("1,362,935").And.NotContain("1,154,442");
+        // The year less the nine months, both on the total.
+        latest.Should().Contain("441,663");
+        original.Should().Contain("1,362,935").And.NotContain("1,154,442");
+        compared.Should().Contain("1,362,935").And.NotContain("1,154,442");
+    }
+
+    [Fact]
+    public async Task GetFinancialStatement_ProvenYear_ShowsTheTotal()
+    {
+        await Seed();
+        var sut = Statements();
+
+        var year = await sut.GetFinancialStatement("LE", year: 2024, period: "FY");
+        var fourth = await sut.GetFinancialStatement("LE", year: 2024, period: "Q4");
+
+        year.Should().Contain("1,362,935").And.NotContain("1,154,442");
+        fourth.Should().Contain("441,663").And.NotContain("381,853");
+    }
+
+    // A host that has not opted in keeps the tagged part, and the fourth quarter worked out from it, whatever
+    // its annual facts reader says. The year such a reader states is its own either way.
+    [Theory]
+    [InlineData(Host.Bare, "1,154,442", "381,853")]
+    [InlineData(Host.SilentAnnualReader, "1,154,442", "381,853")]
+    [InlineData(Host.AnnualReader, "1,200,000", "381,853")]
+    [InlineData(Host.OptedIn, "1,362,935", "441,663")]
+    [InlineData(Host.OptedInWithSilentAnnualReader, "1,362,935", "441,663")]
+    [InlineData(Host.OptedInWithAnnualReader, "1,200,000", "441,663")]
+    public async Task Tools_ReadTheTotalOnlyWhereTheHostOptedIn(
+        Host host,
+        string year,
+        string fourth
+    )
+    {
+        var issuer = await Seed();
+        Member(issuer, SecondAnnual, new(2026, 3, 26), "le:DomesticMember", 1_000_000);
+        Member(issuer, SecondAnnual, new(2026, 3, 26), "le:OverseasMember", 154_442);
+        await DbContext.SaveChangesAsync();
+        string[] others =
+        [
+            .. new[] { "1,154,442", "1,200,000", "1,362,935", "381,853", "441,663" }.Except([
+                year,
+                fourth,
+            ]),
+        ];
+
+        using var captured = McpResultCapture.Begin();
+        var fact = await Sut(host).GetFinancialFact("LE", "revenue");
+        var compared = await Sut(host).CompareFinancialFact("LE", "revenue", 2024);
+        var annual = await Statements(host).GetFinancialStatement("LE", year: 2024, period: "FY");
+        var quarter = await Statements(host).GetFinancialStatement("LE", year: 2024, period: "Q4");
+        var breakdown = await Breakdown(host).GetRevenueBreakdown("LE");
+
+        fact.Should().Contain(year).And.Contain(fourth).And.NotContainAny(others);
+        compared.Should().Contain(year).And.NotContainAny(others);
+        annual.Should().Contain(year).And.NotContainAny(others);
+        quarter.Should().Contain(fourth).And.NotContainAny(others);
+        breakdown.Should().Contain(year).And.NotContainAny(others);
+        captured
+            .Results.OfType<FinancialFactHistoryCapture>()
+            .Single()
+            .Rows.Where(row => row.PeriodEnd == YearEnd)
+            .Select(row => (row.Value / 1_000).ToString("N0"))
+            .Should()
+            .BeEquivalentTo([year, fourth]);
+    }
+
+    // A host that builds the comparison itself passes the opt-in too, so leaving it out keeps the part.
+    [Theory]
+    [InlineData(Host.Bare, 1_154_442)]
+    [InlineData(Host.SilentAnnualReader, 1_154_442)]
+    [InlineData(Host.AnnualReader, 1_200_000)]
+    [InlineData(Host.OptedIn, 1_362_935)]
+    [InlineData(Host.OptedInWithSilentAnnualReader, 1_362_935)]
+    [InlineData(Host.OptedInWithAnnualReader, 1_200_000)]
+    public async Task Compare_ReadsTheTotalOnlyWhereTheHostOptedIn(Host host, decimal thousands)
+    {
+        var issuer = await Seed();
+        FinancialConceptAliases.TryResolve(BankTopLine.RevenueAlias, out var concepts);
+
+        var comparison = await new FinancialFactComparisonReader(
+            new StatementFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            annualFactsReader: AnnualReader(host),
+            revenueTotalsOptIn: OptInOf(host)
+        ).Compare(concepts, [issuer], 2024, SecFiscalPeriod.FullYear, calendar: false);
+
+        comparison.BestByIssuer[issuer.Id].Value.Should().Be(thousands * 1_000);
+    }
+
+    [Fact]
+    public async Task McpServer_AsItsHostRegistersTheTools_ReadsTheTotal()
+    {
+        await Seed();
+        await using var server = new McpServerFixture(Fixture);
+        await using var scope = server.Services.CreateAsyncScope();
+
+        var shown = await ActivatorUtilities
+            .CreateInstance<FinancialFactsTools>(scope.ServiceProvider)
+            .GetFinancialFact("LE", "revenue");
+
+        shown.Should().Contain("1,362,935").And.NotContain("1,154,442");
+    }
+
+    [Fact]
+    public async Task WebFinancialsTab_AsItsHostRegistersTheService_ReadsTheTotal()
+    {
+        var issuer = await Seed();
+        var builder = WebApplication.CreateBuilder();
+        builder.Configuration["ConnectionStrings:DefaultConnection"] = Fixture.ConnectionString;
+        Equibles.Web.Program.ConfigureServices(builder);
+        await using var host = builder.Build();
+        await using var scope = host.Services.CreateAsyncScope();
+
+        var tab = await scope
+            .ServiceProvider.GetRequiredService<StockTabService>()
+            .LoadFinancialsTab(
+                issuer,
+                FinancialStatementType.IncomeStatement,
+                2024,
+                SecFiscalPeriod.FullYear
+            );
+
+        tab.Lines.Should().Contain(line => line.Value == 1_362_935_000m);
+        tab.Lines.Should().NotContain(line => line.Value == 1_154_442_000m);
+    }
+
+    // The year keeps today's tag whole, its fourth quarter included.
+    [Fact]
+    public async Task GetFinancialFact_HeldYear_KeepsTheYearAndItsFourthQuarter()
+    {
+        await Seed(withStatements: false);
+
+        var latest = await Sut().GetFinancialFact("LE", "revenue");
+
+        latest.Should().Contain("1,154,442").And.Contain("381,853");
+    }
+
+    // Materion's first quarters: 2018 states the total beside a part, 2017 only the part, which its own
+    // cost and gross profit contradict. Both figures stay shown.
+    [Fact]
+    public async Task Load_AnotherFilingStatesOnlyThePart_RefusesTheComparison()
+    {
+        var issuer = await SeedMaterion();
+
+        var totals = await Load(new FinancialFactRepository(DbContext), issuer);
+        var shown = await Sut().GetFinancialFact("LE", "revenue");
+
+        totals.Comparable(await Read(totals, issuer)).Should().BeFalse();
+        shown.Should().Contain("303,467").And.Contain("16,502");
+    }
+
+    // Lichen's 2024 report adds up to the same tag that names a part a year later.
+    [Fact]
+    public async Task Load_TheOtherFilingAddsUpToItsFigure_AllowsTheComparison()
+    {
+        var issuer = AddIssuer();
+        Annual(
+            issuer,
+            "0001185185-26-001520",
+            2025,
+            ("Revenues", 809),
+            ("RevenueFromContractWithCustomerIncludingAssessedTax", 24_518),
+            ("GrossProfit", 9_137),
+            ("CostOfRevenue", 15_381)
+        );
+        Annual(
+            issuer,
+            "0001213900-25-036244",
+            2024,
+            ("Revenues", 41_477),
+            ("GrossProfit", 25_674),
+            ("CostOfRevenue", 15_803)
+        );
+        await DbContext.SaveChangesAsync();
+
+        var totals = await Load(new FinancialFactRepository(DbContext), issuer);
+        var figures = await Read(totals, issuer);
+
+        figures.Select(f => f.Value).Should().BeEquivalentTo([24_518_000m, 41_477_000m]);
+        totals.Comparable(figures).Should().BeTrue();
+    }
+
+    // Sonendo's 2023 report states two cost tags that differ, so only its income statement can show the
+    // figure is the total. Its second revenue tag, which states the same figure, is left out here.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Load_OnlyTheStatementNamesTheOtherFigure_FollowsTheStatement(bool stored)
+    {
+        const string before = "0000950170-24-029257";
+        var issuer = AddIssuer();
+        Annual(
+            issuer,
+            "0000950170-25-045214",
+            2024,
+            ("Revenues", 33_200),
+            ("RevenueFromContractWithCustomerExcludingAssessedTax", 31_702),
+            ("GrossProfit", 11_842),
+            ("CostOfRevenue", 19_860),
+            ("OperatingExpenses", 41_208),
+            ("OperatingIncomeLoss", -29_366)
+        );
+        Annual(
+            issuer,
+            before,
+            2023,
+            ("Revenues", 43_865),
+            ("GrossProfit", 10_722),
+            ("CostOfRevenue", 33_143),
+            ("CostOfGoodsAndServicesSold", 31_559),
+            ("OperatingExpenses", 68_465),
+            ("OperatingIncomeLoss", -57_743)
+        );
+        if (stored)
+            AddStatement(issuer, before, new(2024, 3, 13), new(2023, 12, 31), "Revenues", 43_865);
+        await DbContext.SaveChangesAsync();
+
+        var totals = await Load(new FinancialFactRepository(DbContext), issuer);
+
+        totals.Claims.Should().ContainSingle().Which.Total.Should().Be(31_702_000);
+        totals.Comparable(await Read(totals, issuer)).Should().Be(stored);
+    }
+
+    // Invented figures. The other company's nine months would make the first one's 20M a slice of its
+    // contract revenue, had the two histories been judged as one.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Load_AnotherCompanyInTheBatch_LeavesTheVerdict(bool batched, bool reversed)
+    {
+        var issuer = AddIssuer();
+        var other = AddIssuer("OTHR");
+        void Own() =>
+            Annual(
+                issuer,
+                "0000000001-26-000001",
+                2025,
+                ("Revenues", 20_000),
+                ("RevenueFromContractWithCustomerExcludingAssessedTax", 100_000),
+                ("GrossProfit", 40_000),
+                ("CostOfRevenue", 60_000)
+            );
+        void Others() =>
+            Figures(
+                other,
+                ("0000000002-25-000003", new(2025, 11, 1), SecFiscalPeriod.Q3),
+                new(2025, 1, 1),
+                new(2025, 9, 30),
+                ("RevenueFromContractWithCustomerExcludingAssessedTax", 70_000)
+            );
+        foreach (var write in reversed ? new[] { Others, Own } : [Own, Others])
+        {
+            write();
+            await DbContext.SaveChangesAsync();
+        }
+        Guid[] batch = batched ? [issuer.Id, other.Id] : [issuer.Id];
+
+        var totals = await RevenueTotalFacts.Load(
+            OptIn,
+            new FinancialFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            reversed ? [.. batch.Reverse()] : batch
+        );
+
+        var claim = totals.Claims.Should().ContainSingle().Subject;
+        (claim.Filing.IssuerId, claim.Part, claim.Total)
+            .Should()
+            .Be((issuer.Id, 20_000_000m, 100_000_000m));
+    }
+
+    // Two companies can file one report, and each states its own income statement in it.
+    [Fact]
+    public async Task Load_AJointFiling_ReadsEachCompanysOwnStatement()
+    {
+        const string joint = "0000000001-26-000001";
+        const string contract = "RevenueFromContractWithCustomerExcludingAssessedTax";
+        var parent = AddIssuer();
+        var subsidiary = AddIssuer("OTHR");
+        foreach (var issuer in new[] { parent, subsidiary })
+            Annual(
+                issuer,
+                joint,
+                2025,
+                ("Revenues", 20_000),
+                (contract, 100_000),
+                ("GrossProfit", 40_000),
+                ("CostOfRevenue", 60_000)
+            );
+        AddStatement(parent, joint, new(2026, 3, 1), new(2025, 12, 31), contract, 100_000);
+        AddStatement(subsidiary, joint, new(2026, 3, 1), new(2025, 12, 31), "Revenues", 20_000);
+        await DbContext.SaveChangesAsync();
+
+        var totals = await RevenueTotalFacts.Load(
+            OptIn,
+            new FinancialFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            [parent.Id, subsidiary.Id]
+        );
+
+        totals.Claims.Should().ContainSingle().Which.Filing.IssuerId.Should().Be(parent.Id);
+    }
+
+    // A filing after the day is no evidence on that day's reading. Andersons' figures, with the filings of
+    // 2017's first quarter in an invented order: the part's tag first, the total's tag a year later.
+    [Fact]
+    public async Task Load_TheRestatementIsFiledLater_IsNoEvidenceBeforeIt()
+    {
+        var issuer = AddIssuer();
+        Figures(
+            issuer,
+            ("0000821026-16-000079", new(2016, 5, 6), SecFiscalPeriod.Q1),
+            new(2016, 1, 1),
+            new(2016, 3, 31),
+            ("Revenues", 2_077),
+            ("SalesRevenueNet", 887_879),
+            ("GrossProfit", 67_755),
+            ("CostOfGoodsAndServicesSold", 820_124)
+        );
+        Figures(
+            issuer,
+            ("0000821026-18-000026", new(2018, 5, 8), SecFiscalPeriod.Q1),
+            new(2017, 1, 1),
+            new(2017, 3, 31),
+            ("Revenues", 852_016)
+        );
+        Figures(
+            issuer,
+            ("0000821026-19-000026", new(2019, 5, 8), SecFiscalPeriod.Q1),
+            new(2017, 1, 1),
+            new(2017, 3, 31),
+            ("SalesRevenueNet", 852_016)
+        );
+        await DbContext.SaveChangesAsync();
+
+        foreach (
+            var (day, comparable) in new[]
+            {
+                (new DateOnly(2018, 12, 31), false),
+                (new(2019, 12, 31), true),
+            }
+        )
+        {
+            var repository = new FinancialFactRepository(DbContext).KnownOn(day);
+            var totals = await Load(repository, issuer);
+            var known = (await Read(totals, issuer)).Where(f => f.FiledDate <= day).ToList();
+            var part = await repository
+                .GetConsolidatedByIssuerIds([issuer.Id])
+                .Where(f => f.Value == 852_016_000 && f.FinancialConcept.Tag == "Revenues")
+                .SingleAsync();
+
+            totals
+                .Comparable([known.Single(f => f.Value == 887_879_000), part])
+                .Should()
+                .Be(comparable);
+            totals
+                .AsOriginallyReported()
+                .Comparable([known.Single(f => f.Value == 887_879_000), part])
+                .Should()
+                .BeFalse();
+        }
+    }
+
+    // The members belong to the part's tag. The later report names every one of them, which only the
+    // part's own figure for the year shows, so the member it dropped does not come back.
+    [Fact]
+    public async Task GetRevenueBreakdown_ProvenYear_StillReconcilesThePartsMembers()
+    {
+        var issuer = await Seed();
+        Member(issuer, FirstAnnual, new(2025, 3, 27), "le:OldRegionMember", 300_000);
+        Member(issuer, SecondAnnual, new(2026, 3, 26), "le:DomesticMember", 1_000_000);
+        Member(issuer, SecondAnnual, new(2026, 3, 26), "le:OverseasMember", 154_442);
+        await DbContext.SaveChangesAsync();
+
+        var result = await Breakdown().GetRevenueBreakdown("LE");
+
+        result.Should().Contain("1,362,935,000").And.Contain("1,000,000,000");
+        result.Should().Contain("154,442,000").And.NotContain("Old Region");
+    }
+
+    // Invented: the figure tagged as gross profit is the operating income. The warning reads the revenue
+    // and cost history as filed, and the statement works the line out from the proven total.
+    [Fact]
+    public async Task GrossProfit_ProvenYear_StillShowsTheMistaggedFigure()
+    {
+        const string accession = "0000000001-26-000001";
+        const string contract = "RevenueFromContractWithCustomerExcludingAssessedTax";
+        var issuer = AddIssuer();
+        Annual(
+            issuer,
+            accession,
+            2025,
+            ("Revenues", 20_000),
+            (contract, 100_000),
+            ("CostOfRevenue", 60_000),
+            ("CostsAndExpenses", 81_000),
+            ("OperatingIncomeLoss", 19_000),
+            ("GrossProfit", 19_000)
+        );
+        AddStatement(issuer, accession, new(2026, 3, 1), new(2025, 12, 31), contract, 100_000);
+        await DbContext.SaveChangesAsync();
+
+        var revenue = await Sut().GetFinancialFact("LE", "revenue");
+        var grossProfit = await Sut().GetFinancialFact("LE", "gross-profit");
+        var statement = await Statements().GetFinancialStatement("LE", year: 2025, period: "FY");
+
+        revenue.Should().Contain("100,000,000").And.NotContain("20,000,000");
+        grossProfit.Should().Contain("19,000,000").And.Contain("Tag warning");
+        statement.Should().Contain("40,000,000").And.Contain("tagged as gross profit");
+    }
+
+    // The figure of each period as a reader picks it, the alias's first tag first.
+    private async Task<List<FinancialFact>> Read(RevenueTotals totals, EquityIssuer issuer)
+    {
+        var concepts = await DbContext
+            .Set<FinancialConcept>()
+            .ToDictionaryAsync(c => c.Id, c => c.Tag);
+        var ranks = RevenueTotalProof
+            .RevenueConcepts.Select((c, rank) => (c.Tag, Rank: rank))
+            .ToDictionary(c => c.Tag, c => c.Rank);
+        var priority = concepts
+            .Where(c => ranks.ContainsKey(c.Value))
+            .ToDictionary(c => c.Key, c => ranks[c.Value]);
+        var revenue = await new FinancialFactRepository(DbContext)
+            .GetConsolidatedByIssuerIds([issuer.Id])
+            .Where(f => priority.Keys.Contains(f.FinancialConceptId))
+            .ToListAsync();
+        return totals
+            .Read(revenue)
+            .GroupBy(f => (f.PeriodStart, f.PeriodEnd))
+            .Select(period => FinancialFactSeriesShaper.PickBestFact(period, priority))
+            .ToList();
+    }
+
+    private EquityIssuer AddIssuer(string ticker = "LE")
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: ticker,
+            Name: "Test issuer"
+        );
+        DbContext.Add(issuer);
+        return issuer;
+    }
+
+    private async Task<EquityIssuer> SeedMaterion()
+    {
+        var issuer = AddIssuer();
+        Figures(
+            issuer,
+            ("0001104657-19-000039", new(2019, 4, 25), SecFiscalPeriod.Q1),
+            new(2018, 1, 1),
+            new(2018, 3, 30),
+            ("Revenues", 11_680),
+            ("RevenueFromContractWithCustomerExcludingAssessedTax", 303_467),
+            ("GrossProfit", 58_280),
+            ("CostOfGoodsAndServicesSold", 245_187)
+        );
+        Figures(
+            issuer,
+            ("0001104657-18-000032", new(2018, 4, 26), SecFiscalPeriod.Q1),
+            new(2017, 1, 1),
+            new(2017, 3, 31),
+            ("Revenues", 16_502),
+            ("GrossProfit", 43_156),
+            ("CostOfGoodsSold", 197_513)
+        );
+        await DbContext.SaveChangesAsync();
+        return issuer;
+    }
+
+    private void Annual(
+        EquityIssuer issuer,
+        string accession,
+        int year,
+        params (string Tag, decimal Thousands)[] figures
+    ) =>
+        Figures(
+            issuer,
+            (accession, new(year + 1, 3, 1), SecFiscalPeriod.FullYear),
+            new(year, 1, 1),
+            new(year, 12, 31),
+            figures
+        );
+
+    private void Figures(
+        EquityIssuer issuer,
+        (string Accession, DateOnly Filed, SecFiscalPeriod Period) filing,
+        DateOnly start,
+        DateOnly end,
+        params (string Tag, decimal Thousands)[] figures
+    ) =>
+        DbContext.AddRange(
+            figures.Select(figure => new FinancialFact
+            {
+                EquityIssuerId = issuer.Id,
+                FinancialConcept = Concept(figure.Tag),
+                Unit = "USD",
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = start,
+                PeriodEnd = end,
+                Value = figure.Thousands * 1_000,
+                FiscalYear = start.Year,
+                FiscalPeriod = filing.Period,
+                Form =
+                    filing.Period == SecFiscalPeriod.FullYear
+                        ? DocumentType.TenK
+                        : DocumentType.TenQ,
+                FiledDate = filing.Filed,
+                AccessionNumber = filing.Accession,
+                DimensionsKey = "",
+            })
+        );
+
+    private FinancialConcept Concept(string tag)
+    {
+        var concept = DbContext.Set<FinancialConcept>().Local.FirstOrDefault(c => c.Tag == tag);
+        if (concept != null)
+            return concept;
+        concept = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = tag,
+            Label = tag,
+        };
+        DbContext.Add(concept);
+        return concept;
+    }
+
+    private static RevenueTotalsOptIn OptInOf(Host host) => host >= Host.OptedIn ? OptIn : null;
+
+    private static IAnnualFinancialFactsReader AnnualReader(Host host) =>
+        host switch
+        {
+            Host.SilentAnnualReader or Host.OptedInWithSilentAnnualReader => new LaterReportsReader(
+                null
+            ),
+            Host.AnnualReader or Host.OptedInWithAnnualReader => new LaterReportsReader(
+                new(
+                    new Dictionary<AnnualFactsMetric, IReadOnlyList<AnnualFact>>
+                    {
+                        [AnnualFactsMetric.Revenue] =
+                        [
+                            FakeAnnualFactsReader.Figure(2024, 1_200_000_000) with
+                            {
+                                PeriodStart = Start,
+                                PeriodEnd = YearEnd,
+                            },
+                        ],
+                    }
+                )
+            ),
+            _ => null,
+        };
+
+    // Opting in to later reports is another choice than opting in to proven totals.
+    private sealed class LaterReportsReader(AnnualFactsReading reading)
+        : IAnnualFinancialFactsReader
+    {
+        public bool ReadsLaterReports => true;
+
+        public Task<AnnualFactsReading> Read(
+            EquityIssuer issuer,
+            CancellationToken cancellationToken = default
+        ) => Task.FromResult(reading);
+    }
+
+    private Task<RevenueTotals> Load(FinancialFactRepository repository, EquityIssuer issuer) =>
+        RevenueTotalFacts.Load(
+            OptIn,
+            repository,
+            new FinancialConceptRepository(DbContext),
+            [issuer.Id]
+        );
+
+    private void Member(
+        EquityIssuer issuer,
+        string accession,
+        DateOnly filed,
+        string member,
+        decimal thousands
+    ) =>
+        DbContext.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = issuer.Id,
+                FinancialConcept = Concept("Revenues"),
+                Unit = "USD",
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = Start,
+                PeriodEnd = YearEnd,
+                Value = thousands * 1_000,
+                FiscalYear = 2024,
+                FiscalPeriod = SecFiscalPeriod.FullYear,
+                Form = DocumentType.TenK,
+                FiledDate = filed,
+                AccessionNumber = accession,
+                DimensionsKey = Equibles.TestSupport.FinancialDimensionSeed.Key(
+                    DbContext,
+                    ("srt:StatementGeographicalAxis", member)
+                ),
+            }
+        );
+
+    private RevenueBreakdownTools Breakdown(Host host = Host.OptedIn) =>
+        new(
+            new FinancialFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            new EquityIssuerRepository(DbContext),
+            ErrorManager,
+            NullLogger<RevenueBreakdownTools>(),
+            annualFactsReader: AnnualReader(host),
+            revenueTotalsOptIn: OptInOf(host)
+        );
+
+    private FinancialStatementTools Statements(Host host = Host.OptedIn) =>
+        new(
+            new StatementFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            new EquityIssuerRepository(DbContext),
+            new StockSplitRepository(DbContext),
+            ErrorManager,
+            NullLogger<FinancialStatementTools>(),
+            annualFactsReader: AnnualReader(host),
+            revenueTotalsOptIn: OptInOf(host)
+        );
+
+    private FinancialFactsTools Sut(Host host = Host.OptedIn) =>
+        new(
+            new StatementFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            new EquityIssuerRepository(DbContext),
+            new StockSplitRepository(DbContext),
+            ErrorManager,
+            NullLogger<FinancialFactsTools>(),
+            new DocumentRepository(DbContext),
+            annualFactsReader: AnnualReader(host),
+            revenueTotalsOptIn: OptInOf(host)
+        );
+
+    private async Task<EquityIssuer> Seed(bool withStatements = true)
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "LE",
+            Name: "Lands' End, Inc."
+        );
+        DbContext.Add(issuer);
+        var concepts = new[]
+        {
+            "Revenues",
+            "RevenueFromContractWithCustomerExcludingAssessedTax",
+            "GrossProfit",
+            "CostOfGoodsAndServicesSold",
+            "CostsAndExpenses",
+            "OperatingIncomeLoss",
+        }
+            .Select(tag => new FinancialConcept
+            {
+                Taxonomy = FactTaxonomy.UsGaap,
+                Tag = tag,
+                Label = tag,
+            })
+            .ToList();
+        DbContext.AddRange(concepts);
+
+        DateOnly may = new(2024, 5, 3);
+        DateOnly august = new(2024, 8, 2);
+        DateOnly november = new(2024, 11, 1);
+        // Each quarterly report states the total alone; a year later the comparative adds the part.
+        var first = ("0000950170-24-069354", new DateOnly(2024, 6, 5), SecFiscalPeriod.Q1);
+        var second = ("0000950170-24-104054", new DateOnly(2024, 9, 5), SecFiscalPeriod.Q2);
+        var third = ("0000950170-24-133682", new DateOnly(2024, 12, 5), SecFiscalPeriod.Q3);
+        var firstComparative = (
+            "0000950170-25-082338",
+            new DateOnly(2025, 6, 5),
+            SecFiscalPeriod.Q1
+        );
+        var secondComparative = (
+            "0000950170-25-113837",
+            new DateOnly(2025, 9, 9),
+            SecFiscalPeriod.Q2
+        );
+        var thirdComparative = (
+            "0001193125-25-312757",
+            new DateOnly(2025, 12, 9),
+            SecFiscalPeriod.Q3
+        );
+        Period(first, Start, may, null, 285_471);
+        Period(second, Start, august, null, 602_644);
+        Period(second, new(2024, 5, 4), august, null, 317_173);
+        Period(third, Start, november, null, 921_272);
+        Period(third, new(2024, 8, 3), november, null, 318_628);
+        Period(firstComparative, Start, may, 228_727, 285_471, 138_980, 146_491, null, 2_233);
+        Period(secondComparative, Start, august, 499_089, 602_644, 290_865, 311_779, null, 4_719);
+        Period(
+            secondComparative,
+            new(2024, 5, 4),
+            august,
+            270_361,
+            317_173,
+            151_885,
+            165_288,
+            null,
+            2_486
+        );
+        Period(thirdComparative, Start, november, 772_589, 921_272, 452_010, 469_262, null, 14_006);
+        Period(
+            thirdComparative,
+            new(2024, 8, 3),
+            november,
+            273_501,
+            318_628,
+            161_145,
+            157_483,
+            null,
+            9_287
+        );
+        foreach (
+            var (accession, filed) in new[]
+            {
+                (FirstAnnual, new DateOnly(2025, 3, 27)),
+                (SecondAnnual, new DateOnly(2026, 3, 26)),
+            }
+        )
+        {
+            Period(
+                (accession, filed, SecFiscalPeriod.FullYear),
+                Start,
+                YearEnd,
+                1_154_442,
+                1_362_935,
+                653_345,
+                709_590,
+                602_388,
+                50_957
+            );
+            if (withStatements)
+                AddStatement(
+                    issuer,
+                    accession,
+                    filed,
+                    YearEnd,
+                    "RevenueFromContractWithCustomerExcludingAssessedTax",
+                    1_362_935
+                );
+        }
+        await DbContext.SaveChangesAsync();
+        return issuer;
+
+        // In the order of the concepts above, a figure the filing does not state left out.
+        void Period(
+            (string Accession, DateOnly Filed, SecFiscalPeriod Period) filing,
+            DateOnly start,
+            DateOnly end,
+            params decimal?[] thousands
+        ) =>
+            DbContext.AddRange(
+                thousands
+                    .Zip(concepts)
+                    .Where(figure => figure.First != null)
+                    .Select(figure => new FinancialFact
+                    {
+                        EquityIssuerId = issuer.Id,
+                        FinancialConcept = figure.Second,
+                        Unit = "USD",
+                        PeriodType = FactPeriodType.Duration,
+                        PeriodStart = start,
+                        PeriodEnd = end,
+                        Value = figure.First.Value * 1_000,
+                        FiscalYear = 2024,
+                        FiscalPeriod = filing.Period,
+                        Form =
+                            filing.Period == SecFiscalPeriod.FullYear
+                                ? DocumentType.TenK
+                                : DocumentType.TenQ,
+                        FiledDate = filing.Filed,
+                        AccessionNumber = filing.Accession,
+                        DimensionsKey = "",
+                    })
+            );
+    }
+
+    // The annual report's only revenue line.
+    private void AddStatement(
+        EquityIssuer issuer,
+        string accession,
+        DateOnly filed,
+        DateOnly yearEnd,
+        string tag,
+        decimal thousands
+    )
+    {
+        var content = new FileContent { Bytes = Encoding.UTF8.GetBytes("10-K") };
+        DbContext.Add(
+            new ReportedFinancialStatement
+            {
+                EquityIssuerId = issuer.Id,
+                Document = new Document
+                {
+                    Issuer = issuer,
+                    Content = new File
+                    {
+                        Name = accession,
+                        Extension = "txt",
+                        ContentType = "text/plain",
+                        Size = content.Bytes.Length,
+                        FileContent = content,
+                    },
+                    DocumentType = DocumentType.TenK,
+                    AccessionNumber = accession,
+                    ReportingDate = filed,
+                    ReportingForDate = yearEnd,
+                    LineCount = 1,
+                },
+                AccessionNumber = accession,
+                Kind = ReportedStatementKind.Income,
+                RoleUri = "http://www.example.com/role/income",
+                FiscalYear = yearEnd.AddDays(-60).Year,
+                FiscalPeriod = SecFiscalPeriod.FullYear,
+                PrimaryPeriodEnd = yearEnd,
+                Form = DocumentType.TenK,
+                FiledDate = filed,
+                Scale = 1_000,
+                Payload = JsonSerializer.Serialize(
+                    new ReportedStatementPayload
+                    {
+                        Columns =
+                        [
+                            new()
+                            {
+                                Label = "Year",
+                                PeriodEnd = yearEnd,
+                                Duration = "12 Months Ended",
+                                Currency = "USD",
+                                Scale = 1_000,
+                            },
+                        ],
+                        Rows =
+                        [
+                            new()
+                            {
+                                Label = "Net revenue",
+                                Taxonomy = "us-gaap",
+                                Concept = tag,
+                                Values = [thousands],
+                            },
+                        ],
+                    }
+                ),
+            }
+        );
+    }
+}
