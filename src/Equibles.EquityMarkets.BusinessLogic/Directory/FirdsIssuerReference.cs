@@ -44,7 +44,10 @@ internal static class FirdsIssuerReference
             "Firds.MicLei.20261214.csv"
         );
         using var reader = new StreamReader(stream);
-        if (reader.ReadLine() != "LEI,MIC")
+        var header = reader.ReadLine();
+        while (header?.StartsWith('#') == true)
+            header = reader.ReadLine();
+        if (header != "LEI,MIC")
             throw new InvalidDataException("The MIC-to-LEI reference has an unknown header.");
         var result = new HashSet<string>(StringComparer.Ordinal);
         while (reader.ReadLine() is { } row)

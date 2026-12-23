@@ -1,3 +1,8 @@
+# 14 December 2026 MIC-to-LEI mapping release.
+# SWIFT © and database rights December 2026. All rights reserved. This Mapping Table has been developed by SWIFT.
+# Any use of the Mapping Table, in whole or in part, is subject to the MIC/LEI Mapping Table License Agreement as published with the
+# Mapping Table available on GLEIF's website. The Mapping Table is updated monthly. For the latest MIC information and updates, always
+# refer to https://www.iso20022.org/market-identifier-codes.
 LEI,MIC
 097900BFDY0000023584,SPXE
 097900BIIX0000168239,XBRA

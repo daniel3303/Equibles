@@ -161,6 +161,8 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         consensus.Ticker = "MOVED";
         consensus.PayloadJson = JsonSerializer.Serialize(new { consensus.LegalEntityIdentifier });
         await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(consensus));
+        provisional.RejoinsWithdrawnLine = true;
+        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(provisional));
         var fallback = Listing();
         fallback.LegalEntityIdentifier = provisional.LegalEntityIdentifier;
         fallback.RejoinsWithdrawnLine = true;
@@ -191,6 +193,69 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
             .SingleAsync();
         Assert.Equal(provisional.LegalEntityIdentifier, issuer.LegalEntityIdentifier);
         Assert.Equal(otherId, issuer.Presentation.EquityListingId);
+    }
+
+    [Fact]
+    public async Task LaterActiveAgreementCreatesANewListingAndLeavesWithdrawnPricesInPlace()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var provisional = Listing();
+        provisional.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        provisional.ProvisionalIssuer = true;
+        var originalId = await importer.ImportListing(provisional);
+        var price = new EquityDailyStockPrice
+        {
+            EquityListingId = originalId,
+            Date = new DateOnly(2026, 12, 21),
+            Open = 4m,
+            High = 5m,
+            Low = 4m,
+            Close = 5m,
+            Volume = 123,
+        };
+        DbContext.Add(price);
+        await DbContext.SaveChangesAsync();
+
+        var agreed = Listing();
+        agreed.LegalEntityIdentifier = "213800U7SBKWW79CBG88";
+        agreed.ConfirmedIssuerByBothSources = true;
+        agreed.IssuerReconciliationOnly = true;
+        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(agreed));
+        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(agreed));
+        agreed.IssuerReconciliationOnly = false;
+        var newId = await importer.ImportListing(agreed);
+        Assert.NotEqual(originalId, newId);
+        Assert.Equal(newId, await importer.ImportListing(agreed));
+        var lines = await DbContext
+            .Set<EquityListing>()
+            .AsNoTracking()
+            .Include(row => row.Security)
+                .ThenInclude(row => row.Issuer)
+            .ToDictionaryAsync(row => row.Id);
+        Assert.False(lines[originalId].Active);
+        Assert.Null(lines[originalId].Security.Isin);
+        Assert.Equal(
+            provisional.LegalEntityIdentifier,
+            lines[originalId].Security.Issuer.LegalEntityIdentifier
+        );
+        Assert.True(lines[newId].Active);
+        Assert.Equal(provisional.Isin, lines[newId].Security.Isin);
+        Assert.Equal(
+            agreed.LegalEntityIdentifier,
+            lines[newId].Security.Issuer.LegalEntityIdentifier
+        );
+        Assert.Equal(
+            originalId,
+            await DbContext
+                .Set<EquityDailyStockPrice>()
+                .AsNoTracking()
+                .Where(row => row.Id == price.Id)
+                .Select(row => row.EquityListingId)
+                .SingleAsync()
+        );
     }
 
     [Fact]

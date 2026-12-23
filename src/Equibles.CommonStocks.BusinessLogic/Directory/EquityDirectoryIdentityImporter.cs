@@ -62,18 +62,40 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             input.Isin,
             cancellationToken
         );
-        if (admission != null)
+        var reconciles = false;
+        var withdrawn =
+            admission != null
+            && await EquityDirectoryIssuerDisagreement.IsWithdrawn(
+                evidence,
+                input.Isin,
+                cancellationToken
+            );
+        if (withdrawn)
         {
+            if (input.ProvisionalIssuer)
+                throw new InvalidDataException(
+                    "The issuer of this withdrawn share awaits reconciliation."
+                );
             if (
-                await EquityDirectoryIssuerDisagreement.IsWithdrawn(
+                !await EquityDirectoryIssuerDisagreement.IsReconciled(
                     evidence,
                     input.Isin,
                     cancellationToken
                 )
             )
-                throw new InvalidDataException(
-                    "The issuer of this withdrawn share awaits reconciliation."
+            {
+                await EquityDirectoryIssuerDisagreement.ReleaseWithdrawnSecurity(
+                    issuers,
+                    listings,
+                    input,
+                    admission,
+                    cancellationToken
                 );
+                reconciles = true;
+            }
+        }
+        else if (admission != null)
+        {
             if (
                 input.ConfirmedIssuerByBothSources
                 && input.LegalEntityIdentifier != admission.LegalEntityIdentifier
@@ -389,6 +411,14 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 recordId,
                 cancellationToken
             );
+        if (reconciles)
+            await EquityDirectoryIssuerDisagreement.RecordReconciliation(
+                evidence,
+                input,
+                listing,
+                recordId,
+                cancellationToken
+            );
         if (!input.ProvisionalIssuer)
             instruments.Bind(issuers, listing, recordId);
         await issuers.SaveChanges();
@@ -528,9 +558,17 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         var admissions = evidence
             .GetAll()
             .Where(record => record.Source == EquityDirectoryIssuerDisagreement.AdmissionSource);
+        var reconciled = evidence
+            .GetAll()
+            .Where(record =>
+                record.Source == EquityDirectoryIssuerDisagreement.ReconciliationSource
+            );
         var canonical = repository
             .GetSecurities()
-            .Where(row => !admissions.Any(record => record.SourceRecordKey == row.Isin));
+            .Where(row =>
+                !admissions.Any(record => record.SourceRecordKey == row.Isin)
+                || reconciled.Any(record => record.SourceRecordKey == row.Isin)
+            );
         candidates.UnionWith(
             await repository
                 .GetSecurities()

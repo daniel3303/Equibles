@@ -11,6 +11,7 @@ internal static class EquityDirectoryIssuerDisagreement
     // exact listing and evidence IDs, which survive changes of source, address, ticker and market segment.
     internal const string AdmissionSource = "firds-provisional-issuer";
     internal const string WithdrawalSource = "firds-provisional-issuer-withdrawal";
+    internal const string ReconciliationSource = "firds-provisional-issuer-reconciliation";
 
     internal sealed record Admission(
         Guid ListingId,
@@ -56,6 +57,84 @@ internal static class EquityDirectoryIssuerDisagreement
         var key = listingId.ToString();
         return IsWithdrawn(evidence, key, token);
     }
+
+    internal static Task<bool> IsReconciled(
+        EquityDirectorySourceRecordRepository evidence,
+        string isin,
+        CancellationToken token
+    ) =>
+        evidence
+            .GetAll()
+            .AnyAsync(
+                row => row.Source == ReconciliationSource && row.SourceRecordKey == isin,
+                token
+            );
+
+    internal static async Task ReleaseWithdrawnSecurity(
+        EquityIssuerRepository issuers,
+        EquityListingRepository listings,
+        EquityDirectoryListingInput input,
+        Admission admission,
+        CancellationToken token
+    )
+    {
+        if (
+            !input.ConfirmedIssuerByBothSources
+            || input.IssuerReconciliationOnly
+            || input.DelistedOn.HasValue
+            || input.LegalEntityIdentifier == admission.LegalEntityIdentifier
+        )
+            throw new InvalidDataException(
+                "The issuer of this withdrawn share awaits reconciliation."
+            );
+        var old = await listings
+            .GetAll()
+            .Include(row => row.Security)
+            .SingleAsync(row => row.Id == admission.ListingId, token);
+        var stillClaimed = await listings
+            .GetAll()
+            .AnyAsync(
+                row =>
+                    row.EquitySecurityId == old.EquitySecurityId
+                    && (
+                        row.Active
+                        || row.IsDirectoryListed
+                        || row.SourceIdentifiers.Any(claim => claim.IsDirectoryListed)
+                    ),
+                token
+            );
+        if (stillClaimed || old.Security.Isin != input.Isin)
+            throw new InvalidDataException(
+                "The withdrawn share still has an independent security claim."
+            );
+
+        // The ISIN is unique. Its previous assignment was provisional, so release that assignment
+        // without moving the security, the withdrawn listing or its prices. The withdrawal record retains
+        // the ISIN, and the caller commits this release only with the replacement's verified admission.
+        old.Security.Isin = null;
+        await issuers.SaveChanges();
+    }
+
+    internal static Task<Guid> RecordReconciliation(
+        EquityDirectorySourceRecordRepository evidence,
+        EquityDirectoryListingInput input,
+        EquityListing listing,
+        Guid recordId,
+        CancellationToken token
+    ) =>
+        evidence.Append(
+            ReconciliationSource,
+            input.Isin,
+            JsonSerializer.Serialize(
+                new
+                {
+                    ListingId = listing.Id,
+                    EvidenceRecordId = recordId,
+                    input.LegalEntityIdentifier,
+                }
+            ),
+            token
+        );
 
     internal static Task<Guid> Record(
         EquityDirectorySourceRecordRepository evidence,

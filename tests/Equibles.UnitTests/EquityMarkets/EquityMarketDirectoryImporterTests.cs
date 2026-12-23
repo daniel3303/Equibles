@@ -642,6 +642,7 @@ public class EquityMarketDirectoryImporterTests
             new JsonObject
             {
                 ["meta"] = meta.DeepClone(),
+                ["links"] = new JsonObject(),
                 ["data"] = new JsonArray(
                     new JsonObject
                     {
@@ -677,7 +678,7 @@ public class EquityMarketDirectoryImporterTests
         var admission = new EquityMarketDirectoryAdmission(home);
         if (!admits)
         {
-            await Assert.ThrowsAsync<InvalidDataException>(() =>
+            var refusal = await Assert.ThrowsAsync<InvalidDataException>(() =>
                 preparer.Prepare(
                     market,
                     "lse",
@@ -690,6 +691,7 @@ public class EquityMarketDirectoryImporterTests
                     CancellationToken.None
                 )
             );
+            Assert.Equal("FIRDS and GLEIF disagree on the security's issuer.", refusal.Message);
             return;
         }
         var input = await preparer.Prepare(
