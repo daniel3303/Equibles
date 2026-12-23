@@ -351,11 +351,20 @@ public class EquityIdentityManager
     /// lines filed under the newly-resolvable CUSIP, and the consumer queues a rescan of
     /// those archives for the CUSIPs the event names.
     /// </para>
+    /// <para>
+    /// <paramref name="refuse"/> gets the exact pairs about to be stored and returns the CUSIPs not
+    /// to store. It runs under the CUSIP identity lock, so what it reads cannot change before the
+    /// commit, and never sees a pair this method would reject anyway.
+    /// </para>
     /// </summary>
     public async Task<int> RecordListedTickerCusips(
         EquityIssuer commonStock,
         IReadOnlyCollection<(string ListedTicker, string Cusip)> candidates,
-        IReadOnlyCollection<string> authoritativeHistoricalTickers = null
+        IReadOnlyCollection<string> authoritativeHistoricalTickers = null,
+        Func<
+            IReadOnlyCollection<(string ListedTicker, string Cusip)>,
+            Task<IReadOnlySet<string>>
+        > refuse = null
     )
     {
         ArgumentNullException.ThrowIfNull(commonStock);
@@ -438,8 +447,15 @@ public class EquityIdentityManager
                 .ToListAsync()
         );
 
+        var storable = cleaned.Where(c => !taken.Contains(c.Cusip)).ToList();
+        if (refuse != null && storable.Count > 0)
+        {
+            var refused = await refuse(storable);
+            storable.RemoveAll(c => refused.Contains(c.Cusip));
+        }
+
         var recorded = 0;
-        foreach (var candidate in cleaned.Where(c => !taken.Contains(c.Cusip)))
+        foreach (var candidate in storable)
         {
             _commonStockRepository.AddListedCusip(
                 new EquityListingCusipEvidence

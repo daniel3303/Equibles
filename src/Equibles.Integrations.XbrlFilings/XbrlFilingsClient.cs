@@ -57,6 +57,11 @@ public partial class XbrlFilingsClient(
         .Range(0, MaxItemThrottleRetries)
         .Aggregate(TimeSpan.Zero, (sum, attempt) => sum + RetryBackoff.Exponential(attempt));
 
+    // A request the host never answered in full is sent again after a doubling wait of its own, about eight minutes
+    // in all for a page of the corpus: a restart of the host is waited out, a longer outage is not. An item's
+    // retries also end with its patience, so neither a timeout nor a long download is repeated at once.
+    internal const int MaxDropRetries = 8;
+
     // The host states no quota. A run of refusals closes it on the doubling pauses first; past those, its limit
     // has outlasted every short pause and lifted only after a quiet eight minutes, so the gate then stays closed
     // ten minutes, then twenty, then the ceiling. A Retry-After the host states can lengthen a closure, up to the
@@ -140,8 +145,8 @@ public partial class XbrlFilingsClient(
         return XbrlFilingsParser.Read(json, Origin);
     }
 
-    // A page of the whole corpus waits out the host's refusals however long they last: giving up would restart a
-    // read hundreds of pages long from its first page.
+    // A page of the whole corpus waits out the host's refusals however long they last: giving up would restart the
+    // read of the whole index from its first page.
     public async Task<XbrlFilingPage> GetFilings(
         int pageNumber,
         int pageSize,
@@ -448,7 +453,8 @@ public partial class XbrlFilingsClient(
     }
 
     // Every request passes the host's gate and then its pace. A refused one is sent again only through the gate,
-    // so it waits out the closure its own refusal opened; the read reports the answer as soon as it arrives.
+    // so it waits out the closure its own refusal opened; the read reports the answer as soon as it arrives. One
+    // whose connection dropped says nothing about the host, so it waits by itself and then takes its turn again.
     private async Task<T> Send<T>(
         Func<Action<HttpResponseMessage>, Task<T>> read,
         bool wholeCorpus,
@@ -456,29 +462,61 @@ public partial class XbrlFilingsClient(
     )
     {
         var deadline = Gate.Deadline(wholeCorpus ? Timeout.InfiniteTimeSpan : ItemThrottlePatience);
-        for (var retry = 0; ; retry++)
+        var refusals = 0;
+        var drops = 0;
+        while (true)
         {
-            using var pass =
-                await Gate.Enter(deadline, Pace.WaitAsync, cancellationToken)
-                ?? throw new HttpRequestException(
-                    $"{Origin.Host} is refusing requests; this one was not sent.",
-                    null,
-                    HttpStatusCode.TooManyRequests
-                );
-            try
+            TimeSpan pause;
+            using (
+                var pass =
+                    await Gate.Enter(deadline, Pace.WaitAsync, cancellationToken)
+                    ?? throw new HttpRequestException(
+                        $"{Origin.Host} is refusing requests; this one was not sent.",
+                        null,
+                        HttpStatusCode.TooManyRequests
+                    )
+            )
             {
-                return await read(response => Answer(pass, response));
+                try
+                {
+                    return await read(response => Answer(pass, response));
+                }
+                catch (HttpRequestException ex)
+                    when (ex.StatusCode == HttpStatusCode.TooManyRequests
+                        && (wholeCorpus || refusals < MaxItemThrottleRetries)
+                    )
+                {
+                    // The refusal has closed the gate, so the next turn waits out its closure.
+                    refusals++;
+                    continue;
+                }
+                catch (Exception ex)
+                    when (IsDropped(ex, cancellationToken)
+                        && drops < MaxDropRetries
+                        && Gate.Deadline(RetryBackoff.Exponential(drops)) <= deadline
+                    )
+                {
+                    pause = RetryBackoff.Exponential(drops);
+                    drops++;
+                    LogDropped(_logger, ex, Origin.Host, pause, drops);
+                }
             }
-            catch (HttpRequestException ex)
-                when (ex.StatusCode == HttpStatusCode.TooManyRequests
-                    && (wholeCorpus || retry < MaxItemThrottleRetries)
-                )
-            {
-                // The refusal has closed the gate, so the next turn waits out its closure.
-                continue;
-            }
+            // Waited only once the pass is released: a probe kept through it would hold every other caller too.
+            await Task.Delay(pause, Gate.Time, cancellationToken);
         }
     }
+
+    // The host gave no whole answer: the connection failed, the body was cut off, or the client's own timeout ran
+    // out. A status is an answer, and so is a body past the ceiling, which is an IOException as a cut one is.
+    private static bool IsDropped(Exception exception, CancellationToken cancellationToken) =>
+        exception switch
+        {
+            HttpRequestException request => request.StatusCode == null,
+            SameOriginSizeException => false,
+            IOException => true,
+            OperationCanceledException => !cancellationToken.IsCancellationRequested,
+            _ => false,
+        };
 
     private void Answer(ThrottlePass pass, HttpResponseMessage response)
     {
@@ -504,5 +542,17 @@ public partial class XbrlFilingsClient(
         string retryAfter,
         TimeSpan pause,
         int refusals
+    );
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "{Host} did not answer a request in full; it is sent again in {Pause}, retry {Retry}"
+    )]
+    private static partial void LogDropped(
+        ILogger logger,
+        Exception exception,
+        string host,
+        TimeSpan pause,
+        int retry
     );
 }
