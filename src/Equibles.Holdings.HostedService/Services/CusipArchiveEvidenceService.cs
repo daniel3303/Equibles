@@ -225,7 +225,7 @@ public class CusipArchiveEvidenceService(
             FilingDate = filing.FilingDate,
             IsAmendment = filing.IsAmendment,
             IsRestated = filing.Restated,
-            PositionsRead = filing.PositionsRead,
+            PositionsRead = !filing.UnreadCusips.Contains(cusip),
             Shares = outright.Count == 0 ? null : outright.Sum(),
             TitleOfClass = title?.Length > LongestTitle ? title[..LongestTitle] : title,
         };
