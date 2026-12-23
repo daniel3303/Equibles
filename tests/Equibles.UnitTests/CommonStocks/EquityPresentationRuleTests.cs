@@ -127,10 +127,7 @@ public class EquityPresentationRuleTests
         xetra.IsSecondLine = true;
         Present(issuer, home);
 
-        EquityPresentationRule
-            .IsEligible(home.Security, xetra, MilanAfterHours)
-            .Should()
-            .BeFalse();
+        EquityPresentationRule.IsEligible(home.Security, xetra, MilanAfterHours).Should().BeFalse();
         EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
 
         var paris = Line(home.Security, "FR", "XPAR", "CARLB");

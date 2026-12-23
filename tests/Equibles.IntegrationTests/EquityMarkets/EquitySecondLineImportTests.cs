@@ -371,11 +371,7 @@ public class EquitySecondLineImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
             IsDirectoryListed = true,
         };
         security.Listings.Add(listing);
-        issuer.Presentation ??= new EquityIssuerPresentation
-        {
-            Issuer = issuer,
-            Listing = listing,
-        };
+        issuer.Presentation ??= new EquityIssuerPresentation { Issuer = issuer, Listing = listing };
     }
 
     private async Task SeedRegister()

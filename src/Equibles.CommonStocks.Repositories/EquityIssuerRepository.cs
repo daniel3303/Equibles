@@ -469,8 +469,7 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                         && listing.IsDirectoryListed
                         && !listing.IsSecondLine
                         && listing.MarketCountryCode == "US"
-                    )
-                        && heldByCusip.Any(held => held.Id == security.Id)
+                    ) && heldByCusip.Any(held => held.Id == security.Id)
                 )
             );
     }
