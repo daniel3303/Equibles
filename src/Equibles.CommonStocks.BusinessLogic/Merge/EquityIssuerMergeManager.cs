@@ -225,6 +225,12 @@ public class EquityIssuerMergeManager
             .ToList();
         foreach (var reference in references)
             await rekeyer.Rekey(reference, retiredId, survivorId, cancellationToken);
+        await rekeyer.ReplaceInList(
+            new EquityColumnReference("HoldingsCusipRescan", "AffectedIssuerIds"),
+            retiredId,
+            survivorId,
+            cancellationToken
+        );
         if (!report.IsClean)
             return;
         await rekeyer.Reattach(survivorId, cancellationToken);
