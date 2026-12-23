@@ -15,7 +15,8 @@ public class CusipArchiveFilingRepository(EquiblesFinancialDbContext dbContext)
         DbContext.Database.ExecuteSqlAsync(
             $"""
             INSERT INTO "CusipArchiveFiling" ("Cusip", "AccessionNumber", "FilerCik", "ReportDate",
-                "FilingDate", "IsAmendment", "IsRestated", "PositionsRead", "Shares", "TitleOfClass")
+                "FilingDate", "IsAmendment", "IsRestated", "PositionsRead", "Shares", "FiledValue",
+                "TitleOfClass")
             SELECT * FROM unnest(
                 {filings.Select(row => row.Cusip).ToArray()}::text[],
                 {filings.Select(row => row.AccessionNumber).ToArray()}::text[],
@@ -26,6 +27,7 @@ public class CusipArchiveFilingRepository(EquiblesFinancialDbContext dbContext)
                 {filings.Select(row => row.IsRestated).ToArray()}::boolean[],
                 {filings.Select(row => row.PositionsRead).ToArray()}::boolean[],
                 {filings.Select(row => row.Shares).ToArray()}::bigint[],
+                {filings.Select(row => row.FiledValue).ToArray()}::bigint[],
                 {filings.Select(row => row.TitleOfClass).ToArray()}::text[])
             ON CONFLICT DO NOTHING
             """,
