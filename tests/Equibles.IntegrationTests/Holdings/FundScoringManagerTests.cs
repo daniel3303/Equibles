@@ -406,6 +406,22 @@ public class FundScoringManagerTests : IDisposable
         StoredScores(holder).Should().BeEmpty();
     }
 
+    // The filer's page may show a return without so small a holding, but a score is ranked against
+    // others and never leaves one out.
+    [Fact]
+    public async Task ScoreHolder_UnconfirmedSplitOfATinyHolding_StoresNoScore()
+    {
+        var holder = SeedDoublingPortfolioAgainstFlatBenchmark();
+        AddQuarterlyPosition(holder, AddFlatStock("BBB"), value: 1);
+        _dbContext.SaveChanges();
+        await AddSplit("BBB", new DateOnly(2024, 6, 3), capturedAt: DateTime.UtcNow);
+
+        var score = await _manager.ScoreHolder(holder, AsOf);
+
+        score.Should().BeNull();
+        StoredScores(holder).Should().BeEmpty();
+    }
+
     // While AAA's new split refuses the clone, another split is confirmed. When the stored score
     // read closes across it, they have been rewritten since, and the score no longer holds.
     [Theory]
@@ -613,7 +629,11 @@ public class FundScoringManagerTests : IDisposable
     // repetition is load-bearing rather than decorative: the simulation stops 150 days after a
     // filer's last rebalance, so a lone 2022 filing would be treated as a filer that
     // deregistered and the window would end in early 2023 instead of at AsOf.
-    private void AddQuarterlyPosition(InstitutionalHolder holder, EquityIssuer held)
+    private void AddQuarterlyPosition(
+        InstitutionalHolder holder,
+        EquityIssuer held,
+        long value = 100_000
+    )
     {
         for (
             var reportDate = new DateOnly(2022, 9, 30);
@@ -631,7 +651,7 @@ public class FundScoringManagerTests : IDisposable
                         ReportDate = reportDate,
                         FilingDate = reportDate.AddDays(41),
                         Shares = 1000,
-                        Value = 100_000,
+                        Value = value,
                     }
                 );
         }

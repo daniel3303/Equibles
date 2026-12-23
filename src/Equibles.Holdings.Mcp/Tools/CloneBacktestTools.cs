@@ -51,7 +51,7 @@ public class CloneBacktestTools
         ReadOnly = true
     )]
     [Description(
-        "Backtest how cloning an institution's reported 13F portfolio would have performed against a market benchmark, over a trailing window (windowYears) or a fromDate/toDate range. Rebalances into each quarterly 13F snapshot on the SEC filing lag, at raw closing prices. Returns price return (dividends excluded), CAGR and max drawdown for the clone and benchmark, plus price-return alpha. Returns are unavailable when a held security or the benchmark crosses a split without a certified price basis; the window is never shortened to hide it."
+        "Backtest how cloning an institution's reported 13F portfolio would have performed against a market benchmark, over a trailing window (windowYears) or a fromDate/toDate range. Rebalances into each quarterly 13F snapshot on the SEC filing lag, at raw closing prices. Returns price return (dividends excluded), CAGR and max drawdown for the clone and benchmark, plus price-return alpha. Returns are unavailable when the benchmark, or holdings that together exceed 0.05% of a portfolio, cross a split without a certified price basis; below that they are left out and named. The window is never shortened to hide a split."
     )]
     public Task<string> GetInstitutionCloneBacktest(
         [Description(
@@ -108,7 +108,13 @@ public class CloneBacktestTools
                 if (from >= to)
                     return $"fromDate {FormatDate(from)} must be before toDate {FormatDate(to)}.";
 
-                var outcome = await _backtestProvider.Run(holder.Cik, from, to, benchmark);
+                var outcome = await _backtestProvider.Run(
+                    holder.Cik,
+                    from,
+                    to,
+                    benchmark,
+                    allowPartial: true
+                );
 
                 if (outcome.BenchmarkNotFound)
                     return $"Benchmark ticker '{outcome.Benchmark}' is not known.";
@@ -152,8 +158,9 @@ public class CloneBacktestTools
         );
     }
 
-    // The annotation lines that keep the numbers honest: a clamped windowYears and a window
-    // shortened by the available 13F history. Ambiguous filer names now fail before simulation.
+    // The annotation lines that keep the numbers honest: a clamped windowYears, a window shortened
+    // by the available 13F history, and the holdings a partial result leaves out. Ambiguous filer
+    // names now fail before simulation.
     private static List<string> BuildNotes(
         CloneBacktestOutcome outcome,
         DateOnly requestedFrom,
@@ -176,6 +183,8 @@ public class CloneBacktestTools
                     + $"{FormatDate(result.StartDate)} — the simulation covers ~{McpFormat.Invariant(coveredYears, "0.0")} years."
             );
         }
+        if (result.LeftOut != null)
+            notes.Add(result.LeftOut.Note);
         return notes;
     }
 
@@ -250,8 +259,9 @@ public class CloneBacktestTools
                 + $"{result.Points.Count} calendar days simulated."
         );
         output.AppendLine(
-            "Raw closing prices are used, so dividends are excluded. Returns are unavailable when a held security "
-                + "or benchmark crosses a captured split without a certified price basis."
+            "Raw closing prices are used, so dividends are excluded. Returns are unavailable when the benchmark, or "
+                + $"holdings that together exceed {McpFormat.Invariant(HoldingsBacktestCalculator.MaxLeftOutPercent, "0.00")}% of a "
+                + "portfolio, cross a captured split without a certified price basis; below that they are left out and named."
         );
 
         // A clone is long-only, so a filer who expresses its thesis in options is only partly
@@ -274,6 +284,11 @@ public class CloneBacktestTools
                                 + "of value on average); both are excluded."
                             : "The remainder is option positions, which a long-only clone "
                                 + "cannot replicate and excludes."
+                    )
+                    + (
+                        result.LeftOut == null
+                            ? ""
+                            : " The holdings named above as left out are not tracked either."
                     )
             );
             if (!coverage.IsRepresentative)

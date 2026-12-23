@@ -16,7 +16,8 @@ namespace Equibles.Holdings.BusinessLogic;
 /// <summary>
 /// Loads exact-listing price returns. A captured split across an actual holding or benchmark
 /// comparison makes the result unavailable unless <see cref="CertifiedSplitBasis"/> certifies
-/// that the listing's stored series was rebased across it.
+/// that the listing's stored series was rebased across it, or the caller accepts a partial result
+/// and the holding is only a trace of the portfolio.
 /// </summary>
 [Service]
 public class BacktestPriceLoader
@@ -49,7 +50,9 @@ public class BacktestPriceLoader
 
     /// <summary>
     /// Runs a price-return backtest over raw closes. The result intentionally excludes dividends;
-    /// callers must label it price return rather than total return.
+    /// callers must label it price return rather than total return. Only a surface that shows
+    /// <see cref="BacktestLeftOut.Note"/> beside the figures asks for
+    /// <paramref name="allowPartial"/>: scores, rankings and blends of several filers never do.
     /// </summary>
     public async Task<BacktestResult> RunBacktest(
         IReadOnlyList<BacktestQuarterSnapshot> snapshots,
@@ -57,6 +60,7 @@ public class BacktestPriceLoader
         string benchmarkListedTicker,
         DateOnly from,
         DateOnly to,
+        bool allowPartial = false,
         CancellationToken cancellationToken = default
     )
     {
@@ -270,7 +274,8 @@ public class BacktestPriceLoader
                         new ListingKey(stockId, NormalizeTicker(listedTicker ?? primaryTicker))
                     )
                     : null,
-            benchmark: benchmarkCloses
+            benchmark: benchmarkCloses,
+            allowPartial: allowPartial
         );
     }
 

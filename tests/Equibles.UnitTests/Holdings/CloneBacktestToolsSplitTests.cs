@@ -26,9 +26,10 @@ namespace Equibles.UnitTests.Holdings;
 
 /// <summary>
 /// A new split refuses the backtest until the price history confirms it. The answer then carries
-/// the filer's stored score, which exists for one window and one benchmark only.
+/// the filer's stored score, which exists for one window and one benchmark only. A split of a
+/// trace of the portfolio refuses nothing: the answer names what its figures leave out.
 /// </summary>
-public class CloneBacktestToolsLastConfirmedTests
+public class CloneBacktestToolsSplitTests
 {
     private static readonly DateOnly Today = DateOnly.FromDateTime(DateTime.UtcNow);
 
@@ -41,43 +42,7 @@ public class CloneBacktestToolsLastConfirmedTests
     )
     {
         await using var db = NewDb();
-        var holder = new InstitutionalHolder { Cik = "0001067983", Name = "CLONE CAPITAL" };
-        var held = EquityIssuerSeed.Create(Ticker: "HELD", Name: "Held Co", Cik: "1");
-        var spy = EquityIssuerSeed.Create(Ticker: "SPY", Name: "SPDR S&P 500 ETF", Cik: "884394");
-        db.AddRange(holder, held, spy);
-        for (
-            var date = new DateOnly(Today.Year - 4, 9, 30);
-            date.AddDays(45) < Today;
-            date = date.AddMonths(3)
-        )
-            db.Add(
-                new InstitutionalHolding
-                {
-                    InstitutionalHolderId = holder.Id,
-                    EquityIssuerId = held.Id,
-                    FilingType = FilingType.Form13F,
-                    ReportDate = date,
-                    FilingDate = date.AddDays(41),
-                    Shares = 1_000,
-                    Value = 100_000,
-                }
-            );
-        foreach (var stock in new[] { held, spy })
-        {
-            AddPrice(db, stock, Today.AddYears(-windowYears).AddDays(-5));
-            AddPrice(db, stock, Today.AddDays(-1));
-        }
-        db.Add(
-            new StockSplit
-            {
-                EquityIssuerId = held.Id,
-                EquityListingId = held.Presentation.EquityListingId,
-                PriceSeriesTicker = "HELD",
-                EffectiveDate = Today.AddDays(-1),
-                Numerator = 2m,
-                Denominator = 1m,
-            }
-        );
+        var holder = SeedFiler(db, windowYears, ("HELD", 100_000));
         var score = new FundScore
         {
             InstitutionalHolderId = holder.Id,
@@ -99,6 +64,82 @@ public class CloneBacktestToolsLastConfirmedTests
         var line =
             $"Last confirmed: price return +52.3% from {score.WindowStart:yyyy-MM-dd} to {score.WindowEnd:yyyy-MM-dd} (SPY +61.0%).";
         output.Contains(line).Should().Be(scored);
+    }
+
+    [Fact]
+    public async Task GetInstitutionCloneBacktest_SplitOfATraceOfThePortfolio_NamesItAboveTheFigures()
+    {
+        await using var db = NewDb();
+        var holder = SeedFiler(db, windowYears: 3, ("HELD", 400), ("LARGE", 999_600));
+        await db.SaveChangesAsync();
+        using var priceCache = new BacktestPriceSeriesCache();
+
+        var output = await Tools(db, priceCache).GetInstitutionCloneBacktest(holder.Cik);
+
+        output
+            .Should()
+            .MatchRegex(
+                @"at most 0\.04% of the portfolio, because its stock split is not confirmed in our price history\. Not used in rankings\.\s+\| Strategy \|"
+            )
+            .And.Contain("Partial: leaves out HELD,")
+            .And.Contain("The holdings named above as left out are not tracked either.");
+    }
+
+    /// <summary>
+    /// A filer that reports the same holdings every quarter. The first of them split yesterday,
+    /// and nothing confirmed that yet.
+    /// </summary>
+    private static InstitutionalHolder SeedFiler(
+        EquiblesFinancialDbContext db,
+        int windowYears,
+        params (string Ticker, long Value)[] holdings
+    )
+    {
+        var holder = new InstitutionalHolder { Cik = "0001067983", Name = "CLONE CAPITAL" };
+        var spy = EquityIssuerSeed.Create(Ticker: "SPY", Name: "SPDR S&P 500 ETF", Cik: "884394");
+        db.AddRange(holder, spy);
+        var stocks = holdings
+            .Select(held => EquityIssuerSeed.Create(Ticker: held.Ticker, Name: held.Ticker))
+            .ToList();
+        db.AddRange(stocks);
+        for (
+            var date = new DateOnly(Today.Year - 4, 9, 30);
+            date.AddDays(45) < Today;
+            date = date.AddMonths(3)
+        )
+            db.AddRange(
+                stocks.Zip(
+                    holdings,
+                    (stock, held) =>
+                        new InstitutionalHolding
+                        {
+                            InstitutionalHolderId = holder.Id,
+                            EquityIssuerId = stock.Id,
+                            FilingType = FilingType.Form13F,
+                            ReportDate = date,
+                            FilingDate = date.AddDays(41),
+                            Shares = 1_000,
+                            Value = held.Value,
+                        }
+                )
+            );
+        foreach (var stock in stocks.Append(spy))
+        {
+            AddPrice(db, stock, Today.AddYears(-windowYears).AddDays(-5));
+            AddPrice(db, stock, Today.AddDays(-1));
+        }
+        db.Add(
+            new StockSplit
+            {
+                EquityIssuerId = stocks[0].Id,
+                EquityListingId = stocks[0].Presentation.EquityListingId,
+                PriceSeriesTicker = holdings[0].Ticker,
+                EffectiveDate = Today.AddDays(-1),
+                Numerator = 2m,
+                Denominator = 1m,
+            }
+        );
+        return holder;
     }
 
     private static CloneBacktestTools Tools(
@@ -152,7 +193,7 @@ public class CloneBacktestToolsLastConfirmedTests
     private static EquiblesFinancialDbContext NewDb()
     {
         var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
-            .UseInMemoryDatabase($"clone-backtest-last-confirmed-{Guid.NewGuid()}")
+            .UseInMemoryDatabase($"clone-backtest-splits-{Guid.NewGuid()}")
             .Options;
         return new EquiblesFinancialDbContext(
             options,
