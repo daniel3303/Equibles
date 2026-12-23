@@ -51,7 +51,8 @@ public class FinraScraperWorkerDoWorkTests : ParadeDbMcpTestBase
             (typeof(EquityIssuerRepository), new EquityIssuerRepository(DbContext)),
             (typeof(EquityListingRepository), new EquityListingRepository(DbContext)),
             (typeof(DailyShortVolumeRepository), new DailyShortVolumeRepository(DbContext)),
-            (typeof(OffExchangeVolumeRepository), new OffExchangeVolumeRepository(DbContext))
+            (typeof(OffExchangeVolumeRepository), new OffExchangeVolumeRepository(DbContext)),
+            OverTheCounterLineSeed.Registration(DbContext)
         );
         var tickerMapService = new TickerMapService(scopeFactory);
         var partitionTracker = new FinraImportPartitionTracker(
@@ -75,7 +76,8 @@ public class FinraScraperWorkerDoWorkTests : ParadeDbMcpTestBase
             finraClient,
             tickerMapService,
             errorReporter,
-            workerOptions
+            workerOptions,
+            new OverTheCounterUnlistedLines()
         );
 
         var offExchangeVolume = new OffExchangeVolumeImportService(

@@ -3,15 +3,20 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Fred.HostedService.Configuration;
 using Equibles.Fred.HostedService.Services;
+using Equibles.Fred.Repositories;
 using Equibles.Integrations.Fred;
 using Equibles.Integrations.Fred.Contracts;
 using Equibles.Worker;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
 namespace Equibles.Fred.HostedService;
 
 public class FredScraperWorker : BaseScraperWorker
 {
+    // The calendar's default view; a schedule that ends inside it already leaves out dates.
+    private const int ScheduleHorizonDays = 30;
+
     // The series the release of _refreshedDay has reached, which its later passes skip.
     private DateOnly _refreshedDay;
     private readonly HashSet<string> _refreshedSeries = new(StringComparer.OrdinalIgnoreCase);
@@ -56,6 +61,32 @@ public class FredScraperWorker : BaseScraperWorker
     {
         await RunImport<FredImportService>(stoppingToken);
         await RunImport<FredReleaseCalendarImportService>(stoppingToken);
+    }
+
+    // A restart skips its first cycle while the last one is fresh, which would leave a calendar
+    // that is running out as it is for up to a day more, so it then counts as not fresh.
+    protected override async Task<DateTimeOffset?> ReadLastCycleCompletion(
+        CancellationToken stoppingToken
+    )
+    {
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var releases = scope.ServiceProvider.GetRequiredService<FredReleaseRepository>();
+        var ending = await releases
+            .GetScheduledOnlyTo(
+                DateOnly.FromDateTime(UtcNow().UtcDateTime).AddDays(ScheduleHorizonDays),
+                FredReleaseCheckService.MinimumImportance
+            )
+            .CountAsync(stoppingToken);
+        if (ending == 0)
+            return await base.ReadLastCycleCompletion(stoppingToken);
+
+        Logger.LogInformation(
+            "{Worker} runs its startup cycle: {Count} scheduled releases have no stored date more than {Days} days ahead",
+            WorkerName,
+            ending,
+            ScheduleHorizonDays
+        );
+        return null;
     }
 
     // The release checks run here, between sweeps, so they never import a series while the sweep

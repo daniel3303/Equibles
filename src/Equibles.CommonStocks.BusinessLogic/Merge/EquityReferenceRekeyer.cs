@@ -77,6 +77,27 @@ public sealed class EquityReferenceRekeyer
         CancellationToken cancellationToken
     ) => RekeyCore(reference, from, to, 0, cancellationToken);
 
+    /// <summary>Moves a key inside a uuid list column, which the search for single-key columns cannot see.</summary>
+    public async Task ReplaceInList(
+        EquityColumnReference reference,
+        Guid from,
+        Guid to,
+        CancellationToken cancellationToken
+    )
+    {
+        var (table, column) = reference;
+        if (!_catalog.HasColumn(table, column))
+            return;
+        var moved = await Execute(
+            $"UPDATE {Quote(table)} SET {Quote(column)} = array_replace({Quote(column)}, @from, @to) WHERE @from = ANY({Quote(column)})",
+            cancellationToken,
+            ("from", from),
+            ("to", to)
+        );
+        if (moved > 0)
+            _report.Change(table, column).Moved += moved;
+    }
+
     /// <summary>Re-inserts rows lifted out for insert-time identity triggers, now owned by the survivor.</summary>
     public async Task Reattach(Guid to, CancellationToken cancellationToken)
     {

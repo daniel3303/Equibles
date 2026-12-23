@@ -38,7 +38,7 @@ Why the indirection through `ViewData` rather than a single `StockDetailViewMode
 | [`MarketController`](../../src/Equibles.Web/Controllers/MarketController.cs) | `~/Market/...` | CBOE VIX + put/call ratios. |
 | [`SearchController`](../../src/Equibles.Web/Controllers/SearchController.cs) | `~/Search?q=…` | Aggregate search across registered `ISearchProvider`s. |
 | [`StatusController`](../../src/Equibles.Web/Controllers/StatusController.cs) | `~/Status`, `~/Status/Activity`, `~/Status/Activity/Stream` | Worker health, data counts, error log dashboard + the live scraper activity page (SSE-driven). |
-| [`ChangelogController`](../../src/Equibles.Web/Controllers/ChangelogController.cs) | `~/Changelog` | Renders `CHANGELOG.md`. |
+| [`ChangelogController`](../../src/Equibles.Web/Controllers/ChangelogController.cs) | `~/Changelog` | Renders `CHANGELOG.md`, with the `changelog/` entries under Unreleased. |
 | [`HomeController`](../../src/Equibles.Web/Controllers/HomeController.cs) | `~/` | Landing page. |
 | [`AuthController`](../../src/Equibles.Web/Controllers/AuthController.cs) | `~/Auth/...` | Login form used by the env-based auth scheme. |
 

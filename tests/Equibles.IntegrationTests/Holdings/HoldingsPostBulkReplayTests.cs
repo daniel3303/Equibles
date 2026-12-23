@@ -141,6 +141,31 @@ public class HoldingsPostBulkReplayTests : IAsyncLifetime
         await _signal.WaitAsync(timeout.Token);
     }
 
+    // A rescan owes the same replay under a marker of its own, alone or beside a bulk import's.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RescanReplay_ReopensLaterFilings_AndClearsEveryMarker(bool bulkPending)
+    {
+        await Seed(pending: bulkPending);
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            var repository = new ProcessedDataSetRepository(seed);
+            await repository.QueueRescanRealtimeReplay(CancellationToken.None);
+            (await repository.GetRealtimeReplayQueuedAt(CancellationToken.None))
+                .Should()
+                .NotBeNull();
+        }
+        await BuildWorker().ApplyPendingRealtimeReplay(CancellationToken.None);
+        await using var db = _fixture.CreateDbContext();
+        (await db.Set<ProcessedFiling>().Select(f => f.AccessionNumber).ToListAsync())
+            .Should()
+            .Equal("older");
+        (await db.Set<ProcessedDataSet>().Select(f => f.FileName).ToListAsync())
+            .Should()
+            .Equal("01jun2026-31aug2026_form13f.zip");
+    }
+
     [Fact]
     public async Task BulkReplay_DoesNotSkipAnEarlierPendingRealtimeGap()
     {

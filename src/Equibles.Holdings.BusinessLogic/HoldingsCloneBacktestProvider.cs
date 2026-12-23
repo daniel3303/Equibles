@@ -45,13 +45,16 @@ public class HoldingsCloneBacktestProvider
     /// [<paramref name="from"/>, <paramref name="to"/>] (defaults: earliest snapshot's rebalance
     /// date through today) against <paramref name="benchmark"/> (default SPY). The returned
     /// <see cref="CloneBacktestOutcome"/> carries not-found flags and an empty result with a
-    /// <see cref="BacktestResult.Reason"/> when there isn't enough data to simulate.
+    /// <see cref="BacktestResult.Reason"/> when there isn't enough data to simulate. A caller that
+    /// passes <paramref name="allowPartial"/> shows <see cref="BacktestLeftOut.Note"/> beside the
+    /// figures.
     /// </summary>
     public async Task<CloneBacktestOutcome> Run(
         string cik,
         DateOnly? from,
         DateOnly? to,
-        string benchmark
+        string benchmark,
+        bool allowPartial = false
     )
     {
         var validatedCik = CikNormalizer.Validate(cik);
@@ -138,7 +141,8 @@ public class HoldingsCloneBacktestProvider
             benchmarkStock,
             outcome.Benchmark,
             resolvedFrom,
-            resolvedTo
+            resolvedTo,
+            allowPartial
         );
         if (result == null)
         {

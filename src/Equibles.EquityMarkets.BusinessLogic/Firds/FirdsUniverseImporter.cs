@@ -424,10 +424,15 @@ public class FirdsUniverseImporter(
         await runs.SetCoverage(index.Authority, Coverage, cancellationToken);
     }
 
-    // The covered venue set as one stored marker per authority.
+    // The register-led reader covers shares. Adding those venues must not retain or replay their structured products.
+    private static readonly HashSet<string> CoveredVenues = EquityMarketCatalog
+        .All.Where(market => market.DirectorySource != EquityMarketCatalog.RegisterDirectorySource)
+        .SelectMany(market => market.FirdsVenueCodes)
+        .ToHashSet(StringComparer.Ordinal);
+
+    // The covered product venue set as one stored marker per authority.
     private static readonly string Coverage =
-        FirdsImportRunRepository.CoveragePrefix
-        + Fingerprint(EquityMarketCatalog.All.SelectMany(market => market.FirdsVenueCodes));
+        FirdsImportRunRepository.CoveragePrefix + Fingerprint(CoveredVenues);
 
     private static string Fingerprint(IEnumerable<string> values) =>
         Convert.ToHexString(
@@ -599,12 +604,6 @@ public class FirdsUniverseImporter(
 
     private static readonly char[] Categories = ['E', 'C'];
     private const char Debt = 'D';
-
-    // Exchange-traded products are kept only on venues a catalog market reads: the register holds millions of structured
-    // products under equity CFI codes elsewhere.
-    private static readonly HashSet<string> CoveredVenues = EquityMarketCatalog
-        .All.SelectMany(market => market.FirdsVenueCodes)
-        .ToHashSet(StringComparer.Ordinal);
 
     internal static bool IsStored(FirdsRecord record) =>
         IsEquity(record.Cfi)

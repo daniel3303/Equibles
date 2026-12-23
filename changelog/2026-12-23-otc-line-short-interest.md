@@ -1,0 +1,3 @@
+### Added
+
+- Import FINRA's short interest for foreign companies' lines traded over the counter in the US (`us-otc`), such as `RHHBY`. `OverTheCounterLineRule` decides at import and at every read which records are a line's own: it takes only its exact symbol, never one an active US listing or another line holds in any FINRA spelling, never a date on which another listing had the symbol, and nothing before the first day its current CUSIP settled under the symbol. These rows never open a settlement date by themselves, and `GetShortInterestSnapshot` leaves them out. `ShortInterest.SplitInCycle` stores FINRA's flag for a split in the settlement cycle (migration `AddShortInterestSplitInCycle`), null on rows stored before.

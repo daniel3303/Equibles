@@ -82,7 +82,7 @@ public sealed partial class ReleaseTable
     private static ReleaseTable FromBlock(List<(int Line, string[] Cells)> block)
     {
         var table = new ReleaseTable();
-        string heading = null;
+        var headings = new List<string>();
         foreach (var (line, cells) in block)
         {
             if (cells.All(IsSeparator))
@@ -103,9 +103,9 @@ public sealed partial class ReleaseTable
                 values.Count > 0
                 && values.Values.All(v => v >= 1990 && v <= 2100 && v == decimal.Truncate(v));
             if (label != null && values.Count > 0 && !bareYears)
-                table.Rows.Add(new ReleaseTableRow(label, values, cells, line, heading));
+                table.Rows.Add(new ReleaseTableRow(label, values, cells, line, [.. headings]));
             else if (table.Rows.Count > 0 && label != null && values.Count == 0)
-                heading = label;
+                headings.Add(label);
             else if (table.Rows.Count == 0)
                 table.HeaderRows.Add(cells);
         }
@@ -192,6 +192,10 @@ public sealed record ReleaseTableRow(
     IReadOnlyDictionary<int, decimal> Values,
     string[] Cells,
     int Line,
-    // The row above that states a label and no figure, such as "Net loss per share:".
-    string Heading = null
-);
+    // The rows above that state a label and no figure, the nearest one last.
+    IReadOnlyList<string> Headings = null
+)
+{
+    /// <summary>The nearest of the rows above that name what follows, such as "Net loss per share:".</summary>
+    public string Heading => Headings is { Count: > 0 } ? Headings[^1] : null;
+}

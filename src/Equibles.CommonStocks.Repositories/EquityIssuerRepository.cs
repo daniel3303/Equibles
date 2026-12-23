@@ -964,6 +964,40 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
         DbContext.Set<EquityIssuerCusipAlias>().Remove(alias);
     }
 
+    /// <summary>
+    /// The first and last settlement days on which the SEC fails archive states each CUSIP, under any
+    /// symbol. A CUSIP it never states has no entry.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<string, CusipSettlementDates>> GetCusipSettlementDates(
+        IReadOnlyCollection<string> cusips,
+        CancellationToken cancellationToken = default
+    )
+    {
+        // Another module owns the archive's table, so it is read by name where the context maps it.
+        if (
+            cusips.Count == 0
+            || DbContext == null
+            || !DbContext.Database.IsRelational()
+            || !DbContext
+                .Model.GetEntityTypes()
+                .Any(entity => entity.GetTableName() == "FailToDeliverCusipSpan")
+        )
+            return new Dictionary<string, CusipSettlementDates>();
+        var numbers = cusips.Select(cusip => cusip.ToUpperInvariant()).Distinct().ToArray();
+        return await DbContext
+            .Database.SqlQuery<CusipSettlementDates>(
+                $"""
+                SELECT "Cusip", min("FirstSettledOn") AS "FirstSettledOn", max("LastSettledOn") AS "LastSettledOn"
+                FROM "FailToDeliverCusipSpan" WHERE "Cusip" = ANY({numbers}) GROUP BY "Cusip"
+                """
+            )
+            .ToDictionaryAsync(
+                row => row.Cusip,
+                StringComparer.OrdinalIgnoreCase,
+                cancellationToken
+            );
+    }
+
     public IQueryable<EquityIssuerSuccession> GetSuccessions() =>
         DbContext.Set<EquityIssuerSuccession>().AsQueryable();
 
