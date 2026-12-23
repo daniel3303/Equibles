@@ -555,6 +555,143 @@ public class EquityMarketDirectoryGateTests
             .BeFalse("the directory states a Paris primary market");
     }
 
+    // Apple's line on Xetra as ESMA files it: the company never requested it, and the store holds the share in New York.
+    [Fact]
+    public void IsHeldSecondLine_AdmitsAnUnrequestedLineOfTheExactShareOneCompanyHolds()
+    {
+        var firds = AppleLine();
+
+        SecondLine(firds, Apple()).Should().BeTrue();
+        SecondLine(firds, Apple(lei: null)).Should().BeTrue("a US company often states no LEI yet");
+        SecondLine(firds, Apple(kind: EquitySecurityKind.OrdinaryShare)).Should().BeTrue();
+        EquityMarketDirectoryGate
+            .IsRequestedLine(Xetra, AppleRow(), firds, [firds])
+            .Should()
+            .BeFalse("the company never requested the line");
+    }
+
+    [Fact]
+    public void IsHeldSecondLine_RefusesALineNoSingleHeldShareProves()
+    {
+        var firds = AppleLine();
+
+        SecondLine(firds).Should().BeFalse("no company holds the ISIN");
+        SecondLine(firds, Apple(), Apple()).Should().BeFalse("two securities hold the ISIN");
+        SecondLine(firds, Apple(isin: "US0378331088")).Should().BeFalse("another share class");
+        SecondLine(firds, Apple(lei: "529900S21EQ1BO4ESM68"))
+            .Should()
+            .BeFalse("the register names another company");
+        SecondLine(firds, Apple(kind: EquitySecurityKind.DepositaryReceipt))
+            .Should()
+            .BeFalse("the register files a share, the store a receipt");
+    }
+
+    [Theory]
+    [InlineData("ESMA", "XETB", "ESVUFR", true)]
+    [InlineData("ESMA", "XPAR", "ESVUFR", false)] // a register line on another market only
+    [InlineData("FCA", "XETB", "ESVUFR", false)] // another register
+    [InlineData("ESMA", "XETB", "CEOGES", false)] // a fund unit
+    [InlineData("ESMA", "XETB", "DTVXFB", false)] // a note
+    public void IsHeldSecondLine_NeedsTheMarketsOwnRegisterLineOfAShare(
+        string authority,
+        string mic,
+        string cfi,
+        bool expected
+    )
+    {
+        var firds = AppleLine();
+        firds.Authority = authority;
+        firds.Mic = mic;
+        firds.Cfi = cfi;
+
+        SecondLine(firds, Apple()).Should().Be(expected);
+        SecondLine(null, Apple()).Should().BeFalse();
+    }
+
+    // Xetra alone is switched on. Milan's after-hours segment quotes the same kind of line and never passes, even if its
+    // code were put on the list.
+    [Fact]
+    public void IsHeldSecondLine_RefusesAMarketOffTheListAndEveryExtendedSession()
+    {
+        EquityMarketCatalog
+            .All.Where(market => market.SecondLineCodes.Count > 0)
+            .Select(market => market.Code)
+            .Should()
+            .Equal("xetra");
+        EquityMarketDirectoryGate
+            .IsHeldSecondLine(
+                Xetra with
+                {
+                    SecondLineCodes = [],
+                },
+                AppleRow(),
+                AppleLine(),
+                [Apple()]
+            )
+            .Should()
+            .BeFalse();
+
+        var milan = EquityMarketCatalog.All.Single(market => market.Contains("MTAH"));
+        var firds = AppleLine();
+        firds.Mic = "MTAH";
+        EquityMarketDirectoryGate
+            .IsHeldSecondLine(milan, AppleRow("MTAH"), firds, [Apple()])
+            .Should()
+            .BeFalse();
+        EquityMarketDirectoryGate
+            .IsHeldSecondLine(
+                milan with
+                {
+                    SecondLineCodes = ["MTAH"],
+                },
+                AppleRow("MTAH"),
+                firds,
+                [Apple()]
+            )
+            .Should()
+            .BeFalse();
+    }
+
+    private static readonly EquityMarket Xetra = EquityMarketCatalog.TryGet("xetra");
+
+    private static bool SecondLine(
+        FirdsInstrumentRecord firds,
+        params EquitySecondLineAnchor[] held
+    ) => EquityMarketDirectoryGate.IsHeldSecondLine(Xetra, AppleRow(), firds, held);
+
+    private static EquitySecondLineAnchor Apple(
+        string isin = "US0378331005",
+        string lei = "HWUPKR0MPOU8FGXBT394",
+        EquitySecurityKind kind = EquitySecurityKind.Unknown
+    ) => new(Guid.NewGuid(), isin, lei, kind);
+
+    private static EquityMarketDirectoryRow AppleRow(string mic = "XETR") =>
+        new()
+        {
+            Isin = "US0378331005",
+            MarketIdentifierCode = mic,
+            Symbol = "APC",
+            Name = "APPLE INC.",
+            ReportedCurrency = "EUR",
+            StatedPrimaryMarketIdentifierCode = "XNAS",
+            SourceUrl = new Uri(
+                "https://www.cashmarket.deutsche-boerse.com/cash-en/trading/Tradable-Instruments-Xetra#US0378331005-XETR"
+            ),
+        };
+
+    private static FirdsInstrumentRecord AppleLine() =>
+        new()
+        {
+            Authority = "ESMA",
+            Isin = "US0378331005",
+            Mic = "XETB",
+            Lei = "HWUPKR0MPOU8FGXBT394",
+            Cfi = "ESVUFR",
+            RelevantCompetentAuthority = "DE",
+            RelevantTradingVenue = "HAMB",
+            IssuerRequested = false,
+        };
+
     private static FirdsInstrumentRecord Line(
         string mic,
         string relevantVenue,

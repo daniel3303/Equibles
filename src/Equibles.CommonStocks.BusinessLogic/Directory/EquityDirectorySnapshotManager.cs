@@ -108,17 +108,22 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
                         .ToListAsync(token)
                 ).ToHashSet()
                 : [];
+        var unanchored = await UnanchoredSecondLines(issuers, existing, input, token);
         var withdrawn = new List<Guid>();
         foreach (var listing in existing)
         {
-            if (listedElsewhere.Contains(listing.Id))
+            var stands = !unanchored.Contains(listing.Id);
+            if (stands && listedElsewhere.Contains(listing.Id))
                 continue;
             if (
-                retained != null
-                    ? retained.Contains(listing.Id)
-                    : current.Contains(
-                        (listing.Security.Isin, listing.MarketIdentifierCode, listing.Ticker)
-                    )
+                stands
+                && (
+                    retained != null
+                        ? retained.Contains(listing.Id)
+                        : current.Contains(
+                            (listing.Security.Isin, listing.MarketIdentifierCode, listing.Ticker)
+                        )
+                )
             )
                 continue;
             // Absence withdraws current capture eligibility; it supplies no effective delisting date.
@@ -147,6 +152,37 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
         await issuers.SaveChanges();
         await transaction.CommitAsync(token);
         return recordId;
+    }
+
+    // The market's second lines that lost what admitted them: a code on the market's list, or the line of another market
+    // that holds their share.
+    private static async Task<HashSet<Guid>> UnanchoredSecondLines(
+        EquityIssuerRepository issuers,
+        IEnumerable<EquityListing> existing,
+        EquityDirectorySnapshotInput input,
+        CancellationToken token
+    )
+    {
+        var seconds = existing.Where(listing => listing.IsSecondLine).ToList();
+        if (seconds.Count == 0)
+            return [];
+        var securityIds = seconds.Select(listing => listing.EquitySecurityId).Distinct().ToList();
+        var anchored = (
+            await issuers
+                .GetSecondLineAnchors(input.MarketIdentifierCodes)
+                .Where(security => securityIds.Contains(security.Id))
+                .Select(security => security.Id)
+                .ToListAsync(token)
+        ).ToHashSet();
+        return seconds
+            .Where(listing =>
+                !input.SecondLineMarketIdentifierCodes.Contains(
+                    listing.MarketIdentifierCode,
+                    StringComparer.Ordinal
+                ) || !anchored.Contains(listing.EquitySecurityId)
+            )
+            .Select(listing => listing.Id)
+            .ToHashSet();
     }
 
     /// <summary>

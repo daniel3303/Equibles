@@ -41,6 +41,11 @@ public class EquityListing : IActivable
     public DateOnly? DelistedOn { get; set; }
 
     public bool IsDirectoryListed { get; set; }
+
+    // A quotation the company never requested, admitted only because its exact ISIN is held on another market. It is one
+    // more line of that security: never the company's presentation, its home listing or proof that the share trades
+    // outside the US. Only the directory import sets it, and clears it once the line qualifies as home or requested.
+    public bool IsSecondLine { get; set; }
     private bool _isReferenceListed;
 
     public bool IsReferenceListed

@@ -685,6 +685,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<bool>("IsReferenceListed")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IsSecondLine")
+                        .HasColumnType("boolean");
+
                     b.Property<DateOnly?>("ListedOn")
                         .HasColumnType("date");
 

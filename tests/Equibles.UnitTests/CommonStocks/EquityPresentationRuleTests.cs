@@ -116,6 +116,30 @@ public class EquityPresentationRuleTests
         EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
     }
 
+    // Carlsberg's Copenhagen line is withdrawn: the company waits without a live line rather than being presented by a
+    // Xetra quotation it never requested, and moves to a full line as soon as one trades.
+    [Fact]
+    public void Replacement_SecondLine_IsNeverChosen()
+    {
+        var issuer = Issuer();
+        var home = Line(issuer, "DK0010181759", "DK", "XCSE", "CARL-B", active: false);
+        var xetra = Line(home.Security, "DE", "XETR", "CBGB");
+        xetra.IsSecondLine = true;
+        Present(issuer, home);
+
+        EquityPresentationRule
+            .IsEligible(home.Security, xetra, MilanAfterHours)
+            .Should()
+            .BeFalse();
+        EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
+
+        var paris = Line(home.Security, "FR", "XPAR", "CARLB");
+        EquityPresentationRule
+            .Replacement(issuer, MilanAfterHours, Currencies)
+            .Should()
+            .BeSameAs(paris);
+    }
+
     [Fact]
     public void Replacement_ExchangeTradedProduct_IsNeverChosen()
     {

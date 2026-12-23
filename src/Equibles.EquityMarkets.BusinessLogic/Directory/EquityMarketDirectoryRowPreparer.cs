@@ -58,7 +58,19 @@ public class EquityMarketDirectoryRowPreparer(
                         cancellationToken
                     )
             );
-        return requested ? new EquityMarketDirectoryAdmission(firds, lines, Requested: true) : null;
+        if (requested)
+            return new EquityMarketDirectoryAdmission(firds, lines, Requested: true);
+        if (!market.SecondLineCodes.Contains(row.MarketIdentifierCode, StringComparer.Ordinal))
+            return null;
+        var anchors = await EquityMarketDirectoryImporter.SecondLineAnchors(
+            services,
+            market,
+            row.Isin,
+            cancellationToken
+        );
+        return EquityMarketDirectoryGate.IsHeldSecondLine(market, row, firds, anchors)
+            ? new EquityMarketDirectoryAdmission(firds, lines, SecondLineOf: anchors.Single())
+            : null;
     }
 
     // The admitted row as the identity writer takes it. Throws where the sources disagree on the security or its issuer.
@@ -76,8 +88,10 @@ public class EquityMarketDirectoryRowPreparer(
         var firds = admission.Firds;
         var issuer = await gleifClient.GetIssuerForIsin(row.Isin, cancellationToken);
         DisputedIssuerEvidence disputed = null;
+        // A second line joins its share only under the issuer its own register names, so no other register decides for it.
         if (
-            issuer.LegalEntityIdentifier == null
+            admission.SecondLineOf == null
+            && issuer.LegalEntityIdentifier == null
             && InternationalSecurityIdentifiers.IsValidLei(firds.Lei)
         )
         {
@@ -163,7 +177,8 @@ public class EquityMarketDirectoryRowPreparer(
             receiptIssuer,
             registrar,
             admission.Requested,
-            disputed
+            disputed,
+            admission.SecondLineOf
         );
     }
 }

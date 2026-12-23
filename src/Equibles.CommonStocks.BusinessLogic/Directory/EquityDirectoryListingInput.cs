@@ -59,6 +59,11 @@ public class EquityDirectoryListingInput
     // (EquityPresentationRule.PresentHomeLine).
     public bool HomeListing { get; set; }
 
+    // A quotation the company never requested, joining the held share ProvenSecurityId names by its exact Isin. The write
+    // requires that share to be held on another market still, records only the listing, and changes nothing of the company
+    // or the security. Any other row that states the line clears its standing as a second line.
+    public bool SecondLine { get; set; }
+
     // Every extended-session venue code in the catalog; a line on one never keeps the presentation from a regular line of
     // its share, and never takes it from a broken line.
     public List<string> ExtendedSessionMarketIdentifierCodes { get; set; } = [];

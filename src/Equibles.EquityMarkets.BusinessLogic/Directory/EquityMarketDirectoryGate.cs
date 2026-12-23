@@ -7,10 +7,12 @@ using Equibles.Integrations.Gleif.Models;
 namespace Equibles.EquityMarkets.BusinessLogic.Directory;
 
 // Decides whether a directory row is the market's own listing of a share rather than a secondary quotation of one
-// whose home is elsewhere, so every issuer gets one primary listing. A secondary quotation is admitted only when the
+// whose home is elsewhere, so every issuer gets one primary listing. A secondary quotation is admitted when the
 // company itself requested the line on the market (IsRequestedLine): beside a line of the same share the store holds on
 // another market, or, for a share no catalog market homes (IsUnhomedRequestedLine), while the store holds the company on
-// no other market. The importer checks the store, since this class never reads it.
+// no other market. One the company never requested is admitted only on a market that lists its code in SecondLineCodes,
+// as a second line of the exact ISIN held on another market (IsHeldSecondLine), and never presents the company.
+// The importer checks the store, since this class never reads it.
 public static class EquityMarketDirectoryGate
 {
     // FIRDS must record the ISIN as a live share on one of the market's venues. A directory that states the primary
@@ -47,7 +49,7 @@ public static class EquityMarketDirectoryGate
 
     // A share line the company itself requested on this market, wherever the share's home is: STMicroelectronics in Paris
     // beside Milan, say. Only the market's own register speaks for the request, and a null flag is no request, so a line
-    // admitted without the issuer's consent (open-market inclusion) never passes.
+    // admitted without the issuer's consent (open-market inclusion) never passes here; only IsHeldSecondLine may admit it.
     public static bool IsRequestedLine(
         EquityMarket market,
         EquityMarketDirectoryRow row,
@@ -100,6 +102,44 @@ public static class EquityMarketDirectoryGate
                 !other.AllowsRequestedLinesElsewhere && other.IsHomeVenue(primary)
             );
         return !homedByRegister && !statedPrimaryElsewhere;
+    }
+
+    // A line of a held share the company never requested here, such as the German open market's quote of a US share: the
+    // market lists the row's code in SecondLineCodes, the register holds the ISIN as a live share on the market, and
+    // exactly one security holds that ISIN on another market (EquityIssuerRepository.GetSecondLineAnchors). The register's
+    // issuer and the company must name the same LEI where both state one, and a line the register files as a share never
+    // joins a receipt.
+    public static bool IsHeldSecondLine(
+        EquityMarket market,
+        EquityMarketDirectoryRow row,
+        FirdsInstrumentRecord firds,
+        IReadOnlyCollection<EquitySecondLineAnchor> anchors
+    )
+    {
+        ArgumentNullException.ThrowIfNull(market);
+        ArgumentNullException.ThrowIfNull(row);
+        return market.SecondLineCodes.Contains(row.MarketIdentifierCode, StringComparer.Ordinal)
+            && market.Contains(row.MarketIdentifierCode)
+            && !market.IsExtendedSession(row.MarketIdentifierCode)
+            && InternationalSecurityIdentifiers.IsValidIsin(row.Isin)
+            && firds != null
+            && firds.Isin == row.Isin
+            && firds.Authority == market.FirdsAuthority
+            && market.IsFirdsVenue(firds.Mic)
+            && firds.Cfi is { Length: 6 } cfi
+            && (
+                cfi.StartsWith("ES", StringComparison.Ordinal)
+                || cfi.StartsWith("EP", StringComparison.Ordinal)
+            )
+            && anchors is { Count: 1 }
+            && anchors.Single() is var anchor
+            && anchor.Isin == row.Isin
+            && (
+                !InternationalSecurityIdentifiers.IsValidLei(firds.Lei)
+                || anchor.LegalEntityIdentifier == null
+                || anchor.LegalEntityIdentifier == firds.Lei
+            )
+            && anchor.SecurityType != EquitySecurityKind.DepositaryReceipt;
     }
 
     // An exchange-traded product trades as one security on many venues, each line in its own currency, and an investor

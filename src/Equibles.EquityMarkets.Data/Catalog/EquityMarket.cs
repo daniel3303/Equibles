@@ -32,6 +32,11 @@ public sealed record EquityMarket(
     // without a register keeps its country's shares off the registered markets (IssuingCountriesHomedOutsideFirds).
     public bool AllowsRequestedLinesElsewhere { get; init; }
 
+    // The market's venue codes on which a quotation its company never requested is admitted as a second line of a share
+    // held on another market (EquityMarketDirectoryGate.IsHeldSecondLine). A code taken off the list has its second lines
+    // withdrawn by the next directory pass.
+    public IReadOnlyList<string> SecondLineCodes { get; init; } = [];
+
     // Set while no price source is proven for the market. Its directory is stored, but the identity writer never verifies a
     // line of it and no reader names, finds or lists one; the change that adds the source clears it.
     public bool AwaitsPrices { get; init; }

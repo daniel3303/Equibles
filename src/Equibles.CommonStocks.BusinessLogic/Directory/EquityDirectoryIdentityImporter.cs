@@ -77,6 +77,8 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         );
         if (issuer == null)
         {
+            if (input.SecondLine)
+                throw new InvalidDataException("A second line cannot create a company.");
             issuer = new EquityIssuer
             {
                 Name = input.IssuerName,
@@ -96,12 +98,30 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 throw new InvalidDataException(
                     "Directory source conflicts with the issuer's legal identity."
                 );
-            issuer.LegalEntityIdentifier ??= input.LegalEntityIdentifier;
-            issuer.Name = Name(issuer, input);
+            if (input.SecondLine)
+                await RequireSecondLineAnchor(issuers, input, cancellationToken);
+            else
+            {
+                issuer.LegalEntityIdentifier ??= input.LegalEntityIdentifier;
+                issuer.Name = Name(issuer, input);
+            }
         }
-        issuer.NameAliases = NameAliases(issuer, input);
+        // A second line records only itself: its company's LEI, names and presentation stay as they are.
+        if (!input.SecondLine)
+            issuer.NameAliases = NameAliases(issuer, input);
         var security = instruments.Security(issuer);
         var listing = instruments.Listing(security);
+        if (
+            input.SecondLine
+            && listing != null
+            && (
+                listing is { Active: true, IsSecondLine: false }
+                || issuer.Presentation?.EquityListingId == listing.Id
+            )
+        )
+            throw new InvalidDataException(
+                "The share is already listed on this venue by a line that is no second line."
+            );
         var retired = input.DelistedOn.HasValue;
         // The register's terminated record and a live line of the share on the venue disagree: a suspension, a return
         // or a reused code, never a delisting to record.
@@ -197,6 +217,7 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             listing.Ticker = input.Ticker;
             listing.Active = true;
             listing.IsDirectoryListed = true;
+            listing.IsSecondLine = input.SecondLine;
             listing.IdentitySourceUrl = input.SourceUrl;
             if (
                 listing.TradingCurrency != null
@@ -206,8 +227,9 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 listing.IdentityState = EquityIdentityState.Verified;
         }
         // The first directory row seen sets the presentation; the rule moves it only off a line that cannot present. A
-        // company known only by a retired line is presented by it, as a withdrawn line presents its company today.
-        if (issuer.Presentation == null)
+        // company known only by a retired line is presented by it, as a withdrawn line presents its company today. A
+        // second line presents none, whether live or retired.
+        if (issuer.Presentation == null && !listing.IsSecondLine)
             issuer.Presentation = new EquityIssuerPresentation
             {
                 Issuer = issuer,
@@ -222,7 +244,7 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             if (ReferenceEquals(issuer.Presentation.Listing, replaced))
                 issuer.Presentation.Listing = listing;
         }
-        if (!retired)
+        if (!retired && !input.SecondLine)
         {
             if (input.HomeListing && !presentable)
                 EquityPresentationRule.PresentHomeLine(
@@ -242,7 +264,8 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             input.PayloadJson,
             cancellationToken
         );
-        if (sourceIdentifier == null)
+        // The source's issuer identifier can be the register's LEI, which a second line never records for its company.
+        if (sourceIdentifier == null && !input.SecondLine)
             issuers.AddSourceIdentifier(
                 new EquityIssuerSourceIdentifier
                 {
@@ -256,6 +279,25 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         await issuers.SaveChanges();
         await transaction.CommitAsync(cancellationToken);
         return listing.Id;
+    }
+
+    // The gate read the store before this transaction, so the share must still be held on another market under the locks.
+    private static async Task RequireSecondLineAnchor(
+        EquityIssuerRepository issuers,
+        EquityDirectoryListingInput input,
+        CancellationToken cancellationToken
+    )
+    {
+        var market = EquityMarketCatalog.ByMarketIdentifierCode(input.MarketIdentifierCode);
+        var held = await issuers
+            .GetSecondLineAnchors(market?.MarketIdentifierCodes ?? [input.MarketIdentifierCode])
+            .Where(security => security.Isin == input.Isin)
+            .Select(security => security.Id)
+            .ToListAsync(cancellationToken);
+        if (held.Count != 1 || held[0] != input.ProvenSecurityId)
+            throw new InvalidDataException(
+                "No other market holds the share this second line would join."
+            );
     }
 
     // The line the share had on the venue under its former ISIN, ended without a date, as a directory withdraws one; null
