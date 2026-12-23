@@ -32,12 +32,18 @@ public static class CusipAliasRule
     }
 
     /// <summary>
-    /// The last symbol the archive states for the number that a title of the issuer names. The archive
-    /// closes a retired number under a placeholder, which no title does.
+    /// The last symbol the archive states for the number that a listing, a registration or a cover page
+    /// of the issuer names. The archive closes a retired number under a placeholder, which none does.
     /// </summary>
     public static CusipSpan LastNamedSpan(CusipHandoverEvidence evidence, string cusip) =>
         evidence
             .Archive.OfCusip(cusip)
-            .Where(span => CusipClassReading.OfSymbol(evidence, span.Symbol).IsRead)
+            .Where(span => IsNamed(evidence, span.Symbol))
             .MaxBy(span => span.Last);
+
+    // Its title need not read: an over-the-counter symbol has none.
+    private static bool IsNamed(CusipHandoverEvidence evidence, string symbol) =>
+        evidence.Listings.Contains(symbol)
+        || evidence.Registrations.ContainsKey(symbol)
+        || evidence.Statements.By(evidence.IssuerId, symbol).Count > 0;
 }

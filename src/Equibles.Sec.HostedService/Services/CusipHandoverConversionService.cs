@@ -467,18 +467,15 @@ public class CusipHandoverConversionService
         CancellationToken cancellationToken
     )
     {
-        var directory = await services
-            .GetRequiredService<CusipHandoverEvidenceLoader>()
-            .LoadDirectory(cancellationToken);
+        var loader = services.GetRequiredService<CusipHandoverEvidenceLoader>();
+        var directory = await loader.LoadDirectory(cancellationToken);
         if (!directory.Issuers.TryGetValue(issuerId, out var issuer))
             return null;
-        var evidence = directory.Evidence(issuerId);
-        var span = CusipAliasRule.LastNamedSpan(evidence, cusip);
-        if (
-            CusipAliasRule.Judge(evidence, cusip) == null
-            || span == null
-            || span.Symbol == TickerNormalizer.ArchiveSymbol(issuer.MainTicker)
-        )
+        if (CusipAliasRule.Judge(directory.Evidence(issuerId), cusip) == null)
+            return null;
+        var evidence = await loader.LoadEvidence(directory, [issuerId], cancellationToken);
+        var span = CusipAliasRule.LastNamedSpan(evidence[issuerId], cusip);
+        if (span == null || span.Symbol == TickerNormalizer.ArchiveSymbol(issuer.MainTicker))
             return null;
         return new EquityListingCusipEvidence
         {

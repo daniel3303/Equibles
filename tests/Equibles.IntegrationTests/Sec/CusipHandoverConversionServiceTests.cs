@@ -439,6 +439,26 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
         await AssertASecondPassWritesNothing();
     }
 
+    [Fact]
+    public async Task Convert_LastSymbolOfAnotherClassHasNoTitle_IsClaimedUnderTheListingsSymbol()
+    {
+        var company = Renamed();
+        const string rights = "000009118";
+        _seed.Add(new EquityIssuerCusipAlias { EquityIssuerId = company.Id, Cusip = rights });
+        Span(rights, "RTS", new(2017, 7, 3), new(2017, 9, 1));
+        Span(rights, "RTSF", new(2017, 9, 5), new(2018, 3, 8));
+        Registration(company, "RTS", "Rights to receive one share", new(2017, 8, 1));
+        Retired(company, "RTSF", cusip: null);
+        await SaveSeedAndJudge();
+
+        (await Convert()).Should().Be(1);
+
+        await using var read = Read();
+        var claim = await read.Set<EquityListingCusipEvidence>().SingleAsync();
+        claim.ListedTicker.Should().Be("RTSF");
+        claim.LastSettledOn.Should().Be(new DateOnly(2018, 3, 8));
+    }
+
     [Theory]
     [InlineData("a rescan is open")]
     [InlineData("a replay is owed after a rescan")]
