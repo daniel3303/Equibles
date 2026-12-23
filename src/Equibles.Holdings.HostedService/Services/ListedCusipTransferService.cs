@@ -182,7 +182,7 @@ public class ListedCusipTransferService
                                    OR l."DelistedOn" IS NOT NULL
                                    OR EXISTS (
                                        SELECT 1 FROM "EquityIssuerPresentation" AS p
-                                       WHERE p."EquityListingId" = l."Id")) AS "HeldBack",
+                                       WHERE l."Id" IN (p."EquityListingId", p."PreviousEquityListingId"))) AS "HeldBack",
                            max(l."DelistedOn") AS "DelistedOn"
                     FROM "EquityListing" AS l
                     JOIN "EquitySecurity" AS s ON s."Id" = l."EquitySecurityId"
@@ -219,7 +219,7 @@ public class ListedCusipTransferService
                     SELECT min(s."EquityIssuerId"::text)::uuid AS "ToIssuerId",
                            count(DISTINCT s."EquityIssuerId") AS "Issuers",
                            bool_and(l."IsReferenceListed") AS "Reference",
-                           coalesce(bool_or(p."EquityListingId" = l."Id"), false) AS "Presentation",
+                           coalesce(bool_or(l."Id" IN (p."EquityListingId", p."PreviousEquityListingId")), false) AS "Presentation",
                            bool_or(s."Cusip" IS NOT NULL) AS "OwnCusip",
                            max(start."StartsOn") AS "SymbolStart"
                     FROM "EquityListing" AS l
@@ -243,7 +243,7 @@ public class ListedCusipTransferService
                        upper(left(s."Cusip", 6)) AS "IssuerNumber", lister."ToIssuerId",
                        nullif(ltrim(issuer."Cik", '0'), '') AS "ToCik"
                 FROM "EquityIssuerPresentation" AS p
-                JOIN "EquityListing" AS l ON l."Id" = p."EquityListingId"
+                JOIN "EquityListing" AS l ON l."Id" IN (p."EquityListingId", p."PreviousEquityListingId")
                 JOIN "EquitySecurity" AS s
                   ON s."Id" = l."EquitySecurityId" AND s."EquityIssuerId" = p."EquityIssuerId"
                 JOIN LATERAL (
@@ -256,7 +256,8 @@ public class ListedCusipTransferService
                            max(start."StartsOn") AS "SymbolStart"
                     FROM "EquityListing" AS tl
                     JOIN "EquitySecurity" AS ts ON ts."Id" = tl."EquitySecurityId"
-                    LEFT JOIN "EquityIssuerPresentation" AS tp ON tp."EquityListingId" = tl."Id"
+                    LEFT JOIN "EquityIssuerPresentation" AS tp ON tp."EquityIssuerId" = ts."EquityIssuerId"
+                                                                    AND tl."Id" IN (tp."EquityListingId", tp."PreviousEquityListingId")
                     LEFT JOIN "EquityListingSymbolStart" AS start
                       ON start."EquityListingId" = tl."Id" AND start."Ticker" = tl."Ticker"
                     WHERE tl."MarketCountryCode" = 'US' AND tl."Ticker" = l."Ticker"
@@ -291,7 +292,7 @@ public class ListedCusipTransferService
                         AND gone."ListedTicker" = l."Ticker")
                   AND NOT EXISTS (
                       SELECT 1 FROM "EquityIssuerPresentation" AS tp
-                      JOIN "EquityListing" AS tl ON tl."Id" = tp."EquityListingId"
+                      JOIN "EquityListing" AS tl ON tl."Id" IN (tp."EquityListingId", tp."PreviousEquityListingId")
                       JOIN "EquitySecurity" AS ts
                         ON ts."Id" = tl."EquitySecurityId"
                        AND ts."EquityIssuerId" = tp."EquityIssuerId"

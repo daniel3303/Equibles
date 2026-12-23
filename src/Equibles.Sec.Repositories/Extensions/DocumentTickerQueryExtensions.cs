@@ -50,7 +50,7 @@ public static class DocumentTickerQueryExtensions
             return documents.Where(document => false);
         // Resolve the small issuer set first. A correlated OR on each document can scan the corpus
         // in filing-date order before finding a ticker, exhausting both list and search budgets. A claim is
-        // an issuer's presentation listing or a directory or reference listing; Current is whether it trades.
+        // an issuer's main US line, whichever listing presents it, or a directory or reference listing; Current is whether it trades.
         var claims = context
             .Set<EquityIssuerPresentation>()
             .Where(presentation =>
@@ -62,6 +62,19 @@ public static class DocumentTickerQueryExtensions
                 IssuerId = presentation.EquityIssuerId,
                 Current = presentation.Listing.Active,
             })
+            .Concat(
+                context
+                    .Set<EquityIssuerPresentation>()
+                    .Where(presentation =>
+                        presentation.PreviousListing.MarketCountryCode == "US"
+                        && presentation.PreviousListing.Ticker == symbol
+                    )
+                    .Select(presentation => new
+                    {
+                        IssuerId = presentation.EquityIssuerId,
+                        Current = presentation.PreviousListing.Active,
+                    })
+            )
             .Concat(
                 context
                     .Set<EquityListing>()

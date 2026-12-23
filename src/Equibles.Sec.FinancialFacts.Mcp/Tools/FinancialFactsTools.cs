@@ -865,7 +865,7 @@ public class FinancialFactsTools
                     splitsByStock,
                     stocks.ToDictionary(
                         stock => stock.Id,
-                        stock => stock.Presentation.EquityListingId
+                        stock => UsEquityDirectory.MainLine(stock).Id
                     ),
                     conceptsById,
                     stocks.ToDictionary(stock => stock.Id, EquityListingSymbol.Display),
@@ -1108,7 +1108,7 @@ public class FinancialFactsTools
                     f,
                     SplitKind(f, conceptsById, annual),
                     splits,
-                    stock.Presentation.EquityListingId
+                    UsEquityDirectory.MainLine(stock).Id
                 );
                 var value = restated.Value;
                 var unresolved = restated.Unresolved;
@@ -1349,21 +1349,7 @@ public class FinancialFactsTools
         string ticker
     ) =>
         stocks
-            .Where(stock =>
-                stock.Presentation.Listing.Ticker == ticker
-                || stock
-                    .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
-                    .Where(nativeListing =>
-                        nativeListing.MarketCountryCode == "US"
-                        && (
-                            nativeListing.IsDirectoryListed
-                            && nativeListing.Id != stock.Presentation.EquityListingId
-                        )
-                    )
-                    .Select(nativeListing => nativeListing.Ticker)
-                    .ToList()
-                    .Contains(ticker)
-            )
+            .Where(stock => SecondaryTickerPolicy.ResolveListedTicker(stock, ticker) == ticker)
             .OrderBy(stock => UsEquityDirectory.MainLine(stock).Ticker == ticker ? 0 : 1)
             .ThenBy(stock => UsEquityDirectory.MainLine(stock).Ticker, StringComparer.Ordinal)
             .FirstOrDefault();

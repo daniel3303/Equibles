@@ -175,7 +175,7 @@ public class SmartMoneyIndexManager
             .GroupBy(h => new
             {
                 h.EquityIssuerId,
-                ListedTicker = h.ListedTicker ?? h.Issuer.Presentation.Listing.Ticker,
+                ListedTicker = h.ListedTicker ?? UsEquityDirectory.MainLine(h.Issuer).Ticker,
             })
             .Select(g => new
             {
@@ -212,7 +212,7 @@ public class SmartMoneyIndexManager
             .Select(s => new
             {
                 s.Id,
-                Ticker = s.Presentation.Listing.Ticker,
+                Ticker = UsEquityDirectory.MainLine(s).Ticker,
                 s.Name,
             })
             .ToDictionaryAsync(s => s.Id);

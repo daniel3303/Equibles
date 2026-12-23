@@ -255,7 +255,7 @@ public class CongressTools
                         var type = t.TransactionType.NameForHumans();
                         var amount = FormatAmountRange(t);
                         var filedTicker = string.IsNullOrWhiteSpace(t.FiledTicker)
-                            ? t.Issuer?.Presentation?.Listing?.Ticker
+                            ? UsEquityDirectory.MainLine(t.Issuer)?.Ticker
                             : t.FiledTicker;
                         return $"| {t.TransactionDate:yyyy-MM-dd} | {t.FilingDate:yyyy-MM-dd} | {filedTicker} | {type} | {amount} | {EscapeCell(t.AssetName)} | {EscapeCell(HouseAssetTypeCodes.Display(t.AssetType))} | {FormatOwner(t.OwnerType)} | {EscapeCell(t.Subholding)} | {EscapeCell(partyByTrade.GetValueOrDefault(t.Id))} |";
                     }

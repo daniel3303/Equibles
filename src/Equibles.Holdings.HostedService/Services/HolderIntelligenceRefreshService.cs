@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.CorporateActions.Data;
@@ -571,7 +572,7 @@ public class HolderIntelligenceRefreshService
         var primaryTickers = await _dbContext
             .Set<EquityIssuer>()
             .Where(issuer => splitIssuers.Contains(issuer.Id))
-            .Select(issuer => new { issuer.Id, issuer.Presentation.Listing.Ticker })
+            .Select(issuer => new { issuer.Id, UsEquityDirectory.MainLine(issuer).Ticker })
             .ToDictionaryAsync(issuer => issuer.Id, issuer => issuer.Ticker, cancellationToken);
         var splitsByIssuer = splits.ToLookup(split => split.EquityIssuerId);
         return previousRows
@@ -953,7 +954,8 @@ public class HolderIntelligenceRefreshService
             {
                 listing.Security.EquityIssuerId,
                 listing.Ticker,
-                IsPresentation = listing.Security.Issuer.Presentation.EquityListingId == listing.Id,
+                IsPresentation = UsEquityDirectory.MainLine(listing.Security.Issuer).Id
+                    == listing.Id,
             })
             .ToListAsync(cancellationToken);
         var exchangeTraded = new HashSet<HolderSecurityKey>();

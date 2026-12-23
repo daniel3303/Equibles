@@ -108,7 +108,7 @@ public class HolderMixReader
         // instead of re-querying Get13FReportDatesByStockSnapshotBacked through _combinedQuarterService.
         var isPrimary = string.Equals(
             listedTicker,
-            stock.Presentation.Listing.Ticker,
+            UsEquityDirectory.MainLine(stock).Ticker,
             StringComparison.OrdinalIgnoreCase
         );
         var combinedDate =
@@ -198,7 +198,7 @@ public class HolderMixReader
             cancellationToken
         );
 
-        var primaryTicker = stock.Presentation.Listing.Ticker;
+        var primaryTicker = UsEquityDirectory.MainLine(stock).Ticker;
         var scopes = rows.Select(row => row.ListedTicker ?? primaryTicker)
             .Distinct()
             .ToDictionary(

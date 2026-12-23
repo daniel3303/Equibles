@@ -303,7 +303,7 @@ public class StockOwnershipTools
             }
             var listedTicker =
                 SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker)
-                ?? stock.Presentation.Listing.Ticker;
+                ?? UsEquityDirectory.MainLine(stock).Ticker;
             var label = ListingLabel(stock, listedTicker);
             var blocks = await _beneficialOwnershipReader.Read(stock, readTicker);
             if (blocks.Count == 0)

@@ -123,7 +123,7 @@ public static class EquityPresentationRule
                 issuer.Presentation.PreviousListing = null;
                 issuer.Presentation.PreviousEquityListingId = null;
             }
-            issuer.Presentation.Listing = line;
+            UsEquityDirectory.Present(issuer, line);
         }
         return moves.Count;
     }
@@ -182,11 +182,16 @@ public static class EquityPresentationRule
                 line.MarketCountryCode != "US" ? UsEquityDirectory.MainLine(issuer)
                 : IsHealthy(left) ? left
                 : null;
+            // A US line that only gets the company back because no home listing can present it proved no trading, so no date
+            // stays.
+            var decidedByTrading =
+                line.MarketCountryCode != "US"
+                || TradesSteadily(sessions[line.Id], today, issuer.Presentation.SilentUsMovedOn);
             ClearPairsBetweenClasses(issuer, left, line);
             issuer.Presentation.PreviousListing = previous;
             issuer.Presentation.PreviousEquityListingId = previous?.Id;
-            issuer.Presentation.Listing = line;
-            issuer.Presentation.EquityListingId = line.Id;
+            issuer.Presentation.SilentUsMovedOn = decidedByTrading ? today : null;
+            UsEquityDirectory.Present(issuer, line);
         }
         return moves.Count;
     }
@@ -204,9 +209,10 @@ public static class EquityPresentationRule
     /// <para>
     /// Back: only sustained trading returns the company, never one session. The US line must have traded on at least
     /// <see cref="ReturnSessions"/> days in each of the last <see cref="ReturnPeriods"/> periods of
-    /// <see cref="ReturnPeriodDays"/> days. The line was silent for <see cref="SilentDays"/> days when it gave the company
-    /// up, so for more than <see cref="SilentDays"/> days after the move one of those periods is still an empty one:
-    /// the company cannot return inside that window, and a line that trades now and then never takes it back.
+    /// <see cref="ReturnPeriodDays"/> days, counting only sessions after the day the company moved
+    /// (<see cref="EquityIssuerPresentation.SilentUsMovedOn"/>). So the company cannot return within <see cref="SilentDays"/>
+    /// days of the move, whichever US line SEC names meanwhile and however much of its past trading is stored later, and a
+    /// line that trades now and then never takes it back.
     /// </para>
     /// <para>
     /// A home listing that can no longer present the company ends the wait: another home line that qualifies takes over, and
@@ -235,13 +241,17 @@ public static class EquityPresentationRule
                 || presentedSecurity?.SecurityType
                     is EquitySecurityKind.ExchangeTradedFund
                         or EquitySecurityKind.ExchangeTradedNote
-                || usSessions.Any(day => day > today.AddDays(-SilentDays))
+                || usSessions.Any(day => day > today.AddDays(-SilentDays) && day <= today)
             )
                 return null;
             return TradingHomeLine();
         }
         if (presentedSecurity != null && CanStandIn(presentedSecurity, presented))
-            return main is { Active: true } && TradesSteadily(usSessions, today) ? main : null;
+            return
+                main is { Active: true }
+                && TradesSteadily(usSessions, today, issuer.Presentation.SilentUsMovedOn)
+                ? main
+                : null;
         return TradingHomeLine() ?? (main is { Active: true } ? main : null);
 
         EquityListing TradingHomeLine() =>
@@ -250,7 +260,7 @@ public static class EquityPresentationRule
                         !ReferenceEquals(line.Listing, presented)
                         && CanStandIn(line.Security, line.Listing)
                         && sessions.TryGetValue(line.Listing.Id, out var days)
-                        && days.Any(day => day >= today.AddDays(-QuietDays))
+                        && days.Any(day => day >= today.AddDays(-QuietDays) && day <= today)
                     ),
                     SecurityOf(issuer, main),
                     marketCurrencies
@@ -266,13 +276,18 @@ public static class EquityPresentationRule
             && IsHomeLine(listing);
     }
 
-    private static bool TradesSteadily(IReadOnlyCollection<DateOnly> sessions, DateOnly today) =>
+    private static bool TradesSteadily(
+        IReadOnlyCollection<DateOnly> sessions,
+        DateOnly today,
+        DateOnly? movedOn
+    ) =>
         Enumerable
             .Range(0, ReturnPeriods)
             .Select(period => today.AddDays(-period * ReturnPeriodDays))
             .All(end =>
                 sessions
                     .Where(day => day > end.AddDays(-ReturnPeriodDays) && day <= end)
+                    .Where(day => movedOn == null || day > movedOn)
                     .Distinct()
                     .Count() >= ReturnSessions
             );
@@ -312,7 +327,7 @@ public static class EquityPresentationRule
             return false;
         if (IsHealthy(presented))
             issuer.Presentation.PreviousListing = presented;
-        issuer.Presentation.Listing = home;
+        UsEquityDirectory.Present(issuer, home);
         return true;
     }
 
@@ -348,7 +363,7 @@ public static class EquityPresentationRule
         foreach (var (issuer, line) in moves)
         {
             issuer.Presentation.PreviousListing = Presented(issuer);
-            issuer.Presentation.Listing = line;
+            UsEquityDirectory.Present(issuer, line);
         }
         return moves.Count;
     }

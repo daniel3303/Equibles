@@ -36,7 +36,7 @@ public static class SecondaryTickerPolicy
             )
             .Select(nativeListing => nativeListing.Ticker)
             .ToList()
-            .Contains(stock.Presentation.Listing.Ticker)
+            .Contains(UsEquityDirectory.MainLine(stock).Ticker)
         && !stock
             .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
             .Where(nativeListing =>
@@ -44,19 +44,22 @@ public static class SecondaryTickerPolicy
             )
             .Select(nativeListing => nativeListing.Ticker)
             .ToList()
-            .Contains(stock.Presentation.Listing.Ticker.Replace(".", "-"));
+            .Contains(UsEquityDirectory.MainLine(stock).Ticker.Replace(".", "-"));
 
     /// <summary>
     /// Resolves a caller's spelling to the exact canonical ticker carried by the filer.
     /// The dot class-share notation is mechanically folded to the stored dash form
     /// (BRK.B -&gt; BRK-B). Returns null when the ticker is not one of the filer's listings.
+    /// A US line always answers before the symbol of a home listing that presents the company,
+    /// because a sibling US line can carry the same letters.
     /// </summary>
-    public static string ResolveListedTicker(EquityIssuer stock, string requestedTicker)
+    public static string ResolveListedTicker(EquityIssuer stock, string requestedTicker) =>
+        ResolveListing(stock, requestedTicker)?.Ticker;
+
+    private static EquityListing ResolveListing(EquityIssuer stock, string requestedTicker)
     {
-        if (
-            stock?.Presentation?.Listing?.Ticker == null
-            || string.IsNullOrWhiteSpace(requestedTicker)
-        )
+        var main = UsEquityDirectory.MainLine(stock);
+        if (main?.Ticker == null || string.IsNullOrWhiteSpace(requestedTicker))
             return null;
 
         var requested = TickerNormalizer.Normalize(requestedTicker);
@@ -69,6 +72,24 @@ public static class SecondaryTickerPolicy
 
         foreach (var candidate in candidates)
         {
+            if (string.Equals(main.Ticker, candidate, StringComparison.Ordinal))
+                return main;
+
+            var secondary = stock
+                .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
+                .FirstOrDefault(nativeListing =>
+                    nativeListing.MarketCountryCode == "US"
+                    && nativeListing.IsDirectoryListed
+                    && nativeListing.Id != main.Id
+                    && string.Equals(
+                        nativeListing.Ticker,
+                        candidate,
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                );
+            if (secondary != null)
+                return secondary;
+
             if (
                 string.Equals(
                     stock.Presentation.Listing.Ticker,
@@ -76,26 +97,7 @@ public static class SecondaryTickerPolicy
                     StringComparison.Ordinal
                 )
             )
-                return stock.Presentation.Listing.Ticker;
-
-            var secondary = (
-                stock
-                    .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
-                    .Where(nativeListing =>
-                        nativeListing.MarketCountryCode == "US"
-                        && (
-                            nativeListing.IsDirectoryListed
-                            && nativeListing.Id != stock.Presentation.EquityListingId
-                        )
-                    )
-                    .Select(nativeListing => nativeListing.Ticker)
-                    .ToList()
-                ?? []
-            ).FirstOrDefault(ticker =>
-                string.Equals(ticker, candidate, StringComparison.OrdinalIgnoreCase)
-            );
-            if (secondary != null)
-                return secondary;
+                return stock.Presentation.Listing;
         }
 
         return null;
@@ -143,17 +145,10 @@ public static class SecondaryTickerPolicy
     /// the dash form the data stores (BRK.B is BRK-B, not a secondary symbol) so the
     /// spelling a caller happens to use cannot change the answer.
     /// </summary>
-    public static bool IsSecondarySymbol(EquityIssuer stock, string requestedTicker)
-    {
-        var resolved = ResolveListedTicker(stock, requestedTicker);
-        return resolved != null
-            && !string.Equals(resolved, stock.Presentation.Listing.Ticker, StringComparison.Ordinal)
-            && !string.Equals(
-                resolved,
-                UsEquityDirectory.MainLine(stock).Ticker,
-                StringComparison.Ordinal
-            );
-    }
+    public static bool IsSecondarySymbol(EquityIssuer stock, string requestedTicker) =>
+        ResolveListing(stock, requestedTicker) is { } resolved
+        && resolved.Id != UsEquityDirectory.MainLine(stock).Id
+        && resolved.Id != stock.Presentation.EquityListingId;
 
     /// <summary>
     /// Whether the exact resolved listing is an authoritative exchange-traded product.
@@ -201,6 +196,6 @@ public static class SecondaryTickerPolicy
     {
         var resolved = ResolveListedTicker(stock, requestedTicker) ?? requestedTicker;
         return $"No price data found for '{resolved}'. It is listed separately from "
-            + $"{stock.Presentation.Listing.Ticker} ({stock.Name}) and its price history may still be backfilling.";
+            + $"{UsEquityDirectory.MainLine(stock).Ticker} ({stock.Name}) and its price history may still be backfilling.";
     }
 }

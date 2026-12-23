@@ -144,7 +144,7 @@ public class CashDividendCaptureManager
         var listing = candidates.Count == 1 ? candidates[0] : null;
         if (
             listing == null
-            || (!listingId.HasValue && listing.Id != stock.Presentation?.EquityListingId)
+            || (!listingId.HasValue && listing.Id != UsEquityDirectory.MainLine(stock)?.Id)
         )
         {
             await transaction.RollbackAsync(cancellationToken);

@@ -825,24 +825,109 @@ public class EquityPresentationRuleTests
         // The US line trades every day from the day after the move, the fastest return there can be.
         var returned = Enumerable
             .Range(1, 200)
-            .First(days =>
-                EquityPresentationRule.SilentUsMove(
-                    issuer,
-                    Sessions((us, Enumerable.Range(0, days).ToArray()), (toronto, [0])),
-                    MilanAfterHours,
-                    Today
-                ) != null
-            );
+            .First(days => TradingDaily(issuer, us, toronto, days, days) == us);
 
         returned.Should().BeInRange(EquityPresentationRule.SilentDays + 1, 120);
-        ApplySilentUs(issuer, (us, Enumerable.Range(0, returned).ToArray()), (toronto, [0]))
+        ApplySilentUs(
+                issuer,
+                Today.AddDays(returned),
+                (us, Enumerable.Range(0, returned).ToArray()),
+                (toronto, [0])
+            )
             .Should()
             .Be(1);
         issuer.Presentation.Listing.Should().BeSameAs(us);
         UsEquityDirectory.StoodInFor(issuer).Should().BeNull();
-        ApplySilentUs(issuer, (us, Enumerable.Range(0, returned).ToArray()), (toronto, [0]))
+        TradingDaily(issuer, us, toronto, returned, returned).Should().BeNull();
+    }
+
+    // The SEC list names another main US line the day after the move, one that has traded daily for years; or the prices of
+    // the silent line's past arrive late. Neither is trading since the move, so neither ends the stay at home early.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SilentUs_TradingFromBeforeTheMove_NeverReturnsTheCompanyEarly(bool anotherUsLine)
+    {
+        var issuer = SilentUsIssuer(out var us, out var toronto);
+        ApplySilentUs(issuer, (us, []), (toronto, [1]));
+        var main = anotherUsLine ? UsEquityDirectory.SelectPrimary(issuer, "ABCEF") : us;
+        UsEquityDirectory.MainLine(issuer).Should().BeSameAs(main);
+
+        foreach (var days in new[] { 1, 30, EquityPresentationRule.SilentDays })
+            TradingDaily(issuer, main, toronto, days, 200).Should().BeNull();
+        TradingDaily(issuer, main, toronto, 120, 200).Should().BeSameAs(main);
+    }
+
+    // A source can state a session dated ahead of the day it is read on: it is no trading yet, for either line.
+    [Fact]
+    public void SilentUs_SessionDatedAfterToday_CountsForNeitherLine()
+    {
+        var issuer = SilentUsIssuer(out var us, out var toronto);
+
+        ApplySilentUs(issuer, (us, []), (toronto, [-1])).Should().Be(0);
+        ApplySilentUs(issuer, (us, [-1]), (toronto, [1])).Should().Be(1);
+    }
+
+    // One share, one stored pair: the share count holds in both markets, the cap is money in the presented line's currency.
+    [Fact]
+    public void SilentUs_LinesOfOneShareInTwoCurrencies_KeepTheCountAndDropTheCapBothWays()
+    {
+        var issuer = Issuer();
+        issuer.StateOfIncorporation = "A1";
+        var us = Line(issuer, null, "US", null, "ABCDF", verified: false);
+        var toronto = Line(us.Security, "CA", "XTSE", "ABCD", currency: "CAD");
+        Present(issuer, us);
+        us.Security.SharesOutstanding = 1_000;
+        us.Security.MarketCapitalization = 5_000;
+
+        ApplySilentUs(issuer, (us, []), (toronto, [1])).Should().Be(1);
+
+        us.Security.SharesOutstanding.Should().Be(1_000);
+        us.Security.MarketCapitalization.Should().Be(0);
+
+        us.Security.MarketCapitalization = 7_000;
+        ApplySilentUs(
+                issuer,
+                Today.AddDays(120),
+                (us, Enumerable.Range(0, 120).ToArray()),
+                (toronto, [0])
+            )
             .Should()
-            .Be(0);
+            .Be(1);
+        issuer.Presentation.Listing.Should().BeSameAs(us);
+        us.Security.SharesOutstanding.Should().Be(1_000);
+        us.Security.MarketCapitalization.Should().Be(0);
+    }
+
+    // The other moves cross a currency too: a share's dollar line giving way to its home line, and the SEC list taking a
+    // company back from a home listing that can no longer present it.
+    [Fact]
+    public void Moves_AcrossCurrencies_DropTheCap()
+    {
+        var issuer = Issuer();
+        var dollars = Line(issuer, "FR0000130452", "FR", "XPAR", "FGRD", currency: "USD");
+        var euros = Line(dollars.Security, "FR", "XPAR", "FGR", currency: "EUR");
+        Present(issuer, dollars);
+        dollars.Security.MarketCapitalization = 5_000;
+
+        EquityPresentationRule.Apply([issuer], MilanAfterHours, Currencies).Should().Be(1);
+
+        issuer.Presentation.Listing.Should().BeSameAs(euros);
+        dollars.Security.MarketCapitalization.Should().Be(0);
+
+        var company = Issuer();
+        company.StateOfIncorporation = "A1";
+        var us = Line(company, null, "US", null, "ABCDF", verified: false);
+        var toronto = Line(us.Security, "CA", "XTSE", "ABCD", currency: "CAD");
+        Present(company, us);
+        ApplySilentUs(company, (us, []), (toronto, [1]));
+        us.Security.MarketCapitalization = 7_000;
+        toronto.Active = false;
+
+        UsEquityDirectory.SelectPrimary(company, "ABCDF").Should().BeSameAs(us);
+
+        company.Presentation.Listing.Should().BeSameAs(us);
+        us.Security.MarketCapitalization.Should().Be(0);
     }
 
     // One session a week never adds up to a line that trades, however long it goes on.
@@ -922,19 +1007,45 @@ public class EquityPresentationRuleTests
         return issuer;
     }
 
+    // Where the company goes some days after today, its home line trading and its US line trading daily until then.
+    private static EquityListing TradingDaily(
+        EquityIssuer issuer,
+        EquityListing us,
+        EquityListing home,
+        int daysAfterTheMove,
+        int daysTraded
+    ) =>
+        EquityPresentationRule.SilentUsMove(
+            issuer,
+            Sessions(
+                Today.AddDays(daysAfterTheMove),
+                (us, Enumerable.Range(0, daysTraded).ToArray()),
+                (home, [0])
+            ),
+            MilanAfterHours,
+            Today.AddDays(daysAfterTheMove)
+        );
+
     private static int ApplySilentUs(
         EquityIssuer issuer,
+        params (EquityListing Line, int[] DaysAgo)[] traded
+    ) => ApplySilentUs(issuer, Today, traded);
+
+    private static int ApplySilentUs(
+        EquityIssuer issuer,
+        DateOnly today,
         params (EquityListing Line, int[] DaysAgo)[] traded
     ) =>
         EquityPresentationRule.ApplySilentUs(
             [issuer],
-            Sessions(traded),
+            Sessions(today, traded),
             MilanAfterHours,
-            Today,
+            today,
             Currencies
         );
 
     private static Dictionary<Guid, IReadOnlyCollection<DateOnly>> Sessions(
+        DateOnly today,
         params (EquityListing Line, int[] DaysAgo)[] traded
     ) =>
         traded
@@ -943,7 +1054,7 @@ public class EquityPresentationRuleTests
                 line => line.Line.Id,
                 line =>
                     (IReadOnlyCollection<DateOnly>)
-                        line.DaysAgo.Select(days => Today.AddDays(-days)).ToList()
+                        line.DaysAgo.Select(days => today.AddDays(-days)).ToList()
             );
 
     private static int PreferOrdinary(EquityIssuer issuer) =>

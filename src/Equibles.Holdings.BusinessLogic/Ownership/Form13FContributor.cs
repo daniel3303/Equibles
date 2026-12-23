@@ -66,7 +66,7 @@ public class Form13FContributor : IVersionedHolderSourceContributor
     {
         if (!scope.ExactListing || anchor.IsCombined)
             return null;
-        var presentation = scope.Stock.Presentation.Listing.Ticker;
+        var presentation = UsEquityDirectory.MainLine(scope.Stock).Ticker;
         return string.Equals(scope.ListedTicker, presentation, StringComparison.OrdinalIgnoreCase)
             ? ["", presentation]
             : [scope.ListedTicker];

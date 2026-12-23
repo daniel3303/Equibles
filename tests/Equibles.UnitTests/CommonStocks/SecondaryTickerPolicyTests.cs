@@ -111,4 +111,18 @@ public class SecondaryTickerPolicyTests
         SecondaryTickerPolicy.IsSecondarySymbol(company, "ABCDF").Should().BeFalse();
         SecondaryTickerPolicy.IsSecondarySymbol(company, "ABCWF").Should().BeTrue();
     }
+
+    // The home listing's bare symbol is another security's US ticker: as a US symbol it names that one.
+    [Fact]
+    public void IsSecondarySymbol_SiblingUsLineSharingTheHomeSymbol_IsNeverTheMainSymbol()
+    {
+        EquityIssuer company = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "ABCF",
+            SecondaryTickers: ["ABC"]
+        );
+        Equibles.TestSupport.EquityIssuerSeed.PresentAtHome(company, "ABC");
+
+        SecondaryTickerPolicy.IsSecondarySymbol(company, "ABC").Should().BeTrue();
+        SecondaryTickerPolicy.IsSecondarySymbol(company, "ABCF").Should().BeFalse();
+    }
 }

@@ -42,23 +42,12 @@ public class TickerMapService
         query = query.Where(stock =>
             !delistedListings.Any(listing =>
                 listing.EquityIssuerId == stock.Id
-                && listing.ListedTicker
-                    == (
-                        stock.Presentation.Listing.MarketCountryCode == "US"
-                            ? stock.Presentation.Listing.Ticker
-                            : stock.Presentation.PreviousListing.Ticker
-                    )
+                && listing.ListedTicker == UsEquityDirectory.MainLine(stock).Ticker
             )
         );
 
         var rows = await query
-            .Select(s => new
-            {
-                Ticker = s.Presentation.Listing.MarketCountryCode == "US"
-                    ? s.Presentation.Listing.Ticker
-                    : s.Presentation.PreviousListing.Ticker,
-                s.Id,
-            })
+            .Select(s => new { Ticker = UsEquityDirectory.MainLine(s).Ticker, s.Id })
             .ToListAsync(cancellationToken);
         // Two active issuers claiming one ticker fail closed, as in BuildListed: materialising
         // straight into a dictionary threw on the duplicate key and halted every lane that maps.
@@ -89,9 +78,7 @@ public class TickerMapService
             .Select(stock => new
             {
                 stock.Id,
-                Ticker = stock.Presentation.Listing.MarketCountryCode == "US"
-                    ? stock.Presentation.Listing.Ticker
-                    : stock.Presentation.PreviousListing.Ticker,
+                Ticker = UsEquityDirectory.MainLine(stock).Ticker,
                 ReferenceTickers = stock
                     .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
                     .Where(nativeListing =>

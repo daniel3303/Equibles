@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
@@ -74,7 +75,7 @@ public class BacktestPriceLoader
             .ToArray();
         var primaryTickers = await _stockRepository
             .GetByIds(stockIds)
-            .Select(stock => new { stock.Id, Ticker = stock.Presentation.Listing.Ticker })
+            .Select(stock => new { stock.Id, Ticker = UsEquityDirectory.MainLine(stock).Ticker })
             .ToDictionaryAsync(stock => stock.Id, stock => stock.Ticker, cancellationToken);
 
         var listingKeys = requested

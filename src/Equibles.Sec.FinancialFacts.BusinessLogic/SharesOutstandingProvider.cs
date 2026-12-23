@@ -369,7 +369,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                 issuer.SecondaryCiks,
                 PrimaryTicker = issuer.Presentation == null
                     ? null
-                    : issuer.Presentation.Listing.Ticker,
+                    : UsEquityDirectory.MainLine(issuer).Ticker,
             })
             .ToListAsync(cancellationToken);
 
@@ -488,7 +488,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         CancellationToken cancellationToken
     )
     {
-        var primaryTicker = stock.Presentation?.Listing?.Ticker;
+        var primaryTicker = UsEquityDirectory.MainLine(stock)?.Ticker;
         if (
             primaryTicker == null
             && _primaryTickerByStock.TryGetValue(stock.Id, out var cachedTicker)
@@ -501,7 +501,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                 .AsNoTracking()
                 .Where(issuer => issuer.Id == stock.Id)
                 .Select(issuer =>
-                    issuer.Presentation == null ? null : issuer.Presentation.Listing.Ticker
+                    issuer.Presentation == null ? null : UsEquityDirectory.MainLine(issuer).Ticker
                 )
                 .FirstOrDefaultAsync(cancellationToken);
             _primaryTickerByStock[stock.Id] = primaryTicker;
@@ -737,7 +737,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                     : issuer.Presentation.Listing.EquitySecurityId,
                 PrimaryTicker = issuer.Presentation == null
                     ? null
-                    : issuer.Presentation.Listing.Ticker,
+                    : UsEquityDirectory.MainLine(issuer).Ticker,
                 Securities = issuer
                     .Securities.Select(security => new
                     {

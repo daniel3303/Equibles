@@ -120,6 +120,11 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Ignore<CongressLegislator>();
         builder.Entity<CongressMember>().Ignore(member => member.BioguideIdSource);
 
+        // Added by 20261222225019_AddSilentUsMovedOn.
+        builder
+            .Entity<EquityIssuerPresentation>()
+            .Ignore(presentation => presentation.SilentUsMovedOn);
+
         // Added by 20261209220213_AddEquityIssuerPreviousPresentation.
         if (HasPreviousPresentation)
             return;

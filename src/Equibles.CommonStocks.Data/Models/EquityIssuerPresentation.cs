@@ -24,4 +24,9 @@ public class EquityIssuerPresentation
 
     [ForeignKey(nameof(PreviousEquityListingId))]
     public virtual EquityListing PreviousListing { get; set; }
+
+    // The day trading last decided between the company's US line and its home listing, either way. A US line's sessions up
+    // to it never return the company, whichever US line they belong to and whenever they were stored; null while only the
+    // SEC directory has chosen the US line.
+    public DateOnly? SilentUsMovedOn { get; set; }
 }

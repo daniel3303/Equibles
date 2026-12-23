@@ -195,7 +195,7 @@ public class FtdImportServiceRenamedPredecessorTests
             .RenamedPredecessorCandidates(new EquityIssuerRepository(ctx))
             .ToQueryString();
 
-        sql.Should().Contain("\"Cusip\" IS NULL");
+        sql.Should().MatchRegex("\"Cusip\"\\s+END IS NULL");
     }
 
     // The full SEC model carries provider-only types, so this lane's two tables register alone.

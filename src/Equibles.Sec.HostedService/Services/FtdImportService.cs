@@ -890,8 +890,7 @@ public class FtdImportService
                     security.Listings.Any(listing =>
                         listing.MarketCountryCode == "US"
                         && listing.IsDirectoryListed
-                        && listing.Id != cs.Presentation.EquityListingId
-                        && listing.Id != cs.Presentation.PreviousEquityListingId
+                        && listing.Id != UsEquityDirectory.MainLine(cs).Id
                     )
                 )
             )
@@ -904,8 +903,7 @@ public class FtdImportService
                         nativeListing.MarketCountryCode == "US"
                         && (
                             nativeListing.IsDirectoryListed
-                            && nativeListing.Id != cs.Presentation.EquityListingId
-                            && nativeListing.Id != cs.Presentation.PreviousEquityListingId
+                            && nativeListing.Id != UsEquityDirectory.MainLine(cs).Id
                         )
                     )
                     .Select(nativeListing => nativeListing.Ticker)
@@ -2088,17 +2086,17 @@ public class FtdImportService
             .Where(holder =>
                 holder.Cusip != null
                 && holder.Issuer.Presentation != null
-                && holder.Id != holder.Issuer.Presentation.Listing.EquitySecurityId
-                && holder.Issuer.Presentation.Listing.Security.Cusip == null
-                && holder.Issuer.Presentation.Listing.MarketCountryCode == "US"
-                && holder.Issuer.Presentation.Listing.Active
-                && holder.Issuer.Presentation.Listing.DelistedOn == null
+                && holder.Id != UsEquityDirectory.MainLine(holder.Issuer).EquitySecurityId
+                && UsEquityDirectory.MainLine(holder.Issuer).Security.Cusip == null
+                && UsEquityDirectory.MainLine(holder.Issuer).MarketCountryCode == "US"
+                && UsEquityDirectory.MainLine(holder.Issuer).Active
+                && UsEquityDirectory.MainLine(holder.Issuer).DelistedOn == null
                 && holder.Listings.Any()
                 && holder.Listings.All(listing => !listing.Active || listing.DelistedOn != null)
             )
             .Select(holder => new RenamedPredecessorCandidate(
                 holder.EquityIssuerId,
-                holder.Issuer.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(holder.Issuer).Ticker,
                 holder.Cusip.ToUpper(),
                 holder
                     .Listings.Where(listing => listing.MarketCountryCode == "US")
@@ -2601,15 +2599,15 @@ public class FtdImportService
             .GetListedCusips()
             .Where(evidence =>
                 evidence.Issuer.Presentation != null
-                && evidence.Issuer.Presentation.Listing.MarketCountryCode == "US"
-                && evidence.ListedTicker == evidence.Issuer.Presentation.Listing.Ticker
-                && evidence.Issuer.Presentation.Listing.Security.Cusip != null
-                && evidence.Cusip != evidence.Issuer.Presentation.Listing.Security.Cusip
+                && UsEquityDirectory.MainLine(evidence.Issuer).MarketCountryCode == "US"
+                && evidence.ListedTicker == UsEquityDirectory.MainLine(evidence.Issuer).Ticker
+                && UsEquityDirectory.MainLine(evidence.Issuer).Security.Cusip != null
+                && evidence.Cusip != UsEquityDirectory.MainLine(evidence.Issuer).Security.Cusip
             )
             .Select(evidence => new RetiredSiblingCandidate(
                 evidence.EquityIssuerId,
                 evidence.ListedTicker,
-                evidence.Issuer.Presentation.Listing.Security.Cusip,
+                UsEquityDirectory.MainLine(evidence.Issuer).Security.Cusip,
                 evidence.Cusip
             ))
             .ToListAsync(cancellationToken);

@@ -158,6 +158,7 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
             .Where(price =>
                 lines.Contains(price.EquityListingId)
                 && price.Date >= since
+                && price.Date <= today
                 && price.Close > 0
                 && price.Volume > 0
             )
@@ -240,9 +241,8 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
         );
     }
 
-    // A line SEC lists on an exchange that never held a session is a new listing or a gap in the stored prices, not a line
-    // nobody trades, so it keeps its company; so does every line that never traded while SEC's directory is empty.
-    private static async Task<List<Guid>> SilentUsCompanies(
+    // A line that never held a session keeps its company only while it is itself new: nothing has had time to trade on it.
+    internal static async Task<List<Guid>> SilentUsCompanies(
         EquityIssuerRepository issuers,
         EquityDailyStockPriceRepository prices,
         IReadOnlyCollection<string> extendedSessionCodes,
@@ -250,7 +250,9 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
         CancellationToken token
     )
     {
-        var traded = prices.GetAllSeries().Where(price => price.Close > 0 && price.Volume > 0);
+        var traded = prices
+            .GetAllSeries()
+            .Where(price => price.Date <= today && price.Close > 0 && price.Volume > 0);
         var since = today.AddDays(-EquityPresentationRule.SilentDays);
         var silent = await issuers
             .GetUsPresentationsBesideHomeLines(extendedSessionCodes)
@@ -269,17 +271,13 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
             })
             .ToListAsync(token);
         var untraded = silent.Where(row => !row.EverTraded).ToList();
-        var onExchange =
-            untraded.Count == 0
-                ? null
-                : await issuers.GetUsExchangeListed(
-                    untraded.Select(row => (row.EquityIssuerId, row.Cik, row.Ticker)).ToList(),
-                    token
-                );
+        var newlyListed = await issuers.GetNewUsLines(
+            untraded.Select(row => (row.EquityIssuerId, row.Cik, row.Ticker)).ToList(),
+            since,
+            token
+        );
         return silent
-            .Where(row =>
-                row.EverTraded || (onExchange != null && !onExchange.Contains(row.EquityIssuerId))
-            )
+            .Where(row => row.EverTraded || !newlyListed.Contains(row.EquityIssuerId))
             .Select(row => row.EquityIssuerId)
             .ToList();
     }
@@ -304,6 +302,7 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
             .Where(price =>
                 lines.Contains(price.EquityListingId)
                 && price.Date > since
+                && price.Date <= today
                 && price.Close > 0
                 && price.Volume > 0
             )

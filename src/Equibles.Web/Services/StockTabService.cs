@@ -1047,7 +1047,7 @@ public class StockTabService
     {
         var vm = new KeyMetricsViewModel
         {
-            MarketCapitalization = UsEquityDirectory.MainLine(stock).Security.MarketCapitalization,
+            MarketCapitalization = UsEquityDirectory.DollarMarketCapitalization(stock),
         };
         var resolvedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, listedTicker);
 

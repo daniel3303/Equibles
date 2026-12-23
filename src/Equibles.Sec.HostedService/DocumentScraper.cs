@@ -475,7 +475,7 @@ public class DocumentScraper : IDocumentScraper
             .Where(issuer => !enumerated.Contains(issuer.Id))
             .Select(issuer => new DepartedFilerCandidate(
                 issuer.Id,
-                issuer.Presentation.Listing.DelistedOn
+                UsEquityDirectory.MainLine(issuer).DelistedOn
             ));
     }
 

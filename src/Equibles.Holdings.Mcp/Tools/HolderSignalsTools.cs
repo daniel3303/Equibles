@@ -408,7 +408,7 @@ public class HolderSignalsTools
 
     private static string Label(EquityIssuer stock, string listedTicker) =>
         listedTicker == null
-            ? $"{stock.Name} ({stock.Presentation?.Listing?.Ticker})"
+            ? $"{stock.Name} ({UsEquityDirectory.MainLine(stock)?.Ticker})"
             : $"{stock.Name} ({listedTicker})";
 
     private static string FormatDate(DateOnly date) =>

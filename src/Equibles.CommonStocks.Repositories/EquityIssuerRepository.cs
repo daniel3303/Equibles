@@ -170,7 +170,8 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     /// is anchored on the directory's newest capture, so a stalled capture freezes the answer, and an empty directory proves
     /// nothing, so every company then keeps its US page. Computed, never stored: lanes keep reading the US presentation line.
     /// A company whose stored presentation is already the home listing standing in for a silent US line answers with that
-    /// listing, whatever the directory says, so its US address and its page never disagree.
+    /// listing, whatever the directory says, so its US address and its page never disagree. One its US line took back by
+    /// trading again (<see cref="EquityIssuerPresentation.SilentUsMovedOn"/>) keeps its US page for the same reason.
     /// </summary>
     public async Task<IReadOnlyDictionary<Guid, EquityVenuePresentation>> GetVenuePresentations(
         CancellationToken cancellationToken = default
@@ -202,6 +203,7 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                 && issuer.Presentation != null
                 && issuer.Presentation.Listing.MarketCountryCode == "US"
                 && issuer.Presentation.Listing.Active
+                && issuer.Presentation.SilentUsMovedOn == null
                 && issuer.Presentation.Listing.Security.SecurityType
                     != EquitySecurityKind.ExchangeTradedFund
                 && issuer.Presentation.Listing.Security.SecurityType
@@ -276,10 +278,57 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     }
 
     /// <summary>
+    /// The given companies whose own US line, by CIK and ticker, SEC's directory first listed after <paramref name="since"/>,
+    /// on any market. The directory's first capture found every line at once, so a line first seen on that day has no known
+    /// age; neither has one the directory never listed. Neither is new.
+    /// </summary>
+    public async Task<IReadOnlySet<Guid>> GetNewUsLines(
+        IReadOnlyCollection<(Guid IssuerId, string Cik, string UsTicker)> companies,
+        DateOnly since,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var ciks = companies
+            .Select(company => company.Cik)
+            .Where(cik => cik != null)
+            .Distinct()
+            .ToList();
+        if (ciks.Count == 0)
+            return new HashSet<Guid>();
+        var observations = DbContext.Set<SecTickerDirectoryObservation>().AsNoTracking();
+        var firstCapture = await observations.MinAsync(
+            observation => (DateOnly?)observation.FirstObservedOn,
+            cancellationToken
+        );
+        var firstSeen = (
+            await observations
+                .Where(observation => ciks.Contains(observation.Cik))
+                .Select(observation => new
+                {
+                    observation.Cik,
+                    observation.Ticker,
+                    observation.FirstObservedOn,
+                })
+                .ToListAsync(cancellationToken)
+        ).GroupBy(row => (row.Cik, row.Ticker)).ToDictionary(group => group.Key, group => group.Min(row => row.FirstObservedOn));
+        return companies
+            .Where(company =>
+                firstSeen.TryGetValue(
+                    (company.Cik, TickerNormalizer.NormalizeIdentity(company.UsTicker)),
+                    out var first
+                )
+                && first > since
+                && first > firstCapture
+            )
+            .Select(company => company.IssuerId)
+            .ToHashSet();
+    }
+
+    /// <summary>
     /// The given companies whose filer or main US ticker SEC's directory listed on an exchange within
     /// <see cref="ExchangeListingGraceDays"/> of its newest capture, or null while the directory is empty and proves nothing.
     /// </summary>
-    public async Task<IReadOnlySet<Guid>> GetUsExchangeListed(
+    private async Task<IReadOnlySet<Guid>> GetUsExchangeListed(
         IReadOnlyCollection<(Guid IssuerId, string Cik, string UsTicker)> companies,
         CancellationToken cancellationToken = default
     )
@@ -765,11 +814,11 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     /// </param>
     public IQueryable<EquityIssuer> Search(string search, bool includeInactive = false)
     {
-        var query = includeInactive ? GetAll() : GetCurrentUsDirectory();
+        var query = includeInactive ? GetAll() : GetCurrentUsListedCompanies();
 
         if (string.IsNullOrEmpty(search))
         {
-            return query.OrderBy(c => c.Presentation.Listing.Ticker);
+            return query.OrderBy(c => UsEquityDirectory.MainLine(c).Ticker);
         }
 
         foreach (var word in search.Split(" "))
@@ -778,7 +827,11 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             // rather than behaving as a wildcard.
             var pattern = LikePattern.Contains(word);
             query = query.Where(c =>
-                EF.Functions.ILike(c.Presentation.Listing.Ticker, pattern, LikePattern.EscapeChar)
+                EF.Functions.ILike(
+                    UsEquityDirectory.MainLine(c).Ticker,
+                    pattern,
+                    LikePattern.EscapeChar
+                )
                 || EF.Functions.ILike(c.Name, pattern, LikePattern.EscapeChar)
                 || c.NameAliases.Any(name =>
                     EF.Functions.ILike(name, pattern, LikePattern.EscapeChar)
@@ -809,12 +862,20 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
         var prefix = LikePattern.StartsWith(search.Trim());
         return query
             .OrderByDescending(c =>
-                EF.Functions.ILike(c.Presentation.Listing.Ticker, exact, LikePattern.EscapeChar)
+                EF.Functions.ILike(
+                    UsEquityDirectory.MainLine(c).Ticker,
+                    exact,
+                    LikePattern.EscapeChar
+                )
             )
             .ThenByDescending(c =>
-                EF.Functions.ILike(c.Presentation.Listing.Ticker, prefix, LikePattern.EscapeChar)
+                EF.Functions.ILike(
+                    UsEquityDirectory.MainLine(c).Ticker,
+                    prefix,
+                    LikePattern.EscapeChar
+                )
             )
-            .ThenBy(c => c.Presentation.Listing.Ticker);
+            .ThenBy(c => UsEquityDirectory.MainLine(c).Ticker);
     }
 
     public async Task<EquityIssuer> GetByCik(string cik)
@@ -955,7 +1016,7 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             .Where(issuer =>
                 issuer.Cik != null
                 && issuer.Presentation != null
-                && !issuer.Presentation.Listing.Active
+                && !UsEquityDirectory.MainLine(issuer).Active
             );
 
     public IQueryable<EquityIssuer> GetUsByTickers(IEnumerable<string> tickers) =>
@@ -970,9 +1031,10 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                 )
             );
 
+    /// <summary>The given companies among <see cref="GetCurrentUsListedCompanies"/>.</summary>
     public virtual IQueryable<EquityIssuer> GetCurrentUsDirectoryByIds(IEnumerable<Guid> ids)
     {
-        return GetCurrentUsDirectory().Where(cs => ids.Contains(cs.Id));
+        return GetCurrentUsListedCompanies().Where(cs => ids.Contains(cs.Id));
     }
 
     /// <summary>

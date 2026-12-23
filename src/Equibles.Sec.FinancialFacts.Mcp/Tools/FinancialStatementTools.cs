@@ -847,7 +847,7 @@ public class FinancialStatementTools
                 fact,
                 annual.SplitKind(fact, reportedConcept),
                 splits,
-                stock.Presentation.EquityListingId
+                UsEquityDirectory.MainLine(stock).Id
             );
             var value = restated.Value;
             var unresolved = restated.Unresolved;

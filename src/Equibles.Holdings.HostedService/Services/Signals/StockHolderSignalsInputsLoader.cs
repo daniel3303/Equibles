@@ -177,7 +177,7 @@ internal static class StockHolderSignalsInputsLoader
             .Set<EquityIssuer>()
             .AsNoTracking()
             .Where(issuer => splitIssuers.Contains(issuer.Id))
-            .Select(issuer => new { issuer.Id, issuer.Presentation.Listing.Ticker })
+            .Select(issuer => new { issuer.Id, UsEquityDirectory.MainLine(issuer).Ticker })
             .ToDictionaryAsync(issuer => issuer.Id, issuer => issuer.Ticker, cancellationToken);
         return splits
             .GroupBy(split => split.EquityIssuerId)

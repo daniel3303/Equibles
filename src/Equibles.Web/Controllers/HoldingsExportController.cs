@@ -130,7 +130,7 @@ public class HoldingsExportController : BaseController
             .OrderByDescending(h => h.Value)
             .Select(h => new
             {
-                Ticker = h.Issuer.Presentation.Listing.Ticker,
+                Ticker = UsEquityDirectory.MainLine(h.Issuer).Ticker,
                 Name = h.Issuer.Name,
                 h.Shares,
                 h.Value,
@@ -212,7 +212,7 @@ public class HoldingsExportController : BaseController
             .ToList();
         var stocks = await _stockRepository
             .GetCurrentUsDirectoryByIds(stockIds)
-            .Select(s => new StockLabel(s.Id, s.Presentation.Listing.Ticker, s.Name))
+            .Select(s => new StockLabel(s.Id, UsEquityDirectory.MainLine(s).Ticker, s.Name))
             .ToDictionaryAsync(s => s.Id);
 
         string[] headers =

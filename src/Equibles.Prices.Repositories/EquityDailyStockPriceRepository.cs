@@ -13,15 +13,24 @@ public class EquityDailyStockPriceRepository : BaseRepository<EquityDailyStockPr
         : base(dbContext) { }
 
     /// <summary>
-    /// The US current-primary series only: rows of a US presentation listing. Every issuer-level
+    /// The US current-primary series only: rows of each company's main US line. Every issuer-level
     /// consumer is a US aggregate, and venue listings are read by listing id, so a verified venue
     /// presentation never leaks its series into a US figure. Legacy rows are never guessed into
     /// the current primary because their source listing is ambiguous.
     /// </summary>
     public virtual IQueryable<EquityDailyStockPrice> GetPrimarySeries()
     {
+        // UsEquityDirectory.IsMainUsLine over a whole market of bars: the few stood-in lines are read once as a set, since
+        // reaching each bar's issuer made a session's read two thirds slower.
+        var stoodIn = DbContext
+            .Set<EquityIssuerPresentation>()
+            .Where(row => row.PreviousEquityListingId != null)
+            .Select(row => row.PreviousEquityListingId.Value);
         return GetAllSeries()
-            .Where(p => p.Listing.Presentation != null && p.Listing.MarketCountryCode == "US");
+            .Where(p =>
+                p.Listing.MarketCountryCode == "US"
+                && (p.Listing.Presentation != null || stoodIn.Contains(p.EquityListingId))
+            );
     }
 
     /// <summary>
@@ -74,13 +83,11 @@ public class EquityDailyStockPriceRepository : BaseRepository<EquityDailyStockPr
     /// </summary>
     public IQueryable<EquityDailyStockPrice> GetByStock(EquityIssuer stock)
     {
-        if (UsEquityDirectory.StoodInFor(stock) is { Id: var silentId })
-            return GetUsSeries().Where(p => p.Listing.Id == silentId);
-        var listing = stock.Presentation?.Listing;
+        var listing = UsEquityDirectory.MainLine(stock);
         if (listing == null)
             return GetPrimarySeries().Where(p => p.Listing.Security.EquityIssuerId == stock.Id);
         var listingId = listing.Id;
-        return GetPrimarySeries().Where(p => p.Listing.Id == listingId);
+        return GetUsSeries().Where(p => p.Listing.Id == listingId);
     }
 
     /// <summary>

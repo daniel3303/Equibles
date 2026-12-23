@@ -23,9 +23,7 @@ public static class CommonStockRepositoryExtensions
             .Select(stock => new
             {
                 stock.Id,
-                Ticker = stock.Presentation.Listing.MarketCountryCode == "US"
-                    ? stock.Presentation.Listing.Ticker
-                    : stock.Presentation.PreviousListing.Ticker,
+                Ticker = UsEquityDirectory.MainLine(stock).Ticker,
                 ReferenceTickers = stock
                     .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
                     .Where(nativeListing =>
@@ -118,16 +116,26 @@ public static class CommonStockRepositoryExtensions
     }
 
     /// <summary>
-    /// Current US directory issuers holding a US reference listing with exactly this ticker, one
-    /// id per issuer. A flat join from the ticker index keeps the lookup off the whole directory.
+    /// Current US-listed issuers holding a US reference listing with exactly this ticker, one id per issuer. Each branch
+    /// is a flat join from the ticker index, which keeps the lookup off the whole directory.
     /// </summary>
     public static IQueryable<Guid> GetUsReferenceTickerOwnerIds(
         this EquityIssuerRepository repository,
         string listedTicker
     )
     {
-        return repository
-            .GetCurrentUsDirectory()
+        return HoldersOfUsReferenceTicker(repository.GetCurrentUsDirectory(), listedTicker)
+            .Union(
+                HoldersOfUsReferenceTicker(repository.GetHomePresentedUsCompanies(), listedTicker)
+            );
+    }
+
+    private static IQueryable<Guid> HoldersOfUsReferenceTicker(
+        IQueryable<EquityIssuer> issuers,
+        string listedTicker
+    )
+    {
+        return issuers
             .SelectMany(
                 candidate => candidate.Securities.SelectMany(security => security.Listings),
                 (candidate, listing) => new { candidate.Id, Listing = listing }
@@ -137,8 +145,7 @@ public static class CommonStockRepositoryExtensions
                 && claim.Listing.IsReferenceListed
                 && claim.Listing.Ticker == listedTicker
             )
-            .Select(claim => claim.Id)
-            .Distinct();
+            .Select(claim => claim.Id);
     }
 
     /// <summary>
