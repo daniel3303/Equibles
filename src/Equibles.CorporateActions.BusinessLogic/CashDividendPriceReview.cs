@@ -129,12 +129,7 @@ public class CashDividendPriceReview
                 row.EquityListingId == listingId
                 && row.ConvertedFromCurrency == null
                 && CashDividendPriceWitness.IsJudged(row.Source)
-                && !IsConfirmed(row)
-                && !refusals.Any(refusal =>
-                    refusal.ExDate == row.ExDate
-                    && refusal.Source != row.Source
-                    && DividendEvents.IsSameAmount(refusal.AmountPerShare, row.AmountPerShare)
-                )
+                && !IsConfirmed(row, refusals)
             )
             .ToList();
         var prices = await CashDividendPriceWitness.Read(
@@ -148,14 +143,30 @@ public class CashDividendPriceReview
         {
             if (prices.Contradiction(row.ExDate, row.AmountPerShare, row.Currency) is not { } close)
                 continue;
-            CashDividendRefusals.Keep(
+            CashDividendRefusals.KeepStored(
                 _dividendRepository,
                 refusals,
                 issuerId,
                 listingId,
-                CashDividendRefusals.AsCaptured(row),
+                row,
                 close
             );
+            // The row may hold the only copy of what the other source stated, which can still confirm a later correction.
+            if (
+                row.SecondSourceAmountPerShare is { } second
+                && prices.Contradiction(row.ExDate, second, row.Currency) is { } secondClose
+                && !refusals.Any(refusal =>
+                    refusal.ExDate == row.ExDate && refusal.Source != row.Source
+                )
+            )
+                CashDividendRefusals.Keep(
+                    _dividendRepository,
+                    refusals,
+                    issuerId,
+                    listingId,
+                    CashDividendRefusals.SecondStatement(row, second),
+                    secondClose
+                );
             refused.Add(row);
         }
         _dividendRepository.Delete(refused);
@@ -164,11 +175,30 @@ public class CashDividendPriceReview
         return refused.Count;
     }
 
-    // A chart states no dates, so on a row stored before second amounts were kept a date shows that another source
-    // declared a payment that day, of an amount nobody recorded. That row waits until a source states its amount again.
-    private static bool IsConfirmed(CashDividend row) =>
-        row.SecondSourceAmountPerShare is { } second
-            ? DividendEvents.IsSameAmount(second, row.AmountPerShare)
-            : row.Source == CashDividendSource.ChartFeed
-                && (row.RecordDate != null || row.PaymentDate != null);
+    // Both sources must still state the amount: a refusal the row's own source has that day is a later statement of
+    // another one.
+    private static bool IsConfirmed(
+        CashDividend row,
+        IReadOnlyCollection<CashDividendRefusal> refusals
+    )
+    {
+        // A chart states no dates, so on a row stored before second amounts were kept a date shows that another source
+        // declared a payment that day, of an amount nobody recorded. That row waits until a source states its amount
+        // again.
+        if (
+            row.SecondSourceAmountPerShare == null
+            && row.Source == CashDividendSource.ChartFeed
+            && (row.RecordDate != null || row.PaymentDate != null)
+        )
+            return true;
+        var ofTheDay = refusals.Where(refusal => refusal.ExDate == row.ExDate).ToList();
+        return !ofTheDay.Any(refusal => refusal.Source == row.Source)
+            && (
+                row.SecondSourceAmountPerShare is { } second
+                    && DividendEvents.IsSameAmount(second, row.AmountPerShare)
+                || ofTheDay.Any(refusal =>
+                    DividendEvents.IsSameAmount(refusal.AmountPerShare, row.AmountPerShare)
+                )
+            );
+    }
 }
