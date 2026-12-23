@@ -99,27 +99,25 @@ public sealed class NportContract
             parts.Add(
                 $"buys {Money(bought, terms.PurchasedCurrency)}, sells {Money(sold, terms.SoldCurrency)}"
             );
-        if (terms.ReceiveType != null && terms.PayType != null)
-            parts.Add(
-                $"receives {Leg(terms.ReceiveType, terms.ReceiveFloatingIndex)}, pays {Leg(terms.PayType, terms.PayFloatingIndex)}"
-            );
+        var receives = Leg(terms.ReceiveType, terms.ReceiveFloatingIndex);
+        var pays = Leg(terms.PayType, terms.PayFloatingIndex);
+        if (receives != null && pays != null && receives != pays)
+            parts.Add($"receives {receives}, pays {pays}");
         if (terms.StrikePrice is { } strike)
             parts.Add($"strike {Money(strike, terms.StrikeCurrency)}");
         if (terms.CounterpartyName != null)
             parts.Add(terms.CounterpartyName);
         if (terms.ExpirationDate is { } date)
             parts.Add($"{DateWord(terms.Category)} {date:yyyy-MM-dd}");
-        if (furtherNotionals.Count > 0)
-            parts.Add(
-                "notionals "
-                    + string.Join(
-                        " and ",
-                        furtherNotionals
-                            .Prepend(terms)
-                            .Where(row => row.NotionalAmount != null)
-                            .Select(row => Money(row.NotionalAmount.Value, row.NotionalCurrency))
-                    )
-            );
+        var notionals = furtherNotionals
+            .Prepend(terms)
+            .Select(row =>
+                row.NotionalAmount is { } amount ? Money(amount, row.NotionalCurrency) : null
+            )
+            .Where(text => text != null)
+            .ToList();
+        if (furtherNotionals.Count > 0 && notionals.Count > 0)
+            parts.Add("notionals " + string.Join(" and ", notionals));
         return string.Join(", ", parts);
     }
 
@@ -163,9 +161,12 @@ public sealed class NportContract
             ? $"{Kind(row).ToLowerInvariant()} on {reference}"
             : Kind(row).ToLowerInvariant();
 
-    // Rates and spreads are left out: filers differ on percent against fraction.
+    // Null for a leg the report does not identify. On an index or equity swap one leg is the
+    // reference's return, filed as "Other" or as "Floating" with no index, and calling that a
+    // floating rate would describe another contract. Rates and spreads are left out: filers differ
+    // on percent against fraction.
     private static string Leg(string type, string floatingIndex) =>
-        floatingIndex ?? type.ToLowerInvariant();
+        type == "Fixed" ? "fixed" : floatingIndex;
 
     private static string DateWord(string category) =>
         category switch
