@@ -12,6 +12,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.AutoWireServicesFrom<ShortVolumeImportService>();
         services.AutoWireServicesFrom<Equibles.Integrations.Finra.FinraClient>();
+        services.TryAddScoped<Equibles.Finra.BusinessLogic.OverTheCounterLineStarts>();
 
         services.AddHostedService<FinraScraperWorker>();
 

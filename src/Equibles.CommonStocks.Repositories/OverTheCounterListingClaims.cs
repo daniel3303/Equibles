@@ -96,27 +96,26 @@ public sealed class OverTheCounterListingClaims
     }
 
     /// <summary>
-    /// The lines that may take the date's rows. A line gives way on a date before
-    /// <see cref="FirstAdmitted"/>, on one a recorded former-symbol span gives its symbol to another
-    /// listing, and on one a withdrawn US listing of the symbol already holds a row for, so one
-    /// record never files under two listings.
+    /// The lines that may take the date's rows. A line gives way on a date before its start, on one a
+    /// recorded former-symbol span gives its symbol to another listing, and on one a withdrawn US
+    /// listing of the symbol already holds a row for, so one record never files under two listings.
     /// </summary>
+    /// <param name="starts">The first date each line may take rows from; a line without one takes none.</param>
     /// <param name="stored">The listings that hold a row for the date.</param>
     public Dictionary<string, EquityListingReference> Admitted(
         DateOnly date,
+        IReadOnlyDictionary<Guid, DateOnly> starts,
         ListingFormerSymbols formerSymbols,
         IReadOnlySet<Guid> stored
     ) =>
         _lines
             .Where(line =>
-                FirstAdmitted(line.Value) <= date
+                starts.TryGetValue(line.Value.EquityListingId, out var start)
+                && start <= date
                 && !formerSymbols.Covers(line.Key, date)
                 && !_formerHolders[line.Key].Any(stored.Contains)
             )
             .ToDictionary(line => line.Key, line => line.Value, StringComparer.Ordinal);
-
-    /// <summary>The first date the line may take rows from: an earlier one may be another company's.</summary>
-    public DateOnly FirstAdmitted(EquityListingReference line) => DateOnly.MinValue;
 
     private static IEnumerable<string> Spellings(string ticker)
     {

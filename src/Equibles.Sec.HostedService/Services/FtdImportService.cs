@@ -741,7 +741,7 @@ public class FtdImportService
     )
     {
         var cusip = record.Cusip.Trim().ToUpperInvariant();
-        var symbol = SpanSymbol(record.Symbol);
+        var symbol = FailToDeliverCusipSpan.SymbolKey(record.Symbol);
         if (cusip.Length > 9 || symbol.Length is 0 or > 32)
             return;
         if (!spans.TryGetValue((cusip, symbol), out var span))
@@ -760,13 +760,6 @@ public class FtdImportService
         if (record.SettlementDate > span.LastSettledOn)
             span.LastSettledOn = record.SettlementDate;
     }
-
-    /// <summary>The symbol as <see cref="FailToDeliverCusipSpan.Symbol"/> keys it: upper case,
-    /// A-Z and 0-9 only, matching the claim-side <c>regexp_replace</c> that dates claims.</summary>
-    internal static string SpanSymbol(string symbol) =>
-        string.Concat(
-            symbol.ToUpperInvariant().Where(c => c is (>= 'A' and <= 'Z') or (>= '0' and <= '9'))
-        );
 
     private async Task WidenSpans(
         IReadOnlyCollection<FailToDeliverCusipSpan> spans,
@@ -2139,7 +2132,9 @@ public class FtdImportService
             )
                 continue;
 
-            var presentationSymbol = SpanSymbol(candidate.PresentationTicker);
+            var presentationSymbol = FailToDeliverCusipSpan.SymbolKey(
+                candidate.PresentationTicker
+            );
             var cusipSpans = spansByCusip[candidate.Cusip].ToList();
             var presentationSpan = cusipSpans.FirstOrDefault(span =>
                 span.Symbol == presentationSymbol

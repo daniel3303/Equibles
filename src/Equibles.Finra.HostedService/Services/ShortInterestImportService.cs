@@ -5,6 +5,7 @@ using Equibles.Core.AutoWiring;
 using Equibles.Core.Configuration;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
+using Equibles.Finra.BusinessLogic;
 using Equibles.Finra.Data.Models;
 using Equibles.Finra.Repositories;
 using Equibles.Integrations.Finra.Contracts;
@@ -24,6 +25,9 @@ public class ShortInterestImportService
 
     // FINRA's market class of the lines quoted over the counter, SEC filers' and foreign companies' alike.
     private const string OverTheCounterClass = "OTC";
+
+    // FINRA's flag on a row whose settlement cycle holds a split of the security; it is null otherwise.
+    private const string SplitFlag = "S";
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<ShortInterestImportService> _logger;
@@ -168,6 +172,12 @@ public class ShortInterestImportService
         var totalImported = 0;
         var datesSkipped = 0;
 
+        // The archive may name an earlier holder of a line's symbol: dates before the line's start
+        // are neither filed nor asked for.
+        var overTheCounterStarts = await LoadOverTheCounterStarts(
+            overTheCounter,
+            cancellationToken
+        );
         var correctionFloor = DateOnly
             .FromDateTime(DateTime.UtcNow)
             .AddDays(-CorrectionLookbackDays);
@@ -214,7 +224,8 @@ public class ShortInterestImportService
                 ReferenceEquals(overlaid, tickerMap)
                     ? trackedListings
                     : overlaid.Values.Select(row => row.EquityListingId).ToHashSet(),
-                stored => overTheCounter.Admitted(date, formerSymbols, stored),
+                stored =>
+                    overTheCounter.Admitted(date, overTheCounterStarts, formerSymbols, stored),
                 correctionFloor,
                 cancellationToken
             );
@@ -230,6 +241,19 @@ public class ShortInterestImportService
             totalImported,
             datesSkipped
         );
+    }
+
+    private async Task<IReadOnlyDictionary<Guid, DateOnly>> LoadOverTheCounterStarts(
+        OverTheCounterListingClaims overTheCounter,
+        CancellationToken cancellationToken
+    )
+    {
+        if (overTheCounter.Lines.Count == 0)
+            return new Dictionary<Guid, DateOnly>();
+        using var scope = _scopeFactory.CreateScope();
+        return await scope
+            .ServiceProvider.GetRequiredService<OverTheCounterLineStarts>()
+            .Load(cancellationToken);
     }
 
     // The request spellings of each listing plus the former symbols that name it on the date.
@@ -399,6 +423,7 @@ public class ShortInterestImportService
                     ChangeInShortPosition = x.Record.ChangeInShortPosition ?? 0,
                     AverageDailyVolume = x.Record.AverageDailyVolume,
                     DaysToCover = x.Record.DaysToCover,
+                    SplitInCycle = x.Record.StockSplitFlag == SplitFlag,
                 });
 
             var inserted = await BatchPersister.Persist(
@@ -533,6 +558,7 @@ public class ShortInterestImportService
             current.ChangeInShortPosition = row.ChangeInShortPosition;
             current.AverageDailyVolume = row.AverageDailyVolume;
             current.DaysToCover = row.DaysToCover;
+            current.SplitInCycle = row.SplitInCycle;
         }
         await repo.SaveChanges();
     }

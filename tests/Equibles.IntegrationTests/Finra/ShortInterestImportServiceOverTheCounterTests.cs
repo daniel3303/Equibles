@@ -2,12 +2,15 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Configuration;
 using Equibles.Errors.BusinessLogic;
+using Equibles.Finra.BusinessLogic;
 using Equibles.Finra.Data.Models;
 using Equibles.Finra.HostedService.Services;
 using Equibles.Finra.Repositories;
 using Equibles.Integrations.Finra.Contracts;
 using Equibles.Integrations.Finra.Models;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.Repositories;
 using Equibles.Worker;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -317,6 +320,89 @@ public class ShortInterestImportServiceOverTheCounterTests : ParadeDbMcpTestBase
         (await Rows()).Should().BeEmpty();
     }
 
+    // FINRA names a line by symbol alone, so only the dates on which the line's own identifier had
+    // the symbol to itself are filed: an earlier holder's rows are another security's.
+    [Fact]
+    public async Task Import_FilesALineOnlyFromTheDayItsIdentifierHadTheSymbolToItself()
+    {
+        Us("HAVE");
+        var sole = OverTheCounter("SOLED", cusip: "111111111");
+        Settled("111111111", "SOLED", Older, Older.AddDays(20));
+        var early = OverTheCounter("EARLY", cusip: "222222222");
+        Settled("222222222", "EARLY", Older.AddDays(1), Older.AddDays(20));
+        var overlap = OverTheCounter("OVERL", cusip: "333333333");
+        Settled("333333333", "OVERL", Older.AddDays(-30), Older.AddDays(20));
+        Settled("333333999", "OVERL", Older.AddDays(-90), Older);
+        var competing = OverTheCounter("COMPT", cusip: "444444444");
+        Settled("444444444", "COMPT", Older.AddDays(-30), Older.AddDays(20));
+        Settled("444444999", "COMPT", Older.AddDays(5), Older.AddDays(20));
+        var unseen = OverTheCounter("NOSPN", cusip: "555555555");
+        Settled("555555999", "NOSPN", Older.AddDays(-90), Older.AddDays(-60));
+        await Save();
+        var next = Older.AddDays(1);
+        ShortInterestRecord[] records =
+        [
+            Record("HAVE", 1, "NMS"),
+            Record("SOLED", 2, "OTC"),
+            Record("EARLY", 3, "OTC"),
+            Record("OVERL", 4, "OTC"),
+            Record("COMPT", 5, "OTC"),
+            Record("NOSPN", 6, "OTC"),
+        ];
+        var client = Substitute.For<IFinraClient>();
+        client.GetShortInterestSettlementDates().Returns([next, Older]);
+        client.GetShortInterest(Arg.Any<DateOnly>()).Returns(_ => [.. records]);
+
+        await Import(client);
+
+        var first = await Rows(Older);
+        first.Should().HaveCount(2).And.ContainKey(sole);
+        var second = await Rows(next);
+        second.Should().HaveCount(4).And.ContainKeys(sole, early, overlap);
+        second.Should().NotContainKey(competing).And.NotContainKey(unseen);
+    }
+
+    // A date before a line's start is never asked for again, or each cycle would repeat the request.
+    [Fact]
+    public async Task Import_AStoredDateBeforeALinesStart_IsNotAskedFor()
+    {
+        var us = Us("HAVE");
+        OverTheCounter("LATER", cusip: "111111111");
+        Settled("111111111", "LATER", Older.AddDays(1), Older.AddDays(20));
+        OverTheCounter("NOSPN", cusip: "222222222");
+        await Save();
+        Store(us, "HAVE", Older);
+        await Save();
+        var client = Stored();
+
+        await Import(client);
+
+        await client
+            .DidNotReceive()
+            .GetShortInterest(Arg.Any<DateOnly>(), Arg.Any<IReadOnlyList<string>>());
+        await client.DidNotReceive().GetShortInterest(Arg.Any<DateOnly>());
+    }
+
+    [Fact]
+    public async Task Import_StoresWhetherFinraFlagsASplitInTheCycle()
+    {
+        Us("HAVE");
+        var split = OverTheCounter("SPLIT");
+        var plain = OverTheCounter("PLAIN");
+        await Save();
+        var flagged = Record("SPLIT", 2, "OTC");
+        flagged.StockSplitFlag = "S";
+
+        await Import(NewDate(Older, Record("HAVE", 1, "NMS"), flagged, Record("PLAIN", 3, "OTC")));
+
+        await using var verify = Fixture.CreateDbContext();
+        var flags = await verify
+            .Set<ShortInterest>()
+            .ToDictionaryAsync(row => row.EquityListingId, row => row.SplitInCycle);
+        flags[split].Should().BeTrue();
+        flags[plain].Should().BeFalse();
+    }
+
     private Guid Us(string ticker, bool active = true)
     {
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
@@ -330,11 +416,19 @@ public class ShortInterestImportServiceOverTheCounterTests : ParadeDbMcpTestBase
     }
 
     // The company's home line keeps the presentation; the over-the-counter line is a second security.
+    // Its identifier has settled under its symbol since long before every date of these tests,
+    // unless the test states the spans itself.
     private Guid OverTheCounter(
         string ticker,
-        EquityIdentityState state = EquityIdentityState.Verified
+        EquityIdentityState state = EquityIdentityState.Verified,
+        string cusip = null
     )
     {
+        if (cusip == null)
+        {
+            cusip = $"{++_cik:D9}";
+            Settled(cusip, ticker, Older.AddDays(-2000), Older.AddDays(30));
+        }
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
             Ticker: $"H{++_cik}",
             Name: $"{ticker} home company",
@@ -342,7 +436,12 @@ public class ShortInterestImportServiceOverTheCounterTests : ParadeDbMcpTestBase
             MarketIdentifierCode: "XSWX",
             IdentityState: EquityIdentityState.Verified
         );
-        var security = new EquitySecurity { Issuer = issuer, EquityIssuerId = issuer.Id };
+        var security = new EquitySecurity
+        {
+            Issuer = issuer,
+            EquityIssuerId = issuer.Id,
+            Isin = $"US{cusip}0",
+        };
         var listing = new EquityListing
         {
             Security = security,
@@ -357,6 +456,17 @@ public class ShortInterestImportServiceOverTheCounterTests : ParadeDbMcpTestBase
         DbContext.Add(issuer);
         return listing.Id;
     }
+
+    private void Settled(string cusip, string symbol, DateOnly first, DateOnly last) =>
+        DbContext.Add(
+            new FailToDeliverCusipSpan
+            {
+                Cusip = cusip,
+                Symbol = FailToDeliverCusipSpan.SymbolKey(symbol),
+                FirstSettledOn = first,
+                LastSettledOn = last,
+            }
+        );
 
     private void Store(Guid listingId, string ticker, DateOnly date) =>
         DbContext.Add(
@@ -422,7 +532,14 @@ public class ShortInterestImportServiceOverTheCounterTests : ParadeDbMcpTestBase
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(EquityIssuerRepository), new EquityIssuerRepository(DbContext)),
             (typeof(EquityListingRepository), new EquityListingRepository(DbContext)),
-            (typeof(ShortInterestRepository), new ShortInterestRepository(DbContext))
+            (typeof(ShortInterestRepository), new ShortInterestRepository(DbContext)),
+            (
+                typeof(OverTheCounterLineStarts),
+                new OverTheCounterLineStarts(
+                    new EquityListingRepository(DbContext),
+                    new FailToDeliverCusipSpanRepository(DbContext)
+                )
+            )
         );
         return new ShortInterestImportService(
             scopeFactory,

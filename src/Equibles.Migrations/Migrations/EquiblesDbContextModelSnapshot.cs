@@ -2922,6 +2922,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateOnly>("SettlementDate")
                         .HasColumnType("date");
 
+                    b.Property<bool?>("SplitInCycle")
+                        .HasColumnType("boolean");
+
                     b.HasKey("Id");
 
                     b.HasIndex("SettlementDate");
