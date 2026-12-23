@@ -31,25 +31,23 @@ public class HoldingsBacktestCalculatorMarkToMarketAllNullPricesTests
         // corrupting the rendered chart and CAGR/MaxDrawdown calculations
         // that consume the points downstream.
         //
-        // Pin the fallback arm: a non-empty holdings dictionary whose
-        // priceOf returns null for every stock must produce `fallback`,
-        // not `0`. Use a fallback value distinct from zero so a wrong
-        // return (e.g. 0) is unambiguous.
+        // Pin the fallback arm: non-empty holdings whose series has no
+        // price for any stock must produce `fallback`, not `0`. Use a
+        // fallback value distinct from zero so a wrong return (e.g. 0)
+        // is unambiguous.
         var method = typeof(HoldingsBacktestCalculator).GetMethod(
             "MarkToMarket",
             BindingFlags.NonPublic | BindingFlags.Static
         );
 
-        var holdings = new Dictionary<HoldingsBacktestCalculator.BacktestSecurityKey, decimal>
+        var holdings = new List<(IBacktestPriceSeries Series, decimal Shares)>
         {
-            [new(Guid.NewGuid(), null)] = 100m,
-            [new(Guid.NewGuid(), "SECONDARY")] = 250m,
+            (new ConstantPriceSeries(null), 100m),
+            (new ConstantPriceSeries(null), 250m),
         };
-        Func<Guid, string, DateOnly, decimal?> priceOf = (_, _, _) => null;
         const decimal fallback = 42_000m;
 
-        var result = (decimal)
-            method.Invoke(null, [holdings, new DateOnly(2024, 12, 28), priceOf, fallback]);
+        var result = (decimal)method.Invoke(null, [holdings, new DateOnly(2024, 12, 28), fallback]);
 
         result.Should().Be(fallback);
     }

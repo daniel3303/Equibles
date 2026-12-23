@@ -2,6 +2,7 @@ using System.Globalization;
 using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
 using Equibles.CommonStocks.Data.Helpers;
+using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Documents;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
@@ -558,7 +559,8 @@ public partial class InlineXbrlParser
     /// (its entity CIK and any legal-entity member); a row whose context is
     /// missing still becomes a listing. Only groups that carry a title become
     /// listings; a repeated rendering of the same fact in a context keeps the
-    /// first non-empty value.
+    /// first non-empty value. The one row read without tags is the share a tagged
+    /// right is attached to (<see cref="UntaggedShareRow"/>).
     /// </summary>
     private static List<ParsedSecurityListing> ExtractCoverListings(
         IDocument document,
@@ -569,6 +571,7 @@ public partial class InlineXbrlParser
     {
         var byContext = new Dictionary<string, ParsedSecurityListing>(StringComparer.Ordinal);
         var contextOrder = new List<string>();
+        var titleElements = new Dictionary<ParsedSecurityListing, IElement>();
 
         foreach (var element in FindByLocalName(document, NonNumericLocalName))
         {
@@ -613,17 +616,74 @@ public partial class InlineXbrlParser
             }
 
             if (isTitle)
+            {
                 listing.Title ??= text;
+                titleElements.TryAdd(listing, element);
+            }
             else if (isSymbol)
                 listing.TradingSymbol ??= text;
             else
                 listing.ExchangeName ??= text;
         }
 
-        return contextOrder
+        var listings = contextOrder
             .Select(id => byContext[id])
             .Where(listing => listing.Title != null)
             .ToList();
+        var untaggedShares = listings
+            .Select(listing => UntaggedShareRow(listing, titleElements[listing], listings))
+            .Where(share => share != null)
+            .ToList();
+        listings.AddRange(untaggedShares);
+        return listings;
+    }
+
+    // Some covers tag only the right's row and leave the share's row above it as plain text, so the tags
+    // alone would name the line after the right. The share is read from the right's own table, and only
+    // when a row there shows the same symbol beside a title that names a share.
+    private static ParsedSecurityListing UntaggedShareRow(
+        ParsedSecurityListing right,
+        IElement titleElement,
+        List<ParsedSecurityListing> tagged
+    )
+    {
+        var symbol = TickerNormalizer.NormalizeIdentity(right.TradingSymbol);
+        if (
+            symbol == null
+            || ListedSecurityClassifier.Classify(right.Title) != ListedSecurityType.Rights
+            || tagged.Any(other =>
+                TickerNormalizer.NormalizeIdentity(other.TradingSymbol) == symbol
+                && AttachedRight.YieldsTo(right.Title, other.Title)
+            )
+            || titleElement.Closest("table") is not { } table
+        )
+            return null;
+
+        var title = table
+            .QuerySelectorAll("tr")
+            .Select(row =>
+                row.Children.Select(cell => CollapseWhitespace(cell.TextContent))
+                    .Where(text => text != null)
+                    .ToList()
+            )
+            .Where(cells =>
+                cells.Skip(1).Any(text => TickerNormalizer.NormalizeIdentity(text) == symbol)
+                && AttachedRight.YieldsTo(right.Title, cells[0])
+            )
+            .Select(cells => cells[0])
+            .FirstOrDefault();
+        return title == null
+            ? null
+            : new ParsedSecurityListing
+            {
+                Title = title,
+                TradingSymbol = right.TradingSymbol,
+                ExchangeName = right.ExchangeName,
+                FilerCik = right.FilerCik,
+                RegistrantCik = right.RegistrantCik,
+                IsCoRegistrantRow = right.IsCoRegistrantRow,
+                IsSoleCoRegistrantRow = right.IsSoleCoRegistrantRow,
+            };
     }
 
     // A combined cover's contexts all name the filer CIK, and filers tag the 12(b) rows of every

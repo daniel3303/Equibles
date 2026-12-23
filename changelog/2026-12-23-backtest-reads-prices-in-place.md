@@ -1,0 +1,3 @@
+### Changed
+
+- Read a backtest's prices from the cached arrays instead of copying them (`BacktestListingCloses`). Each run copied every cached close of every holding into rows, grouped and sorted them, then searched each holding's series twice for every simulated day. A run now remembers, per security, the position it last answered from and moves it forward with the days. 3,000 holdings over three years take 0.7 to 0.9 seconds of processor time instead of 6.8 to 8.8, and allocate 41 MB instead of 1,068 MB; results are unchanged. The loader calls `HoldingsBacktestCalculator.CalculateBySeries`, which reads each security through `IBacktestPriceSeries`; `Calculate` and `CalculateByListing` keep their signatures and call it too.

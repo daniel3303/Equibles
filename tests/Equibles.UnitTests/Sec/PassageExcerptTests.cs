@@ -27,6 +27,9 @@ public class PassageExcerptTests
                     CutAbove: true,
                     CutBelow: true
                 )
+                {
+                    TextAbove = "Net sales rose in every region during the quarter.\n\n",
+                }
             );
     }
 }
