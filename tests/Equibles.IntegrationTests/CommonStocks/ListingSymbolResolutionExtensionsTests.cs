@@ -135,8 +135,12 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
         (await _repository.FindVenuesForBareTicker("AAA")).Venues.Should().BeEmpty();
         (await _repository.ResolveListing("XPAR:AAA")).Error.Should().NotContain("XIDX");
         (await _repository.ResolveListing("XKON:064850")).Stock.Name.Should().Be("FnGuide");
-        (await _repository.ResolveListing("XSTC:VNM")).Stock.Name.Should().Be("Vietnam Dairy Products");
-        (await _repository.ResolveListing("VNM.VN")).Stock.Name.Should().Be("Vietnam Dairy Products");
+        (await _repository.ResolveListing("XSTC:VNM"))
+            .Stock.Name.Should()
+            .Be("Vietnam Dairy Products");
+        (await _repository.ResolveListing("VNM.VN"))
+            .Stock.Name.Should()
+            .Be("Vietnam Dairy Products");
     }
 
     // A short ticker abroad can be two companies, so each spelling carries its issuer; an unverified or after-hours
