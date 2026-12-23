@@ -699,14 +699,14 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             await DbContext.SaveChangesAsync();
         }
         var books = new Stock13FQuarterSummaryRepository(DbContext);
-        (await books.RefreshBatch(CancellationToken.None)).Published.Should().Be(1);
+        (await books.RefreshBatch(4, CancellationToken.None)).Published.Should().Be(1);
         var evidence = await Evidence();
 
         var report = await Manager().Merge(Request(retired.Id, survivor.Id, evidence.Id));
 
         report.Refusals.Should().BeEmpty();
         (await DbContext.Set<Stock13FQuarterSummary>().CountAsync()).Should().Be(0);
-        (await books.RefreshBatch(CancellationToken.None)).Published.Should().Be(1);
+        (await books.RefreshBatch(4, CancellationToken.None)).Published.Should().Be(1);
         (await books.ReadCurrent(survivor.Id, [quarter], CancellationToken.None))
             .Should()
             .ContainSingle()
