@@ -1,14 +1,16 @@
+using System.Text.RegularExpressions;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.ReportedStatements;
 
 /// <summary>
-/// Classifies a statement into a <see cref="ReportedStatementKind"/> tab. What the statement states
-/// decides first (<see cref="ReportedStatementContent"/>); its FilingSummary role title decides
-/// where the lines prove no kind, since a filer words a title as it likes.
+/// Classifies a statement into a <see cref="ReportedStatementKind"/> tab. The standard lines it
+/// states decide first (<see cref="ReportedStatementContent"/>), then its FilingSummary role title,
+/// then the standard root element it opens with. The root comes last because filers copy it from a
+/// template: where it contradicts a title, the title is almost always right.
 /// </summary>
-public static class ReportedStatementKindClassifier
+public static partial class ReportedStatementKindClassifier
 {
     /// <summary>
     /// Stamped on <c>ReportedFinancialStatement.KindVersion</c>. Bump it after a rule change: every
@@ -16,8 +18,6 @@ public static class ReportedStatementKindClassifier
     /// </summary>
     public const int CurrentVersion = 1;
 
-    // Filers copy a template's root element onto other statements, so it never overrules a title, and
-    // the income and cash flow roots, found on every sort of companion, are not read at all.
     private static readonly Dictionary<string, ReportedStatementKind> RootElements = new(
         StringComparer.Ordinal
     )
@@ -26,53 +26,99 @@ public static class ReportedStatementKindClassifier
         ["StatementOfStockholdersEquityAbstract"] = ReportedStatementKind.Equity,
         ["StatementOfPartnersCapitalAbstract"] = ReportedStatementKind.Equity,
         ["StatementOfChangesInEquityAbstract"] = ReportedStatementKind.Equity,
+        ["IncomeStatementAbstract"] = ReportedStatementKind.Income,
+        ["StatementOfIncomeAndComprehensiveIncomeAbstract"] =
+            ReportedStatementKind.ComprehensiveIncome,
+        ["StatementOfOtherComprehensiveIncomeAbstract"] = ReportedStatementKind.ComprehensiveIncome,
+        ["StatementOfComprehensiveIncomeAbstract"] = ReportedStatementKind.ComprehensiveIncome,
+        ["StatementOfCashFlowsAbstract"] = ReportedStatementKind.CashFlow,
     };
 
-    private static readonly string[] StatementWords =
-    [
-        "STATEMENT",
-        "SHEET",
-        "CASHFLOW",
-        "EQUITY",
-        "CAPITAL",
-        "DEFICIT",
-    ];
+    // SEC lists some notes among the statements: a table of quarterly results or a pro forma states
+    // a statement's lines without being the filer's statement.
+    [GeneratedRegex(
+        @"DETAIL|PRO[ -]?FORMA|QUARTERLY (CONSOLIDATED )?(FINANCIAL|RESULTS|INFORMATION)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+    )]
+    private static partial Regex NoteTitle();
 
-    public static ReportedStatementKind Classify(string shortName, ReportedStatementPayload payload)
+    [GeneratedRegex(
+        @"SUPPLEMENT|GUARANTOR|SEGMENT|CONSOLIDATING|UNCONSOLIDATED|SUMMARIZED|\bVIES?\b|VARIABLE INTEREST|SCHEDULE I+\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+    )]
+    private static partial Regex PartOfTheCompanyTitle();
+
+    [GeneratedRegex(
+        @"PARENT[ -]*(COMPANY|ONLY|CORP)|OF (THE )?(REGISTRANT|PARENT)|COMPANY[ -]ONLY",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+    )]
+    private static partial Regex ParentTitle();
+
+    /// <summary>
+    /// The kind a statement states, where <paramref name="named"/> is the kind its titles name
+    /// (<see cref="ClassifyTitle"/>). A statement nothing here decides keeps that kind.
+    /// </summary>
+    public static ReportedStatementKind Classify(
+        ReportedStatementKind named,
+        string shortName,
+        ReportedStatementPayload payload
+    )
     {
-        var named = ClassifyTitle(shortName);
-        if (!IsParenthetical(shortName))
-        {
-            return PresentsAStatement(shortName, named)
-                ? ReportedStatementContent.Kind(payload, named) ?? named
-                : named;
-        }
         // A parenthetical companion carries no totals; only its root says what an unknown title is.
-        return named == ReportedStatementKind.Other ? RootKind(payload) : named;
+        if (IsParenthetical(shortName))
+            return
+                named == ReportedStatementKind.Other
+                && RootKind(payload)
+                    is { } companionOf
+                        and (ReportedStatementKind.BalanceSheet or ReportedStatementKind.Equity)
+                ? companionOf
+                : named;
+        if (NoteTitle().IsMatch(shortName ?? string.Empty))
+            return named;
+        if (ReportedStatementContent.Kind(payload, named) is { } proven)
+            return proven;
+        return
+            named == ReportedStatementKind.Other
+            && RootKind(payload) is { } root
+            && ReportedStatementContent.StatesPartOf(root, payload)
+            ? root
+            : named;
     }
 
-    // SEC lists some notes among the statements, and a table of quarterly results or a pro forma
-    // states the same lines as the statement itself.
-    private static bool PresentsAStatement(string shortName, ReportedStatementKind named)
+    /// <summary>
+    /// True for a statement of part of the company, such as its parent alone, its guarantors or a
+    /// variable interest entity, and for a supplement or note that repeats a statement's lines. A
+    /// title that calls the parent's statement consolidated means the whole company.
+    /// </summary>
+    public static bool IsLimitedScope(string shortName)
     {
-        var text = (shortName ?? string.Empty).ToUpperInvariant();
-        return !text.Contains("DETAIL")
-            && (named != ReportedStatementKind.Other || StatementWords.Any(text.Contains));
+        var title = shortName ?? string.Empty;
+        return NoteTitle().IsMatch(title)
+            || PartOfTheCompanyTitle().IsMatch(title)
+            || (
+                ParentTitle().IsMatch(title)
+                && !title
+                    .Split([' ', '-', '(', ')', ','])
+                    .Contains("CONSOLIDATED", StringComparer.OrdinalIgnoreCase)
+            );
     }
 
-    private static ReportedStatementKind RootKind(ReportedStatementPayload payload)
-    {
-        var root = payload?.Rows.FirstOrDefault();
-        return root is { IsAbstract: true, Concept: not null, Taxonomy: "us-gaap" or "ifrs-full" }
-            ? RootElements.GetValueOrDefault(root.Concept, ReportedStatementKind.Other)
-            : ReportedStatementKind.Other;
-    }
+    private static ReportedStatementKind? RootKind(ReportedStatementPayload payload) =>
+        payload?.Rows.FirstOrDefault()
+            is { IsAbstract: true, Concept: { } concept, Taxonomy: "us-gaap" or "ifrs-full" }
+        && RootElements.TryGetValue(concept, out var kind)
+            ? kind
+            : null;
 
-    // Order matters: comprehensive income before plain income, and equity before income.
-    private static ReportedStatementKind ClassifyTitle(string shortName)
+    /// <summary>
+    /// The kind the FilingSummary titles name, the short and the long one together. A stored
+    /// statement keeps only the short one, so this kind is stored beside it.
+    /// </summary>
+    public static ReportedStatementKind ClassifyTitle(string shortName, string longName)
     {
-        var text = (shortName ?? string.Empty).ToUpperInvariant();
+        var text = $"{shortName} {longName}".ToUpperInvariant();
 
+        // Order matters: comprehensive income before plain income, and equity before income.
         if (text.Contains("COMPREHENSIVE INCOME") || text.Contains("COMPREHENSIVE LOSS"))
         {
             return ReportedStatementKind.ComprehensiveIncome;

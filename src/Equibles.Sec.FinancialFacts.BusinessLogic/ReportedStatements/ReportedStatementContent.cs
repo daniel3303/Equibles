@@ -187,6 +187,20 @@ internal static class ReportedStatementContent
         return StatesPartOf(named, lines) ? null : proven;
     }
 
+    /// <summary>Whether the statement holds a standard line of the given kind.</summary>
+    public static bool StatesPartOf(ReportedStatementKind kind, ReportedStatementPayload payload)
+    {
+        var lines = payload
+            .Rows.Where(row =>
+                row is { IsAbstract: false, Concept: not null, Taxonomy: "us-gaap" or "ifrs-full" }
+            )
+            .Select(row => row.Concept)
+            .ToHashSet(StringComparer.Ordinal);
+        return kind == ReportedStatementKind.Equity
+            ? lines.Overlaps(EquityBalances) || lines.Overlaps(EquityChanges)
+            : StatesPartOf(kind, lines);
+    }
+
     // Some filers put several statements under one title. The one the title names comes first, so
     // its own lines keep the title standing. An equity statement states no line only it may state.
     private static bool StatesPartOf(ReportedStatementKind named, HashSet<string> lines) =>
