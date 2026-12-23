@@ -73,18 +73,18 @@ public class EquityMarketCatalogTests
     }
 
     [Theory]
-    [InlineData("XJSE")]
-    [InlineData("XKLS")]
-    [InlineData("XBKK")]
-    [InlineData("XMEX")]
-    [InlineData("XNZE")]
-    [InlineData("XSAU")]
-    [InlineData("DSMD")]
-    [InlineData("XKUW")]
-    [InlineData("XIST")]
-    [InlineData("XSGO")]
-    [InlineData("XDFM")]
-    public void StagedMarket_StaysOutOfPriceAndRegisterReaders(string mic)
+    [InlineData("XJSE", false)]
+    [InlineData("XKLS", false)]
+    [InlineData("XBKK", false)]
+    [InlineData("XMEX", false)]
+    [InlineData("XNZE", false)]
+    [InlineData("XSAU", true)]
+    [InlineData("DSMD", true)]
+    [InlineData("XKUW", true)]
+    [InlineData("XIST", false)]
+    [InlineData("XSGO", false)]
+    [InlineData("XDFM", null)]
+    public void StagedMarket_StaysOutOfPriceAndRegisterReaders(string mic, bool? tradesSunday)
     {
         var market = EquityMarketCatalog.ByMarketIdentifierCode(mic);
         market.Should().NotBeNull();
@@ -94,6 +94,11 @@ public class EquityMarketCatalogTests
         issuingCountriesHomedOutsideFirds.Should().NotContain(market.CountryCode);
         market.UseRegularWeekOutsideCalendar.Should().BeFalse();
         market.CanSettleDailyPrices.Should().BeFalse();
+        if (tradesSunday is { } sunday)
+        {
+            market.IsRegularTradingDay(new DateOnly(2026, 8, 2)).Should().Be(sunday);
+            market.IsRegularTradingDay(new DateOnly(2026, 7, 31)).Should().Be(!sunday);
+        }
     }
 
     [Fact]

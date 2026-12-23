@@ -710,9 +710,33 @@ public static class EquityMarketCatalog
             "America/Mexico_City"
         ),
         StagedMarket("nzx", "NZX", "NZ", "XNZE", "NZD", "Pacific/Auckland"),
-        StagedMarket("tadawul", "Saudi Exchange", "SA", "XSAU", "SAR", "Asia/Riyadh"),
-        StagedMarket("qse", "Qatar Stock Exchange", "QA", "DSMD", "QAR", "Asia/Qatar"),
-        StagedMarket("kuwait", "Boursa Kuwait", "KW", "XKUW", "KWD", "Asia/Kuwait"),
+        StagedMarket(
+            "tadawul",
+            "Saudi Exchange",
+            "SA",
+            "XSAU",
+            "SAR",
+            "Asia/Riyadh",
+            EquityTradingWeek.SundayToThursday
+        ),
+        StagedMarket(
+            "qse",
+            "Qatar Stock Exchange",
+            "QA",
+            "DSMD",
+            "QAR",
+            "Asia/Qatar",
+            EquityTradingWeek.SundayToThursday
+        ),
+        StagedMarket(
+            "kuwait",
+            "Boursa Kuwait",
+            "KW",
+            "XKUW",
+            "KWD",
+            "Asia/Kuwait",
+            EquityTradingWeek.SundayToThursday
+        ),
         StagedMarket("bist", "Borsa Istanbul", "TR", "XIST", "TRY", "Europe/Istanbul"),
         StagedMarket(
             "santiago",
@@ -785,7 +809,8 @@ public static class EquityMarketCatalog
         string country,
         string mic,
         string currency,
-        string timeZone
+        string timeZone,
+        EquityTradingWeek week = EquityTradingWeek.MondayToFriday
     ) =>
         new(
             code,
@@ -807,6 +832,7 @@ public static class EquityMarketCatalog
         {
             AwaitsPrices = true,
             AllowsRequestedLinesElsewhere = true,
+            RegularTradingWeek = week,
         };
 
     private static readonly IReadOnlyDictionary<string, EquityMarket> ByCode = All.ToDictionary(
