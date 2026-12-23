@@ -416,9 +416,8 @@ public static class RevenueTotalProof
     )
     {
         var answer = StatementAnswer.Silent;
-        foreach (var statement in statements)
+        foreach (var one in statements.Select(statement => Ask(filing, total, statement)))
         {
-            var one = Ask(filing, total, statement);
             if (one == StatementAnswer.Refused)
                 return one;
             if (one == StatementAnswer.Confirmed)

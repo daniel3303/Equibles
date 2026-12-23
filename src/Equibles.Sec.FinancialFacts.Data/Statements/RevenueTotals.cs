@@ -16,6 +16,7 @@ public sealed class RevenueTotals
     private readonly Dictionary<RevenueFiling, RevenueTotalClaim> _claims;
     private readonly IReadOnlySet<RevenueFigure> _standing;
 
+    /// <summary>A verdict over the proven totals and the figures that stand on their own.</summary>
     /// <param name="claims">The proven totals to read.</param>
     /// <param name="standing">The figures under a part's tag that are a total in their own filing.</param>
     public RevenueTotals(
