@@ -381,11 +381,16 @@ public partial class CusipHandoverEvidenceLoader
                 row.EquityIssuerId,
                 row.HandoverOn,
                 row.ReleasedCusip,
+                row.SuccessorCik,
             })
             .ToListAsync(cancellationToken);
         return rows.ToLookup(
             row => row.EquityIssuerId,
-            row => new RegistrantSuccession(row.HandoverOn, row.ReleasedCusip?.ToUpperInvariant())
+            row => new RegistrantSuccession(
+                row.HandoverOn,
+                row.ReleasedCusip?.ToUpperInvariant(),
+                row.SuccessorCik?.TrimStart('0')
+            )
         );
     }
 

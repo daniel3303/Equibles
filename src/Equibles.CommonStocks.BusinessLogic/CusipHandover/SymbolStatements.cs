@@ -27,4 +27,15 @@ public sealed class SymbolStatements
         _dates.TryGetValue(symbol, out var issuers)
             ? issuers.Where(entry => entry.Key != issuerId).Select(entry => entry.Value)
             : [];
+
+    /// <summary>Every other issuer that stated the symbol, with its filing dates.</summary>
+    public IEnumerable<(Guid IssuerId, IReadOnlyCollection<DateOnly> FiledOn)> Others(
+        Guid issuerId,
+        string symbol
+    ) =>
+        _dates.TryGetValue(symbol, out var issuers)
+            ? issuers
+                .Where(entry => entry.Key != issuerId)
+                .Select(entry => (entry.Key, (IReadOnlyCollection<DateOnly>)entry.Value))
+            : [];
 }
