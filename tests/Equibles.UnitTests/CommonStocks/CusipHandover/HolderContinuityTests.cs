@@ -147,6 +147,38 @@ public class HolderContinuityTests
         figures.CancelledShare.Should().Be(expected);
     }
 
+    [Fact]
+    public void Compare_EveryFilerAtAnotherRatio_TakesTheLargestPositionsInAnyOrder()
+    {
+        long[] old = [1001, 2003, 3007, 4009];
+        long[] now = [2003, 6011, 12029, 20047];
+        HolderContinuityFigures Figures(IEnumerable<int> order) =>
+            HolderContinuityFigures.Compare(
+                order.ToDictionary(filer => $"{filer}", filer => old[filer]),
+                order.ToDictionary(filer => $"{filer}", filer => now[filer])
+            );
+
+        var figures = Figures([0, 1, 2, 3]);
+
+        (figures.AtRatio, figures.Ratio).Should().Be((1, "20047/4009"));
+        Figures([3, 2, 1, 0]).Should().Be(figures);
+    }
+
+    [Theory]
+    [InlineData(44, false)]
+    [InlineData(45, true)]
+    public void IsReported_LastQuarterEndOfTheWindow_NeedsAnArchiveThatHoldsItsReports(
+        int days,
+        bool expected
+    )
+    {
+        HolderContinuity
+            .IsReported(Quarters, new DateOnly(2025, 6, 30).AddDays(days))
+            .Should()
+            .Be(expected);
+        HolderContinuity.IsReported(Quarters, null).Should().BeFalse();
+    }
+
     private static IReadOnlyList<DateOnly> Quarters =>
         UnrecordedCusipRule.ComparedQuarters(Before, new(2024, 9, 12), After);
 

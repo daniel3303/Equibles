@@ -7,7 +7,8 @@ namespace Equibles.Sec.Data.Models;
 /// <summary>
 /// Whether the institutions that reported a candidate number went on to report the number it is
 /// compared with, from the original 13F filings of the quarterly archives. No row means that the
-/// archives were not read whole for both numbers yet, never that the holders left.
+/// archives were not read whole for both numbers yet, or end before the reports of the last
+/// quarter-end compared were due, never that the holders left.
 /// </summary>
 [PrimaryKey(nameof(CandidateId), nameof(ComparedCusip))]
 public class CusipHolderContinuity

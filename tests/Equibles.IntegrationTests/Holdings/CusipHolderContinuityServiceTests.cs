@@ -19,8 +19,8 @@ public class CusipHolderContinuityServiceTests(ParadeDbFixture fixture) : IAsync
     private const string Old = "000001100";
     private const string Next = "000009100";
     private static readonly DateTime Oldest = new(2023, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-    private static readonly DateOnly Before = new(2022, 9, 30);
-    private static readonly DateOnly After = new(2022, 12, 31);
+    private static readonly DateOnly Before = new(2021, 9, 30);
+    private static readonly DateOnly After = new(2021, 12, 31);
     private static readonly DateOnly FirstEnd = new(2023, 3, 31);
     private static readonly DateOnly SecondEnd = new(2023, 6, 30);
 
@@ -36,7 +36,7 @@ public class CusipHolderContinuityServiceTests(ParadeDbFixture fixture) : IAsync
                 EquityIssuerId = issuer.Id,
                 Cusip = Old,
                 Symbol = "CO",
-                LastSettledOn = new(2022, 11, 10),
+                LastSettledOn = new(2021, 11, 10),
                 QuarterBefore = Before,
                 QuarterAfter = After,
                 ComparedCusips = [Next],
@@ -151,8 +151,39 @@ public class CusipHolderContinuityServiceTests(ParadeDbFixture fixture) : IAsync
         (row.Before, row.After, row.Shown).Should().Be((6, 0, false));
     }
 
-    // A compared number is read for the quarter-ends of the window alone, those after the newest
-    // archive excepted.
+    // The window then ends on 31 March 2023, whose reports the newest archive cannot hold.
+    [Fact]
+    public async Task Refresh_ReportsOfTheWindowNotDueYet_DropsTheRowAndWaits()
+    {
+        await ReadThrough(Old, FirstEnd);
+        await ReadThrough(Next, FirstEnd);
+        await Refresh();
+        (await Rows()).Should().ContainSingle();
+        await using (var context = fixture.CreateDbContext())
+        {
+            (await context.Set<CusipHandoverCandidate>().SingleAsync()).QuarterAfter = new(
+                2022,
+                6,
+                30
+            );
+            await context.SaveChangesAsync();
+        }
+
+        await Refresh();
+        (await Rows()).Should().BeEmpty();
+
+        await using (var context = fixture.CreateDbContext())
+        {
+            context.Add(Archive("2023q2_form13f.zip"));
+            await context.SaveChangesAsync();
+        }
+        await ReadThrough(Old, SecondEnd);
+        await ReadThrough(Next, SecondEnd);
+        await Refresh();
+        (await Rows()).Single().QuarterAfter.Should().Be(new DateOnly(2022, 6, 30));
+    }
+
+    // A compared number is read for the quarter-ends of the window alone.
     private async Task ReadThrough(string cusip, DateOnly end)
     {
         await using var context = fixture.CreateDbContext();
@@ -162,12 +193,15 @@ public class CusipHolderContinuityServiceTests(ParadeDbFixture fixture) : IAsync
                 ? [null]
                 :
                 [
-                    new(2022, 3, 31),
-                    new(2022, 6, 30),
+                    new(2021, 3, 31),
+                    new(2021, 6, 30),
                     Before,
                     After,
-                    FirstEnd,
-                    .. end == SecondEnd ? new DateOnly?[] { SecondEnd } : [],
+                    new(2022, 3, 31),
+                    new(2022, 6, 30),
+                    new(2022, 9, 30),
+                    new(2022, 12, 31),
+                    new(2023, 3, 31),
                 ];
         context.AddRange(
             quarters.Select(quarter => new CusipArchiveRead

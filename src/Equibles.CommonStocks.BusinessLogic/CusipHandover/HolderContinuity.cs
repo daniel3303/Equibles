@@ -18,6 +18,9 @@ public sealed record HolderContinuity
     // Of the other number's filers at the same quarter-end, and of the old number's before the change.
     private const int NotablePercent = 5;
 
+    // A 13F report is due this long after its quarter-end.
+    private const int DaysToReport = 45;
+
     /// <summary>The old number at the last quarter-end before the change, the other at the first after it.</summary>
     public required HolderContinuityFigures Nominal { get; init; }
 
@@ -50,6 +53,15 @@ public sealed record HolderContinuity
     /// <summary>The quarter-ends at which anyone reports the old number.</summary>
     public int OldQuarters { get; init; }
 
+    /// <summary>
+    /// Whether the archives read hold the reports of every quarter-end of the window. Before that a
+    /// missing holder says nothing.
+    /// </summary>
+    /// <param name="readThrough">The last day of the newest archive read.</param>
+    public static bool IsReported(IReadOnlyList<DateOnly> quarters, DateOnly? readThrough) =>
+        readThrough >= quarters[^1].AddDays(DaysToReport);
+
+    /// <summary>The figures of one pair of numbers.</summary>
     /// <param name="old">Quarter-end, filer and shares of the old number, at every quarter-end.</param>
     /// <param name="other">The same of the number it is compared with.</param>
     /// <param name="quarters">The window (<see cref="UnrecordedCusipRule.ComparedQuarters"/>).</param>
