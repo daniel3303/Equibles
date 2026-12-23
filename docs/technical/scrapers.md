@@ -67,13 +67,13 @@ Built-in behavior:
 
 ### A cycle longer than the time between restarts
 
-A worker whose cycle has several parts passes them to `RunSteps(steps, stoppingToken)` as [`WorkerStep`](../../src/Equibles.Worker/Steps/WorkerStep.cs)s instead of calling them in a row. The [ledger](../../src/Equibles.Worker/Steps/WorkerStepLedger.cs) stores each step's progress in `BackfillState`, so a restart continues the round.
+A worker whose cycle has several parts passes them to `RunSteps(steps, stoppingToken)` as [`WorkerStep`](../../src/Equibles.Worker/Steps/WorkerStep.cs)s instead of calling them in a row. The [ledger](../../src/Equibles.Worker/Steps/WorkerStepLedger.cs) stores the round in the worker's `BackfillState` row, so a restart continues at the step in progress.
 
-- The next turn goes to the step that has waited longest, so a step stopped mid-turn never holds up the others twice.
-- `After` waits until an earlier step finished or gave up; `Requires` leaves the step out of the round when the earlier one gave up. Declare every real data dependency.
-- `InputVersion` runs a finished step again when what it reads changed; `RepeatEvery` does so on time while a long step keeps the round open.
-- A step that works in pieces calls `SavePlace` after each stored piece and starts from `Place`; a piece must be safe to repeat.
-- Let a step's failure escape. It keeps its place, is tried three times a round, and only then reaches the Errors page; the other steps go on.
+- Every round runs every step once, in the declared order. Each step decides for itself whether it has work.
+- `Requires` names the earlier steps whose finished output a step reads. When one of them did not finish, the step is left out of that round. Declare nothing for a step that only comes later.
+- Let a step's failure escape. It keeps its place and is tried three times, after one and five minutes; then it reaches the Errors page, the steps that do not read it still run, and the round closes as incomplete.
+- A step that works in pieces calls `SavePlace` after each stored piece and starts from `Place`; a piece must be safe to repeat. A long step without a place starts over at every restart and holds back the steps after it. `PlaceOutlivesRound` keeps the place for the next round.
+- The process that loaded the round last owns it. An older one finds its next write refused, stops the round and sleeps its `SleepInterval`.
 - `HoldingsScraperWorker` is the reference use.
 
 Subclass-specific extras (worth knowing because they show up in multiple workers):

@@ -395,7 +395,7 @@ public class SplitBasisHoldingRepairServiceTests : IAsyncLifetime
         using var stop = new CancellationTokenSource();
         var first = new WorkerStepRun(
             null,
-            DateTime.UtcNow,
+            Guid.NewGuid(),
             place =>
             {
                 places.Add(place);
@@ -410,7 +410,7 @@ public class SplitBasisHoldingRepairServiceTests : IAsyncLifetime
             .ThrowAsync<OperationCanceledException>();
         var resumed = new WorkerStepRun(
             places.Single(),
-            DateTime.UtcNow,
+            Guid.NewGuid(),
             place =>
             {
                 places.Add(place);

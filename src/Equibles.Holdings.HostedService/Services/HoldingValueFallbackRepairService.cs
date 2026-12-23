@@ -143,42 +143,22 @@ public class HoldingValueFallbackRepairService
         Repair(WorkerStepRun.Unrecorded(), cancellationToken);
 
     /// <summary>
-    /// Runs every phase even when one fails, then throws so the caller tries again. The run's place
-    /// is the revision's frontier.
+    /// Runs every phase even when one fails, then throws so the caller tries again. Phases already
+    /// done in the run's round are skipped: a second revision in one round would examine, and stamp,
+    /// another window.
     /// </summary>
     public async Task<int> Repair(WorkerStepRun run, CancellationToken cancellationToken)
     {
+        var place = FiledValueRepairPlace.Read(run);
         var failures = new List<Exception>();
-        var principalValues = await RunPhase(
-            "principal-values",
-            RepairPrincipalValues,
-            failures,
-            cancellationToken
-        );
-        var revisedFiled = await RunPhase(
-            "revise-filed",
-            token => ReviseFiledPublishes(run, token),
-            failures,
-            cancellationToken
-        );
-        var healedZeros = await RunPhase(
-            "stuck-zeros",
-            HealStuckZeros,
-            failures,
-            cancellationToken
-        );
-        var resetImplausible = await RunPhase(
-            "implausible-derivations",
-            ResetImplausibleDerivations,
-            failures,
-            cancellationToken
-        );
-        var markedUnavailable = await RunPhase(
-            "unmarked-zeros",
-            MarkAbandonedZerosUnavailable,
-            failures,
-            cancellationToken
-        );
+        Task<int> Phase(string phase, Func<CancellationToken, Task<int>> heal) =>
+            RunPhase(run, place, phase, heal, failures, cancellationToken);
+
+        var principalValues = await Phase("principal-values", RepairPrincipalValues);
+        var revisedFiled = await Phase("revise-filed", token => ReviseFiledPublishes(place, token));
+        var healedZeros = await Phase("stuck-zeros", HealStuckZeros);
+        var resetImplausible = await Phase("implausible-derivations", ResetImplausibleDerivations);
+        var markedUnavailable = await Phase("unmarked-zeros", MarkAbandonedZerosUnavailable);
 
         if (revisedFiled > 0 || healedZeros > 0 || resetImplausible > 0 || markedUnavailable > 0)
         {
@@ -267,16 +247,22 @@ public class HoldingValueFallbackRepairService
     }
 
     // One phase's failure must not starve the phases after it; only cancellation propagates.
+    // The place is saved outside the catch, so one that cannot be stored ends the attempt.
     private async Task<int> RunPhase(
+        WorkerStepRun run,
+        FiledValueRepairPlace place,
         string phase,
         Func<CancellationToken, Task<int>> heal,
         List<Exception> failures,
         CancellationToken cancellationToken
     )
     {
+        if (place.Done.Contains(phase))
+            return 0;
+        int repaired;
         try
         {
-            return await heal(cancellationToken);
+            repaired = await heal(cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -292,6 +278,9 @@ public class HoldingValueFallbackRepairService
             failures.Add(exception);
             return 0;
         }
+        place.Done.Add(phase);
+        await run.SavePlace(place.Write());
+        return repaired;
     }
 
     // Exposed for the Npgsql translation and plan pins: Guid.CompareTo is the only way to express
@@ -327,11 +316,11 @@ public class HoldingValueFallbackRepairService
     /// </summary>
     /// <remarks>
     /// Ids are client-generated Guids, so their order is arbitrary but stable. The saved frontier
-    /// moves one window a pass and wraps around: without it, more than
+    /// moves one window a round and wraps around: without it, more than
     /// <see cref="ReviseRowsPerPass"/> rows that stay deferred would pin the scan to its first window.
     /// </remarks>
     private async Task<int> ReviseFiledPublishes(
-        WorkerStepRun run,
+        FiledValueRepairPlace place,
         CancellationToken cancellationToken
     )
     {
@@ -339,14 +328,13 @@ public class HoldingValueFallbackRepairService
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         ExtendCommandTimeout(dbContext);
 
-        var frontier = Guid.TryParse(run.Place, out var saved) ? saved : Guid.Empty;
-        var rows = await BuildReviseCandidateQuery(dbContext, frontier, ReviseRowsPerPass)
+        var rows = await BuildReviseCandidateQuery(dbContext, place.Frontier, ReviseRowsPerPass)
             .ToListAsync(cancellationToken);
-        var nextPlace = rows.Count == ReviseRowsPerPass ? rows[^1].Id.ToString() : null;
+        var nextFrontier = rows.Count == ReviseRowsPerPass ? rows[^1].Id : Guid.Empty;
 
         if (rows.Count == 0)
         {
-            await run.SavePlace(nextPlace);
+            place.Frontier = nextFrontier;
             return 0;
         }
 
@@ -502,7 +490,7 @@ public class HoldingValueFallbackRepairService
             );
         }
 
-        await run.SavePlace(nextPlace);
+        place.Frontier = nextFrontier;
 
         // A full window with a rising deferred count is the jam signal; without these numbers
         // "drained" and "jammed on permanent residents" read identically in the logs.

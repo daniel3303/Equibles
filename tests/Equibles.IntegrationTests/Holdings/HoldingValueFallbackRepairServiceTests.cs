@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.Contracts;
@@ -5,6 +6,7 @@ using Equibles.CorporateActions.Data;
 using Equibles.Data;
 using Equibles.Holdings.Data;
 using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.HostedService;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Worker.Steps;
 using FluentAssertions;
@@ -62,14 +64,17 @@ public class HoldingValueFallbackRepairServiceTests : IDisposable
         return ctx;
     }
 
-    private IServiceScopeFactory CreateScopeFactory()
+    private IServiceScopeFactory CreateScopeFactory(int failingScope = 0)
     {
         var scopeFactory = Substitute.For<IServiceScopeFactory>();
+        var opened = 0;
 
         scopeFactory
             .CreateScope()
             .Returns(_ =>
             {
+                if (++opened == failingScope)
+                    throw new InvalidOperationException("the database went away");
                 var ctx = CreateSharedContext();
 
                 var sp = Substitute.For<IServiceProvider>();
@@ -84,7 +89,8 @@ public class HoldingValueFallbackRepairServiceTests : IDisposable
     }
 
     private HoldingValueFallbackRepairService CreateService(
-        int reviseRowsPerPass = HoldingValueFallbackRepairService.MaxRowsPerCycle
+        int reviseRowsPerPass = HoldingValueFallbackRepairService.MaxRowsPerCycle,
+        int failingScope = 0
     )
     {
         var priceProvider = Substitute.For<IStockPriceProvider>();
@@ -95,7 +101,11 @@ public class HoldingValueFallbackRepairServiceTests : IDisposable
             )
             .Returns(_ => new Dictionary<(Guid, string, DateOnly), decimal>(_prices));
 
-        return new HoldingValueFallbackRepairService(CreateScopeFactory(), priceProvider, _logger)
+        return new HoldingValueFallbackRepairService(
+            CreateScopeFactory(failingScope),
+            priceProvider,
+            _logger
+        )
         {
             ReviseRowsPerPass = reviseRowsPerPass,
         };
@@ -377,30 +387,86 @@ public class HoldingValueFallbackRepairServiceTests : IDisposable
             );
         var last = holdings.OrderBy(holding => holding.Id).Last();
         string place = null;
-        // A new service and run each time, as after a restart: only the saved place carries over.
-        async Task Pass() =>
-            await CreateService(reviseRowsPerPass: 2)
-                .Repair(
-                    new WorkerStepRun(
-                        place,
-                        DateTime.UtcNow,
-                        saved =>
-                        {
-                            place = saved;
-                            return Task.CompletedTask;
-                        }
-                    ),
-                    CancellationToken.None
-                );
 
-        await Pass();
-        place.Should().NotBeNull("two rows without a price fill the first window");
+        // A new round each time: only the frontier carries over.
+        await RepairFrom(place, Guid.NewGuid(), saved => place = saved);
+        Frontier(place).Should().NotBeEmpty("two rows without a price fill the first window");
         PriceAt(last, 1m);
-        await Pass();
+        await RepairFrom(place, Guid.NewGuid(), saved => place = saved);
 
         (await Reload(last.Id)).ValueLastRetryAt.Should().NotBeNull("the second window reached it");
-        place.Should().BeNull("the next pass starts from the first row again");
+        Frontier(place).Should().BeEmpty("the next round starts from the first row again");
     }
+
+    [Fact]
+    public async Task Repair_LaterPhaseFails_TheNextAttemptRunsThatPhaseAndNoSecondRevision()
+    {
+        var holdings = new List<InstitutionalHolding>();
+        for (var i = 0; i < 5; i++)
+        {
+            holdings.Add(
+                await SeedHolding(
+                    value: 6_701_245L,
+                    filedValue: 6_701_245L,
+                    shares: 23_158_850,
+                    valueSource: ValueSource.Filed
+                )
+            );
+            PriceAt(holdings[^1], 1m);
+        }
+        var stuck = await SeedHolding(value: 0, filedValue: 45_000L, shares: 900_000);
+        async Task<int> Examined()
+        {
+            var examined = 0;
+            foreach (var holding in holdings)
+                if ((await Reload(holding.Id)).ValueLastRetryAt != null)
+                    examined++;
+            return examined;
+        }
+        string place = null;
+        var round = Guid.NewGuid();
+
+        // Each phase opens one scope: principal values, the revision, then the stuck zeros.
+        await FluentActions
+            .Awaiting(() => RepairFrom(place, round, saved => place = saved, failingScope: 3))
+            .Should()
+            .ThrowAsync<AggregateException>();
+        (await Examined()).Should().Be(2, "one window was revised before the later phase failed");
+        (await Reload(stuck.Id)).Value.Should().Be(0);
+
+        await RepairFrom(place, round, saved => place = saved);
+        (await Examined()).Should().Be(2, "the round's window is spent");
+        (await Reload(stuck.Id)).Value.Should().Be(45_000L);
+
+        await RepairFrom(place, Guid.NewGuid(), saved => place = saved);
+        // The healed row is a candidate too now, so it may take one of the window's two places.
+        (await Examined())
+            .Should()
+            .BeGreaterThan(2, "the next round revises the next window");
+    }
+
+    private Task<int> RepairFrom(
+        string place,
+        Guid round,
+        Action<string> save,
+        int failingScope = 0
+    ) =>
+        CreateService(reviseRowsPerPass: 2, failingScope)
+            .Repair(
+                new WorkerStepRun(
+                    place,
+                    round,
+                    saved =>
+                    {
+                        save(saved);
+                        return Task.CompletedTask;
+                    }
+                ),
+                CancellationToken.None
+            );
+
+    private static Guid Frontier(string place) =>
+        JsonSerializer.Deserialize<FiledValueRepairPlace>(place).Frontier;
 
     [Fact]
     public async Task Repair_FiledPublishWithZeroClose_StaysUnstampedForALaterCycle()

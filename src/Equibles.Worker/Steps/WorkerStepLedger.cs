@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -8,20 +7,20 @@ using Microsoft.Extensions.Logging;
 namespace Equibles.Worker.Steps;
 
 /// <summary>
-/// Runs a worker's cycle as a round of named steps and stores what each one finished, so a
-/// restart continues the round instead of starting the list again. Without that, a cycle longer
-/// than the time between two restarts never reaches its last steps.
+/// Runs a worker's cycle as a round of named steps in their declared order and stores the step in
+/// progress, so a restart continues there instead of starting the list again. Without that, a cycle
+/// longer than the time between two restarts never reaches its last steps.
 /// </summary>
 /// <remarks>
 /// <para>
-/// A round is closed once every step finished, or gave up after <see cref="AttemptsPerRound"/>
-/// failures. The next turn goes to the step that has waited longest since it last had one, among
-/// those whose earlier steps are settled; a step stopped mid-turn therefore goes behind the steps
-/// it was holding up.
+/// Every round runs every step once. A step that fails <see cref="AttemptsPerRound"/> times gives
+/// up: the steps that read its output are left out, the others run, and the round closes as
+/// incomplete. The next round starts from the first step again.
 /// </para>
 /// <para>
-/// Progress lives in <see cref="BackfillState"/>: one row per step and one for the round. One
-/// process at a time may run a worker's steps.
+/// The round lives in the worker's <see cref="Sec.Data.Models.BackfillState"/> row. Every write
+/// names the round and the token of the run that loaded it, so the process that loaded it last owns
+/// it: an older one still running finds no row to write, and stops.
 /// </para>
 /// </remarks>
 public sealed class WorkerStepLedger
@@ -34,23 +33,32 @@ public sealed class WorkerStepLedger
         TimeSpan.FromMinutes(5),
     ];
 
+    // One small row: a statement that takes longer waits on a lock or on a database that is gone.
+    private static readonly TimeSpan StatementTimeout = TimeSpan.FromSeconds(10);
+
     private const int MaxNameLength = 100;
+    private const int MaxReasonLength = 500;
 
     private readonly string _worker;
     private readonly IReadOnlyList<WorkerStep> _steps;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger _logger;
+    private readonly Func<string, Exception, Task> _reportGaveUp;
     private readonly TimeProvider _timeProvider;
 
-    private Dictionary<string, BackfillState> _rows;
-    private DateTime _roundStartedAt;
-    private readonly Dictionary<string, Exception> _gaveUp = new(StringComparer.Ordinal);
+    private readonly Guid _runToken = Guid.NewGuid();
+    private readonly HashSet<string> _ran = new(StringComparer.Ordinal);
+    private WorkerRoundState _state;
+    private bool _resumed;
+    private bool _takenOver;
+    private CancellationTokenSource _ownership;
 
     public WorkerStepLedger(
         string worker,
         IReadOnlyList<WorkerStep> steps,
         IServiceScopeFactory scopeFactory,
         ILogger logger,
+        Func<string, Exception, Task> reportGaveUp = null,
         TimeProvider timeProvider = null
     )
     {
@@ -58,290 +66,200 @@ public sealed class WorkerStepLedger
         _steps = steps;
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _reportGaveUp = reportGaveUp ?? ((_, _) => Task.CompletedTask);
         _timeProvider = timeProvider ?? TimeProvider.System;
         Validate();
     }
 
-    // Naming only earlier steps keeps the prerequisites free of cycles, which would leave a round
-    // open with nothing to run.
     private void Validate()
     {
+        if (_steps.Count == 0)
+            throw new ArgumentException($"Worker '{_worker}' declares no steps.");
         var declared = new HashSet<string>(StringComparer.Ordinal);
         foreach (var step in _steps)
         {
-            if (string.IsNullOrWhiteSpace(step.Name) || RowName(step.Name).Length > MaxNameLength)
-                throw new ArgumentException($"Step name '{step.Name}' cannot key a stored row.");
-            foreach (var earlier in step.After.Concat(step.Requires))
-                if (!declared.Contains(earlier))
-                    throw new ArgumentException(
-                        $"Step '{step.Name}' follows '{earlier}', which is not declared before it."
-                    );
+            if (string.IsNullOrWhiteSpace(step.Name) || step.Name.Length > MaxNameLength)
+                throw new ArgumentException($"Step name '{step.Name}' cannot be stored.");
+            if (step.Requires.FirstOrDefault(name => !declared.Contains(name)) is { } undeclared)
+                throw new ArgumentException(
+                    $"Step '{step.Name}' requires '{undeclared}', which is not declared before it."
+                );
             if (!declared.Add(step.Name))
                 throw new ArgumentException($"Step '{step.Name}' is declared twice.");
         }
     }
 
     /// <summary>
-    /// Runs every step that is due, in turns, until none is left or the rest wait out a failure.
+    /// Runs the open round from its stored step, or a new one, to its end. A database failure of
+    /// the ledger itself escapes and leaves the round open for the next call. Call it once.
     /// </summary>
-    public async Task<WorkerStepRound> Run(CancellationToken cancellationToken)
+    public async Task<WorkerStepRound> Run(CancellationToken stoppingToken)
     {
-        await Load(cancellationToken);
-        var resumed = RoundIsOpen;
-        if (resumed)
-        {
-            _roundStartedAt = Row(_worker).StartedAt.Value;
-            _logger.LogInformation(
-                "{Worker} resumes its round of {RoundStartedAt:u}: {Finished} of {Steps} steps are finished",
-                _worker,
-                _roundStartedAt,
-                _steps.Count(HasFinished),
-                _steps.Count
-            );
-        }
-        else
-        {
-            await OpenRound(cancellationToken);
-        }
-
-        var ran = new HashSet<string>(StringComparer.Ordinal);
-        var reopened = new HashSet<string>(StringComparer.Ordinal);
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            await ReopenChanged(reopened, cancellationToken);
-            var next = NextStep();
-            if (next == null)
-                break;
-            ran.Add(next.Name);
-            await RunTurn(next, cancellationToken);
-        }
-
-        if (_steps.All(IsSettled))
-        {
-            var closedAt = NotBeforeRound(Now());
-            await Write(_worker, row => row.FinishedAt = closedAt);
-            var unfinished = _steps
-                .Where(step => !HasFinished(step))
-                .Select(step => step.Name)
-                .ToList();
-            if (unfinished.Count > 0)
-                _logger.LogWarning(
-                    "{Worker} closed its round of {RoundStartedAt:u} without {Steps}",
-                    _worker,
-                    _roundStartedAt,
-                    string.Join(", ", unfinished)
-                );
-            return new WorkerStepRound(resumed, ran, _gaveUp, RetryAt: null);
-        }
-
-        // Only a step that is backing off, or one behind it, is left.
-        var retryAt = _steps
-            .Where(step => !IsSettled(step))
-            .Select(step => Row(step).RetryAt)
-            .Where(at => at != null)
-            .Min();
-        return new WorkerStepRound(resumed, ran, _gaveUp, retryAt);
-    }
-
-    private bool RoundIsOpen =>
-        Row(_worker) is { StartedAt: { } startedAt } round
-        && (round.FinishedAt is not { } finishedAt || finishedAt < startedAt);
-
-    // The round starts after every recorded finish, or a clock that moved back would count an
-    // earlier round's work as this one's.
-    private async Task OpenRound(CancellationToken cancellationToken)
-    {
-        var startedAt = Now();
-        foreach (var finishedAt in _rows.Values.Select(row => row.FinishedAt).OfType<DateTime>())
-            if (finishedAt >= startedAt)
-                startedAt = finishedAt.AddMicroseconds(1);
-        // Failures go first: a round opened over them would start with steps already given up.
-        foreach (var step in _steps.Where(step => Row(step).Failures != null))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            await Write(
-                RowName(step.Name),
-                row =>
-                {
-                    row.Failures = null;
-                    row.RetryAt = null;
-                }
-            );
-        }
-        _roundStartedAt = startedAt;
-        await Write(_worker, row => row.StartedAt = startedAt);
-    }
-
-    private bool HasFinished(WorkerStep step) => Row(step).FinishedAt >= _roundStartedAt;
-
-    private bool HasGivenUp(WorkerStep step) => Row(step).Failures >= AttemptsPerRound;
-
-    // Finished, given up, or left out of the round because a step it requires gave up.
-    private bool IsSettled(WorkerStep step) =>
-        HasFinished(step) || HasGivenUp(step) || IsLeftOut(step);
-
-    private bool IsLeftOut(WorkerStep step) =>
-        step.Requires.Select(Step).Any(required => !HasFinished(required) && IsSettled(required));
-
-    private WorkerStep NextStep()
-    {
-        var now = Now();
-        return _steps
-            .Where(step => IsDue(step, now))
-            .Where(step => step.After.Concat(step.Requires).All(name => IsSettled(Step(name))))
-            // Stable, so steps that never had a turn run in the declared order.
-            .OrderBy(step => LastTurn(step))
-            .FirstOrDefault();
-    }
-
-    private bool IsDue(WorkerStep step, DateTime now)
-    {
-        if (Row(step).RetryAt > now || IsLeftOut(step))
-            return false;
-        return !IsSettled(step) || (step.RepeatEvery is { } every && LastTurn(step) + every <= now);
-    }
-
-    private DateTime LastTurn(WorkerStep step)
-    {
-        var row = Row(step);
-        var startedAt = row.StartedAt ?? DateTime.MinValue;
-        var finishedAt = row.FinishedAt ?? DateTime.MinValue;
-        return startedAt > finishedAt ? startedAt : finishedAt;
-    }
-
-    // Once per step and call: an input that changes all the time would otherwise keep the round
-    // open for ever. A later change waits for the next round.
-    private async Task ReopenChanged(HashSet<string> reopened, CancellationToken cancellationToken)
-    {
-        foreach (var step in _steps)
-        {
-            if (
-                step.InputVersion == null
-                || !HasFinished(step)
-                || Row(step).RetryAt > Now()
-                || reopened.Contains(step.Name)
-            )
-                continue;
-            string version;
-            try
-            {
-                version = await ReadInputVersion(step, cancellationToken);
-            }
-            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
-            {
-                _logger.LogWarning(
-                    exception,
-                    "{Worker} could not tell whether the inputs of step {Step} changed; it stays finished",
-                    _worker,
-                    step.Name
-                );
-                reopened.Add(step.Name);
-                continue;
-            }
-            if (version == Row(step).InputVersion)
-                continue;
-            reopened.Add(step.Name);
-            await Write(RowName(step.Name), row => row.FinishedAt = null);
-            _logger.LogInformation(
-                "{Worker} runs step {Step} again: its inputs changed",
-                _worker,
-                step.Name
-            );
-        }
-    }
-
-    private Task<string> ReadInputVersion(WorkerStep step, CancellationToken cancellationToken) =>
-        step.InputVersion(
-            new WorkerStepInput(Row(step).InputVersion, name => HasFinished(Step(name))),
-            cancellationToken
-        );
-
-    private async Task RunTurn(WorkerStep step, CancellationToken cancellationToken)
-    {
-        var name = RowName(step.Name);
-        var watch = Stopwatch.StartNew();
+        // Cancelled as well when another process takes the round over, so the step in flight stops.
+        using var ownership = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        _ownership = ownership;
         try
         {
-            // Read before the work, so a change made while the step runs reopens it.
-            var version =
-                step.InputVersion == null
-                    ? Row(step).InputVersion
-                    : await ReadInputVersion(step, cancellationToken);
-            var startedAt = Now();
-            await Write(
-                name,
-                row =>
-                {
-                    if (row.InputVersion != version)
-                    {
-                        row.InputVersion = version;
-                        row.Place = null;
-                        row.FinishedAt = null;
-                    }
-                    row.StartedAt = startedAt;
-                }
+            await TakeRound(ownership.Token);
+            while (_state.Step != null)
+                await RunNext(ownership.Token);
+        }
+        catch (Exception) when (_takenOver && !stoppingToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(
+                "{Worker} stops its round: another process has taken it over",
+                _worker
             );
-            var run = new WorkerStepRun(
-                Row(step).Place,
-                _roundStartedAt,
-                place => Write(name, row => row.Place = place)
+            return new WorkerStepRound(WorkerStepRoundEnd.TakenOver, _resumed, _ran);
+        }
+
+        if (_state.Unfinished.IsEmpty)
+            return new WorkerStepRound(WorkerStepRoundEnd.Complete, _resumed, _ran);
+        _logger.LogWarning(
+            "{Worker} closed its round of {RoundStartedAt:u} without {Steps}",
+            _worker,
+            _state.StartedAt,
+            string.Join(", ", _state.Unfinished.Keys)
+        );
+        return new WorkerStepRound(WorkerStepRoundEnd.Incomplete, _resumed, _ran);
+    }
+
+    private async Task TakeRound(CancellationToken cancellationToken)
+    {
+        var stored = await Store(
+            async (states, token) =>
+            {
+                await states.EnsureExists(_worker, token);
+                return await states
+                    .GetAll()
+                    .AsNoTracking()
+                    .SingleAsync(row => row.Name == _worker, token);
+            },
+            cancellationToken
+        );
+        var last = stored == null ? new WorkerRoundState() : WorkerRoundState.Read(stored);
+        if (stored == null)
+            _logger.LogWarning(
+                "{Worker} runs without a stored step ledger: no BackfillStateRepository is registered",
+                _worker
             );
-            var outcome = await step.Run(run, cancellationToken);
-            var endedAt = NotBeforeRound(Now());
-            await Write(
-                name,
-                row =>
-                {
-                    row.Failures = null;
-                    row.RetryAt = null;
-                    if (outcome == WorkerStepOutcome.Finished)
-                        row.FinishedAt = endedAt;
-                    else
-                        row.StartedAt = endedAt;
-                }
-            );
+        // A release that dropped the stored step leaves nowhere to continue.
+        _resumed = _steps.Any(step => step.Name == last.Step);
+        var taken = _resumed
+            ? last
+            : new WorkerRoundState
+            {
+                RoundId = Guid.NewGuid(),
+                StartedAt = Now(),
+                Step = _steps[0].Name,
+                Places = last.Places.RemoveRange(
+                    last.Places.Keys.Where(name =>
+                        !_steps.Any(step => step.Name == name && step.PlaceOutlivesRound)
+                    )
+                ),
+            };
+        await Save(taken, stored?.RoundId, stored?.RunToken, cancellationToken);
+        if (_resumed)
             _logger.LogInformation(
-                "{Worker} step {Step} {Outcome} after {Elapsed}",
+                "{Worker} resumes its round of {RoundStartedAt:u} at step {Step}",
+                _worker,
+                taken.StartedAt,
+                taken.Step
+            );
+    }
+
+    private async Task RunNext(CancellationToken cancellationToken)
+    {
+        var step = _steps.First(candidate => candidate.Name == _state.Step);
+        if (step.Requires.FirstOrDefault(_state.Unfinished.ContainsKey) is { } missing)
+        {
+            _logger.LogWarning(
+                "{Worker} leaves step {Step} out of this round: {Required} did not finish",
                 _worker,
                 step.Name,
-                outcome,
-                watch.Elapsed
+                missing
             );
+            await MoveOn(step, $"left out: {missing} did not finish", cancellationToken);
+            return;
+        }
+
+        if (_state.RetryAt is { } retryAt)
+        {
+            var wait = retryAt - Now();
+            // The bound holds against a clock that was ahead when the time was stored.
+            if (wait > RetryDelays[^1])
+                wait = RetryDelays[^1];
+            if (wait > TimeSpan.Zero)
+                await Task.Delay(wait, _timeProvider, cancellationToken);
+            // Also proves, after the wait, that the round is still this process's.
+            await Save(_state with { RetryAt = null }, cancellationToken);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+
+        _ran.Add(step.Name);
+        var watch = Stopwatch.StartNew();
+        var run = new WorkerStepRun(
+            _state.Places.GetValueOrDefault(step.Name),
+            _state.RoundId,
+            place => Save(_state.WithPlace(step.Name, place), cancellationToken)
+        );
+        try
+        {
+            await step.Run(run, cancellationToken);
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
-            await RecordFailure(step, exception);
+            await RecordFailure(step, exception, cancellationToken);
+            return;
         }
+        await MoveOn(step, reason: null, cancellationToken);
+        _logger.LogInformation(
+            "{Worker} finished step {Step} after {Elapsed}",
+            _worker,
+            step.Name,
+            watch.Elapsed
+        );
     }
 
-    private async Task RecordFailure(WorkerStep step, Exception exception)
+    // One write settles the step and names the next, or closes the round, so no stop falls between.
+    private Task MoveOn(WorkerStep step, string reason, CancellationToken cancellationToken)
     {
-        var failures = (Row(step).Failures ?? 0) + 1;
-        var delay = RetryDelays[Math.Min(failures, RetryDelays.Length) - 1];
-        var failedAt = Now();
-        await Write(
-            RowName(step.Name),
-            row =>
-            {
-                row.Failures = failures;
-                row.StartedAt = failedAt;
-                row.RetryAt = failedAt + delay;
-            }
-        );
-        if (HasGivenUp(step))
+        var next = _steps
+            .SkipWhile(candidate => candidate.Name != step.Name)
+            .Skip(1)
+            .FirstOrDefault();
+        var state = _state with
         {
-            _gaveUp[step.Name] = exception;
-            _logger.LogError(
-                exception,
-                "{Worker} step {Step} failed {Failures} times and waits for the next round",
-                _worker,
-                step.Name,
-                failures
+            Step = next?.Name,
+            FinishedAt = next == null ? Now() : null,
+            Failures = 0,
+            RetryAt = null,
+        };
+        if (reason != null)
+            state = state with { Unfinished = state.Unfinished.SetItem(step.Name, reason) };
+        if (!step.PlaceOutlivesRound)
+            state = state.WithPlace(step.Name, null);
+        return Save(state, cancellationToken);
+    }
+
+    private async Task RecordFailure(
+        WorkerStep step,
+        Exception exception,
+        CancellationToken cancellationToken
+    )
+    {
+        var failures = _state.Failures + 1;
+        if (failures < AttemptsPerRound)
+        {
+            var delay = RetryDelays[failures - 1];
+            await Save(
+                _state with
+                {
+                    Failures = failures,
+                    RetryAt = Now() + delay,
+                },
+                cancellationToken
             );
-        }
-        else
-        {
             _logger.LogWarning(
                 exception,
                 "{Worker} step {Step} failed; it keeps its place and is tried again in {Delay}",
@@ -349,63 +267,76 @@ public sealed class WorkerStepLedger
                 step.Name,
                 delay
             );
+            return;
         }
+
+        var reason = $"gave up: {exception.GetType().Name}: {exception.Message}";
+        await MoveOn(
+            step,
+            reason.Length > MaxReasonLength ? reason[..MaxReasonLength] : reason,
+            cancellationToken
+        );
+        _logger.LogError(
+            exception,
+            "{Worker} step {Step} failed {Failures} times and waits for the next round",
+            _worker,
+            step.Name,
+            failures
+        );
+        await _reportGaveUp(step.Name, exception);
     }
 
-    private WorkerStep Step(string name) => _steps.First(step => step.Name == name);
+    private DateTime Now() => _timeProvider.GetUtcNow().UtcDateTime;
 
-    private string RowName(string step) => $"{_worker}/{step}";
+    private Task Save(WorkerRoundState next, CancellationToken cancellationToken) =>
+        Save(next, _state.RoundId, _runToken, cancellationToken);
 
-    private BackfillState Row(WorkerStep step) => Row(RowName(step.Name));
-
-    private BackfillState Row(string name)
+    private async Task Save(
+        WorkerRoundState next,
+        Guid? loadedRoundId,
+        Guid? loadedRunToken,
+        CancellationToken cancellationToken
+    )
     {
-        if (!_rows.TryGetValue(name, out var row))
-            _rows[name] = row = new BackfillState { Name = name };
-        return row;
-    }
-
-    private DateTime NotBeforeRound(DateTime at) => at < _roundStartedAt ? _roundStartedAt : at;
-
-    // Whole microseconds, as Postgres stores them: a finer time would compare differently once
-    // read back.
-    private DateTime Now()
-    {
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
-        return now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
-    }
-
-    private async Task Load(CancellationToken cancellationToken)
-    {
-        await using var scope = _scopeFactory.CreateAsyncScope();
-        var states = scope.ServiceProvider.GetService<BackfillStateRepository>();
-        if (states == null)
+        var row = next.ToRow(_worker, _runToken);
+        var owned = await Store<bool?>(
+            async (states, token) =>
+                await states.ReplaceRound(row, loadedRoundId, loadedRunToken, token),
+            cancellationToken
+        );
+        if (owned == false)
         {
-            _logger.LogWarning(
-                "{Worker} runs without a stored step ledger: no BackfillStateRepository is registered",
-                _worker
-            );
-            _rows ??= new Dictionary<string, BackfillState>(StringComparer.Ordinal);
-            return;
+            _takenOver = true;
+            await _ownership.CancelAsync();
+            cancellationToken.ThrowIfCancellationRequested();
         }
-        _rows = await states
-            .GetByWorker(_worker)
-            .AsNoTracking()
-            .ToDictionaryAsync(row => row.Name, StringComparer.Ordinal, cancellationToken);
+        // Only here: a state the database refused must never decide what runs next.
+        _state = next;
     }
 
-    // Not cancellable: the work it records is already stored, and one small row is quicker to
-    // write than that work is to repeat.
-    private async Task Write(string name, Action<BackfillState> change)
+    // Null when the host registers no store, which leaves the round in memory.
+    private async Task<T> Store<T>(
+        Func<BackfillStateRepository, CancellationToken, Task<T>> statement,
+        CancellationToken cancellationToken
+    )
     {
-        var row = Row(name);
-        change(row);
         await using var scope = _scopeFactory.CreateAsyncScope();
         var states = scope.ServiceProvider.GetService<BackfillStateRepository>();
         if (states == null)
-            return;
-        var stored = await states.GetByName(name) ?? states.Add(new BackfillState { Name = name });
-        change(stored);
-        await states.SaveChanges();
+            return default;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(StatementTimeout);
+        try
+        {
+            return await statement(states, limit.Token);
+        }
+        catch (OperationCanceledException exception)
+            when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"The step ledger of {_worker} did not answer within {StatementTimeout}.",
+                exception
+            );
+        }
     }
 }

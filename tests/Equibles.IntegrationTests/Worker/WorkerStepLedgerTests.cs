@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
+using Equibles.TestSupport;
 using Equibles.Worker.Steps;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,8 +11,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Equibles.IntegrationTests.Worker;
 
 /// <summary>
-/// A round of steps survives a stop at any point: a new ledger over the same database continues
-/// it, repeats at most the piece in flight and ends in the state of an uninterrupted round.
+/// A round of steps survives a stop at any point: a new ledger over the same database continues at
+/// the step in progress, repeats at most the piece in flight and keeps the declared order.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class WorkerStepLedgerTests : IAsyncLifetime
@@ -20,6 +22,7 @@ public class WorkerStepLedgerTests : IAsyncLifetime
     private readonly ParadeDbFixture _fixture;
     private readonly ManualTimeProvider _time = new();
     private readonly List<string> _log = [];
+    private readonly List<string> _reported = [];
     private ServiceProvider _services;
 
     public WorkerStepLedgerTests(ParadeDbFixture fixture) => _fixture = fixture;
@@ -45,13 +48,24 @@ public class WorkerStepLedgerTests : IAsyncLifetime
             steps,
             _services.GetRequiredService<IServiceScopeFactory>(),
             NullLogger.Instance,
+            (step, _) =>
+            {
+                _reported.Add(step);
+                return Task.CompletedTask;
+            },
             _time
         ).Run(cancellationToken);
 
-    private async Task<BackfillState> Row(string step)
+    private async Task<BackfillState> Row()
     {
         await using var db = _fixture.CreateDbContext();
-        return await db.Set<BackfillState>().SingleAsync(row => row.Name == $"{Worker}/{step}");
+        return await db.Set<BackfillState>().SingleAsync(row => row.Name == Worker);
+    }
+
+    private async Task Sql(string statement)
+    {
+        await using var db = _fixture.CreateDbContext();
+        await db.Database.ExecuteSqlRawAsync(statement);
     }
 
     private Func<CancellationToken, Task> Log(string name) =>
@@ -61,44 +75,49 @@ public class WorkerStepLedgerTests : IAsyncLifetime
             return Task.CompletedTask;
         };
 
-    private static Func<CancellationToken, Task> Fail(string message = "boom") =>
-        _ => throw new InvalidOperationException(message);
+    private Func<CancellationToken, Task> Fail(string name) =>
+        _ =>
+        {
+            _log.Add(name);
+            throw new InvalidOperationException("boom");
+        };
+
+    private static Task Stopped(Func<Task> run) =>
+        FluentActions.Awaiting(run).Should().ThrowAsync<OperationCanceledException>();
 
     [Theory]
     [InlineData("a")]
     [InlineData("b")]
     [InlineData("c")]
     [InlineData("d")]
-    public async Task Run_StoppedInAnyStep_TheNextProcessFinishesTheRound(string stoppedIn)
+    public async Task Run_StoppedInAnyStep_TheNextProcessContinuesThereInOrder(string stoppedIn)
     {
         using var stop = new CancellationTokenSource();
-        var stopped = false;
         List<WorkerStep> Steps() =>
-            [.. new[] { "a", "b", "c", "d" }.Select(name => new WorkerStep(name, Body(name)))];
-        Func<CancellationToken, Task> Body(string name) =>
-            token =>
-            {
-                if (name == stoppedIn && !stopped)
-                {
-                    stopped = true;
-                    stop.Cancel();
-                    token.ThrowIfCancellationRequested();
-                }
-                _log.Add(name);
-                return Task.CompletedTask;
-            };
+            [
+                .. new[] { "a", "b", "c", "d" }.Select(name => new WorkerStep(
+                    name,
+                    token =>
+                    {
+                        if (name == stoppedIn && !stop.IsCancellationRequested)
+                        {
+                            stop.Cancel();
+                            token.ThrowIfCancellationRequested();
+                        }
+                        _log.Add(name);
+                        return Task.CompletedTask;
+                    }
+                )),
+            ];
 
-        await FluentActions
-            .Awaiting(() => Run(Steps(), stop.Token))
-            .Should()
-            .ThrowAsync<OperationCanceledException>();
+        await Stopped(() => Run(Steps(), stop.Token));
+        (await Row()).Step.Should().Be(stoppedIn);
         var round = await Run(Steps());
 
-        _log.Should().BeEquivalentTo(["a", "b", "c", "d"], "each step ran to its end once");
+        _log.Should().Equal("a", "b", "c", "d");
         round.Resumed.Should().BeTrue();
-        round.RetryAt.Should().BeNull();
-        if (stoppedIn != "d")
-            _log[^1].Should().Be(stoppedIn, "the steps it held up have waited longer");
+        round.End.Should().Be(WorkerStepRoundEnd.Complete);
+        (await Row()).FinishedAt.Should().NotBeNull();
     }
 
     [Fact]
@@ -107,9 +126,11 @@ public class WorkerStepLedgerTests : IAsyncLifetime
         List<WorkerStep> steps = [new("a", Log("a")), new("b", Log("b"))];
 
         await Run(steps);
+        var first = await Row();
         var second = await Run(steps);
 
         second.Resumed.Should().BeFalse();
+        (await Row()).RoundId.Should().NotBe(first.RoundId.Value);
         _log.Should().Equal("a", "b", "a", "b");
     }
 
@@ -117,224 +138,288 @@ public class WorkerStepLedgerTests : IAsyncLifetime
     public async Task Run_StoppedBetweenPieces_ResumesAtTheSavedPlace()
     {
         using var stop = new CancellationTokenSource();
-        List<WorkerStep> Steps() =>
-            [
-                new(
-                    "pieces",
-                    async (run, token) =>
-                    {
-                        for (var piece = int.Parse(run.Place ?? "0"); piece < 5; piece++)
-                        {
-                            token.ThrowIfCancellationRequested();
-                            _log.Add($"{piece}");
-                            await run.SavePlace($"{piece + 1}");
-                            if (piece == 2)
-                                await stop.CancelAsync();
-                        }
-                        await run.SavePlace(null);
-                        return WorkerStepOutcome.Finished;
-                    }
-                ),
-            ];
-
-        await FluentActions
-            .Awaiting(() => Run(Steps(), stop.Token))
-            .Should()
-            .ThrowAsync<OperationCanceledException>();
-        await Run(Steps());
-
-        _log.Should().Equal("0", "1", "2", "3", "4");
-        (await Row("pieces")).Place.Should().BeNull();
-    }
-
-    [Fact]
-    public async Task Run_FailedStep_KeepsItsPlaceAndTheOthersStillRun()
-    {
-        var healthy = false;
         List<WorkerStep> steps =
         [
             new(
-                "fails",
-                async (run, _) =>
+                "pieces",
+                async (run, token) =>
                 {
-                    _log.Add($"fails from {run.Place ?? "the top"}");
-                    await run.SavePlace("half");
-                    if (!healthy)
-                        throw new InvalidOperationException("boom");
-                    return WorkerStepOutcome.Finished;
+                    for (var piece = int.Parse(run.Place ?? "0"); piece < 5; piece++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        _log.Add($"{piece}");
+                        await run.SavePlace($"{piece + 1}");
+                        if (piece == 2)
+                            await stop.CancelAsync();
+                    }
                 }
             ),
-            new("behind", Log("behind")) { After = ["fails"] },
-            new("other", Log("other")),
         ];
 
-        var first = await Run(steps);
-        first.RetryAt.Should().NotBeNull();
-        _log.Should().Equal("fails from the top", "other");
+        await Stopped(() => Run(steps, stop.Token));
+        await Run(steps);
+        _log.Should().Equal("0", "1", "2", "3", "4");
 
-        // Too early: the failed step backs off, across a restart too.
-        (await Run(steps))
-            .Ran.Should()
-            .BeEmpty();
-
-        healthy = true;
-        _time.Advance(TimeSpan.FromMinutes(10));
-        var last = await Run(steps);
-
-        last.RetryAt.Should().BeNull();
-        _log.Should().Equal("fails from the top", "other", "fails from half", "behind");
-        (await Row("fails")).Failures.Should().BeNull();
+        await Run(steps);
+        _log.Should().HaveCount(10, "a new round starts from the top");
     }
 
     [Fact]
-    public async Task Run_StepThatKeepsFailing_GivesUpForTheRoundAndLeavesOutOnlyWhatRequiresIt()
+    public async Task Run_PlaceThatOutlivesTheRound_IsHandedToTheNextOne()
     {
-        List<WorkerStep> steps =
-        [
-            new("fails", Fail()),
-            new("ordered", Log("ordered")) { After = ["fails"] },
-            new("dependent", Log("dependent")) { Requires = ["fails"] },
-            new("after dependent", Log("after dependent")) { After = ["dependent"] },
-        ];
-
-        var round = await Run(steps);
-        var attempts = 1;
-        while (round.RetryAt != null)
-        {
-            _log.Should().BeEmpty("the steps behind it wait for its last attempt");
-            _time.Advance(TimeSpan.FromMinutes(10));
-            round = await Run(steps);
-            attempts++;
-        }
-
-        attempts.Should().Be(3);
-        round.GaveUp.Keys.Should().Equal("fails");
-        _log.Should().Equal("ordered", "after dependent");
-
-        var next = await Run(steps);
-        next.Resumed.Should().BeFalse();
-        next.Ran.Should().Contain("fails", "a new round tries it again");
-    }
-
-    [Fact]
-    public async Task Run_ChangedInput_ReopensExactlyTheStepsThatReadItAndDropsTheirPlace()
-    {
-        var version = "1";
         List<WorkerStep> steps =
         [
             new(
-                "reader",
+                "window",
                 async (run, _) =>
                 {
-                    _log.Add($"reader from {run.Place ?? "the top"}");
-                    await run.SavePlace("kept");
-                    return WorkerStepOutcome.Finished;
+                    _log.Add(run.Place ?? "the top");
+                    await run.SavePlace("half");
                 }
             )
             {
-                InputVersion = (_, _) => Task.FromResult(version),
+                PlaceOutlivesRound = true,
             },
-            new("behind reader", Log("behind reader")) { After = ["reader"] },
-            // Keeps the round open, so the second run resumes it.
-            new("fails", Fail()),
         ];
-        await Run(steps);
-        _log.Clear();
 
         await Run(steps);
-        _log.Should().BeEmpty("nothing changed");
+        await Run(steps);
 
-        version = "2";
-        var resumed = await Run(steps);
-
-        resumed.Resumed.Should().BeTrue();
-        _log.Should().Equal("reader from the top");
+        _log.Should().Equal("the top", "half");
     }
 
     [Fact]
-    public async Task Run_InputWrittenByALaterFinish_ReopensTheReaderOnce()
+    public async Task Run_FailedStep_IsTriedAgainAtItsPlaceBeforeAnyOtherStep()
     {
-        var turns = 0;
-        var version = "old";
+        var attempts = 0;
         List<WorkerStep> steps =
         [
             new(
-                "writer",
-                (_, _) =>
+                "fails once",
+                async (run, _) =>
                 {
-                    _log.Add("writer");
-                    version = $"{++turns}";
-                    return Task.FromResult(
-                        turns < 3 ? WorkerStepOutcome.More : WorkerStepOutcome.Finished
-                    );
+                    _log.Add($"from {run.Place ?? "the top"}");
+                    await run.SavePlace("half");
+                    if (++attempts == 1)
+                        throw new InvalidOperationException("boom");
                 }
             ),
-            new("reader", Log("reader"))
-            {
-                InputVersion = (input, _) =>
-                    Task.FromResult(input.HasFinished("writer") ? version : input.RecordedVersion),
-            },
-        ];
-
-        await Run(steps);
-
-        _log.Should().Equal("writer", "reader", "writer", "writer", "reader");
-    }
-
-    [Fact]
-    public async Task Run_InputThatAlwaysChanges_DoesNotKeepTheRoundOpen()
-    {
-        var version = 0;
-        List<WorkerStep> steps =
-        [
-            new("reader", Log("reader"))
-            {
-                InputVersion = (_, _) => Task.FromResult($"{version++}"),
-            },
+            new("next", Log("next")),
         ];
 
         var round = await Run(steps);
 
-        round.RetryAt.Should().BeNull();
-        _log.Should().HaveCount(2);
+        _log.Should().Equal("from the top", "from half", "next");
+        _time.Waits.Should().Equal(TimeSpan.FromMinutes(1));
+        round.End.Should().Be(WorkerStepRoundEnd.Complete);
     }
 
     [Fact]
-    public async Task Run_LongStepHoldsTheRoundOpen_TheRepeatingStepsStillGetTheirTurn()
+    public async Task Run_StepThatGaveUp_TakesItsReadersOutOfTheRoundAndNothingElse()
     {
-        var turns = 0;
         List<WorkerStep> steps =
         [
-            new("once", Log("once")),
-            new("daily", Log("daily")) { RepeatEvery = TimeSpan.FromDays(1) },
-            new(
-                "long",
-                (_, _) =>
-                {
-                    _log.Add("long");
-                    _time.Advance(TimeSpan.FromHours(20));
-                    return Task.FromResult(
-                        ++turns < 3 ? WorkerStepOutcome.More : WorkerStepOutcome.Finished
-                    );
-                }
-            ),
+            new("producer", Fail("producer")),
+            new("reader", Log("reader")) { Requires = ["producer"] },
+            new("reader of the reader", Log("reader of the reader")) { Requires = ["reader"] },
+            new("other", Log("other")),
         ];
 
-        await Run(steps);
+        var round = await Run(steps);
 
-        _log.Should().Equal("once", "daily", "long", "long", "daily", "long");
+        round.End.Should().Be(WorkerStepRoundEnd.Incomplete);
+        _log.Should().Equal("producer", "producer", "producer", "other");
+        _time.Waits.Should().Equal(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
+        _reported.Should().Equal("producer");
+        (await Row())
+            .Unfinished.Should()
+            .ContainAll("InvalidOperationException: boom", "left out: producer did not finish");
+
+        _log.Clear();
+        (await Run([new("producer", Log("producer")), .. steps.Skip(1)]))
+            .End.Should()
+            .Be(WorkerStepRoundEnd.Complete);
+        _log.Should().Equal("producer", "reader", "reader of the reader", "other");
+        (await Row()).Unfinished.Should().BeNull();
     }
 
     [Fact]
-    public async Task Run_ClockMovedBack_DoesNotCountTheLastRoundsWork()
+    public async Task Run_StoppedDuringTheRetryPause_TheRestartKeepsTheCountAndThePause()
     {
-        List<WorkerStep> steps = [new("a", Log("a"))];
+        using var stop = new CancellationTokenSource();
+        List<WorkerStep> steps = [new("fails", Fail("fails")), new("other", Log("other"))];
+        _time.OnWait = stop.Cancel;
+        await Stopped(() => Run(steps, stop.Token));
+        _log.Should().Equal("fails");
+        _time.OnWait = null;
+
         await Run(steps);
 
-        _time.Advance(TimeSpan.FromHours(-3));
-        await Run(steps);
+        _log.Should().Equal("fails", "fails", "fails", "other");
+    }
 
-        _log.Should().Equal("a", "a");
+    [Fact]
+    public async Task Run_RoundTakenOverMeanwhile_TheOlderProcessWritesNothingMore()
+    {
+        using var stop = new CancellationTokenSource();
+        BackfillState newer = null;
+        var inFlight = CancellationToken.None;
+        List<WorkerStep> older =
+        [
+            new(
+                "a",
+                async (run, token) =>
+                {
+                    inFlight = token;
+                    // Another process closes this round and is stopped inside the next one.
+                    await Run([new("a", Log("a")), new("b", Log("b"))]);
+                    await Stopped(() =>
+                        Run(
+                            [
+                                new("a", Log("a")),
+                                new(
+                                    "b",
+                                    stopping =>
+                                    {
+                                        stop.Cancel();
+                                        return Task.FromCanceled(stopping);
+                                    }
+                                ),
+                            ],
+                            stop.Token
+                        )
+                    );
+                    newer = await Row();
+                    await run.SavePlace("late");
+                }
+            ),
+            new("b", Log("b of the older process")),
+        ];
+
+        var round = await Run(older);
+
+        round.End.Should().Be(WorkerStepRoundEnd.TakenOver);
+        inFlight.IsCancellationRequested.Should().BeTrue("the work in flight must stop as well");
+        _log.Should().Equal("a", "b", "a");
+        newer.Step.Should().Be("b");
+        (await Row()).Should().BeEquivalentTo(newer);
+    }
+
+    [Fact]
+    public async Task Run_RoundTakenOverDuringTheRetryPause_TheOlderProcessTriesNothingMore()
+    {
+        _time.OnWait = () =>
+        {
+            _time.OnWait = null;
+            Run([new("a", Log("a of the newer process"))]).GetAwaiter().GetResult();
+        };
+
+        var round = await Run([new("a", Fail("a"))]);
+
+        round.End.Should().Be(WorkerStepRoundEnd.TakenOver);
+        _log.Should().Equal("a", "a of the newer process");
+        _reported.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Run_FinishThatCannotBeStored_TheProducerRunsAgainBeforeItsReader()
+    {
+        var broken = true;
+        List<WorkerStep> steps =
+        [
+            new(
+                "producer",
+                async _ =>
+                {
+                    _log.Add("producer");
+                    if (broken)
+                        await Sql("""ALTER TABLE "BackfillState" RENAME TO "BackfillStateAway" """);
+                }
+            ),
+            new("reader", Log("reader")) { Requires = ["producer"] },
+        ];
+        try
+        {
+            await FluentActions.Awaiting(() => Run(steps)).Should().ThrowAsync<Exception>();
+        }
+        finally
+        {
+            await Sql("""ALTER TABLE "BackfillStateAway" RENAME TO "BackfillState" """);
+        }
+        _log.Should().Equal("producer");
+        broken = false;
+
+        var round = await Run(steps);
+
+        round.Resumed.Should().BeTrue();
+        _log.Should().Equal("producer", "producer", "reader");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Run_RowLockedByAnotherTransaction_NeitherWaitsNorEntersTheNextStep(
+        bool stopped
+    )
+    {
+        using var stop = new CancellationTokenSource();
+        await using var other = _fixture.CreateDbContext();
+        var blocked = new Stopwatch();
+        List<WorkerStep> steps =
+        [
+            new(
+                "a",
+                async _ =>
+                {
+                    await other.Database.BeginTransactionAsync();
+                    await other.Database.ExecuteSqlRawAsync(
+                        """SELECT 1 FROM "BackfillState" FOR UPDATE"""
+                    );
+                    if (stopped)
+                        stop.CancelAfter(TimeSpan.FromMilliseconds(300));
+                    blocked.Start();
+                }
+            ),
+            new("b", Log("b")),
+        ];
+
+        var run = FluentActions.Awaiting(() => Run(steps, stop.Token)).Should();
+        if (stopped)
+            await run.ThrowAsync<OperationCanceledException>();
+        else
+            await run.ThrowAsync<TimeoutException>();
+
+        blocked.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(stopped ? 8 : 25));
+        _log.Should().BeEmpty();
+        await other.Database.RollbackTransactionAsync();
+        (await Row()).Step.Should().Be("a");
+    }
+
+    [Fact]
+    public async Task Run_StoredStepNoLongerDeclared_StartsANewRound()
+    {
+        using var stop = new CancellationTokenSource();
+        await Stopped(() =>
+            Run(
+                [
+                    new(
+                        "removed",
+                        token =>
+                        {
+                            stop.Cancel();
+                            return Task.FromCanceled(token);
+                        }
+                    ),
+                ],
+                stop.Token
+            )
+        );
+
+        var round = await Run([new("a", Log("a"))]);
+
+        round.Resumed.Should().BeFalse();
+        round.End.Should().Be(WorkerStepRoundEnd.Complete);
+        _log.Should().Equal("a");
     }
 
     [Fact]
@@ -342,24 +427,23 @@ public class WorkerStepLedgerTests : IAsyncLifetime
     {
         var ledger = new WorkerStepLedger(
             Worker,
-            [new("a", Log("a")), new("b", Log("b")) { After = ["a"] }],
+            [new("a", Log("a")), new("b", Log("b")) { Requires = ["a"] }],
             ServiceScopeSubstitute.Create(),
-            NullLogger.Instance,
-            _time
+            NullLogger.Instance
         );
 
-        (await ledger.Run(CancellationToken.None)).RetryAt.Should().BeNull();
+        (await ledger.Run(CancellationToken.None)).End.Should().Be(WorkerStepRoundEnd.Complete);
 
         _log.Should().Equal("a", "b");
     }
 
     [Fact]
-    public void Constructor_StepBehindOneDeclaredLater_IsRefused()
+    public void Constructor_StepThatRequiresOneDeclaredLater_IsRefused()
     {
         var build = () =>
             new WorkerStepLedger(
                 Worker,
-                [new("a", Log("a")) { After = ["b"] }, new("b", Log("b"))],
+                [new("a", Log("a")) { Requires = ["b"] }, new("b", Log("b"))],
                 ServiceScopeSubstitute.Create(),
                 NullLogger.Instance
             );

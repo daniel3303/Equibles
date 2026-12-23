@@ -2,6 +2,7 @@
 using System.Collections.Concurrent;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
+using Equibles.TestSupport;
 using Equibles.Worker;
 using Equibles.Worker.Steps;
 using FluentAssertions;
@@ -162,7 +163,7 @@ public class BaseScraperWorkerStartupCycleTests
     }
 
     [Fact]
-    public async Task ExecuteAsync_FailedStep_WakesForItsNextAttemptAndIsNotACompletion()
+    public async Task ExecuteAsync_StepThatGaveUp_IsNotRecordedAsACompletion()
     {
         var laterRan = false;
         using var worker = NewWorker(
@@ -190,7 +191,7 @@ public class BaseScraperWorkerStartupCycleTests
         laterRan.Should().BeTrue();
         worker.Recorded.Should().BeNull();
         worker.Waits.TryPeek(out var wait).Should().BeTrue();
-        wait.Should().BeGreaterThan(TimeSpan.Zero).And.BeLessThan(TimeSpan.FromMinutes(10));
+        wait.Should().Be(TimeSpan.FromHours(1));
     }
 
     [Fact]
@@ -292,6 +293,7 @@ public class BaseScraperWorkerStartupCycleTests
         protected override TimeSpan SleepInterval { get; }
         protected override ErrorSource ErrorSource => ErrorSource.Other;
         protected override bool SkipStartupCycleWhenFresh => _skip;
+        protected override TimeProvider StepClock { get; } = new ManualTimeProvider();
 
         public int DoWorkCalls;
         public int ReadCalls;

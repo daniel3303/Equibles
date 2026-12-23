@@ -6,54 +6,33 @@ namespace Equibles.Worker.Steps;
 /// </summary>
 public sealed class WorkerStep
 {
-    public WorkerStep(
-        string name,
-        Func<WorkerStepRun, CancellationToken, Task<WorkerStepOutcome>> run
-    )
+    public WorkerStep(string name, Func<WorkerStepRun, CancellationToken, Task> run)
     {
         Name = name;
         Run = run;
     }
 
     public WorkerStep(string name, Func<CancellationToken, Task> run)
-        : this(
-            name,
-            async (_, cancellationToken) =>
-            {
-                await run(cancellationToken);
-                return WorkerStepOutcome.Finished;
-            }
-        ) { }
+        : this(name, (_, cancellationToken) => run(cancellationToken)) { }
 
     public string Name { get; }
 
     /// <summary>
-    /// Runs one turn. A failure must escape as an exception: a swallowed one is recorded as
-    /// finished work.
+    /// Runs the step to its end. A failure must escape as an exception: a swallowed one is recorded
+    /// as finished work.
     /// </summary>
-    public Func<WorkerStepRun, CancellationToken, Task<WorkerStepOutcome>> Run { get; }
+    public Func<WorkerStepRun, CancellationToken, Task> Run { get; }
 
     /// <summary>
-    /// Steps declared earlier that go first. One that gave up for the round no longer holds this
-    /// step back.
-    /// </summary>
-    public IReadOnlyList<string> After { get; init; } = [];
-
-    /// <summary>
-    /// Steps declared earlier whose work this step must not run without. One that gave up for the
-    /// round takes this step out of the round with it.
+    /// Earlier steps whose finished output this step reads. One that did not finish takes this step
+    /// out of the round with it. Steps that only follow another need nothing here: the declared
+    /// order holds for all of them.
     /// </summary>
     public IReadOnlyList<string> Requires { get; init; } = [];
 
     /// <summary>
-    /// The version of what the step reads, at most 200 characters. A change makes a finished step
-    /// outstanding again and drops a place saved under the older version. Null when nothing
-    /// reopens the step within a round.
+    /// Keeps the saved place when the step finishes and when a new round opens, for a step that
+    /// covers its rows over several rounds.
     /// </summary>
-    public Func<WorkerStepInput, CancellationToken, Task<string>> InputVersion { get; init; }
-
-    /// <summary>
-    /// How often the step repeats while a longer step keeps the round open. Null for once a round.
-    /// </summary>
-    public TimeSpan? RepeatEvery { get; init; }
+    public bool PlaceOutlivesRound { get; init; }
 }

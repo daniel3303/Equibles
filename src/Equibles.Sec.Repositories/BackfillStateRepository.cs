@@ -14,10 +14,43 @@ public class BackfillStateRepository : BaseRepository<BackfillState>
         return await GetAll().FirstOrDefaultAsync(s => s.Name == name);
     }
 
-    /// <summary>The rows of one worker's step ledger: its round and its steps.</summary>
-    public virtual IQueryable<BackfillState> GetByWorker(string worker)
+    /// <summary>Adds the row when it is missing; safe against another process doing the same.</summary>
+    public Task EnsureExists(string name, CancellationToken cancellationToken) =>
+        DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""INSERT INTO "BackfillState" ("Name") VALUES ({name}) ON CONFLICT ("Name") DO NOTHING""",
+            cancellationToken
+        );
+
+    /// <summary>
+    /// Stores a worker's round over the one the caller loaded. False, with nothing written, when
+    /// another run has taken the row since.
+    /// </summary>
+    public async Task<bool> ReplaceRound(
+        BackfillState round,
+        Guid? loadedRoundId,
+        Guid? loadedRunToken,
+        CancellationToken cancellationToken
+    )
     {
-        var steps = worker + "/";
-        return GetAll().Where(s => s.Name == worker || s.Name.StartsWith(steps));
+        var replaced = await GetAll()
+            .Where(row =>
+                row.Name == round.Name
+                && row.RoundId == loadedRoundId
+                && row.RunToken == loadedRunToken
+            )
+            .ExecuteUpdateAsync(
+                set =>
+                    set.SetProperty(row => row.RoundId, round.RoundId)
+                        .SetProperty(row => row.RunToken, round.RunToken)
+                        .SetProperty(row => row.StartedAt, round.StartedAt)
+                        .SetProperty(row => row.FinishedAt, round.FinishedAt)
+                        .SetProperty(row => row.Step, round.Step)
+                        .SetProperty(row => row.Failures, round.Failures)
+                        .SetProperty(row => row.RetryAt, round.RetryAt)
+                        .SetProperty(row => row.Places, round.Places)
+                        .SetProperty(row => row.Unfinished, round.Unfinished),
+                cancellationToken
+            );
+        return replaced == 1;
     }
 }

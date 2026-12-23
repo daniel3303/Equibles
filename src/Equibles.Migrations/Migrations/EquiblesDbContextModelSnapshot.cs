@@ -6455,11 +6455,39 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<int?>("Failures")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("FinishedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime?>("Floor")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("LastFullRescanAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Places")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("RetryAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("RoundId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("RunToken")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Step")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Unfinished")
+                        .HasColumnType("text");
 
                     b.HasKey("Name");
 

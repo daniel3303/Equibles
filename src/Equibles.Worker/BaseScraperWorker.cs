@@ -20,7 +20,7 @@ public abstract class BaseScraperWorker : BackgroundService
 
     private bool _retrySoonRequested;
     private bool _continuationRequested;
-    private DateTime? _stepsRetryAt;
+    private bool _stepsUnfinished;
     private int _consecutiveFailures;
     private bool _errorReportedForStreak;
 
@@ -160,22 +160,30 @@ public abstract class BaseScraperWorker : BackgroundService
         await importer.Import(stoppingToken);
     }
 
+    /// <summary>The clock the pauses between a step's attempts run on.</summary>
+    protected virtual TimeProvider StepClock => TimeProvider.System;
+
     /// <summary>
-    /// Runs the cycle as named steps whose progress is stored, so a restart continues where the
-    /// last process stopped (see <see cref="WorkerStepLedger"/>). While a failed step waits for its
-    /// next attempt the cycle does not count as complete, and the loop wakes for that attempt.
+    /// Runs the cycle as named steps in a stored round, so a restart continues where the last
+    /// process stopped (see <see cref="WorkerStepLedger"/>). A round that ends without some of its
+    /// steps is not recorded as a completed cycle.
     /// </summary>
     protected async Task<WorkerStepRound> RunSteps(
         IReadOnlyList<WorkerStep> steps,
         CancellationToken stoppingToken
     )
     {
-        var round = await new WorkerStepLedger(WorkerName, steps, ScopeFactory, Logger).Run(
-            stoppingToken
+        var ledger = new WorkerStepLedger(
+            WorkerName,
+            steps,
+            ScopeFactory,
+            Logger,
+            (step, exception) =>
+                ErrorReporter.Report(ErrorSource, $"{WorkerName}.{step}", exception),
+            StepClock
         );
-        _stepsRetryAt = round.RetryAt;
-        foreach (var (step, exception) in round.GaveUp)
-            await ErrorReporter.Report(ErrorSource, $"{WorkerName}.{step}", exception);
+        var round = await ledger.Run(stoppingToken);
+        _stepsUnfinished = round.End != WorkerStepRoundEnd.Complete;
         return round;
     }
 
@@ -241,7 +249,7 @@ public abstract class BaseScraperWorker : BackgroundService
                 );
                 _retrySoonRequested = false;
                 _continuationRequested = false;
-                _stepsRetryAt = null;
+                _stepsUnfinished = false;
                 var faulted = false;
 
                 await PublishActivity(ScraperActivitySeverity.Info, "cycle started", stoppingToken);
@@ -364,17 +372,17 @@ public abstract class BaseScraperWorker : BackgroundService
                             stoppingToken
                         );
                     }
-                    else if (_stepsRetryAt is { } retryAt)
+                    else if (_stepsUnfinished)
                     {
-                        interval = UntilRetry(retryAt);
-                        Logger.LogInformation(
-                            "{Worker} has a failed step to try again; continuing in {Interval}",
+                        interval = SleepInterval;
+                        Logger.LogWarning(
+                            "{Worker} cycle ended with unfinished steps. Sleeping for {Interval}",
                             WorkerName,
                             interval
                         );
                         await PublishActivity(
                             ScraperActivitySeverity.Warn,
-                            $"a step failed, retrying in {FormatInterval(interval)}",
+                            $"cycle ended with unfinished steps, sleeping {FormatInterval(interval)}",
                             stoppingToken
                         );
                     }
@@ -399,14 +407,6 @@ public abstract class BaseScraperWorker : BackgroundService
 
             await WaitForNextCycle(interval, stoppingToken);
         }
-    }
-
-    private TimeSpan UntilRetry(DateTime retryAt)
-    {
-        var wait = retryAt - DateTime.UtcNow;
-        if (wait > SleepInterval)
-            wait = SleepInterval;
-        return wait > TimeSpan.Zero ? wait : TimeSpan.Zero;
     }
 
     private static string FormatInterval(TimeSpan interval)

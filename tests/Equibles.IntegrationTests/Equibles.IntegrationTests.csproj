@@ -275,6 +275,7 @@
     <ProjectReference Include="..\..\src\Equibles.Messaging\Equibles.Messaging.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../Shared/ManualTimeProvider.cs" Link="Helpers/ManualTimeProvider.cs" />
     <Compile Include="../Shared/FakeObjectStore.cs" Link="Helpers/FakeObjectStore.cs" />
     <Compile Include="../Shared/NativeListingSeed.cs" Link="Helpers/NativeListingSeed.cs" />
     <Compile Include="../Shared/EquityIssuerSeed.cs" Link="Helpers/EquityIssuerSeed.cs" />

@@ -1,11 +1,28 @@
-namespace Equibles.IntegrationTests.Worker;
+namespace Equibles.TestSupport;
 
-// Every read moves the clock on by a millisecond, so no two stamps are equal.
+/// <summary>A clock whose waits pass at once: a timer moves it on by the wait and fires.</summary>
 internal sealed class ManualTimeProvider : TimeProvider
 {
-    private DateTimeOffset _now = new(2026, 12, 22, 12, 0, 0, TimeSpan.Zero);
+    private DateTimeOffset _now = DateTimeOffset.UtcNow;
 
-    public void Advance(TimeSpan by) => _now += by;
+    /// <summary>Every wait asked for, in order.</summary>
+    public List<TimeSpan> Waits { get; } = [];
 
-    public override DateTimeOffset GetUtcNow() => _now = _now.AddMilliseconds(1);
+    /// <summary>Runs when a wait begins.</summary>
+    public Action OnWait { get; set; }
+
+    public override DateTimeOffset GetUtcNow() => _now;
+
+    public override ITimer CreateTimer(
+        TimerCallback callback,
+        object state,
+        TimeSpan dueTime,
+        TimeSpan period
+    )
+    {
+        Waits.Add(dueTime);
+        _now += dueTime;
+        OnWait?.Invoke();
+        return System.CreateTimer(callback, state, TimeSpan.Zero, period);
+    }
 }
