@@ -28,10 +28,13 @@ Ask for one fund's details using its profile id, SEC series id, stored ticker, o
 - "Show me the profile for ishares-russell-2000-etf-s000002277."
 - "What are VOO's largest holdings?"
 - "How much does the Fidelity Contrafund hold, and in what?"
+- "What did the iShares Russell 2000 ETF hold in March 2024?"
 
 The assistant calls the `GetFundProfile` tool and replies with the fund's registrant and series, its latest reporting period, net and total assets, its full reported holding count when available, its stored holding count, and a table of its largest stored holdings — issuer name, CUSIP, position size, U.S.-dollar value, share of net assets, and asset category, largest first.
 
 Coverage is full when the stored and reported counts match, partial when fewer positions are stored, and unknown when the reported count is unavailable or the counts are inconsistent. The profile uses the report selected by the fund directory, and pages its holdings in the database; assets and counts refer to that same report.
+
+Ask for a month to read an earlier report. Funds report by their own fiscal quarters, so a month without a report is answered with the report dates stored.
 
 A fund that lends its securities reinvests the cash borrowers post, and reports that vehicle as a holding. Such a row is labelled "securities-lending collateral" in its category, and one line under the table states how many there are, their value and their share of net assets. Reports stored before this was read carry no label until the fund's newest report is re-read.
 

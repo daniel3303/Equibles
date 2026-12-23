@@ -208,8 +208,12 @@ public class FtdImportServiceRenamedPredecessorTests
         }
     }
 
-    [Fact]
-    public async Task ReconcileRenamedPredecessorCusips_StoredSpan_HealsOnceAndThenFindsNothing()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReconcileRenamedPredecessorCusips_StoredSpan_HealsOnceAndThenFindsNothing(
+        bool predecessorHasASecondLine
+    )
     {
         var databaseName = Guid.NewGuid().ToString();
         EquiblesFinancialDbContext NewDb() =>
@@ -225,7 +229,24 @@ public class FtdImportServiceRenamedPredecessorTests
             );
         await using (var seed = NewDb())
         {
-            seed.Add(Renamed());
+            var renamed = Renamed();
+            if (predecessorHasASecondLine)
+            {
+                var predecessor = renamed.Securities.Single(security => security.Cusip == Cusip);
+                predecessor.Listings.Add(
+                    new EquityListing
+                    {
+                        Security = predecessor,
+                        EquitySecurityId = predecessor.Id,
+                        Ticker = "K9X",
+                        MarketIdentifierCode = "XETR",
+                        MarketCountryCode = "DE",
+                        IsDirectoryListed = true,
+                        IsSecondLine = true,
+                    }
+                );
+            }
+            seed.Add(renamed);
             seed.AddRange(
                 RenameSpans.Select(span =>
                     Span(span.Symbol, span.FirstSettledOn, span.LastSettledOn)
