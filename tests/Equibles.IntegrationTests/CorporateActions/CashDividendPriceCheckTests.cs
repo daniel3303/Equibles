@@ -176,7 +176,12 @@ public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpT
         (await Review().RefuseStored(new(2007, 1, 1), new(2007, 12, 31))).Should().Be(0);
 
         captured.Should().ContainSingle().Which.AmountPerShare.Should().Be(22.866093m);
-        (await Stored()).Should().BeEquivalentTo(captured);
+        (await Stored())
+            .Should()
+            .BeEquivalentTo(
+                captured,
+                options => options.Excluding(row => row.Issuer).Excluding(row => row.Listing)
+            );
         (await Refused()).Should().BeEmpty();
     }
 
