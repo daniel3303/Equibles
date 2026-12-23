@@ -21,36 +21,36 @@ using Equibles.TestSupport;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 
 namespace Equibles.UnitTests.Sec;
 
-// A departed filer (its presentation listing no longer trades) that was never enumerated gets one
-// history pass through the scraper's own per-company path, bounded by its delisting date, without
-// writing its company record.
+// A departed filer (its presentation listing no longer trades) gets a history pass through the
+// scraper's own per-company path, bounded by its delisting date, without writing its company record,
+// and stays due until a pass that began once its last bounded day was final has read it.
 [Collection(CompanySyncThrottleCollection.Name)]
 public class DocumentScraperDepartedFilerTests
 {
     private const string DepartedCik = "0000111111";
     private static readonly DateOnly DelistedOn = new(2024, 6, 28);
     private static readonly DateOnly FiledThrough = DelistedOn.AddDays(90);
+    private static readonly DateOnly SyncFloor = new(2020, 1, 1);
+    private static readonly DateOnly LongAfter = new(2026, 1, 14);
+    private static readonly Dictionary<Guid, DateTime> NoFailures = [];
 
     [Fact]
     public void SelectDepartedFilers_MostRecentlyDelistedFirst_CappedAndBoundedByGraceDays()
     {
-        var older = new DepartedFilerCandidate(Guid.NewGuid(), new DateOnly(2022, 3, 1));
-        var newest = new DepartedFilerCandidate(Guid.NewGuid(), new DateOnly(2025, 9, 30));
-        var middle = new DepartedFilerCandidate(Guid.NewGuid(), new DateOnly(2023, 11, 15));
+        var older = new DepartedFilerCandidate(Guid.NewGuid(), new DateOnly(2022, 3, 1), null);
+        var newest = new DepartedFilerCandidate(Guid.NewGuid(), new DateOnly(2025, 9, 30), null);
+        var middle = new DepartedFilerCandidate(Guid.NewGuid(), new DateOnly(2023, 11, 15), null);
 
-        var selection = DocumentScraper.SelectDepartedFilers(
-            [older, newest, middle],
-            new DateOnly(2020, 1, 1),
-            graceDays: 90,
-            maxFilers: 2
-        );
+        var selection = Select([older, newest, middle], maxFilers: 2);
 
         selection
             .Selected.Should()
@@ -58,7 +58,7 @@ public class DocumentScraperDepartedFilerTests
                 new DepartedFilerTarget(newest.IssuerId, new DateOnly(2025, 12, 29)),
                 new DepartedFilerTarget(middle.IssuerId, new DateOnly(2024, 2, 13))
             );
-        selection.Waiting.Should().Be(3);
+        selection.NeverEnumerated.Should().Be(3);
     }
 
     // No delisting date means no bound for the read, so the filer is skipped and counted, never
@@ -66,25 +66,87 @@ public class DocumentScraperDepartedFilerTests
     [Fact]
     public void SelectDepartedFilers_UndatedOrDelistedBeforeTheFloor_SkippedAndCounted()
     {
-        var undated = new DepartedFilerCandidate(Guid.NewGuid(), null);
-        var beforeFloor = new DepartedFilerCandidate(Guid.NewGuid(), new DateOnly(2019, 9, 1));
-        var withinGrace = new DepartedFilerCandidate(Guid.NewGuid(), new DateOnly(2019, 11, 1));
-
-        var selection = DocumentScraper.SelectDepartedFilers(
-            [undated, beforeFloor, withinGrace],
-            new DateOnly(2020, 1, 1),
-            graceDays: 90,
-            maxFilers: 10
+        var undated = new DepartedFilerCandidate(Guid.NewGuid(), null, null);
+        var beforeFloor = new DepartedFilerCandidate(
+            Guid.NewGuid(),
+            new DateOnly(2019, 9, 1),
+            null
         );
+        var withinGrace = new DepartedFilerCandidate(
+            Guid.NewGuid(),
+            new DateOnly(2019, 11, 1),
+            null
+        );
+
+        var selection = Select([undated, beforeFloor, withinGrace], maxFilers: 10);
 
         selection.Selected.Select(target => target.IssuerId).Should().Equal(withinGrace.IssuerId);
         selection.Undated.Should().Be(1);
         selection.BeforeFloor.Should().Be(1);
     }
 
+    // Refreshes come back every day, so without the share they would hold every pass for good.
+    [Theory]
+    [InlineData(50, "FRFRFRFR")]
+    [InlineData(75, "FRFFFRFF")]
+    [InlineData(100, "FFFFFFFF")]
+    [InlineData(0, "RRRRRRRR")]
+    public void SelectDepartedFilers_BothKindsWaiting_NeverEnumeratedKeepTheirShare(
+        int sharePercent,
+        string expected
+    )
+    {
+        var neverEnumerated = Candidates(20, lastSyncedAt: null);
+        var refreshes = Candidates(20, lastSyncedAt: AtEastern(DelistedOn.AddDays(10), 12, 0));
+
+        var selection = Select([.. refreshes, .. neverEnumerated], 8, sharePercent);
+
+        var kinds = selection.Selected.Select(target =>
+            neverEnumerated.Any(candidate => candidate.IssuerId == target.IssuerId) ? 'F' : 'R'
+        );
+        string.Concat(kinds).Should().Be(expected);
+        selection.NeverEnumerated.Should().Be(20);
+        selection.Refreshes.Should().Be(20);
+    }
+
+    [Fact]
+    public void SelectDepartedFilers_OnlyOneKindWaiting_TakesEveryPass()
+    {
+        var refreshes = Candidates(5, lastSyncedAt: AtEastern(DelistedOn.AddDays(10), 12, 0));
+
+        Select(refreshes, maxFilers: 4, sharePercent: 100).Selected.Should().HaveCount(4);
+        Select(Candidates(5, lastSyncedAt: null), maxFilers: 4, sharePercent: 0)
+            .Selected.Should()
+            .HaveCount(4);
+    }
+
+    private static DepartedFilerSelection Select(
+        IReadOnlyCollection<DepartedFilerCandidate> candidates,
+        int maxFilers,
+        int sharePercent = 50
+    ) =>
+        DocumentScraper.SelectDepartedFilers(
+            candidates,
+            LongAfter,
+            SyncFloor,
+            new DocumentScraperOptions
+            {
+                MaxDepartedFilerPassesPerCycle = maxFilers,
+                DepartedFilerFirstPassSharePercent = sharePercent,
+            },
+            turn: 0,
+            NoFailures
+        );
+
+    private static List<DepartedFilerCandidate> Candidates(int count, DateTime? lastSyncedAt) =>
+        Enumerable
+            .Range(0, count)
+            .Select(_ => new DepartedFilerCandidate(Guid.NewGuid(), DelistedOn, lastSyncedAt))
+            .ToList();
+
     // The in-memory provider runs any LINQ shape; this pins the selection on PostgreSQL's.
     [Fact]
-    public void NeverEnumeratedDepartedFilers_TranslatesToOneQueryExcludingStampedFilers()
+    public void DepartedFilerCandidates_TranslatesToOneQueryReadingEachStamp()
     {
         var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
             .UseNpgsql("Host=localhost;Database=translation-only")
@@ -100,14 +162,14 @@ public class DocumentScraperDepartedFilerTests
         );
 
         var sql = DocumentScraper
-            .NeverEnumeratedDepartedFilers(
+            .DepartedFilerCandidates(
                 new EquityIssuerRepository(db),
                 new CompanyFilingSyncStateRepository(db)
             )
             .ToQueryString();
 
-        sql.Should().Contain("NOT IN (");
         sql.Should().Contain("\"CompanyFilingSyncState\"");
+        sql.Should().Contain("\"LastSyncedAt\"");
         sql.Should().Contain("\"DelistedOn\"");
     }
 
@@ -163,17 +225,18 @@ public class DocumentScraperDepartedFilerTests
         harness.SavedAccessions().Should().ContainSingle();
     }
 
-    // A stamped departed filer was enumerated already and a followed filer is the live lane's.
+    // A filer enumerated since its last bounded day was final is done, and a followed filer is the
+    // live lane's.
     [Fact]
-    public async Task ScrapeDocuments_OnlyNeverEnumeratedDepartedFilersGetAPass()
+    public async Task ScrapeDocuments_FullyReadDepartedFilerAndFollowedFiler_GetNoPass()
     {
         using var harness = new Harness();
         var stamped = harness.SeedDeparted("DONE", "0000222222", DelistedOn);
-        harness.Stamp(stamped.Id, DateTime.UtcNow.AddYears(-2));
+        harness.Stamp(stamped.Id, AtEastern(FiledThrough.AddDays(1), 6, 0));
         var followed = harness.Seed(
             EquityIssuerSeed.Create(Ticker: "LIVE", Name: "LIVE Inc", Cik: "0000333333")
         );
-        harness.Stamp(followed.Id, DateTime.UtcNow);
+        harness.Stamp(followed.Id, harness.Now);
 
         await harness.Scrape();
 
@@ -253,7 +316,7 @@ public class DocumentScraperDepartedFilerTests
         var acquirer = harness.Seed(
             EquityIssuerSeed.Create(Ticker: "BUY", Name: "BUY Inc", Cik: "0000777777")
         );
-        harness.Stamp(acquirer.Id, DateTime.UtcNow);
+        harness.Stamp(acquirer.Id, harness.Now);
         harness.SeedDocument(acquirer.Id, "0000777777-24-000003");
         harness.EdgarAnswers(DepartedCik, Filing(DepartedCik, "0000777777-24-000003"));
 
@@ -282,6 +345,247 @@ public class DocumentScraperDepartedFilerTests
         harness.IsStamped(departed.Id).Should().BeFalse();
     }
 
+    [Fact]
+    public async Task ScrapeDocuments_FilingArrivesInsideTheOpenWindow_IsRead()
+    {
+        using var harness = new Harness();
+        harness.SeedDeparted("OLD", DepartedCik, DelistedOn);
+        harness.EdgarLists(
+            DepartedCik,
+            (Filing(DepartedCik, "0000111111-24-000001"), AtEastern(new(2024, 3, 1), 9, 0)),
+            FiledOn(DelistedOn.AddDays(40), "0000111111-24-000040")
+        );
+
+        await harness.ScrapeAt(DelistedOn.AddDays(10), 9, 0);
+        harness.SavedAccessions().Should().Equal("0000111111-24-000001");
+
+        await harness.ScrapeAt(DelistedOn.AddDays(41), 9, 0);
+
+        harness.SavedAccessions().Should().Equal("0000111111-24-000001", "0000111111-24-000040");
+    }
+
+    // The bound names a day, and that day's filings keep arriving after a morning pass.
+    [Fact]
+    public async Task ScrapeDocuments_FilingArrivesLateOnTheLastDay_IsReadOnceTheDayIsFinal()
+    {
+        using var harness = new Harness();
+        harness.SeedDeparted("OLD", DepartedCik, DelistedOn);
+        harness.EdgarLists(DepartedCik, FiledOn(FiledThrough, "0000111111-24-000090", hour: 17));
+
+        await harness.ScrapeAt(FiledThrough, 8, 0);
+        await harness.ScrapeAt(FiledThrough, 23, 0);
+        harness.SavedAccessions().Should().BeEmpty();
+
+        await harness.ScrapeAt(FiledThrough.AddDays(1), 6, 30);
+        harness.SavedAccessions().Should().Equal("0000111111-24-000090");
+
+        var passes = harness.PassesOf(DepartedCik);
+        await harness.ScrapeAt(FiledThrough.AddDays(2), 6, 30);
+        harness.PassesOf(DepartedCik).Should().Be(passes);
+    }
+
+    // Every scrape here runs on a new scraper, as after a restart. A pass counts for the day its
+    // start could see, so one that runs across 06:00 Eastern leaves the newly final day due.
+    [Fact]
+    public async Task ScrapeDocuments_RestartAcrossADaysFinalisation_NeitherSkipsNorRepeatsTheDay()
+    {
+        using var harness = new Harness();
+        var departed = harness.SeedDeparted("OLD", DepartedCik, DelistedOn);
+        harness.EdgarLists(DepartedCik);
+        var day = DelistedOn.AddDays(20);
+        harness.PassTakes(DepartedCik, TimeSpan.FromMinutes(15));
+
+        await harness.ScrapeAt(day, 5, 55);
+        harness.LastSyncedAt(departed.Id).Should().Be(AtEastern(day, 5, 55));
+        harness.PassTakes(DepartedCik, TimeSpan.Zero);
+
+        await harness.ScrapeAt(day, 6, 20);
+        harness.PassesOf(DepartedCik).Should().Be(2);
+
+        await harness.ScrapeAt(day, 7, 0);
+        await harness.ScrapeAt(day.AddDays(1), 5, 59);
+        harness.PassesOf(DepartedCik).Should().Be(2);
+
+        await harness.ScrapeAt(day.AddDays(1), 6, 0);
+        harness.PassesOf(DepartedCik).Should().Be(3);
+    }
+
+    [Fact]
+    public async Task ScrapeDocuments_WindowClosedLongAgoWithAnEarlyStamp_IsReadOnceToItsEnd()
+    {
+        using var harness = new Harness();
+        var departed = harness.SeedDeparted("OLD", DepartedCik, DelistedOn);
+        harness.Stamp(departed.Id, AtEastern(DelistedOn.AddDays(10), 12, 0));
+        harness.EdgarLists(
+            DepartedCik,
+            FiledOn(FiledThrough, "0000111111-24-000090"),
+            FiledOn(FiledThrough.AddDays(1), "0000111111-24-000091")
+        );
+
+        await harness.ScrapeAt(LongAfter, 12, 0);
+        await harness.ScrapeAt(LongAfter.AddDays(1), 12, 0);
+        await harness.ScrapeAt(LongAfter.AddDays(60), 12, 0);
+
+        harness.SavedAccessions().Should().Equal("0000111111-24-000090");
+        harness.PassesOf(DepartedCik).Should().Be(1);
+    }
+
+    public enum Failure
+    {
+        CompanyRecord,
+        EmptyCompanyRecord,
+        FilingList,
+        FilingListTimeout,
+        FilingContent,
+        HostStop,
+    }
+
+    // The lists are cached, so an outage can also show on the filings alone.
+    [Theory]
+    [InlineData(Failure.CompanyRecord)]
+    [InlineData(Failure.EmptyCompanyRecord)]
+    [InlineData(Failure.FilingList)]
+    [InlineData(Failure.FilingListTimeout)]
+    [InlineData(Failure.FilingContent)]
+    [InlineData(Failure.HostStop)]
+    public async Task ScrapeDocuments_PassFailsOrIsInterrupted_LeavesTheWatermarkAndReadsAgain(
+        Failure failure
+    )
+    {
+        using var harness = new Harness();
+        var departed = harness.SeedDeparted("OLD", DepartedCik, DelistedOn);
+        var watermark = AtEastern(DelistedOn.AddDays(10), 12, 0);
+        harness.Stamp(departed.Id, watermark);
+        harness.EdgarLists(DepartedCik, FiledOn(DelistedOn.AddDays(40), "0000111111-24-000040"));
+        var day = DelistedOn.AddDays(41);
+
+        harness.Fail(DepartedCik, failure);
+        var scrape = () => harness.ScrapeAt(day, 9, 0);
+        if (failure == Failure.HostStop)
+            await scrape.Should().ThrowAsync<OperationCanceledException>();
+        else
+            await scrape();
+
+        harness.LastSyncedAt(departed.Id).Should().Be(watermark);
+        harness.SavedAccessions().Should().BeEmpty();
+
+        harness.Fail(DepartedCik, null);
+        await harness.ScrapeAt(day, 10, 0);
+
+        harness.LastSyncedAt(departed.Id).Should().Be(AtEastern(day, 10, 0));
+        harness.SavedAccessions().Should().Equal("0000111111-24-000040");
+    }
+
+    [Fact]
+    public async Task ScrapeDocuments_FilerThatKeepsFailing_WaitsBehindTheOthers()
+    {
+        using var harness = new Harness();
+        var failing = harness.SeedDeparted("OLDA", "0000444444", new DateOnly(2025, 5, 2));
+        var other = harness.SeedDeparted("OLDB", "0000555555", new DateOnly(2022, 2, 3));
+        harness.EdgarLists("0000444444");
+        harness.EdgarLists("0000555555");
+        harness.Fail("0000444444", Failure.FilingList);
+
+        await harness.ScrapeAt(LongAfter, 9, 0);
+        await harness.ScrapeAt(LongAfter, 10, 0);
+
+        harness.IsStamped(failing.Id).Should().BeFalse();
+        harness.IsStamped(other.Id).Should().BeTrue();
+    }
+
+    // The company sync drops a relisted filer's stamp, so the live lane reads it in full, and a second
+    // departure opens a window of its own.
+    [Fact]
+    public async Task ScrapeDocuments_FilerRelistsAndDepartsAgain_IsReadThroughTheNewWindow()
+    {
+        using var harness = new Harness();
+        var issuer = harness.SeedDeparted("OLD", DepartedCik, DelistedOn);
+        harness.Stamp(issuer.Id, AtEastern(DelistedOn.AddDays(10), 12, 0));
+        harness.EdgarLists(DepartedCik);
+        var relistedOn = DelistedOn.AddDays(30);
+
+        harness.Relist(issuer.Id);
+        await harness.ScrapeAt(relistedOn, 9, 0);
+
+        await harness
+            .SecEdgarClient.Received(1)
+            .GetCompanyFilings(DepartedCik, "10-K", SyncFloor, null);
+        harness.LastSyncedAt(issuer.Id).Should().Be(AtEastern(relistedOn, 9, 0));
+
+        var departedAgainOn = new DateOnly(2025, 3, 3);
+        harness.Depart(issuer.Id, departedAgainOn);
+        await harness.ScrapeAt(departedAgainOn.AddDays(5), 9, 0);
+
+        await harness
+            .SecEdgarClient.Received(1)
+            .GetCompanyFilings(DepartedCik, "10-K", SyncFloor, departedAgainOn.AddDays(90));
+    }
+
+    // One pass per cycle, and every cycle a new scraper: the share holds across cycles.
+    [Fact]
+    public async Task ScrapeDocuments_RefreshesWaiting_NeverEnumeratedFilersKeepEveryOtherPass()
+    {
+        using var harness = new Harness();
+        foreach (var number in Enumerable.Range(1, 4))
+        {
+            var first = harness.SeedDeparted($"NEW{number}", $"000000010{number}", DelistedOn);
+            harness.EdgarLists(first.Cik);
+            var refresh = harness.SeedDeparted($"OLD{number}", $"000000020{number}", DelistedOn);
+            harness.EdgarLists(refresh.Cik);
+            harness.Stamp(refresh.Id, AtEastern(DelistedOn.AddDays(number), 12, 0));
+        }
+
+        foreach (var hour in Enumerable.Range(8, 6))
+            await harness.ScrapeAt(DelistedOn.AddDays(30), hour, 0);
+
+        var kinds = harness.Passes().Select(cik => cik.StartsWith("00000001") ? 'F' : 'R');
+        string.Concat(kinds).Should().Be("FRFRFR");
+        // Refreshes go longest unread first.
+        harness
+            .Passes()
+            .Where(cik => cik.StartsWith("00000002"))
+            .Should()
+            .Equal("0000000201", "0000000202", "0000000203");
+    }
+
+    [Fact]
+    public async Task ScrapeDocuments_LiveFilingArrivesDuringARefresh_IsReadFirst()
+    {
+        using var harness = new Harness();
+        var departed = harness.SeedDeparted("OLD", DepartedCik, DelistedOn);
+        harness.Stamp(departed.Id, AtEastern(DelistedOn.AddDays(10), 12, 0));
+        harness.EdgarLists(DepartedCik, FiledOn(DelistedOn.AddDays(40), "0000111111-24-000040"));
+        var live = harness.Seed(
+            EquityIssuerSeed.Create(Ticker: "LIVE", Name: "LIVE Inc", Cik: "0000333333")
+        );
+        var day = DelistedOn.AddDays(41);
+        harness.Stamp(live.Id, AtEastern(day, 8, 0));
+        harness.EdgarLists(live.Cik, FiledOn(day, "0000333333-24-000001", hour: 9, live.Cik));
+        harness.FlagOnceListed(DepartedCik, live);
+
+        await harness.ScrapeAt(day, 10, 0);
+
+        harness.SavedAccessions().Should().Equal("0000333333-24-000001", "0000111111-24-000040");
+    }
+
+    private static DateTime AtEastern(DateOnly day, int hour, int minute) =>
+        TimeZoneInfo.ConvertTimeToUtc(
+            day.ToDateTime(new TimeOnly(hour, minute)),
+            TimeZoneInfo.FindSystemTimeZoneById("America/New_York")
+        );
+
+    private static (FilingData Filing, DateTime AcceptedAt) FiledOn(
+        DateOnly day,
+        string accession,
+        int hour = 12,
+        string cik = DepartedCik
+    )
+    {
+        var filing = Filing(cik, accession);
+        filing.FilingDate = day;
+        return (filing, AtEastern(day, hour, 20));
+    }
+
     private static FilingData Filing(string cik, string accession) =>
         new()
         {
@@ -306,6 +610,13 @@ public class DocumentScraperDepartedFilerTests
     {
         private readonly EquiblesFinancialDbContext _dbContext;
         private readonly List<string> _saved = [];
+        private readonly List<string> _passes = [];
+        private readonly Dictionary<string, TimeSpan> _passDurations = [];
+        private readonly Dictionary<string, Failure> _failures = [];
+        private readonly FakeTimeProvider _clock = new(
+            new DateTimeOffset(AtEastern(LongAfter, 12, 0), TimeSpan.Zero)
+        );
+        private CancellationTokenSource _hostStop = new();
 
         public ISecEdgarClient SecEdgarClient { get; } = Substitute.For<ISecEdgarClient>();
         private readonly IDocumentPersistenceService _persistence =
@@ -315,6 +626,7 @@ public class DocumentScraperDepartedFilerTests
 
         public Harness()
         {
+            DocumentScraper.ResetDepartedFilerTurnsForTests();
             var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
                 .UseInMemoryDatabase(Guid.NewGuid().ToString())
                 .Options;
@@ -334,6 +646,9 @@ public class DocumentScraperDepartedFilerTests
             _discovery
                 .DiscoverCompaniesFromRecentFeed(default, default)
                 .ReturnsForAnyArgs(new List<EquityIssuer>());
+            _persistence
+                .GetKnownFilingKeys(default, default, default, default)
+                .ReturnsForAnyArgs(_ => ([.. _saved], []));
             _persistence
                 .WhenForAnyArgs(p =>
                     p.Save(
@@ -387,6 +702,124 @@ public class DocumentScraperDepartedFilerTests
             _dbContext.SaveChanges();
         }
 
+        public DateTime Now => _clock.GetUtcNow().UtcDateTime;
+
+        public Task ScrapeAt(DateOnly day, int hour, int minute)
+        {
+            _clock.AdjustTime(new DateTimeOffset(AtEastern(day, hour, minute), TimeSpan.Zero));
+            return Scrape();
+        }
+
+        // EDGAR's answers for one filer: each filing is listed from its acceptance on, inside the
+        // bounds the scraper asks for.
+        public void EdgarLists(
+            string cik,
+            params (FilingData Filing, DateTime AcceptedAt)[] filings
+        )
+        {
+            SecEdgarClient
+                .GetCompanyMetadata(cik)
+                .Returns(_ =>
+                {
+                    _passes.Add(cik);
+                    _clock.Advance(_passDurations.GetValueOrDefault(cik));
+                    ThrowIfFailing(cik, Failure.CompanyRecord);
+                    return IsFailing(cik, Failure.EmptyCompanyRecord)
+                        ? null
+                        : new CompanyMetadata { Cik = cik, FilerCik = cik };
+                });
+            SecEdgarClient
+                .GetCompanyFilings(cik, "10-K", Arg.Any<DateOnly?>(), Arg.Any<DateOnly?>())
+                .Returns(call =>
+                {
+                    ThrowIfFailing(cik, Failure.FilingList);
+                    ThrowIfFailing(cik, Failure.FilingListTimeout);
+                    ThrowIfFailing(cik, Failure.HostStop);
+                    var filedThrough = call.ArgAt<DateOnly?>(3) ?? DateOnly.MaxValue;
+                    return filings
+                        .Where(f => f.AcceptedAt <= Now && f.Filing.FilingDate <= filedThrough)
+                        .Select(f => f.Filing)
+                        .ToList();
+                });
+            SecEdgarClient
+                .GetDocumentContent(Arg.Is<FilingData>(f => f.Cik == cik))
+                .Returns(_ => SubmissionHeader(cik));
+        }
+
+        public void PassTakes(string cik, TimeSpan duration) => _passDurations[cik] = duration;
+
+        public void Fail(string cik, Failure? failure)
+        {
+            _hostStop = new CancellationTokenSource();
+            if (failure is { } kind)
+                _failures[cik] = kind;
+            else
+                _failures.Remove(cik);
+        }
+
+        private bool IsFailing(string cik, Failure failure) =>
+            _failures.TryGetValue(cik, out var current) && current == failure;
+
+        private void ThrowIfFailing(string cik, Failure failure)
+        {
+            if (!IsFailing(cik, failure))
+                return;
+            if (failure == Failure.HostStop)
+            {
+                _hostStop.Cancel();
+                throw new OperationCanceledException(_hostStop.Token);
+            }
+            if (failure == Failure.FilingListTimeout)
+                throw new TaskCanceledException("timeout");
+            throw new HttpRequestException("503", null, HttpStatusCode.ServiceUnavailable);
+        }
+
+        // The feed flags the company once, right after the other filer's list was read.
+        public void FlagOnceListed(string listedCik, EquityIssuer flagged)
+        {
+            var pending = false;
+            SecEdgarClient
+                .When(client =>
+                    client.GetCompanyFilings(
+                        listedCik,
+                        "10-K",
+                        Arg.Any<DateOnly?>(),
+                        Arg.Any<DateOnly?>()
+                    )
+                )
+                .Do(_ => pending = true);
+            _discovery
+                .DiscoverCompaniesFromRecentFeed(default, default)
+                .ReturnsForAnyArgs(_ =>
+                {
+                    List<EquityIssuer> fresh = pending ? [flagged] : [];
+                    pending = false;
+                    return fresh;
+                });
+        }
+
+        // As the company sync leaves a relisted filer: listed again, its stamp dropped.
+        public void Relist(Guid issuerId)
+        {
+            SetListing(issuerId, active: true, delistedOn: null);
+            _dbContext.RemoveRange(
+                _dbContext.Set<CompanyFilingSyncState>().Where(s => s.EquityIssuerId == issuerId)
+            );
+            _dbContext.SaveChanges();
+        }
+
+        public void Depart(Guid issuerId, DateOnly delistedOn) =>
+            SetListing(issuerId, active: false, delistedOn);
+
+        private void SetListing(Guid issuerId, bool active, DateOnly? delistedOn)
+        {
+            _dbContext.ChangeTracker.Clear();
+            var listing = Issuer(issuerId).Presentation.Listing;
+            listing.Active = active;
+            listing.DelistedOn = delistedOn;
+            _dbContext.SaveChanges();
+        }
+
         public void SeedDocument(Guid issuerId, string accession)
         {
             _dbContext
@@ -437,6 +870,16 @@ public class DocumentScraperDepartedFilerTests
 
         public List<string> SavedAccessions() => _saved;
 
+        public List<string> Passes() => _passes;
+
+        public int PassesOf(string cik) => _passes.Count(pass => pass == cik);
+
+        public DateTime LastSyncedAt(Guid issuerId) =>
+            _dbContext
+                .Set<CompanyFilingSyncState>()
+                .Single(s => s.EquityIssuerId == issuerId)
+                .LastSyncedAt;
+
         public bool IsStamped(Guid issuerId) =>
             _dbContext.Set<CompanyFilingSyncState>().Any(s => s.EquityIssuerId == issuerId);
 
@@ -479,11 +922,14 @@ public class DocumentScraperDepartedFilerTests
                 .BuildServiceProvider()
                 .GetRequiredService<IServiceScopeFactory>();
 
+            var lifetime = Substitute.For<IHostApplicationLifetime>();
+            lifetime.ApplicationStopping.Returns(_hostStop.Token);
+
             return new DocumentScraper(
                 scopeFactory,
                 Substitute.For<ICompanySyncService>(),
                 _discovery,
-                [],
+                FailingContentProcessors(),
                 Options.Create(
                     new DocumentScraperOptions
                     {
@@ -494,13 +940,33 @@ public class DocumentScraperDepartedFilerTests
                 ),
                 Options.Create(new WorkerOptions { MinSyncDate = new DateTime(2020, 1, 1) }),
                 Substitute.For<ILogger<DocumentScraper>>(),
-                new ErrorReporter(scopeFactory, Substitute.For<ILogger<ErrorReporter>>())
+                new ErrorReporter(scopeFactory, Substitute.For<ILogger<ErrorReporter>>()),
+                lifetime,
+                _clock
             );
+        }
+
+        // A processor reads its filing outside the document path's retry, whose backoff is real time.
+        private List<IFilingProcessor> FailingContentProcessors()
+        {
+            if (!_failures.ContainsValue(Failure.FilingContent))
+                return [];
+            var processor = Substitute.For<IFilingProcessor>();
+            processor.CanProcess(default).ReturnsForAnyArgs(true);
+            processor.FilterKnownAccessions(default).ReturnsForAnyArgs([]);
+            processor
+                .Process(default, default)
+                .ThrowsAsyncForAnyArgs(
+                    new HttpRequestException("503", null, HttpStatusCode.ServiceUnavailable)
+                );
+            return [processor];
         }
 
         public void Dispose()
         {
             DocumentScraper.ResetDepartedFilerThrottleForTests();
+            DocumentScraper.ResetDepartedFilerTurnsForTests();
+            _hostStop.Dispose();
             _dbContext.Dispose();
         }
     }
