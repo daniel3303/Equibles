@@ -267,11 +267,7 @@ public partial class SecEdgarClient
             new[] { first, second }
                 .OrderByDescending(item => item.Match)
                 // Use the earliest eligible date so a later disjoint page cannot displace it.
-                .ThenBy(item =>
-                    IsDownloadable(item.Match)
-                        ? item.Entry.Filing.FilingDate
-                        : null
-                )
+                .ThenBy(item => IsDownloadable(item.Match) ? item.Entry.Filing.FilingDate : null)
                 .ThenByDescending(item => item.Entry.Filing.FilingDate.HasValue)
                 .ThenByDescending(item => !string.IsNullOrWhiteSpace(item.Entry.Filing.Form))
                 .ThenByDescending(item => item.Recent)

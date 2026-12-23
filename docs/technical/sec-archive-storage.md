@@ -2,7 +2,9 @@
 
 An explicit caller can register `AddSecArchiveStorage()` alongside the standard SEC and document
 storage services, apply the database migration, and resolve `SecArchiveStorage` in a scope.
-The standard worker setup has no caller for this entry point or its notification recovery.
+The standard worker setup has no caller for this entry point, for slices or for notification recovery.
+`Run` works through a caller-owned checkpoint in one call. `RunSlice` advances a durable selection by
+a small amount and gives way to live work ([below](#slices)).
 
 ```csharp
 var selection = new SecArchiveSelection(
@@ -22,6 +24,12 @@ cancellation. Resume with the same CIKs, exact forms and inclusive filing dates,
 The enumerator charges complete-submission attempts and decoded bytes. Its document-size cap applies
 even with a larger remaining byte budget. Listing metadata and fresh listing verification follow the
 enumerator's existing rules.
+
+`SecArchiveSelection.RequiredItemsByForm` restricts an exact form to filings whose listing states any
+of the given item codes. A form without an entry has no item restriction. The codes come only from the
+listing: a restricted form whose item list is absent or malformed is a reported gap, never a guess from
+the document. Every restriction is part of the checkpoint's identity, with the version of the filter
+rules, so a changed selection never continues an old checkpoint.
 
 The storage path resolves selected numeric filer CIKs to unique primary issuer CIKs, ignoring
 padding. It filters restored alternate locators against the current selection before checking
@@ -53,6 +61,74 @@ file and document rows. Unreferenced blobs from an interrupted or losing write f
 store's usual cleanup. A malformed submission or one that yields no text returns
 `StorageUnacknowledged` when storage has no retained match. Enumeration status and listing issues
 describe the scope that EDGAR exposed.
+
+## Slices
+
+`RunSlice` keeps its progress in `SecArchiveProgress`, one row per caller scope and selection key. A
+selection holds one CIK over one fixed window; a changed selection needs a key of its own.
+
+```csharp
+var result = await storage.RunSlice(
+    new SecArchiveSliceRequest("my-worker", "1234567:2024-01", selection),
+    cancellationToken
+);
+```
+
+The host supplies the worker, the selections, their order, the budgets (`SecArchiveSliceOptions`), the
+lease and the retry policy, and runs slices in a dependency injection scope of their own.
+`SecArchiveProgressRepository.GetDue` lists the selections that are due and unclaimed. By default a
+slice attempts one document, reads at most 64 MiB of decoded document bytes and sends at most 16
+listing requests, which are counted apart from documents.
+
+Each slice claims its row with a lease token, saves a versioned checkpoint after every directory,
+page, document and recorded gap, and renews the lease with each save. A claim whose lease has run out
+can be taken over, and every write by the earlier holder is then refused (`LeaseLost`). No database
+transaction is open while SEC is read. After a restart, completed pages are not requested again, and a
+document that was committed before its checkpoint is found in storage instead of downloaded again. A
+listing counts as fresh only after the final read of every page, which also reopens rows that changed
+or appeared behind the cursor. An unfinished verification older than seven days starts again.
+
+A filing that cannot be stored is a gap in the checkpoint's ledger and never holds back a later one.
+Failed downloads and writes are tried again with a growing delay, up to the policy's attempts. An
+oversize document reopens under a larger budget. `Reopen` reads the listing again whatever the
+schedule says, and gives every other gap a new attempt.
+
+| Phase | Meaning |
+| --- | --- |
+| `Enumerating` | The listing or its documents are not finished. The selection is due now. |
+| `RetryDue` | A failed filing, or a slice that failed as a whole, is due again at `NextAttemptAt`. |
+| `EnumeratedWithGaps` | The listing is verified and some selected filings are not held. |
+| `AwaitingChunks` | Every selected filing is accounted for, and some held text is not chunked yet. |
+| `Verified` | As above, with all held text chunked. |
+
+The last three are settled: a later slice looks at storage and pending notifications without an SEC
+request until the selection is reopened. `VerifyStorage` lists selected, stored, association-only,
+unresolved and unchunked accessions separately. Slices never write filing sync stamps, live ingest
+retry records or issuer data.
+
+### Live work comes first
+
+`ISecArchiveWorkSignal` is one instance per process, registered by `AddSecArchiveStorage()` and used by
+the filing scraper when present. It opens once a cycle's newly discovered companies have had their fresh
+passes, before the reconciliation passes, and closes while later fresh filings are looked for and read,
+from each new discovery, and when a cycle fails. A slice waits in place through live work for up to
+`LongestPause`, then returns `Yielded` with its progress saved. A full pass claims its issuer, and a
+slice of that issuer stops at its next request or document. Live work never waits for a slice. The
+signal follows event-driven discovery: a host without it, or without the scraper, calls
+`CompleteInitialFreshPass()` itself.
+
+Every request of a slice, retries and linked assets included, takes a slot of the shared SEC limiter only
+while no live request waits for one. A second ceiling holds background requests to
+`Sec:ArchiveRequestsPerSecond` (default 1) and `Sec:ArchiveMaxOutstandingRequests` (default 1).
+
+### Filings known by association
+
+A submission header names registrants in several roles, and `SecSubmissionFilers.Parties` keeps each
+block under its own: filer, filed by, subject company, issuer or reporting owner. A slice records them
+in `SecSubmissionParty` from the submission it has downloaded, for any CIK, with the header's source and
+digest. When the selected CIK appears only in a role other than filer, the filing is recorded as
+association only. It creates no document, archive record, chunk or notification, never counts as held
+content, and is not downloaded again. A document already stored under another issuer keeps that owner.
 
 ## Archive notification recovery
 

@@ -151,7 +151,7 @@ public partial class SecEdgarClient
         }
         finally
         {
-            lane.FinishReading();
+            lane.Close();
             ArchiveLane.Value = null;
             state.End();
         }
@@ -883,9 +883,7 @@ public partial class SecEdgarClient
                 .Concat(
                     Unreadable(SecArchiveMatch.UnknownDateOrForm, "Missing filing date or form")
                 )
-                .Concat(
-                    Unreadable(SecArchiveMatch.UnknownItems, "Missing or malformed item codes")
-                )
+                .Concat(Unreadable(SecArchiveMatch.UnknownItems, "Missing or malformed item codes"))
                 .ToArray(),
         };
     }

@@ -8,13 +8,7 @@ namespace Equibles.Sec.Data.Models;
 /// evidence about the filing, not ownership: the CIK need not belong to a stored issuer, and a row
 /// never means the filing's content is held.
 /// </summary>
-[Index(
-    nameof(AccessionNumber),
-    nameof(Role),
-    nameof(Cik),
-    nameof(BlockOrdinal),
-    IsUnique = true
-)]
+[Index(nameof(AccessionNumber), nameof(Role), nameof(Cik), nameof(BlockOrdinal), IsUnique = true)]
 [Index(nameof(Cik), nameof(FilingDate))]
 public class SecSubmissionParty
 {

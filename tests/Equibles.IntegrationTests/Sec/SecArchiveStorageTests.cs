@@ -45,7 +45,7 @@ using File = Equibles.Media.Data.Models.File;
 namespace Equibles.IntegrationTests.Sec;
 
 [Collection(ParadeDbCollection.Name)]
-public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
+public partial class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
 {
     private const string ArchiveCik = "0001234567";
     private const string OtherCik = "0007654321";
@@ -1244,7 +1244,11 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         services.AddScoped<ISecEdgarClient>(provider => new SecEdgarClient(
             provider.GetRequiredService<HttpClient>(),
             NullLogger<SecEdgarClient>(),
-            new ConfigurationBuilder().Build()
+            new ConfigurationBuilder()
+                .AddInMemoryCollection(
+                    new Dictionary<string, string> { ["Sec:ArchiveRequestsPerSecond"] = "1000" }
+                )
+                .Build()
         ));
         services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<DocumentRepository>();

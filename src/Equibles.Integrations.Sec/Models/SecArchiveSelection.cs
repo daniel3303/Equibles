@@ -86,9 +86,7 @@ public sealed record SecArchiveSelection(
 
     /// <summary>A stable SHA-256 of everything the selection restricts, for durable identities.</summary>
     public string Digest() =>
-        Convert.ToHexStringLower(
-            SHA256.HashData(Encoding.UTF8.GetBytes(Normalize().Identity()))
-        );
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Normalize().Identity())));
 
     // Form names and item codes hold no line break, so no two selections share a text.
     private string Identity()

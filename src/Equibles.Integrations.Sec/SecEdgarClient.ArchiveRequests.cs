@@ -43,17 +43,25 @@ public partial class SecEdgarClient
     {
         private int _listingRequests;
         private IDisposable _reading;
+        private volatile bool _closed;
 
         public int ListingRequests => Volatile.Read(ref _listingRequests);
 
         public void ThrowIfEnded()
         {
-            if (gate?.Ended.IsCancellationRequested == true)
+            if (Ended.IsCancellationRequested)
                 throw new ArchiveYieldException();
         }
 
+        /// <summary>Null once the slice is over, so work it left running requests like anyone else.</summary>
         public ArchiveRequest Start(string url, HttpCompletionOption completion) =>
-            new(this, url, completion);
+            _closed ? null : new(this, url, completion);
+
+        public void Close()
+        {
+            _closed = true;
+            FinishReading();
+        }
 
         /// <summary>Frees the slot of a response whose body the slice reads itself.</summary>
         public void FinishReading() => Interlocked.Exchange(ref _reading, null)?.Dispose();
@@ -72,10 +80,11 @@ public partial class SecEdgarClient
                 Release();
                 while (true)
                 {
-                    var turn = lane.Gate == null
-                        ? CancellationToken.None
-                        : await lane.Gate.WaitForTurn(cancellationToken)
-                            ?? throw new ArchiveYieldException();
+                    var turn =
+                        lane.Gate == null
+                            ? CancellationToken.None
+                            : await lane.Gate.WaitForTurn(cancellationToken)
+                                ?? throw new ArchiveYieldException();
                     using var admission = CancellationTokenSource.CreateLinkedTokenSource(
                         cancellationToken,
                         turn,
@@ -114,8 +123,7 @@ public partial class SecEdgarClient
                 {
                     await Task.Delay(delay, pause.Token);
                 }
-                catch (OperationCanceledException)
-                    when (!cancellationToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
                     throw new ArchiveYieldException();
                 }
