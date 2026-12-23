@@ -230,19 +230,23 @@ public class DocumentRepository : BaseRepository<Document>
     }
 
     /// <summary>
-    /// Chunked documents whose chunks an earlier chunker wrote, newest filing first, apart from
-    /// those whose replay failed since <paramref name="retryFailedBefore"/>. The order is
-    /// IX_Document_ChunkReplay's.
+    /// One form's chunked documents of one chunker version, newest filing first, apart from those
+    /// whose replay failed since <paramref name="retryFailedBefore"/>. Both keys are equalities, so
+    /// IX_Document_ChunkReplay gives the rows in this order without a sort.
     /// </summary>
-    public IQueryable<Document> GetPendingChunkReplay(DateTime retryFailedBefore) =>
+    public IQueryable<Document> GetPendingChunkReplay(
+        DocumentType documentType,
+        int chunkerVersion,
+        DateTime retryFailedBefore
+    ) =>
         GetAll()
             .Where(d =>
                 d.ChunkedAt != null
-                && d.ChunkerVersion < Document.CurrentChunkerVersion
+                && d.DocumentType == documentType
+                && d.ChunkerVersion == chunkerVersion
                 && (d.ChunkReplayFailedAt == null || d.ChunkReplayFailedAt < retryFailedBefore)
             )
-            .OrderBy(d => d.ChunkerVersion)
-            .ThenByDescending(d => d.ReportingDate)
+            .OrderByDescending(d => d.ReportingDate)
             .ThenBy(d => d.Id);
 
     /// <summary>

@@ -95,22 +95,29 @@ public class Document
     public const int MaxChunkAttempts = 5;
 
     /// <summary>
-    /// Version of the chunker that wrote this document's chunks, stamped as they commit. 0 for
-    /// those written before versions were kept. Chunked documents below
-    /// <see cref="CurrentChunkerVersion"/> have their stored text cut again, and their chunks
-    /// replaced where they come out different.
+    /// The chunker version this document's chunks were last held against, stamped as they commit or
+    /// as the comparison ends. 0 for those chunked before versions were kept. Chunked documents
+    /// below <see cref="OtherCutsChunkerVersion"/> have their stored text cut again and compared.
     /// </summary>
     public int ChunkerVersion { get; set; }
 
     /// <summary>
-    /// Current chunker version. Bump it with a change to where text is cut or how a chunk's text
-    /// is cleaned: the whole corpus is then compared again.
+    /// Current chunker version: tables are cut at their rows. Raise it by two with a change to where
+    /// text is cut or how a chunk's text is cleaned, which leaves the number below it for
+    /// <see cref="OtherCutsChunkerVersion"/>: every chunked document is then compared again.
     /// </summary>
-    public const int CurrentChunkerVersion = 1;
+    public const int CurrentChunkerVersion = 2;
 
     /// <summary>
-    /// When cutting this document again last failed; its chunks are then still the ones
-    /// <see cref="ChunkerVersion"/> names. Null once a chunker has committed its chunks.
+    /// Compared with the current chunker: every chunk says what its stretch of the text says, but
+    /// the cuts are an earlier chunker's. The document is not read again unless a setting admits
+    /// such chunks to be replaced.
+    /// </summary>
+    public const int OtherCutsChunkerVersion = CurrentChunkerVersion - 1;
+
+    /// <summary>
+    /// When comparing or replacing this document's chunks last failed; it then kept the chunks and
+    /// the <see cref="ChunkerVersion"/> it had. Null once a comparison has ended.
     /// </summary>
     public DateTime? ChunkReplayFailedAt { get; set; }
 

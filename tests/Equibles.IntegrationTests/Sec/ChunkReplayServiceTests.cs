@@ -74,6 +74,7 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
         var cycle = await Service().Replay(Plenty, CancellationToken.None);
 
         cycle.Replaced.Should().Equal(document.Id);
+        cycle.ReplacedDamaged.Should().Be(1);
         var chunks = await Chunks(document.Id);
         chunks
             .Select(chunk => new ChunkInfo(
@@ -125,6 +126,100 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
         (await Chunks(document.Id)).Select(chunk => chunk.Id).Should().Equal(before);
         (await DbContext.Set<Embedding>().CountAsync()).Should().Be(before.Count);
         (await Reload(document.Id)).ChunkerVersion.Should().Be(Document.CurrentChunkerVersion);
+    }
+
+    // The passages say what the text says and are only cut elsewhere: they keep their rows, the
+    // document is not read again, and the setting takes it later.
+    [Fact]
+    public async Task Replay_OnlyTheCutsDiffer_WaitsUntilTheSettingAdmitsIt()
+    {
+        var document = await Seed(passages: OtherCuts());
+        var before = (await Chunks(document.Id)).Select(chunk => chunk.Id).ToList();
+
+        var first = await Service().Replay(Plenty, CancellationToken.None);
+        var second = await Service().Replay(Plenty, CancellationToken.None);
+
+        first.Waiting.Should().Be(1);
+        first.ChunksWritten.Should().Be(0);
+        second.Compared.Should().Be(0);
+        (await Chunks(document.Id)).Select(chunk => chunk.Id).Should().Equal(before);
+        (await Reload(document.Id)).ChunkerVersion.Should().Be(Document.OtherCutsChunkerVersion);
+
+        _options.ReplaceOtherCuts = true;
+        var admitted = await Service().Replay(Plenty, CancellationToken.None);
+
+        admitted.ReplacedOtherCuts.Should().Be(1);
+        (await Reload(document.Id)).ChunkerVersion.Should().Be(Document.CurrentChunkerVersion);
+        (await Chunks(document.Id))
+            .Select(chunk => chunk.Content)
+            .Should()
+            .Equal(Chunker.SplitIntoChunks(Text).Select(passage => passage.Content));
+    }
+
+    [Fact]
+    public async Task Replay_FormOrder_IsWalkedBeforeTheOtherFormsWhateverTheirDates()
+    {
+        _options.FormOrder = [DocumentType.TwentyF.Value, DocumentType.AnnualReportToHolders.Value];
+        var newest = await Seed(new DateOnly(2026, 12, 1), type: DocumentType.EightK);
+        var older = await Seed(new DateOnly(2024, 5, 1));
+        var newer = await Seed(new DateOnly(2025, 5, 1));
+        var oldest = await Seed(new DateOnly(2020, 5, 1), type: DocumentType.TwentyF);
+
+        var cycle = await Service().Replay(Plenty, CancellationToken.None);
+
+        cycle.Replaced.Should().Equal(oldest.Id, newer.Id, older.Id, newest.Id);
+    }
+
+    [Fact]
+    public async Task Replay_MorePassagesThanACycleCompares_StopsAfterTheDocumentThatPassesTheBound()
+    {
+        _options.MaxPassagesPerCycle = 1;
+        await Seed(new DateOnly(2025, 5, 1), passages: Chunker.SplitIntoChunks(Text));
+        await Seed(new DateOnly(2024, 5, 1), passages: Chunker.SplitIntoChunks(Text));
+
+        var cycle = await Service().Replay(Plenty, CancellationToken.None);
+
+        cycle.Identical.Should().Be(1);
+        cycle.Hold.Should().Be("passages compared");
+    }
+
+    [Fact]
+    public async Task Replay_NewPassagesThatMissAStretchOfTheText_AreRefused()
+    {
+        var document = await Seed();
+        var old = (await Chunks(document.Id)).Select(chunk => chunk.Id).ToList();
+        var faulty = Substitute.For<IDocumentProcessor>();
+        faulty
+            .CompareChunks(Arg.Any<Document>(), Arg.Any<IReadOnlyList<ChunkInfo>>())
+            .Returns(new ChunkComparison(ChunkDifference.Damaged, OtherCuts(), "A gap."));
+
+        var cycle = await Service(processor: faulty).Replay(Plenty, CancellationToken.None);
+
+        cycle.Refused.Should().Be(1);
+        cycle.Replaced.Should().BeEmpty();
+        (await Chunks(document.Id)).Select(chunk => chunk.Id).Should().Equal(old);
+        (await Reload(document.Id)).ChunkReplayFailedAt.Should().Be(Now);
+        Levels().Should().Equal(LogLevel.Error);
+    }
+
+    [Fact]
+    public async Task Replay_BacklogAlmostAtItsBound_IsPassedByOneDocumentAtMost()
+    {
+        UseEmbeddings();
+        _options.MaxEmbeddingBacklog = 3;
+        await Seed(
+            new DateOnly(2026, 5, 1),
+            passages: Chunker.SplitIntoChunks(Text),
+            embedded: false,
+            chunksCreatedAt: DateTime.UtcNow
+        );
+        await Seed(new DateOnly(2025, 5, 1));
+        await Seed(new DateOnly(2024, 5, 1));
+
+        var cycle = await Service().Replay(Plenty, CancellationToken.None);
+
+        cycle.Replaced.Should().ContainSingle();
+        cycle.Hold.Should().Be("embedding backlog");
     }
 
     [Fact]
@@ -181,7 +276,7 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
 
         var cycle = await Service().Replay(Plenty, CancellationToken.None);
 
-        cycle.LeftToOthers.Should().Be(1);
+        cycle.LeftToOthers.Should().Equal(document.Id);
         cycle.Failed.Should().Be(0);
         (await Chunks(document.Id)).Should().BeEmpty();
         var stored = await Reload(document.Id);
@@ -205,7 +300,7 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
         var cycle = await Service().Replay(Plenty, CancellationToken.None);
 
         await transaction.RollbackAsync();
-        cycle.LeftToOthers.Should().Be(1);
+        cycle.LeftToOthers.Should().Equal(document.Id);
         (await Chunks(document.Id)).Select(chunk => chunk.Id).Should().Equal(old);
     }
 
@@ -220,7 +315,7 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
 
         var cycle = await Service().Replay(Plenty, CancellationToken.None);
 
-        cycle.Admitted.Should().Be(0);
+        cycle.Compared.Should().Be(0);
         (await Reload(parked.Id)).ChunkerVersion.Should().Be(0);
     }
 
@@ -232,7 +327,7 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
 
         var cycle = await Service().Replay(Plenty, CancellationToken.None);
 
-        cycle.Admitted.Should().Be(0);
+        cycle.Compared.Should().Be(0);
         cycle.Hold.Should().Be("new text waits to be chunked");
     }
 
@@ -251,7 +346,7 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
 
         first.Failed.Should().Be(1);
         first.Replaced.Should().Equal(sound.Id);
-        second.Admitted.Should().Be(0, "a failed document rests before it is tried again");
+        second.Compared.Should().Be(0, "a failed document rests before it is tried again");
         (await Chunks(broken.Id)).Select(chunk => chunk.Id).Should().Equal(old);
         var stored = await Reload(broken.Id);
         stored.ChunkerVersion.Should().Be(0);
@@ -293,7 +388,7 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
 
         var cycle = await Service().Replay(Plenty, CancellationToken.None);
 
-        cycle.Failed.Should().Be(1);
+        cycle.Refused.Should().Be(1);
         (await Chunks(document.Id)).Should().NotBeEmpty();
     }
 
@@ -318,7 +413,7 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
 
         var cycle = await Service().Replay(Plenty, CancellationToken.None);
 
-        cycle.Admitted.Should().Be(0);
+        cycle.Compared.Should().Be(0);
         cycle.Hold.Should().Be("a call waits for the card");
     }
 
@@ -334,8 +429,8 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
         var second = await Service().Replay(Plenty, CancellationToken.None);
 
         first.Replaced.Should().ContainSingle();
-        second.Admitted.Should().Be(0);
-        second.Hold.Should().Be("replayed documents await embeddings");
+        second.Compared.Should().Be(0);
+        second.Hold.Should().Be("replaced documents await embeddings");
 
         await EmbedAll();
         var third = await Service().Replay(Plenty, CancellationToken.None);
@@ -351,7 +446,7 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
 
         var cycle = await Service().Replay(Plenty, CancellationToken.None);
 
-        cycle.Admitted.Should().Be(0);
+        cycle.Compared.Should().Be(0);
         cycle.Hold.Should().Be("embedding backlog");
     }
 
@@ -389,7 +484,10 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
         _embeddings.ModelName = Model;
     }
 
-    private ChunkReplayService Service(EquiblesFinancialDbContext context = null)
+    private ChunkReplayService Service(
+        EquiblesFinancialDbContext context = null,
+        IDocumentProcessor processor = null
+    )
     {
         DbContext.ChangeTracker.Clear();
         context ??= DbContext;
@@ -399,7 +497,7 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
             new DocumentRepository(context),
             new ChunkRepository(context),
             new BackfillStateRepository(context),
-            Processor(context),
+            processor ?? Processor(context),
             _holds,
             Options.Create(_options),
             Options.Create(_embeddings),
@@ -427,7 +525,8 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
         int chunkAttempts = 0,
         List<ChunkInfo> passages = null,
         bool embedded = true,
-        DateTime? chunksCreatedAt = null
+        DateTime? chunksCreatedAt = null,
+        DocumentType type = null
     )
     {
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
@@ -441,7 +540,7 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
         {
             EquityIssuerId = issuer.Id,
             ContentId = file.Id,
-            DocumentType = DocumentType.AnnualReportToHolders,
+            DocumentType = type ?? DocumentType.AnnualReportToHolders,
             ReportingDate = reportingDate ?? new DateOnly(2024, 5, 3),
             ReportingForDate = new DateOnly(2023, 12, 31),
             LineCount = Text.Count(character => character == '\n') + 1,
@@ -486,6 +585,18 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
         DbContext.ChangeTracker.Clear();
         return document;
     }
+
+    // Two passages cut in the prose before the table, unlike today's, each true to its stretch.
+    private static List<ChunkInfo> OtherCuts() =>
+        [
+            new(0, 300, 1, Chunker.CleanText(Text[..300])),
+            new(
+                200,
+                Text.Length,
+                Text[..200].Count(character => character == '\n') + 1,
+                Chunker.CleanText(Text[200..])
+            ),
+        ];
 
     private async Task EmbedAll()
     {

@@ -62,18 +62,26 @@ public class ChunkReplayWorker : BaseScraperWorker
         var locked = cycle.LockedFor.Select(time => time.TotalMilliseconds).Order().ToList();
         var waits = embedded.Values.Select(time => time.TotalSeconds).Order().ToList();
         Logger.LogInformation(
-            "Chunk replay cycle: {Admitted} admitted, {Identical} identical, {Replaced} replaced, "
-                + "{Completed} completed, {Failed} failed, {LeftToOthers} left to other writers, "
-                + "{ChunksWritten} chunks written; locked ms {LockMedian}/{LockP95}/{LockWorst}, "
+            "Chunk replay cycle: {Compared} compared ({PassagesCompared} passages, up to form {Form}), "
+                + "{Identical} identical, {ReplacedDamaged} replaced as damaged, "
+                + "{ReplacedOtherCuts} replaced for their cuts, {Waiting} waiting with other cuts, "
+                + "{Refused} refused by the guard, {Failed} failed, {LeftToOthers} left to other writers, "
+                + "{ChunksWritten} chunks written, {Completed} documents fully embedded; "
+                + "locked ms {LockMedian}/{LockP95}/{LockWorst}, "
                 + "embedded after s {EmbedMedian}/{EmbedP95}/{EmbedWorst} (median/p95/worst); "
                 + "{AwaitingEmbedding} awaiting embeddings; hold: {Hold}",
-            cycle.Admitted,
+            cycle.Compared,
+            cycle.PassagesCompared,
+            cycle.Form ?? "none",
             cycle.Identical,
-            cycle.Replaced.Count,
-            embedded.Count,
+            cycle.ReplacedDamaged,
+            cycle.ReplacedOtherCuts,
+            cycle.Waiting,
+            cycle.Refused,
             cycle.Failed,
-            cycle.LeftToOthers,
+            cycle.LeftToOthers.Count,
             cycle.ChunksWritten,
+            embedded.Count,
             Percentile(locked, 0.5),
             Percentile(locked, 0.95),
             Percentile(locked, 1),

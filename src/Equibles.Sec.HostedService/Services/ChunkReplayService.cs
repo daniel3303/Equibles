@@ -13,10 +13,11 @@ using Microsoft.Extensions.Options;
 namespace Equibles.Sec.HostedService.Services;
 
 /// <summary>
-/// Cuts the stored text of documents an earlier chunker version chunked again and replaces their
-/// passages where they differ, newest filing first. The old passages stay searchable until the new
-/// ones commit, and <see cref="Document.ChunkedAt"/> stays as it was: other lanes read a new value
-/// there as new text, and this text has not changed.
+/// Holds the passages of chunked documents against the ones today's chunker cuts from their stored
+/// text. Passages that say what the text does not are replaced; ones cut elsewhere than today keep
+/// their place unless a setting admits them. The old passages stay searchable until the new ones
+/// commit, and <see cref="Document.ChunkedAt"/> stays as it was: other lanes read a new value there
+/// as new text, and this text has not changed.
 /// </summary>
 public class ChunkReplayService(
     DocumentRepository documentRepository,
@@ -34,8 +35,10 @@ public class ChunkReplayService(
     // cycle nor stays behind for good over a fault of the moment.
     internal static readonly TimeSpan FailureRest = TimeSpan.FromDays(7);
 
-    // This many in a row are a store or database that does not answer, not the documents.
+    // This many in a row are a store that does not answer or a chunker at fault, not the documents.
     private const int MaxConsecutiveFailures = 3;
+
+    private const int PageSize = 100;
 
     private readonly ChunkReplayOptions _options = options.Value;
 
@@ -51,40 +54,80 @@ public class ChunkReplayService(
             return cycle;
         }
 
-        var (hold, room) = await FindRoom(cancellationToken);
-        if (hold != null)
+        var room = await FindRoom(cancellationToken);
+        if (room.Hold != null)
         {
-            cycle.Hold = hold;
+            cycle.Hold = room.Hold;
             return cycle;
         }
 
-        var pending = await documentRepository
-            .GetPendingChunkReplay(timeProvider.GetUtcNow().UtcDateTime - FailureRest)
-            .Take(_options.MaxDocumentsPerCycle)
-            .Select(document => document.Id)
-            .ToListAsync(cancellationToken);
-
         var failuresInARow = 0;
-        foreach (var documentId in pending)
+        foreach (var (form, version) in Walk())
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (cycle.ChunksWritten >= chunkAllowance)
-                break;
-            if (cycle.Replaced.Count >= room)
-                cycle.Hold = "replayed documents await embeddings";
-            else if (failuresInARow == MaxConsecutiveFailures)
-                cycle.Hold = "failures in a row";
-            else if (await NewTextWaits(cancellationToken))
-                cycle.Hold = "new text waits to be chunked";
-            if (cycle.Hold != null)
-                break;
+            while (true)
+            {
+                var pending = await documentRepository
+                    .GetPendingChunkReplay(
+                        form,
+                        version,
+                        timeProvider.GetUtcNow().UtcDateTime - FailureRest
+                    )
+                    // Every other outcome takes its document out of this selection.
+                    .Where(document => !cycle.LeftToOthers.Contains(document.Id))
+                    .Take(PageSize)
+                    .Select(document => document.Id)
+                    .ToListAsync(cancellationToken);
 
-            cycle.Admitted++;
-            failuresInARow = await ReplayDocument(documentId, cycle, cancellationToken)
-                ? 0
-                : failuresInARow + 1;
+                foreach (var documentId in pending)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    cycle.Hold = await FindHold(cycle, room, chunkAllowance, failuresInARow);
+                    if (cycle.Hold != null)
+                        return cycle;
+
+                    cycle.Form = form.Value;
+                    failuresInARow = await ReplayDocument(documentId, cycle, cancellationToken)
+                        ? 0
+                        : failuresInARow + 1;
+                }
+                if (pending.Count < PageSize)
+                    break;
+            }
         }
         return cycle;
+
+        // Each bound is looked at before a document, so a cycle passes it by one document at most.
+        async Task<string> FindHold(
+            ChunkReplayCycle soFar,
+            Room given,
+            int allowance,
+            int failures
+        ) =>
+            soFar.ChunksWritten >= allowance ? "hourly pace"
+            : soFar.ChunksWritten >= given.Chunks ? "embedding backlog"
+            : soFar.Replaced.Count >= given.Documents ? "replaced documents await embeddings"
+            : soFar.PassagesCompared >= _options.MaxPassagesPerCycle ? "passages compared"
+            : failures == MaxConsecutiveFailures ? "failures in a row"
+            : await NewTextWaits(cancellationToken) ? "new text waits to be chunked"
+            : null;
+    }
+
+    // Documents never compared with this chunker first, form after form; then, where admitted, the
+    // ones that differ from it by their cuts alone.
+    private IEnumerable<(DocumentType Form, int Version)> Walk()
+    {
+        var forms = _options
+            .FormOrder.Select(DocumentType.FromValue)
+            .Where(form => form != null)
+            .Concat(DocumentType.GetAll().OrderBy(form => form.Value, StringComparer.Ordinal))
+            .Distinct()
+            .ToList();
+        var walk = forms.SelectMany(form =>
+            Enumerable.Range(0, Document.OtherCutsChunkerVersion).Select(version => (form, version))
+        );
+        return _options.ReplaceOtherCuts
+            ? walk.Concat(forms.Select(form => (form, Document.OtherCutsChunkerVersion)))
+            : walk;
     }
 
     /// <summary>
@@ -121,20 +164,21 @@ public class ChunkReplayService(
     private Task<bool> NewTextWaits(CancellationToken cancellationToken) =>
         documentRepository.GetPendingChunkDocumentIds(archive: false).AnyAsync(cancellationToken);
 
-    // How many more documents may wait for embeddings, or why none may.
-    private async Task<(string Hold, int Room)> FindRoom(CancellationToken cancellationToken)
+    // How many more documents and chunks may wait for embeddings, or why none may.
+    private sealed record Room(string Hold, int Documents = 0, int Chunks = 0);
+
+    private async Task<Room> FindRoom(CancellationToken cancellationToken)
     {
         if (await NewTextWaits(cancellationToken))
-            return ("new text waits to be chunked", 0);
+            return new Room("new text waits to be chunked");
         foreach (var hold in holds)
         {
             if (await hold.Reason(cancellationToken) is { } reason)
-                return (reason, 0);
+                return new Room(reason);
         }
 
-        var room = _options.MaxDocumentsAwaitingEmbedding;
         if (!embeddingConfig.Value.IsConfigured)
-            return (null, room);
+            return new Room(null, _options.MaxDocumentsAwaitingEmbedding, int.MaxValue);
 
         // From the embedding lane's own frontier: without a floor this reads every chunk ever written.
         var state = await backfillStateRepository.GetByName(DocumentManager.EmbeddingCursorName);
@@ -152,17 +196,23 @@ public class ChunkReplayService(
             })
             .ToListAsync(cancellationToken);
         if (waiting.Count >= _options.MaxEmbeddingBacklog)
-            return ("embedding backlog", 0);
+            return new Room("embedding backlog");
 
-        room -= waiting
+        var replayed = waiting
             .Where(chunk => chunk.Replayed)
             .Select(chunk => chunk.DocumentId)
             .Distinct()
             .Count();
-        return room > 0 ? (null, room) : ("replayed documents await embeddings", 0);
+        return replayed < _options.MaxDocumentsAwaitingEmbedding
+            ? new Room(
+                null,
+                _options.MaxDocumentsAwaitingEmbedding - replayed,
+                _options.MaxEmbeddingBacklog - waiting.Count
+            )
+            : new Room("replaced documents await embeddings");
     }
 
-    // False when the document failed; it then keeps the passages it had.
+    // False when the document failed or was refused; it then keeps the passages it had.
     private async Task<bool> ReplayDocument(
         Guid documentId,
         ChunkReplayCycle cycle,
@@ -174,12 +224,11 @@ public class ChunkReplayService(
             var document = await documentRepository.GetWithContent(documentId, cancellationToken);
             if (document == null)
             {
-                cycle.LeftToOthers++;
+                cycle.LeftToOthers.Add(documentId);
                 return true;
             }
 
             var contentId = document.ContentId;
-            var passages = await documentProcessor.SplitDocument(document);
             var stored = await chunkRepository
                 .GetAll()
                 .Where(chunk => chunk.DocumentId == documentId)
@@ -191,19 +240,24 @@ public class ChunkReplayService(
                     chunk.Content
                 ))
                 .ToListAsync(cancellationToken);
-            if (passages.Count == 0 && stored.Count > 0)
-                throw new InvalidDataException(
-                    "The stored text gives no passage, while the document has some."
-                );
+            var comparison = await documentProcessor.CompareChunks(document, stored);
             documentRepository.ClearChangeTracker();
+            cycle.Compared++;
+            cycle.PassagesCompared += Math.Max(stored.Count, comparison.Passages.Count);
 
-            await Settle(
-                documentId,
-                contentId,
-                stored.SequenceEqual(passages) ? null : passages,
-                cycle,
-                cancellationToken
-            );
+            var replaces =
+                comparison.Difference == ChunkDifference.Damaged
+                || (
+                    comparison.Difference == ChunkDifference.CutPoints && _options.ReplaceOtherCuts
+                );
+            if (replaces && comparison.Fault is { } fault)
+            {
+                cycle.Refused++;
+                await RecordFailure(documentId, new InvalidDataException(fault), cancellationToken);
+                return false;
+            }
+
+            await Settle(documentId, contentId, comparison, replaces, cycle, cancellationToken);
             return true;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
@@ -224,7 +278,8 @@ public class ChunkReplayService(
     private async Task Settle(
         Guid documentId,
         Guid contentId,
-        List<ChunkInfo> replacement,
+        ChunkComparison comparison,
+        bool replaces,
         ChunkReplayCycle cycle,
         CancellationToken cancellationToken
     )
@@ -242,23 +297,34 @@ public class ChunkReplayService(
         );
         if (document == null)
         {
-            cycle.LeftToOthers++;
+            cycle.LeftToOthers.Add(documentId);
             return;
         }
 
-        if (replacement != null)
-            await documentProcessor.ReplaceChunks(document, replacement, cancellationToken);
+        var differs = comparison.Difference != ChunkDifference.None;
+        if (replaces)
+            await documentProcessor.ReplaceChunks(document, comparison.Passages, cancellationToken);
         else
-            await documentProcessor.ConfirmChunks(document);
+            await documentProcessor.KeepChunks(
+                document,
+                differs ? Document.OtherCutsChunkerVersion : Document.CurrentChunkerVersion
+            );
         await transaction.CommitAsync(cancellationToken);
 
-        if (replacement == null)
+        if (!replaces)
         {
-            cycle.Identical++;
+            if (differs)
+                cycle.Waiting++;
+            else
+                cycle.Identical++;
             return;
         }
+        if (comparison.Difference == ChunkDifference.Damaged)
+            cycle.ReplacedDamaged++;
+        else
+            cycle.ReplacedOtherCuts++;
         cycle.Replaced.Add(documentId);
-        cycle.ChunksWritten += replacement.Count;
+        cycle.ChunksWritten += comparison.Passages.Count;
         cycle.LockedFor.Add(locked.Elapsed);
     }
 
@@ -277,8 +343,9 @@ public class ChunkReplayService(
         logger.Log(
             failedBefore ? LogLevel.Warning : LogLevel.Error,
             failure,
-            "Replaying the passages of document {DocumentId} failed; it keeps the ones it has and is tried again after {Rest} days",
+            "Replaying the passages of document {DocumentId} failed: {Reason} It keeps the ones it has and is tried again after {Rest} days",
             documentId,
+            failure.Message,
             FailureRest.TotalDays
         );
     }

@@ -11,8 +11,11 @@ public interface IDocumentProcessor
     );
     public Task ProcessDocument(Document document, CancellationToken cancellationToken = default);
 
-    /// <summary>The passages today's chunker cuts from the document's stored text; none is written.</summary>
-    public Task<List<ChunkInfo>> SplitDocument(Document document);
+    /// <summary>
+    /// Cuts the document's stored text as today and says how its stored passages differ; nothing is
+    /// written.
+    /// </summary>
+    public Task<ChunkComparison> CompareChunks(Document document, IReadOnlyList<ChunkInfo> stored);
 
     /// <summary>
     /// Replaces the document's chunks, and the embeddings that hang on them, with these passages
@@ -25,8 +28,12 @@ public interface IDocumentProcessor
         CancellationToken cancellationToken = default
     );
 
-    /// <summary>Stamps the current chunker version on a document whose chunks already are its.</summary>
-    public Task ConfirmChunks(Document document);
+    /// <summary>
+    /// Keeps the document's chunks and records that they were compared: with
+    /// <see cref="Document.CurrentChunkerVersion"/> when they are today's, or
+    /// <see cref="Document.OtherCutsChunkerVersion"/> when only their cuts are others.
+    /// </summary>
+    public Task KeepChunks(Document document, int chunkerVersion);
     public Task GenerateEmbeddings(
         List<Chunk> chunks,
         CancellationToken cancellationToken = default

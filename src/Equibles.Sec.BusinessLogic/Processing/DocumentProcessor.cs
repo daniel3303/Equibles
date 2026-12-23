@@ -91,8 +91,25 @@ public class DocumentProcessor : IDocumentProcessor
     public Task ProcessDocument(Document document, CancellationToken cancellationToken = default) =>
         ChunkDocument(document);
 
-    public async Task<List<ChunkInfo>> SplitDocument(Document document) =>
-        _chunkingStrategy.SplitIntoChunks(await GetDocumentContent(document));
+    public async Task<ChunkComparison> CompareChunks(
+        Document document,
+        IReadOnlyList<ChunkInfo> stored
+    )
+    {
+        var text = await GetDocumentContent(document);
+        var passages = _chunkingStrategy.SplitIntoChunks(text);
+        if (stored.SequenceEqual(passages))
+            return new ChunkComparison(ChunkDifference.None, passages);
+
+        var difference = _chunkingStrategy.HoldTheirText(text, stored)
+            ? ChunkDifference.CutPoints
+            : ChunkDifference.Damaged;
+        return new ChunkComparison(
+            difference,
+            passages,
+            _chunkingStrategy.FindFault(text, passages)
+        );
+    }
 
     public async Task ReplaceChunks(
         Document document,
@@ -105,12 +122,12 @@ public class DocumentProcessor : IDocumentProcessor
             .Where(chunk => chunk.DocumentId == document.Id)
             .ExecuteDeleteAsync(cancellationToken);
         AddChunks(document, passages);
-        await ConfirmChunks(document);
+        await KeepChunks(document, Document.CurrentChunkerVersion);
     }
 
-    public Task ConfirmChunks(Document document)
+    public Task KeepChunks(Document document, int chunkerVersion)
     {
-        StampVersion(document);
+        StampVersion(document, chunkerVersion);
         return _chunkRepository.SaveChanges();
     }
 
@@ -267,9 +284,12 @@ public class DocumentProcessor : IDocumentProcessor
         return allChunks;
     }
 
-    private static void StampVersion(Document document)
+    private static void StampVersion(
+        Document document,
+        int chunkerVersion = Document.CurrentChunkerVersion
+    )
     {
-        document.ChunkerVersion = Document.CurrentChunkerVersion;
+        document.ChunkerVersion = chunkerVersion;
         document.ChunkReplayFailedAt = null;
     }
 

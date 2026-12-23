@@ -36,14 +36,15 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasDatabaseName("IX_Document_PendingChunking")
                 .HasFilter("\"ChunkedAt\" IS NULL")
                 .IsCreatedConcurrently();
-            // The chunk replay seeks the documents of an earlier chunker, newest filing first.
+            // The chunk replay seeks one form's documents of one chunker version, newest filing first.
             b.HasIndex(e => new
                 {
+                    e.DocumentType,
                     e.ChunkerVersion,
                     e.ReportingDate,
                     e.Id,
                 })
-                .IsDescending(false, true, false)
+                .IsDescending(false, false, true, false)
                 .HasDatabaseName("IX_Document_ChunkReplay")
                 .HasFilter("\"ChunkedAt\" IS NOT NULL")
                 .IsCreatedConcurrently();
