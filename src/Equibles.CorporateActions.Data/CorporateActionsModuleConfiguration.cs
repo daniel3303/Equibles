@@ -65,6 +65,27 @@ public class CorporateActionsModuleConfiguration : Equibles.Data.IFinancialModul
             .IsUnique()
             .HasFilter("\"PriceSeriesTicker\" IS NULL AND \"EquityListingId\" IS NULL");
         builder.Entity<CashDividend>().Property(d => d.Source).HasConversion<string>();
+        var refusal = builder.Entity<CashDividendRefusal>();
+        refusal
+            .HasOne(row => row.Issuer)
+            .WithMany()
+            .HasForeignKey(row => row.EquityIssuerId)
+            .OnDelete(DeleteBehavior.Restrict);
+        refusal
+            .HasOne(row => row.Listing)
+            .WithMany()
+            .HasForeignKey(row => row.EquityListingId)
+            .OnDelete(DeleteBehavior.Restrict);
+        refusal
+            .HasIndex(row => new
+            {
+                row.EquityListingId,
+                row.ExDate,
+                row.Source,
+            })
+            .IsUnique();
+        refusal.Property(row => row.Source).HasConversion<string>().HasMaxLength(32);
+        refusal.Property(row => row.Reason).HasConversion<string>().HasMaxLength(64);
         builder
             .Entity<CorporateActionPriceReconciliationCursor>()
             .HasData(

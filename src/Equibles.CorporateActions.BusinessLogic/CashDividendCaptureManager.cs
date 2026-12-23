@@ -196,6 +196,19 @@ public class CashDividendCaptureManager
                 && (!expectedDelistedOn.HasValue || dividend.ExDate <= expectedDelistedOn.Value)
             )
             .ToList();
+        var refusals = await _dividendRepository
+            .GetRefusalsByListing(listing.Id)
+            .ToListAsync(cancellationToken);
+        var contradictedRows = new HashSet<CashDividend>();
+        var evidenceChanged = await RefuseContradicted(
+            listing,
+            stock.Id,
+            existing,
+            accepted,
+            refusals,
+            contradictedRows,
+            cancellationToken
+        );
         var replacedConversions = ConvertedRowsStatedNearby(existing, accepted);
         var changes = 0;
 
@@ -230,7 +243,10 @@ public class CashDividendCaptureManager
                 _dividendRepository.Add(row);
                 changes++;
             }
-            else if (match.Currency == dividend.Currency && CanSupersede(match, dividend))
+            else if (
+                match.Currency == dividend.Currency
+                && (contradictedRows.Contains(match) || CanSupersede(match, dividend))
+            )
             {
                 var amountChanged = match.AmountPerShare != dividend.AmountPerShare;
                 var sourceChanged = match.Source != dividend.Source;
@@ -284,11 +300,102 @@ public class CashDividendCaptureManager
             }
         }
 
-        if (changes > 0)
+        if (changes > 0 || evidenceChanged)
             await _dividendRepository.SaveChanges();
 
         await transaction.CommitAsync(cancellationToken);
         return changes;
+    }
+
+    // Takes out of the capture each payment the listing's own prices contradict and keeps it as evidence. A payment a
+    // second source states with the same amount stands whatever the price. A stored payment the prices contradict yields
+    // to any amount they allow, since the source that outranks it may still be ahead of the prices with a split. True
+    // where the evidence changed.
+    private async Task<bool> RefuseContradicted(
+        EquityListing listing,
+        Guid issuerId,
+        IReadOnlyCollection<CashDividend> existing,
+        List<CapturedDividend> accepted,
+        List<CashDividendRefusal> refusals,
+        HashSet<CashDividend> contradictedRows,
+        CancellationToken cancellationToken
+    )
+    {
+        var held = existing.ToDictionary(row => row.ExDate);
+        var unproven = accepted
+            .Where(dividend =>
+                dividend.Conversion == null
+                && CashDividendPriceWitness.IsJudged(dividend.Source)
+                && !(
+                    held.TryGetValue(dividend.ExDate, out var row)
+                    && DividendEvents.IsSameAmount(dividend.AmountPerShare, row.AmountPerShare)
+                )
+            )
+            .ToList();
+        var prices = await CashDividendPriceWitness.Read(
+            _dividendRepository,
+            listing,
+            unproven.Select(dividend => dividend.ExDate).ToList(),
+            cancellationToken
+        );
+        var changed = false;
+        foreach (var dividend in unproven)
+        {
+            var isCorroborated = refusals.Any(refusal =>
+                refusal.ExDate == dividend.ExDate
+                && refusal.Source != dividend.Source
+                && refusal.Currency == dividend.Currency
+                && DividendEvents.IsSameAmount(dividend.AmountPerShare, refusal.AmountPerShare)
+            );
+            if (
+                !isCorroborated
+                && prices.Contradiction(dividend.ExDate, dividend.AmountPerShare) is { } close
+            )
+            {
+                accepted.Remove(dividend);
+                changed |= Keep(dividend, close);
+                continue;
+            }
+            if (
+                held.TryGetValue(dividend.ExDate, out var row)
+                && row.Currency == dividend.Currency
+                && row.Source != dividend.Source
+                && CashDividendPriceWitness.IsJudged(row.Source)
+                && row.ConvertedFromCurrency == null
+                && prices.Contradiction(row.ExDate, row.AmountPerShare) is { } rowClose
+            )
+            {
+                contradictedRows.Add(row);
+                changed |= Keep(CashDividendRefusals.AsCaptured(row), rowClose);
+            }
+        }
+
+        var settled = refusals
+            .Where(refusal =>
+                accepted.Any(dividend =>
+                    dividend.ExDate == refusal.ExDate
+                    && (
+                        dividend.Source == refusal.Source
+                        || DividendEvents.IsSameAmount(
+                            dividend.AmountPerShare,
+                            refusal.AmountPerShare
+                        )
+                    )
+                )
+            )
+            .ToList();
+        _dividendRepository.DeleteRefusals(settled);
+        return changed || settled.Count > 0;
+
+        bool Keep(CapturedDividend refused, (DateOnly Date, decimal Close) close) =>
+            CashDividendRefusals.Keep(
+                _dividendRepository,
+                refusals,
+                issuerId,
+                listing.Id,
+                refused,
+                close
+            );
     }
 
     // Each stated payment with no stored row on its ex-date takes the nearest converted row within the window that no

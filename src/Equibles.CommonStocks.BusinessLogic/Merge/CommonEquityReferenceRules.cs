@@ -60,6 +60,12 @@ public static class CommonEquityReferenceRules
             Reinsert = true,
             RecordRemaps = false,
         },
+        // One source's refused statement of one day is the same refusal; the survivor's stands.
+        new("CashDividendRefusal")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+            RecordRemaps = false,
+        },
         new("StockSplit")
         {
             OnCollision = EquityReferenceCollision.KeepSurvivor,
@@ -89,6 +95,7 @@ public static class CommonEquityReferenceRules
         // Listing-bound actions are re-inserted once their security belongs to the survivor; issuer-level
         // actions would join the survivor's share-count restatement, so they refuse.
         new("CashDividend") { Reinsert = true, RefuseRowsWithout = "EquityListingId" },
+        new("CashDividendRefusal"),
         // Both evidence verdicts were judged against the retired issuer's filings, so they are judged again.
         new("StockSplit")
         {
