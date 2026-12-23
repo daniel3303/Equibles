@@ -23,9 +23,8 @@ internal static class HoldingsCusipArchiveScanner
         DateOnly ReportDate,
         // The filed quantity of each position, summed over its rows as the importer sums them.
         IReadOnlyDictionary<Position, long> Positions,
-        // False when a matched row lacked a kind, quantity or value column, a positive quantity,
-        // or carried its value as its share count: the archive then does not say what the importer
-        // stores for it.
+        // False when a matched row lacked a kind, a readable value or a positive quantity, or
+        // carried its value as its share count.
         bool PositionsRead,
         // True when a RESTATEMENT in the same archive is the base of its filer's book for the
         // period: the import drops this filing and that amendment alone speaks for the quarter.
@@ -35,7 +34,7 @@ internal static class HoldingsCusipArchiveScanner
         public bool IsAmendment { get; init; }
 
         // The VALUE of each position as filed, summed over the same rows as its quantity. A filing is
-        // in thousands of dollars or in dollars by its date, and nothing is converted here.
+        // in thousands of dollars or in dollars by its date. An unread CUSIP may have a partial sum.
         public IReadOnlyDictionary<Position, long> FiledValues { get; init; } =
             new Dictionary<Position, long>();
 
@@ -55,7 +54,8 @@ internal static class HoldingsCusipArchiveScanner
         ZipArchive archive,
         HashSet<string> cusips,
         DateOnly minReportDate,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool requireNumericFiledValues = true
     )
     {
         // Read the original source, before amendment deduplication and CUSIP mapping:
@@ -90,7 +90,10 @@ internal static class HoldingsCusipArchiveScanner
                 // The importer may recover a zero quantity from the listing's price, and rewrites
                 // a share count that repeats the filed value, so neither row says what is stored.
                 var quantity = ParseLong(row.GetValueOrDefault("SSHPRNAMT"));
-                var value = ParseLong(GetValue(row, "VALUE"));
+                var rawValue = GetValue(row, "VALUE");
+                // A failed parse contributes zero to the sum, so evidence needs a successful
+                // parse on every row to distinguish a complete total from a partial one.
+                var valueRead = long.TryParse(rawValue, out var value);
                 var position = new Position(
                     cusip,
                     ParseShareType(GetValue(row, "SSHPRNAMTTYPE")),
@@ -99,7 +102,7 @@ internal static class HoldingsCusipArchiveScanner
                 if (
                     row.GetValueOrDefault("SSHPRNAMTTYPE") == null
                     || row.GetValueOrDefault("PUTCALL") == null
-                    || row.GetValueOrDefault("VALUE") == null
+                    || (requireNumericFiledValues ? !valueRead : rawValue == null)
                     || quantity <= 0
                     || (position.ShareType == ShareType.Shares && quantity == value)
                 )

@@ -372,12 +372,15 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
     // their sum. A zero row may be recovered from the listing's price, and a total that differs
     // from the filed one was repaired at import or is missing a row.
     [Theory]
-    [InlineData(60, 40, 1)]
-    [InlineData(100, 50, 2)]
-    [InlineData(100, 0, 2)]
+    [InlineData(60, 40, "5000", 1)]
+    [InlineData(60, 40, "invalid", 1)]
+    [InlineData(60, 40, "", 1)]
+    [InlineData(100, 50, "5000", 2)]
+    [InlineData(100, 0, "5000", 2)]
     public async Task FilingWhoseRowsDoNotSumToTheStoredQuantity_IsQueued(
         long first,
         long second,
+        string secondValue,
         int queued
     )
     {
@@ -390,7 +393,8 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
                     "30303M102",
                     "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
                         + "original\t30303M102\tSH\t\t100\t5000\n"
-                        + $"later\t30303M102\tSH\t\t{first}\t5000\nlater\t30303M102\tSH\t\t{second}\t5000\n"
+                        + $"later\t30303M102\tSH\t\t{first}\t5000\n"
+                        + $"later\t30303M102\tSH\t\t{second}\t{secondValue}\n"
                 )
             );
 
