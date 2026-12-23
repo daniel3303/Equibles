@@ -538,16 +538,19 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         presentation.PreviousEquityListingId.Should().Be(dollars.Id);
     }
 
-    // A US line that never traded gives its company to the trading home listing once, whatever the CIK. One SEC lists on an
-    // exchange is a new listing or a gap in the prices, and one that traded last month is not silent.
+    // A US line that never traded gives its company to the trading home listing once, whatever the CIK and wherever SEC lists
+    // the line. One SEC first listed this week has no history yet, and one that traded last month is not silent.
     [Theory]
-    [InlineData("OTC", null, true)]
-    [InlineData("OTC", 100, true)]
-    [InlineData("Nasdaq", 100, true)]
-    [InlineData("Nasdaq", null, false)]
-    [InlineData("OTC", 30, false)]
+    [InlineData("OTC", 200, null, true)]
+    [InlineData("OTC", 200, 100, true)]
+    [InlineData("Nasdaq", 200, 100, true)]
+    [InlineData("Nasdaq", 200, null, true)]
+    [InlineData("Nasdaq", 5, null, false)]
+    [InlineData("OTC", 5, null, false)]
+    [InlineData("OTC", 200, 30, false)]
     public async Task TheRecurringReconcile_HandsASilentUsLinesCompanyToItsHomeListingOnce(
         string exchange,
+        int firstListedDaysAgo,
         int? usTradedDaysAgo,
         bool moves
     )
@@ -580,16 +583,18 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         issuer.Securities.Add(security);
         DbContext.Add(issuer);
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        DbContext.Add(
-            new SecTickerDirectoryObservation
+        SecTickerDirectoryObservation Observed(string cik, string ticker, int daysAgo) =>
+            new()
             {
-                Cik = "2073972",
-                Ticker = "ABCDF",
+                Cik = cik,
+                Ticker = ticker,
                 Exchange = exchange,
-                FirstObservedOn = today,
+                FirstObservedOn = today.AddDays(-daysAgo),
                 LastObservedOn = today,
-            }
-        );
+            };
+        // The directory's first capture, which dates every line found on it only as "that day or earlier".
+        DbContext.Add(Observed("320193", "AAPL", 200));
+        DbContext.Add(Observed("2073972", "ABCDF", firstListedDaysAgo));
         void Bar(EquityListing line, int daysAgo) =>
             DbContext.Add(
                 new EquityDailyStockPrice
