@@ -170,7 +170,8 @@ public class EquityMarketCatalogTests
                 .FirdsVenueCodes.Should()
                 .AllSatisfy(mic => mic.Should().MatchRegex("^[A-Z0-9]{4}$"));
             market.HomeVenueCodes.Should().Contain(market.MarketIdentifierCodes);
-            market.HomeVenueCodes.Should().Contain(market.FirdsVenueCodes);
+            foreach (var mic in market.FirdsVenueCodes)
+                market.HomeVenueCodes.Should().Contain(mic);
             if (!SegmentFiledMarkets.Contains(market.Code))
             {
                 if (!catalogOnly)
