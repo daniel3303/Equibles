@@ -815,19 +815,16 @@ public class VenueDirectorySourceTests
         payload.RootElement.GetProperty("StatedCount").GetInt32().Should().Be(18);
         payload.RootElement.GetProperty("Shares").GetArrayLength().Should().Be(18);
         var observations = payload.RootElement.GetProperty("ReceiptObservations");
-        observations.GetProperty("ReadError")
-            .GetString()
-            .Should()
-            .Contain("0 depositary receipt sheets");
+        var readError = observations.GetProperty("ReadError").GetString();
+        readError.Should().Contain("0 depositary receipt sheets");
         observations.GetProperty("Rows").ValueKind.Should().Be(JsonValueKind.Null);
     }
 
     [Fact]
     public async Task Lse_StoresReceiptObservationsWithoutChangingTheShareSnapshot()
     {
-        using var baselineHttp = new HttpClient(
-            LseHandler(await Lse("instrument-list.trimmed.xlsx"))
-        );
+        var baselineHandler = LseHandler(await Lse("instrument-list.trimmed.xlsx"));
+        using var baselineHttp = new HttpClient(baselineHandler);
         var handler = LseHandler(await Lse("instrument-list.receipts.derived.xlsx"));
         using var http = new HttpClient(handler);
         using var db = LondonDatabase();
@@ -841,20 +838,18 @@ public class VenueDirectorySourceTests
         var baseline = await baselineSource.Capture(market, CancellationToken.None);
         var snapshot = await source.Capture(market, CancellationToken.None);
 
-        snapshot.Rows.Should()
-            .BeEquivalentTo(baseline.Rows, options => options.WithStrictOrdering());
+        var assertions = snapshot.Rows.Should();
+        assertions.BeEquivalentTo(baseline.Rows, options => options.WithStrictOrdering());
         snapshot.Excluded.Should().Be(baseline.Excluded);
-        handler.Requests.Select(request => request.Method)
-            .Should()
-            .Equal(HttpMethod.Get, HttpMethod.Get);
+        var methods = handler.Requests.Select(request => request.Method);
+        methods.Should().Equal(HttpMethod.Get, HttpMethod.Get);
         using var payload = JsonDocument.Parse(snapshot.PayloadJson);
         var root = payload.RootElement;
         root.GetProperty("MappingVersion").GetInt32().Should().Be(2);
         root.GetProperty("AsAt").GetString().Should().Be("2026-07-31");
         root.GetProperty("Rows").GetInt32().Should().Be(18);
-        var share = root.GetProperty("Shares")
-            .EnumerateArray()
-            .Single(row => row.GetProperty("Tidm").GetString() == "III");
+        var shares = root.GetProperty("Shares").EnumerateArray();
+        var share = shares.Single(row => row.GetProperty("Tidm").GetString() == "III");
         share.GetProperty("MarketSegmentCode").GetString().Should().Be("SET1");
         share.GetProperty("MifirIdentifier").GetString().Should().Be("SHRS");
 
@@ -864,26 +859,24 @@ public class VenueDirectorySourceTests
         observations.GetProperty("StatedCount").GetInt32().Should().Be(2);
         observations.GetProperty("ReadError").ValueKind.Should().Be(JsonValueKind.Null);
         var receipts = observations.GetProperty("Rows").EnumerateArray().ToArray();
-        receipts.Should()
-            .AllSatisfy(row =>
-                row.GetProperty("AdmissionReason")
-                    .GetString()
-                    .Should()
-                    .Contain("admission awaits verification")
+        var reasons = receipts.Select(row => row.GetProperty("AdmissionReason").GetString());
+        reasons.Should().OnlyContain(reason => reason.Contains("admission awaits verification"));
+        var lines = receipts.Select(row =>
+        {
+            var instrument = row.GetProperty("Instrument");
+            return (
+                instrument.GetProperty("Tidm").GetString(),
+                instrument.GetProperty("Isin").GetString(),
+                instrument.GetProperty("MifirIdentifier").GetString(),
+                instrument.GetProperty("MarketSegmentCode").GetString()
             );
-        receipts
-            .Select(row =>
-            {
-                var instrument = row.GetProperty("Instrument");
-                return (
-                    instrument.GetProperty("Tidm").GetString(),
-                    instrument.GetProperty("Isin").GetString(),
-                    instrument.GetProperty("MifirIdentifier").GetString(),
-                    instrument.GetProperty("MarketSegmentCode").GetString()
-                );
-            })
-            .Should()
-            .Equal(("ZZDR", "US0000000001", "DPRS", "IOBU"), ("ZZSH", "US0000000002", "SHRS", "IOBE"));
+        });
+        var expected = new[]
+        {
+            ("ZZDR", "US0000000001", "DPRS", "IOBU"),
+            ("ZZSH", "US0000000002", "SHRS", "IOBE"),
+        };
+        lines.Should().Equal(expected);
     }
 
     [Fact]
