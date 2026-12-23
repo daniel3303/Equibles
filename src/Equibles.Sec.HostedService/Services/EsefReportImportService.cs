@@ -41,12 +41,13 @@ public class EsefReportImportService(
     ILogger<EsefReportImportService> logger
 ) : IImporter
 {
-    // The index serves a hundred rows a page, which is what its own examples use.
-    internal const int IndexPageSize = 100;
+    // The host takes about as long over a thousand rows as over a hundred, so a large page makes the walk ten times
+    // shorter: fewer requests to it, and less to lose when a connection or the process stops midway.
+    internal const int IndexPageSize = 1_000;
 
     // A guard on the enumeration rather than a budget: the whole corpus was 25,912 filings when this was
     // written, so a pass that keeps asking for pages past this is reading something other than that index.
-    internal const int MaxIndexPages = 2_000;
+    internal const int MaxIndexPages = 200;
 
     /// <summary>
     /// The largest report this lane stores, equal to the extraction sweep's own parse ceiling: past it a

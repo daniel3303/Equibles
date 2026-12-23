@@ -145,8 +145,8 @@ public partial class XbrlFilingsClient(
         return XbrlFilingsParser.Read(json, Origin);
     }
 
-    // A page of the whole corpus waits out the host's refusals however long they last: giving up would restart a
-    // read hundreds of pages long from its first page.
+    // A page of the whole corpus waits out the host's refusals however long they last: giving up would restart the
+    // read of the whole index from its first page.
     public async Task<XbrlFilingPage> GetFilings(
         int pageNumber,
         int pageSize,
