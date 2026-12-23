@@ -245,7 +245,8 @@ public class RagSearchTools
                 context,
                 outcome.Chunks.Count,
                 maxResults,
-                outcome.Incomplete
+                outcome.Incomplete,
+                outcome.Unread
             );
         }
     }
@@ -861,6 +862,10 @@ public class RagSearchTools
                 McpToolErrorReason.Timeout
             );
         }
+        catch (FundPassagesUnreadException exception)
+        {
+            throw new McpToolFaultException(exception.Message, exception);
+        }
     }
 
     internal static bool TryParseSearchMatch(string value, out SearchMatch match)
@@ -882,6 +887,9 @@ public class RagSearchTools
     internal const string IncompleteNote =
         "_The search ran out of time, so these are the best-ranked excerpts found so far and more may match. Retry the same call for a complete ranking._";
 
+    internal const string UnreadNote =
+        "_Some of this fund's passages could not be read, so more may match. Retry the same call, or narrow it with a date window or a document type._";
+
     // Signposts a result shortfall so the caller knows relaxing filters (not paging or
     // retrying) is the next move. Empty results keep the plain empty-state message. An incomplete
     // search never claims only N matched: it stopped early, so a retry is the next move.
@@ -889,11 +897,14 @@ public class RagSearchTools
         string context,
         int returned,
         int requested,
-        bool incomplete = false
+        bool incomplete = false,
+        bool unread = false
     )
     {
         if (returned == 0)
             return context;
+        if (unread)
+            return context + UnreadNote;
         if (incomplete)
             return context + IncompleteNote;
         return returned < requested

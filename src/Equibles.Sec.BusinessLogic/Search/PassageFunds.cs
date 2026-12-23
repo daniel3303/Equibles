@@ -8,6 +8,12 @@ namespace Equibles.Sec.BusinessLogic.Search;
 /// <param name="InPart">Whether some of the passage belongs to no fund that is named.</param>
 public sealed record PassageFunds(IReadOnlyList<string> Names, bool InPart)
 {
+    /// <summary>
+    /// Where the filing's text is about a fund the passage does not speak of, so that nothing printed beside the passage
+    /// is taken from there.
+    /// </summary>
+    public IReadOnlyList<(int Start, int End)> OtherParts { get; init; } = [];
+
     /// <summary>What to print beside the passage.</summary>
     public string Label =>
         Names.Count == 0

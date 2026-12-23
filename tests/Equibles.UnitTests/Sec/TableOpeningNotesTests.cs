@@ -300,6 +300,34 @@ public class TableOpeningNotesTests
         Note(lines, "/b> | Holding | Shares | Value | | Smith " + cells, 1).Should().BeNull();
     }
 
+    [Fact]
+    public void Above_OpeningRowsStandInAnotherFundsPart_LeavesThemOutAndSaysSo()
+    {
+        string[] lines =
+        [
+            "Schedules", // 1
+            "| Growth Fund | Shares | Value |",
+            "| --- | --- | --- |",
+            "| Alpha | 10 | 20 |",
+            "| Value Fund | | |", // 5
+            "| Beta | 30 | 40 |",
+            "| Gamma | 50 | 60 |",
+        ];
+        var boundary = string.Join('\n', lines[..4]).Length + 1;
+        var notes = new TableOpeningNotes(lines);
+
+        var own = notes.Above(7, otherParts: [(10, boundary)]);
+        var open = notes.Above(7);
+
+        own.Should()
+            .Contain("| Value Fund | | |")
+            .And.Contain("belong to another fund's part are left out")
+            .And.Contain("from line 2.")
+            .And.NotContain("Growth Fund")
+            .And.NotContain("Alpha");
+        open.Should().Contain("| Growth Fund | Shares | Value |").And.NotContain("another fund");
+    }
+
     private static string Note(string[] lines, string content, int startLine) =>
         new TableOpeningNotes(lines).Above(
             new Chunk { Content = content, StartLineNumber = startLine },

@@ -288,9 +288,8 @@ public class RagManager : IRagManager
                 var content = RenderExcerptContent(excerpt);
                 if (!string.IsNullOrWhiteSpace(content))
                 {
-                    var fund = funds?.GetValueOrDefault(chunk.Id) is { } known
-                        ? $" — {known.Label}"
-                        : string.Empty;
+                    var known = funds?.GetValueOrDefault(chunk.Id);
+                    var fund = known == null ? string.Empty : $" — {known.Label}";
                     context.AppendLine(
                         chunk.StartLineNumber > 0
                             ? $"**Excerpt {chunk.Index + 1} (line ~{(chunk.StartLineNumber + excerpt.LinesAbove).ToString("N0", CultureInfo.InvariantCulture)}){fund}:**"
@@ -305,7 +304,9 @@ public class RagManager : IRagManager
                             tableNotes = await ReadTableNotes(group.Key.Id);
                         }
                         context.Append(
-                            textAsked ? tableNotes?.Above(chunk, excerpt) : OpeningNotLookedUp
+                            textAsked
+                                ? tableNotes?.Above(chunk, excerpt, known?.OtherParts)
+                                : OpeningNotLookedUp
                         );
                     }
                     context.AppendLine(content);

@@ -85,6 +85,9 @@ public class HybridChunkSearcher
     // pass has timed out: the keyword passes stay bounded at 10s unscoped and 11s scoped.
     private const int ReducedPassTimeoutSeconds = 2;
 
+    // How often a search looks for a fund's own passages past those that match in a sibling's part alone.
+    private const int MaxOwnPassageLooks = 5;
+
     public async Task<List<Chunk>> Search(
         string query,
         int maxResults,
@@ -138,48 +141,48 @@ public class HybridChunkSearcher
         CancellationToken cancellationToken = default
     )
     {
+        var queryVector = new QueryVector(_embeddingClient, query);
         if (string.IsNullOrWhiteSpace(fundSeriesId) || _fundPassages == null)
-            return await SearchIn(fund: null);
+            return await SearchIn(fund: null, cancellationToken);
 
-        var own = await _fundPassages.OwnScope(
-            fundSeriesId,
-            documentId,
-            documentTypes,
-            startDate,
-            endDate,
-            cancellationToken
-        );
+        // Both looks and the reads between them share one budget, so a fund costs no more time than a company.
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(_options.FundSearchTimeoutSeconds));
+
         var chunks = new List<Chunk>();
         var incomplete = false;
+        var unread = false;
         ChunkSearchTimeoutException timeout = null;
-        if (own != null)
+        try
         {
-            try
-            {
-                var found = await SearchIn(own);
-                incomplete = found.Incomplete;
-                chunks = await _fundPassages.CutToFund(
-                    fundSeriesId,
-                    found.Chunks,
-                    query,
-                    match,
-                    cancellationToken
-                );
-            }
-            catch (ChunkSearchTimeoutException exception)
-            {
-                _logger.LogWarning(
-                    exception,
-                    "Search of one fund's passages timed out; going on with the filings"
-                );
-                timeout = exception;
-            }
+            await SearchOwnPassages();
         }
+        catch (ChunkSearchTimeoutException exception)
+        {
+            _logger.LogWarning(
+                exception,
+                "Search of one fund's passages timed out; going on with the filings"
+            );
+            timeout = exception;
+        }
+        catch (OperationCanceledException exception)
+            when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(
+                exception,
+                "Search of one fund's passages used up its time; going on with the filings"
+            );
+            timeout = OutOfTime(exception);
+        }
+
         if (chunks.Count < maxResults)
         {
             try
             {
-                var rest = await SearchIn(FundPassageScope.WithoutSiblings(fundSeriesId));
+                var rest = await SearchIn(
+                    FundPassageScope.WithoutSiblings(fundSeriesId),
+                    budget.Token
+                );
                 incomplete |= rest.Incomplete;
                 chunks = chunks
                     .Concat(rest.Chunks)
@@ -192,15 +195,69 @@ public class HybridChunkSearcher
                 _logger.LogWarning(exception, "Search beside one fund's passages timed out");
                 timeout ??= exception;
             }
+            catch (OperationCanceledException exception)
+                when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(exception, "Search beside one fund's passages ran out of time");
+                timeout ??= OutOfTime(exception);
+            }
         }
+        // The semantic arm swallows a cancellation, so the caller's own is looked for here.
+        cancellationToken.ThrowIfCancellationRequested();
         if (chunks.Count == 0 && timeout != null)
             ExceptionDispatchInfo.Capture(timeout).Throw();
-        return new ChunkSearchOutcome(chunks, incomplete || timeout != null);
+        if (chunks.Count == 0 && unread)
+            throw new FundPassagesUnreadException();
+        return new ChunkSearchOutcome(chunks, incomplete || unread || timeout != null, unread);
 
-        Task<ChunkSearchOutcome> SearchIn(FundPassageScope fund) =>
+        // A passage that matched in a sibling's part alone took the place of a lower one of the fund's own, so the
+        // search runs again without it while such passages fill the answer.
+        async Task SearchOwnPassages()
+        {
+            using var ownBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+            ownBudget.CancelAfter(TimeSpan.FromSeconds(_options.FundSearchTimeoutSeconds / 2.0));
+            var own = await _fundPassages.OwnScope(
+                fundSeriesId,
+                documentId,
+                documentTypes,
+                startDate,
+                endDate,
+                ownBudget.Token
+            );
+            var texts = new Dictionary<Guid, string>();
+            for (var look = 1; own is { OwnChunkIds.Count: > 0 }; look++)
+            {
+                var found = await SearchIn(own, ownBudget.Token);
+                var cut = await _fundPassages.CutToFund(
+                    fundSeriesId,
+                    found.Chunks,
+                    query,
+                    match,
+                    texts,
+                    budget.Token
+                );
+                chunks = cut.Kept;
+                incomplete = found.Incomplete;
+                unread |= cut.Unread;
+                if (cut.Dropped.Count == 0 || found.Chunks.Count < maxResults)
+                    return;
+                if (look == MaxOwnPassageLooks)
+                    throw new ChunkSearchTimeoutException(
+                        "Passages of other funds filled every look at one fund's passages.",
+                        null
+                    );
+                own = own.Except(cut.Dropped);
+            }
+        }
+
+        static ChunkSearchTimeoutException OutOfTime(OperationCanceledException exception) =>
+            new("The search of one fund's filings exceeded its time budget.", exception);
+
+        Task<ChunkSearchOutcome> SearchIn(FundPassageScope fund, CancellationToken token) =>
             SearchScope(
                 fund,
                 query,
+                queryVector,
                 maxResults,
                 ticker,
                 excludeTickers,
@@ -211,13 +268,14 @@ public class HybridChunkSearcher
                 endDate,
                 disjunctiveFallback,
                 match,
-                cancellationToken
+                token
             );
     }
 
     private async Task<ChunkSearchOutcome> SearchScope(
         FundPassageScope fund,
         string query,
+        QueryVector queryVector,
         int maxResults,
         string ticker,
         IReadOnlyCollection<string> excludeTickers,
@@ -557,7 +615,7 @@ public class HybridChunkSearcher
         // requested it runs unscoped and the type filter is enforced post-fusion below.
         var vectorIds = await RankSemantically(
             fund,
-            query,
+            queryVector,
             bm25,
             corpusArmSafe,
             ticker,
@@ -728,7 +786,7 @@ public class HybridChunkSearcher
     // outlier scope must never end up WORSE ranked than it was under plain Pool mode.
     private async Task<List<Guid>> RankSemantically(
         FundPassageScope fund,
-        string query,
+        QueryVector queryVector,
         IReadOnlyList<Chunk> bm25Pool,
         bool corpusArmSafe,
         string ticker,
@@ -745,7 +803,7 @@ public class HybridChunkSearcher
             {
                 var corpus = await RankCorpus(
                     fund,
-                    query,
+                    queryVector,
                     ticker,
                     documentId,
                     documentType,
@@ -767,7 +825,7 @@ public class HybridChunkSearcher
 
         try
         {
-            return await RankPool(query, bm25Pool, cancellationToken);
+            return await RankPool(queryVector, bm25Pool, cancellationToken);
         }
         catch (Exception exception)
         {
@@ -789,7 +847,7 @@ public class HybridChunkSearcher
     // scales gracefully with backfill coverage and needs no ANN index — vectors are fetched by
     // chunk id through the unique (ChunkId, Model) index.
     private async Task<List<Guid>> RankPool(
-        string query,
+        QueryVector queryVector,
         IReadOnlyList<Chunk> candidates,
         CancellationToken cancellationToken
     )
@@ -801,8 +859,8 @@ public class HybridChunkSearcher
         if (pool.Count == 0)
             return [];
 
-        var queryVector = await _embeddingClient.GenerateEmbedding(query, cancellationToken);
-        if (queryVector == null)
+        var vector = await queryVector.Get(cancellationToken);
+        if (vector == null)
             return [];
 
         var storedVectors = await _embeddingRepository
@@ -813,7 +871,7 @@ public class HybridChunkSearcher
 
         var scored = new List<(Guid Id, double Similarity)>();
         foreach (var stored in storedVectors)
-            scored.Add((stored.ChunkId, CosineSimilarity(queryVector, stored.Vector.ToArray())));
+            scored.Add((stored.ChunkId, CosineSimilarity(vector, stored.Vector.ToArray())));
 
         return scored
             .OrderByDescending(entry => entry.Similarity)
@@ -825,7 +883,7 @@ public class HybridChunkSearcher
     // BM25 applies. Surfaces relevant chunks BM25 never retrieved.
     private async Task<List<Guid>> RankCorpus(
         FundPassageScope fund,
-        string query,
+        QueryVector queryVector,
         string ticker,
         Guid? documentId,
         DocumentType documentType,
@@ -834,13 +892,13 @@ public class HybridChunkSearcher
         CancellationToken cancellationToken
     )
     {
-        var queryVector = await _embeddingClient.GenerateEmbedding(query, cancellationToken);
-        if (queryVector == null)
+        var vector = await queryVector.Get(cancellationToken);
+        if (vector == null)
             return [];
 
         return fund == null
             ? await _embeddingRepository.SearchSimilarChunks(
-                queryVector,
+                vector,
                 _model,
                 _options.CandidatePoolSize,
                 ticker,
@@ -852,7 +910,7 @@ public class HybridChunkSearcher
             )
             : await _embeddingRepository.SearchSimilarChunks(
                 fund,
-                queryVector,
+                vector,
                 _model,
                 _options.CandidatePoolSize,
                 ticker,

@@ -24,6 +24,10 @@ public sealed class FundPassageScope
     public static FundPassageScope Own(string seriesId, IReadOnlyCollection<Guid> chunkIds) =>
         new(seriesId, chunkIds);
 
+    /// <summary>The fund's own passages without the ones already looked at.</summary>
+    public FundPassageScope Except(IReadOnlyCollection<Guid> chunkIds) =>
+        new(SeriesId, OwnChunkIds.Except(chunkIds).ToList());
+
     public static FundPassageScope WithoutSiblings(string seriesId) => new(seriesId, null);
 
     internal IQueryable<Chunk> Apply(IQueryable<Chunk> chunks, EquiblesFinancialDbContext context)

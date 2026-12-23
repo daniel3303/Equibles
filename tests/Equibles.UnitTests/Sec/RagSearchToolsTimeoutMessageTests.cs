@@ -100,6 +100,36 @@ public class RagSearchToolsTimeoutMessageTests
         );
     }
 
+    [Fact]
+    public async Task UnreadFundPassages_BecomeAFaultThatSaysNoMatchProvesNothing()
+    {
+        var fault = await Assert.ThrowsAsync<McpToolFaultException>(() =>
+            RagSearchTools.SearchOrTimeoutFault<List<Chunk>>(
+                () => throw new FundPassagesUnreadException(),
+                scoped: true
+            )
+        );
+
+        Assert.Equal(FundPassagesUnreadException.Advice, fault.Message);
+        Assert.Equal(McpToolErrorReason.ToolFault, fault.Reason);
+    }
+
+    [Fact]
+    public void ShortfallNote_UnreadFundPassages_DoesNotBlameTimeOrSayOnlyNMatched()
+    {
+        var note = RagSearchTools.AppendShortfallNote(
+            "excerpts\n",
+            2,
+            5,
+            incomplete: true,
+            unread: true
+        );
+
+        Assert.EndsWith(RagSearchTools.UnreadNote, note);
+        Assert.DoesNotContain("ran out of time", note);
+        Assert.DoesNotContain("Only 2", note);
+    }
+
     // An incomplete search stopped early, so "only N matched" would be false; it says to retry.
     [Fact]
     public void ShortfallNote_IncompleteSearch_SaysItRanOutOfTime_NotThatOnlyNMatched()

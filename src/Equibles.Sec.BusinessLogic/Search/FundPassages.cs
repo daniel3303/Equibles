@@ -65,14 +65,18 @@ public class FundPassages
     }
 
     /// <summary>
-    /// The passages with only the fund's own part of each. One that matched in another fund's part alone is left out,
-    /// and so is one that cannot be cut because its document could not be read.
+    /// The passages with only the fund's own part of each. One that matched in another fund's part alone is left out. So
+    /// is one that needs its document's text to be cut when that was not read, and the answer says so.
     /// </summary>
-    public async Task<List<Chunk>> CutToFund(
+    /// <param name="texts">
+    /// The texts read so far for this search, by document; null for one that could not be read. Each call adds its own.
+    /// </param>
+    public async Task<FundCut> CutToFund(
         string seriesId,
         IReadOnlyList<Chunk> chunks,
         string query,
         SearchMatch match,
+        Dictionary<Guid, string> texts,
         CancellationToken cancellationToken
     )
     {
@@ -86,25 +90,42 @@ public class FundPassages
             .GroupBy(section => section.DocumentId)
             .ToDictionary(group => group.Key, group => Join(group));
 
-        var texts = new Dictionary<Guid, string>();
-        var cut = new List<Chunk>();
+        var kept = new List<Chunk>();
+        var dropped = new List<Guid>();
+        var unread = false;
         foreach (var chunk in chunks)
         {
             var parts = Within(partsByDocument.GetValueOrDefault(chunk.DocumentId) ?? [], chunk);
             if (parts is [var whole] && whole == (chunk.StartPosition, chunk.EndPosition))
             {
-                cut.Add(chunk);
+                kept.Add(chunk);
                 continue;
             }
-            if (!texts.TryGetValue(chunk.DocumentId, out var text))
-                texts[chunk.DocumentId] = text =
-                    texts.Count < MaxDocumentTexts
-                        ? await ReadText(chunk.DocumentId, cancellationToken)
-                        : null;
-            if (text != null && BestPart(chunk, text, parts, query, match) is { } part)
-                cut.Add(part);
+            if (parts.Count == 0)
+            {
+                dropped.Add(chunk.Id);
+                continue;
+            }
+            if (
+                !texts.TryGetValue(chunk.DocumentId, out var text)
+                && texts.Count < MaxDocumentTexts
+            )
+                texts[chunk.DocumentId] = text = await ReadText(
+                    chunk.DocumentId,
+                    cancellationToken
+                );
+            // A text shorter than its parts is not the one they were found in.
+            if (text == null || parts[^1].End > text.Length)
+            {
+                unread = true;
+                dropped.Add(chunk.Id);
+            }
+            else if (BestPart(chunk, text, parts, query, match) is { } part)
+                kept.Add(part);
+            else
+                dropped.Add(chunk.Id);
         }
-        return cut;
+        return new FundCut(kept, dropped, unread);
     }
 
     /// <summary>
@@ -156,7 +177,13 @@ public class FundPassages
                     .Distinct()
                     .ToList(),
                 InPart: covered < chunk.EndPosition - chunk.StartPosition
-            );
+            )
+            {
+                OtherParts = sections[chunk.DocumentId]
+                    .Where(section => held.TrueForAll(own => own.SeriesId != section.SeriesId))
+                    .Select(section => (section.StartPosition, section.EndPosition))
+                    .ToList(),
+            };
         }
         return named;
     }
@@ -203,17 +230,28 @@ public class FundPassages
         // A passage whose every match stands in the other fund's part does not answer for this one.
         var foundByWords = SearchWords.CountHeld(telling, chunk.Content) > 0;
         return parts
-            .Where(part => part.End <= text.Length)
             .Select(part => PartOf(chunk, text, part))
             .Where(part => part.Content.Length > 0)
             .Where(part => match != SearchMatch.Phrase || HoldsPhrase(part.Content, words))
             .Select(part => (Part: part, Held: SearchWords.CountHeld(telling, part.Content)))
-            .Where(part => part.Held > 0 || !foundByWords)
+            .Where(part => part.Held > 0 || !foundByWords || HoldsForm(part.Part.Content, telling))
             .OrderByDescending(part => part.Held)
             .ThenByDescending(part => part.Part.Content.Length)
             .Select(part => part.Part)
             .FirstOrDefault();
     }
+
+    // The full-text fallback finds "fee" for "fees", so the fund's part can answer with another form of the word.
+    private static bool HoldsForm(string content, HashSet<string> words) =>
+        SearchWords.In(content).Any(held => words.Any(word => IsForm(held.Text, word)));
+
+    private static bool IsForm(string one, string other) =>
+        Math.Min(one.Length, other.Length) >= 3
+        && Math.Abs(one.Length - other.Length) <= 3
+        && (
+            one.StartsWith(other, StringComparison.Ordinal)
+            || other.StartsWith(one, StringComparison.Ordinal)
+        );
 
     private static bool HoldsPhrase(string content, List<SearchWord> phrase)
     {
@@ -247,6 +285,8 @@ public class FundPassages
 
     private async Task<string> ReadText(Guid documentId, CancellationToken cancellationToken)
     {
+        // The content store takes no token, so a search out of time stops before the next read.
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             var document = await _documents.GetWithContent(documentId, cancellationToken);

@@ -198,6 +198,30 @@ public class FundPassageSearchTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         market.Should().Contain("**Excerpt 2 (line ~5) — Growth Fund; Value Fund:**");
     }
 
+    [Fact]
+    public async Task SearchDocuments_FundSharesATable_PrintsNoRowOfTheSiblingAboveItsExcerpt()
+    {
+        const string growthRows =
+            "| Growth Fund | Shares | Value |\n| --- | --- | --- |\n| Alpha | 10 | 20 |\n";
+        const string valueRows = "| Value Fund | | |\n| Beta | 30 | 40 |\n| Gamma | 50 | 60 |\n";
+        var issuer = await SeedReport();
+        var schedule = AddDocument(issuer, growthRows + valueRows);
+        AddChunk(schedule, 0, 0, (growthRows + valueRows).Length);
+        DbContext.AddRange(
+            Declared(schedule, Growth, "Growth Fund"),
+            Declared(schedule, Value, "Value Fund"),
+            Section(schedule, Growth, 0, growthRows.Length),
+            Section(schedule, Value, growthRows.Length, (growthRows + valueRows).Length)
+        );
+        await DbContext.SaveChangesAsync();
+
+        var answer = await Tools().SearchDocuments("gamma", "VALUX");
+
+        answer.Should().Contain("| Gamma | 50 | 60 |").And.Contain("— Value Fund:**");
+        answer.Should().Contain("belong to another fund's part are left out");
+        answer.Should().NotContain("Growth Fund").And.NotContain("Alpha");
+    }
+
     private async Task<List<Chunk>> Search(
         string query,
         string fundSeriesId,
@@ -221,6 +245,8 @@ public class FundPassageSearchTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                 HybridChunkSearcherFactory.Bm25Only(DbContext, Passages()),
                 new EquityIssuerRepository(DbContext),
                 NullLogger<RagManager>(),
+                documentRepository: new DocumentRepository(DbContext),
+                fileManager: Files(),
                 fundPassages: Passages()
             ),
             new SecDocumentService(
@@ -278,23 +304,25 @@ public class FundPassageSearchTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         DbContext.AddRange(
             Declared(document, Growth, "Growth Fund"),
             Declared(document, Value, "Value Fund"),
-            new DocumentFundSection
-            {
-                DocumentId = document.Id,
-                SeriesId = Growth,
-                StartPosition = 0,
-                EndPosition = boundary,
-            },
-            new DocumentFundSection
-            {
-                DocumentId = document.Id,
-                SeriesId = Value,
-                StartPosition = boundary,
-                EndPosition = boundary + (ValueFee + ValueHolding).Length,
-            }
+            Section(document, Growth, 0, boundary),
+            Section(document, Value, boundary, boundary + (ValueFee + ValueHolding).Length)
         );
         await DbContext.SaveChangesAsync();
     }
+
+    private static DocumentFundSection Section(
+        Document document,
+        string seriesId,
+        int start,
+        int end
+    ) =>
+        new()
+        {
+            DocumentId = document.Id,
+            SeriesId = seriesId,
+            StartPosition = start,
+            EndPosition = end,
+        };
 
     private static DocumentFundSeries Declared(Document document, string seriesId, string name) =>
         new()
