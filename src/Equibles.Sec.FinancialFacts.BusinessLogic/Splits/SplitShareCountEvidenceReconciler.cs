@@ -201,13 +201,14 @@ public class SplitShareCountEvidenceReconciler
     )
     {
         var changed = new HashSet<Guid>();
-        foreach (var verdict in SplitShareCountEvidence.Evaluate(splits, counts))
+        var newCounts = SplitShareCountEvidence
+            .Evaluate(splits, counts)
+            .Where(verdict =>
+                verdict.Evidence != verdict.Split.ShareCountEvidence
+                || verdict.AsOf != verdict.Split.ShareCountEvidenceAsOf
+            );
+        foreach (var verdict in newCounts)
         {
-            if (
-                verdict.Evidence == verdict.Split.ShareCountEvidence
-                && verdict.AsOf == verdict.Split.ShareCountEvidenceAsOf
-            )
-                continue;
             var written = await _splitRepository.SetShareCountEvidence(
                 verdict.Split,
                 verdict.Evidence,
@@ -218,13 +219,14 @@ public class SplitShareCountEvidenceReconciler
             if (written > 0)
                 changed.Add(verdict.Split.Id);
         }
-        foreach (var verdict in SplitPerShareEvidence.Evaluate(splits, perShareFigures))
+        var newPerShare = SplitPerShareEvidence
+            .Evaluate(splits, perShareFigures)
+            .Where(verdict =>
+                verdict.Evidence != verdict.Split.PerShareEvidence
+                || verdict.AsOf != verdict.Split.PerShareEvidenceAsOf
+            );
+        foreach (var verdict in newPerShare)
         {
-            if (
-                verdict.Evidence == verdict.Split.PerShareEvidence
-                && verdict.AsOf == verdict.Split.PerShareEvidenceAsOf
-            )
-                continue;
             var written = await _splitRepository.SetPerShareEvidence(
                 verdict.Split,
                 verdict.Evidence,
