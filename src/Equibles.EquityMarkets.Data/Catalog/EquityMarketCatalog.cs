@@ -634,7 +634,13 @@ public static class EquityMarketCatalog
             "RON",
             ".RO",
             "Europe/Bucharest"
-        ),
+        ) with
+        {
+            AwaitsPrices = false,
+            SessionOpen = new(10, 0),
+            SessionClose = new(17, 45),
+            ClosingAuctionEnd = new(17, 50),
+        },
         RegisterMarket(
             "prague",
             "Prague Stock Exchange",
