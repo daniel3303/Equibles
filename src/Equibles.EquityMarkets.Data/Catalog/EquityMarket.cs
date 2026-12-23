@@ -32,7 +32,8 @@ public sealed record EquityMarket(
     public bool AllowsRequestedLinesElsewhere { get; init; }
 
     // Keeps the market out of customer directories and price readers while its price source is being proven.
-    // The register-led pass can verify lines privately during that time.
+    // The register-led pass stores confirmed lines and their claims as unverified listings.
+    // The first pass after opening verifies the lines.
     public bool AwaitsPrices { get; init; }
 
     // Set where a line of the market is never a company's main one, whatever happens to its other lines: a receipt trades
