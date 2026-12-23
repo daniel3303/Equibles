@@ -304,7 +304,7 @@ public class AumSnapshotDrainWorkerTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task DrainOnce_MissingListingGenerationRunsBeforeMaterializedQuarter()
+    public async Task DrainOnce_MissingRankingGenerationRunsBeforeMaterializedQuarter()
     {
         await SeedHoldings();
         var missingDate = new DateOnly(2025, 3, 31);
@@ -315,11 +315,10 @@ public class AumSnapshotDrainWorkerTests : IAsyncLifetime
             seed.AddRange(
                 new AumQuarterlySnapshot { ReportDate = Q4, DirtyAt = dirtyAt },
                 new AumQuarterlySnapshot { ReportDate = missingDate, DirtyAt = dirtyAt },
-                new StockQuarterlyListingActivity
+                new StockQuarterlyRankingActivity
                 {
                     EquityIssuerId = stockId,
                     ReportDate = Q4,
-                    PriceSeriesTicker = "AAPL",
                     CurrentShares = 1,
                 }
             );

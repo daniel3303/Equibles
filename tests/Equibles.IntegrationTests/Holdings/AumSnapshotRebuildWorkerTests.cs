@@ -271,6 +271,16 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
                         TopTenValue = 100_000,
                     }
                 );
+                seed.Add(
+                    new StockQuarterlyRankingActivity
+                    {
+                        EquityIssuerId = aapl.Id,
+                        ReportDate = quarter,
+                        CurrentShares = 1_000,
+                        CurrentValue = 100_000,
+                        CurrentFilerCount = 1,
+                    }
+                );
             }
             await seed.SaveChangesAsync();
         }
@@ -301,8 +311,13 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
             .Equal(quarters, "the backfill covers every quarter, not just the safety-net window");
     }
 
-    [Fact]
-    public async Task ExecuteAsync_ListingSnapshotsMissing_BackfillsBeyondSafetyNetWindow()
+    // A deploy that introduces one of these tables finds every other family complete.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecuteAsync_ListingOrRankingSnapshotsMissing_BackfillsBeyondSafetyNetWindow(
+        bool listingMissing
+    )
     {
         var quarters = Enumerable
             .Range(0, 5)
@@ -357,6 +372,20 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
                         StockCount = 1,
                     }
                 );
+                seed.Add(
+                    listingMissing
+                        ? new StockQuarterlyRankingActivity
+                        {
+                            EquityIssuerId = stock.Id,
+                            ReportDate = quarter,
+                        }
+                        : new StockQuarterlyListingActivity
+                        {
+                            EquityIssuerId = stock.Id,
+                            ReportDate = quarter,
+                            PriceSeriesTicker = "AAPL",
+                        }
+                );
             }
             await seed.SaveChangesAsync();
         }
@@ -372,18 +401,33 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
         await worker.StartAsync(cts.Token);
         await WaitForSnapshots(async ctx =>
             await ctx.Set<StockQuarterlyListingActivity>()
-                .CountAsync(row => row.EquityIssuerId == stock.Id && !row.IsCombined)
-            >= quarters.Count
+                .CountAsync(row => row.CurrentFilerCount == 1)
+                >= quarters.Count
+            && await ctx.Set<StockQuarterlyRankingActivity>()
+                .CountAsync(row => row.CurrentFilerCount == 1)
+                >= quarters.Count
         );
         await worker.StopAsync(CancellationToken.None);
 
         await using var read = FreshContext();
-        var listingQuarters = await read.Set<StockQuarterlyListingActivity>()
-            .Where(row => row.EquityIssuerId == stock.Id && !row.IsCombined)
-            .Select(row => row.ReportDate)
-            .OrderBy(date => date)
-            .ToListAsync();
-        listingQuarters.Should().Equal(quarters);
+        (
+            await read.Set<StockQuarterlyListingActivity>()
+                .Where(row => row.CurrentFilerCount == 1)
+                .Select(row => row.ReportDate)
+                .OrderBy(date => date)
+                .ToListAsync()
+        )
+            .Should()
+            .Equal(quarters);
+        (
+            await read.Set<StockQuarterlyRankingActivity>()
+                .Where(row => row.CurrentFilerCount == 1)
+                .Select(row => row.ReportDate)
+                .OrderBy(date => date)
+                .ToListAsync()
+        )
+            .Should()
+            .Equal(quarters);
     }
 
     [Fact]
@@ -472,6 +516,16 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
                         TopOneValue = 100_000,
                         TopFiveValue = 100_000,
                         TopTenValue = 100_000,
+                    }
+                );
+                seed.Add(
+                    new StockQuarterlyRankingActivity
+                    {
+                        EquityIssuerId = aapl.Id,
+                        ReportDate = quarter,
+                        CurrentShares = 1_000,
+                        CurrentValue = 100_000,
+                        CurrentFilerCount = 1,
                     }
                 );
             }
@@ -694,6 +748,17 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
                     TopOneValue = 100_000,
                     TopFiveValue = 100_000,
                     TopTenValue = 100_000,
+                    ComputedAt = computedAt,
+                }
+            );
+            seed.Add(
+                new StockQuarterlyRankingActivity
+                {
+                    EquityIssuerId = aapl.Id,
+                    ReportDate = quarter,
+                    CurrentShares = 1_000,
+                    CurrentValue = 100_000,
+                    CurrentFilerCount = 1,
                     ComputedAt = computedAt,
                 }
             );

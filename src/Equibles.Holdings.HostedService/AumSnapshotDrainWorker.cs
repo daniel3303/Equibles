@@ -113,7 +113,7 @@ public class AumSnapshotDrainWorker : BackgroundService
                 // holdings corpus before routine dirty generations are refreshed.
                 .OrderBy(s =>
                     dbContext
-                        .Set<StockQuarterlyListingActivity>()
+                        .Set<StockQuarterlyRankingActivity>()
                         .Any(a => a.ReportDate == s.ReportDate && !a.IsCombined)
                 )
                 .ThenBy(s => s.DirtyAt)

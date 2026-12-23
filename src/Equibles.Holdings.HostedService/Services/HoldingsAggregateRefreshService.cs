@@ -281,6 +281,10 @@ public class HoldingsAggregateRefreshService
                 .Set<StockQuarterlyListingActivity>()
                 .Where(row => row.IsCombined)
                 .ExecuteDeleteAsync(cancellationToken);
+            await dbContext
+                .Set<StockQuarterlyRankingActivity>()
+                .Where(row => row.IsCombined)
+                .ExecuteDeleteAsync(cancellationToken);
             return;
         }
 
@@ -298,6 +302,10 @@ public class HoldingsAggregateRefreshService
                 .ExecuteDeleteAsync(cancellationToken);
             await dbContext
                 .Set<StockQuarterlyListingActivity>()
+                .Where(row => row.IsCombined)
+                .ExecuteDeleteAsync(cancellationToken);
+            await dbContext
+                .Set<StockQuarterlyRankingActivity>()
                 .Where(row => row.IsCombined)
                 .ExecuteDeleteAsync(cancellationToken);
             return;
@@ -428,6 +436,21 @@ public class HoldingsAggregateRefreshService
             latest,
             isCombined: true,
             listingRows,
+            cancellationToken
+        );
+
+        await dbContext
+            .Set<StockQuarterlyRankingActivity>()
+            .Where(row => row.IsCombined && row.ReportDate != latest)
+            .ExecuteDeleteAsync(cancellationToken);
+        await ReplaceRankingActivitySnapshots(
+            dbContext,
+            latest,
+            previous,
+            isCombined: true,
+            rows.Select(row => (row.ToActivity(), row.ToChurn())).ToList(),
+            listingRows,
+            computedAt,
             cancellationToken
         );
     }
@@ -765,6 +788,10 @@ public class HoldingsAggregateRefreshService
                 [],
                 cancellationToken
             );
+            await dbContext
+                .Set<StockQuarterlyRankingActivity>()
+                .Where(row => row.ReportDate == reportDate && !row.IsCombined)
+                .ExecuteDeleteAsync(cancellationToken);
             return;
         }
 
@@ -957,41 +984,190 @@ public class HoldingsAggregateRefreshService
             .Where(s => s.ReportDate == reportDate && !currentStockIds.Contains(s.EquityIssuerId))
             .ExecuteDeleteAsync(cancellationToken);
 
+        var listingRows = listingActivity
+            .Select(row =>
+            {
+                // A listing with only prior-quarter rows is sold out this quarter: zeros,
+                // never nulls, so readers do not fall back to the live aggregate for it.
+                concentrationByListing.TryGetValue(
+                    (row.EquityIssuerId, row.PriceSeriesTicker),
+                    out var concentration
+                );
+                return new StockQuarterlyListingActivity
+                {
+                    EquityIssuerId = row.EquityIssuerId,
+                    ReportDate = reportDate,
+                    IsCombined = false,
+                    PriceSeriesTicker = row.PriceSeriesTicker,
+                    CurrentShares = row.CurrentShares,
+                    PreviousShares = row.PreviousShares,
+                    UnmatchedCurrentShares = row.UnmatchedCurrentShares,
+                    UnmatchedPreviousShares = row.UnmatchedPreviousShares,
+                    CurrentValue = concentration?.TotalValue ?? 0L,
+                    CurrentFilerCount = concentration?.HolderCount ?? 0,
+                    HolderValueSquaredSum = concentration?.ValueSquaredSum ?? 0d,
+                    TopOneValue = concentration?.TopOneValue ?? 0L,
+                    TopFiveValue = concentration?.TopFiveValue ?? 0L,
+                    TopTenValue = concentration?.TopTenValue ?? 0L,
+                    ComputedAt = computedAt,
+                };
+            })
+            .ToList();
         await ReplaceListingActivitySnapshots(
             dbContext,
             reportDate,
             isCombined: false,
-            listingActivity
-                .Select(row =>
-                {
-                    // A listing with only prior-quarter rows is sold out this quarter: zeros,
-                    // never nulls, so readers do not fall back to the live aggregate for it.
-                    concentrationByListing.TryGetValue(
-                        (row.EquityIssuerId, row.PriceSeriesTicker),
-                        out var concentration
-                    );
-                    return new StockQuarterlyListingActivity
-                    {
-                        EquityIssuerId = row.EquityIssuerId,
-                        ReportDate = reportDate,
-                        IsCombined = false,
-                        PriceSeriesTicker = row.PriceSeriesTicker,
-                        CurrentShares = row.CurrentShares,
-                        PreviousShares = row.PreviousShares,
-                        UnmatchedCurrentShares = row.UnmatchedCurrentShares,
-                        UnmatchedPreviousShares = row.UnmatchedPreviousShares,
-                        CurrentValue = concentration?.TotalValue ?? 0L,
-                        CurrentFilerCount = concentration?.HolderCount ?? 0,
-                        HolderValueSquaredSum = concentration?.ValueSquaredSum ?? 0d,
-                        TopOneValue = concentration?.TopOneValue ?? 0L,
-                        TopFiveValue = concentration?.TopFiveValue ?? 0L,
-                        TopTenValue = concentration?.TopTenValue ?? 0L,
-                        ComputedAt = computedAt,
-                    };
-                })
-                .ToList(),
+            listingRows,
             cancellationToken
         );
+        await ReplaceRankingActivitySnapshots(
+            dbContext,
+            reportDate,
+            hasPrevious ? previousReportDate : null,
+            isCombined: false,
+            rows.Select(row => (row.ToActivity(), row.ToChurn())).ToList(),
+            listingRows,
+            computedAt,
+            cancellationToken
+        );
+    }
+
+    // The market-wide rankings' rows (StockQuarterlyRankingActivity): the issuer row itself for an
+    // issuer without an exchange-traded product, else one row per product and one for its other
+    // lines. Shares come from the listing rows, already on one split basis, so a security's rows
+    // always sum to the listings they name.
+    private static async Task ReplaceRankingActivitySnapshots(
+        EquiblesFinancialDbContext dbContext,
+        DateOnly reportDate,
+        DateOnly? previousReportDate,
+        bool isCombined,
+        List<(MarketWideStockActivity Activity, MarketWideStockChurn Churn)> issuers,
+        List<StockQuarterlyListingActivity> listings,
+        DateTime computedAt,
+        CancellationToken cancellationToken
+    )
+    {
+        var productsByIssuer = (
+            await dbContext
+                .GetProductActivity(reportDate, previousReportDate ?? default, isCombined)
+                .ToListAsync(cancellationToken)
+        ).ToLookup(row => row.EquityIssuerId);
+        var listingsByIssuer = listings.ToLookup(row => row.EquityIssuerId);
+
+        var rows = new List<StockQuarterlyRankingActivity>();
+        foreach (var (activity, churn) in issuers)
+        {
+            var products = productsByIssuer[activity.CommonStockId].ToList();
+            if (products.Count == 0)
+            {
+                rows.Add(
+                    new StockQuarterlyRankingActivity
+                    {
+                        EquityIssuerId = activity.CommonStockId,
+                        CurrentShares = activity.CurrentShares,
+                        PreviousShares = activity.PreviousShares,
+                        CurrentValue = activity.CurrentValue,
+                        PreviousValue = activity.PreviousValue,
+                        UnmatchedCurrentShares = activity.UnmatchedCurrentShares,
+                        UnmatchedPreviousShares = activity.UnmatchedPreviousShares,
+                        UnmatchedCurrentValue = activity.UnmatchedCurrentValue,
+                        UnmatchedPreviousValue = activity.UnmatchedPreviousValue,
+                        CurrentFilerCount = activity.CurrentFilerCount,
+                        PreviousFilerCount = activity.PreviousFilerCount,
+                        NewFilerCount = churn.NewFilerCount,
+                        SoldOutFilerCount = churn.SoldOutFilerCount,
+                    }
+                );
+                continue;
+            }
+
+            var productTickers = products
+                .Where(product => product.EquityListingId != null)
+                .Select(product => product.ProductTicker)
+                .ToHashSet(StringComparer.Ordinal);
+            var sharesBySecurity = listingsByIssuer[activity.CommonStockId]
+                .ToLookup(listing =>
+                    productTickers.Contains(listing.PriceSeriesTicker)
+                        ? listing.PriceSeriesTicker
+                        : null
+                );
+            rows.AddRange(
+                products.Select(product =>
+                {
+                    var shares = sharesBySecurity[product.ProductTicker].ToList();
+                    return new StockQuarterlyRankingActivity
+                    {
+                        EquityIssuerId = product.EquityIssuerId,
+                        EquityListingId = product.EquityListingId,
+                        ProductTicker = product.ProductTicker,
+                        CurrentShares = shares.Sum(listing => listing.CurrentShares),
+                        PreviousShares = shares.Sum(listing => listing.PreviousShares),
+                        CurrentValue = product.CurrentValue,
+                        PreviousValue = product.PreviousValue,
+                        UnmatchedCurrentShares = shares.Sum(listing =>
+                            listing.UnmatchedCurrentShares
+                        ),
+                        UnmatchedPreviousShares = shares.Sum(listing =>
+                            listing.UnmatchedPreviousShares
+                        ),
+                        UnmatchedCurrentValue = product.UnmatchedCurrentValue,
+                        UnmatchedPreviousValue = product.UnmatchedPreviousValue,
+                        CurrentFilerCount = product.CurrentFilerCount,
+                        PreviousFilerCount = product.PreviousFilerCount,
+                        NewFilerCount = product.NewFilerCount,
+                        SoldOutFilerCount = product.SoldOutFilerCount,
+                    };
+                })
+            );
+        }
+        foreach (var row in rows)
+        {
+            row.ReportDate = reportDate;
+            row.PreviousReportDate = previousReportDate;
+            row.IsCombined = isCombined;
+            row.ComputedAt = computedAt;
+        }
+
+        await dbContext
+            .Set<StockQuarterlyRankingActivity>()
+            .Where(row => row.ReportDate == reportDate && row.IsCombined == isCombined)
+            .ExecuteDeleteAsync(cancellationToken);
+        if (rows.Count == 0)
+            return;
+
+        // An upsert, since another worker may have rebuilt the quarter after the delete.
+        await dbContext
+            .Set<StockQuarterlyRankingActivity>()
+            .UpsertRange(rows)
+            .On(row => new
+            {
+                row.EquityIssuerId,
+                row.ReportDate,
+                row.IsCombined,
+                row.EquityListingId,
+            })
+            .WhenMatched(
+                (_, incoming) =>
+                    new StockQuarterlyRankingActivity
+                    {
+                        ProductTicker = incoming.ProductTicker,
+                        PreviousReportDate = incoming.PreviousReportDate,
+                        CurrentShares = incoming.CurrentShares,
+                        PreviousShares = incoming.PreviousShares,
+                        CurrentValue = incoming.CurrentValue,
+                        PreviousValue = incoming.PreviousValue,
+                        UnmatchedCurrentShares = incoming.UnmatchedCurrentShares,
+                        UnmatchedPreviousShares = incoming.UnmatchedPreviousShares,
+                        UnmatchedCurrentValue = incoming.UnmatchedCurrentValue,
+                        UnmatchedPreviousValue = incoming.UnmatchedPreviousValue,
+                        CurrentFilerCount = incoming.CurrentFilerCount,
+                        PreviousFilerCount = incoming.PreviousFilerCount,
+                        NewFilerCount = incoming.NewFilerCount,
+                        SoldOutFilerCount = incoming.SoldOutFilerCount,
+                        ComputedAt = incoming.ComputedAt,
+                    }
+            )
+            .RunAsync(cancellationToken);
     }
 
     private static async Task ReplaceListingActivitySnapshots(

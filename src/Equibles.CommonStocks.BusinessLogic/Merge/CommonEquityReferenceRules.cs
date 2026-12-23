@@ -52,6 +52,12 @@ public static class CommonEquityReferenceRules
             RecordRemaps = false,
         },
         new("EquityIssuerPresentation") { OnCollision = EquityReferenceCollision.KeepSurvivor },
+        // A ranking row is derived from holdings; the next rebuild of its quarter sums both listings.
+        new("StockQuarterlyRankingActivity")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+            RecordRemaps = false,
+        },
         // The owner trigger forbids re-pointing a recorded corporate action, so one follows by re-insertion
         // under the survivor listing; an action already recorded there for the same date stands.
         new("CashDividend")
@@ -124,6 +130,10 @@ public static class CommonEquityReferenceRules
         new("HolderPositionCostBasis") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("StockQuarterlyHolderSignals") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("StockQuarterlyHolderOverlap") { OnCollision = EquityReferenceCollision.KeepSurvivor },
+        new("StockQuarterlyRankingActivity")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+        },
         // A book carries the revision of its own issuer's positions, a count per issuer: moved, it could match the
         // survivor's count and be served, or exceed it, which the builder never overwrites.
         new("Stock13FQuarterSummary") { DropRetired = true },
