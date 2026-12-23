@@ -299,6 +299,108 @@ public class NportDerivativeParserTests
         rows[0].UnrealizedAppreciation.Should().BeNull();
     }
 
+    // The page showed these eleven rows alike; their names and notionals now tell them apart.
+    [Fact]
+    public void LeveragedFund_NamesEachContractFromItsFiledTerms()
+    {
+        var contracts = Parse(LeveragedFund)
+            .Holdings.Select(h => (Holding: h, Contract: NportContract.Read(h.Derivatives)))
+            .Where(pair => pair.Contract != null)
+            .ToList();
+
+        var names = contracts
+            .Select(pair =>
+                NportContract.DisplayName(
+                    pair.Holding.Name,
+                    pair.Holding.AssetCategory,
+                    pair.Contract
+                )
+            )
+            .ToList();
+        names.Should().HaveCount(11).And.OnlyHaveUniqueItems();
+        names
+            .Should()
+            .Contain("Swap on NASDAQ-100 Index, Bank of America NA, ends 2027-11-04")
+            .And.OnlyContain(name => !name.Contains("N/A"));
+        contracts
+            .Sum(pair => pair.Contract.Notional)
+            .Should()
+            .BeApproximately(94_525_517_362.96m, 0.01m);
+    }
+
+    [Theory]
+    [InlineData(
+        "nport-p-0000910472-26-017278-excerpt.txt",
+        "NVDA 16OCT26 P196.50 FLEX",
+        "Written put option on NVIDIA CORP COM, strike USD 196.5"
+    )]
+    [InlineData(
+        MacroFund,
+        "FX Forward: BRL/USD settle 2025-01-03",
+        "Forward, buys BRL 2,198,000, sells USD 387,695.35"
+    )]
+    public void Contract_IsNamedByWhatItsKindStates(string file, string title, string start)
+    {
+        var contract = NportContract.Read(Holding(file, title).Derivatives);
+
+        contract.Name.Should().StartWith(start);
+        contract.Notional.Should().BeNull("the report states none, and none is computed");
+    }
+
+    [Fact]
+    public void SwaptionName_StatesTheSwapUnderIt()
+    {
+        var swaption = Parse("nport-p-0001099263-26-011047-excerpt.txt")
+            .Holdings.Single(h => Kind(h) == "SWO");
+
+        NportContract
+            .Read(swaption.Derivatives)
+            .Name.Should()
+            .Contain("swaption on swap on USD SOFR IRS 7/5/2058 REC FIXED")
+            .And.EndWith("expires 2028-06-30");
+    }
+
+    [Fact]
+    public void ContractWithSeveralNotionals_ListsThemInsteadOfPickingOne()
+    {
+        var contract = NportContract.Read([
+            new NportDerivative
+            {
+                Category = "OTH",
+                Description = "Variance swap",
+                NotionalAmount = 10.5m,
+                NotionalCurrency = "USD",
+            },
+            new NportDerivative
+            {
+                Ordinal = 1,
+                Part = NportDerivativePart.Notional,
+                NotionalAmount = 7m,
+                NotionalCurrency = "EUR",
+            },
+        ]);
+
+        contract.Name.Should().Be("Variance swap, notionals USD 10.5 and EUR 7");
+        contract.Notional.Should().BeNull();
+    }
+
+    [Fact]
+    public void DisplayName_KeepsAFiledNameAndSaysWhenTermsAreNotStored()
+    {
+        var swap = NportContract.Read([
+            new NportDerivative { Category = "SWP", ReferenceName = "S&P 500" },
+        ]);
+
+        NportContract
+            .DisplayName("Example Bank", "DE", swap)
+            .Should()
+            .Be("Example Bank: Swap on S&P 500");
+        NportContract.DisplayName("N/A", "DE", swap).Should().Be("Swap on S&P 500");
+        NportContract.DisplayName(null, "DE", null).Should().Be(NportContract.UnreadName);
+        NportContract.DisplayName("Apple Inc", "EC", null).Should().Be("Apple Inc");
+        NportContract.DisplayName(null, "DBT", null).Should().BeNull();
+    }
+
     private static List<NportDerivative> Contracts(NportFiling filing) =>
         filing
             .Holdings.SelectMany(h => h.Derivatives)
