@@ -13,10 +13,10 @@ namespace Equibles.Sec.FinancialFacts.Data.Models;
 public class ReleaseStatementRead
 {
     /// <summary>
-    /// Version of the matching rule. Raising it re-reads every release still inside the lane's
+    /// Version of the reading rules. Raising it re-reads every release still inside the lane's
     /// window; a rule change that can place or withdraw a figure needs a new version.
     /// </summary>
-    public const int CurrentMatcherVersion = 1;
+    public const int CurrentMatcherVersion = 2;
 
     [DatabaseGenerated(DatabaseGeneratedOption.None)]
     public Guid Id { get; set; } = Guid.NewGuid();
@@ -34,4 +34,7 @@ public class ReleaseStatementRead
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 
     public virtual List<ReleaseStatementFigure> Figures { get; set; } = [];
+
+    /// <summary>The fourth quarter a year-end release states, or null.</summary>
+    public virtual ReleaseStatedQuarter StatedQuarter { get; set; }
 }
