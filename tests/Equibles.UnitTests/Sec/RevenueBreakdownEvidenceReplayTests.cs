@@ -524,7 +524,10 @@ public class RevenueBreakdownEvidenceReplayTests
             row.PeriodStart,
             row.FiscalYear,
             rank
-        );
+        )
+        {
+            IsOperatingSegmentsQualified = row.Dimensions.Any(IsOperatingSegments),
+        };
     }
 
     private static CrossCutRevenueRow LegacyCrossCut(
@@ -548,7 +551,10 @@ public class RevenueBreakdownEvidenceReplayTests
             row.PeriodStart,
             row.FiscalYear,
             rank
-        );
+        )
+        {
+            IsOperatingSegmentsQualified = row.Dimensions.Any(IsOperatingSegments),
+        };
     }
 
     private static Dictionary<(DateOnly, string), IReadOnlyList<decimal>> LegacyTotals(
