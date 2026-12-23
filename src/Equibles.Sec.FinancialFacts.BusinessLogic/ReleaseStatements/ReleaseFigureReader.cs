@@ -14,6 +14,9 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.ReleaseStatements;
 /// reports do not cover yet, and their selection for one concept alias or one statement. A
 /// surface shows them beside its own facts, marked as the release's; they never join the facts
 /// a surface picks, derives or anchors on, since a release states part of a statement.
+/// One narrow exception lies outside this reader: a release-stated fourth-quarter EPS
+/// (<see cref="ReleaseStatedQuarter"/>) proven by the annual report may fill a withheld quarter;
+/// nothing else from a release enters a calculated figure.
 /// </summary>
 public static class ReleaseFigureReader
 {
