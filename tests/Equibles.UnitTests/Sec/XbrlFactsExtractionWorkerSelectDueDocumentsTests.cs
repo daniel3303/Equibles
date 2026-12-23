@@ -270,11 +270,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     [Theory]
     [InlineData("EightK", 0)]
     [InlineData("EightKa", 0)]
-    [InlineData("TenQ", Document.MaxXbrlFactsAttempts)]
-    public void SelectDueDocuments_EightKOrExhaustedPeriodicReport_IsNotPrecisionReplayed(
-        string form,
-        int attempts
-    )
+    public void SelectDueDocuments_EightK_IsNotPrecisionReplayed(string form, int attempts)
     {
         var document = Filing(
             XbrlFactExtractionService.PrecisionReplayVersion - 1,
@@ -291,6 +287,30 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             )
             .Should()
             .BeEmpty();
+    }
+
+    // A report whose calendar evidence is still missing for one old period stops at the retry limit
+    // with the rest of its facts saved, so an earlier reading's limit cannot hold for a new one.
+    [Theory]
+    [InlineData("TenK", XbrlFactExtractionService.PrecisionReplayVersion - 1)]
+    [InlineData("TenQ", 0)]
+    [InlineData("TwentyF", 8)]
+    [InlineData("EsefAnnualReport", 0)]
+    public void SelectDueDocuments_PeriodicReportAnEarlierVersionGaveUpOn_IsReplayed(
+        string form,
+        int version
+    )
+    {
+        var document = Filing(version, form, "2019-03-01");
+        document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+
+        XbrlFactsExtractionWorker
+            .SelectDueDocuments(
+                new[] { document }.AsQueryable(),
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable()
+            )
+            .Should()
+            .Equal(document);
     }
 
     private static Document Filing(int version, string form, string filed) =>

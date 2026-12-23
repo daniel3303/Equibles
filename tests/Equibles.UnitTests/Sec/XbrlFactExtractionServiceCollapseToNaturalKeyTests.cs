@@ -72,6 +72,19 @@ public class XbrlFactExtractionServiceCollapseToNaturalKeyTests
     // A rendering without a stated precision is exact.
     [InlineData("1339000@ 1300000@-5", "1339000@")]
     [InlineData("1339000@ 1339000@-3", "1339000@-3")]
+    // The largest amount a figure can hold leaves no room above it for its own rounding.
+    [InlineData("79228162514264337593543950330@-2", "79228162514264337593543950330@-2")]
+    [InlineData(
+        "79228162514264337593543950330@-2 79228162514264337593543950300@-3",
+        "79228162514264337593543950330@-2"
+    )]
+    [InlineData("-79228162514264337593543950330@-2", "-79228162514264337593543950330@-2")]
+    // However coarse or fine the stated precision, half of its last digit is exact.
+    [InlineData("0@-21 100000000000000000000@INF", "100000000000000000000@INF")]
+    [InlineData("0@-21 600000000000000000000@INF", null)]
+    [InlineData("0@-40 79228162514264337593543950335@INF", "79228162514264337593543950335@INF")]
+    [InlineData("0.0000000000000000000000000001@28 0@27", "0.0000000000000000000000000001@28")]
+    [InlineData("0.0000000000000000000000000001@INF 0@40", null)]
     // Beyond their precision the renderings disagree.
     [InlineData("1339000@-3 1400000@-5", null)]
     [InlineData("1339000@ 1339001@", null)]
