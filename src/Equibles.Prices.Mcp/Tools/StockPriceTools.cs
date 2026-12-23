@@ -550,11 +550,12 @@ public class StockPriceTools
                                 .GetByListing(listing.Venue.Id)
                                 .AnyAsync(p => p.Date > previous.Date && p.Date < price.Date)
                         );
-                    var missing = listing.Venue != null
+                    var missing =
+                        listing.Venue != null
                         && missingSessions.TryGetValue(listing.Venue.Id, out var gap)
                         && (hold == null || gap < hold.Session)
-                        ? (DateOnly?)gap
-                        : null;
+                            ? (DateOnly?)gap
+                            : null;
                     if (missing is { } missingDate)
                         reportedGaps.Add($"{rowSymbol} on {McpFormat.Invariant(missingDate, "yyyy-MM-dd")}");
                     var previousClose = venueSessionSkipped || missing != null
