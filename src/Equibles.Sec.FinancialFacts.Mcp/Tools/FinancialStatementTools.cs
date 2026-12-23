@@ -460,6 +460,12 @@ public class FinancialStatementTools
                 selectedYear,
                 conceptIdByKey
             );
+        // Revenue reads the total its filing proves where a part is tagged above it, before a quarter is
+        // derived from it, the figure the fact series shows for the period (RevenueTotalProof).
+        var revenueTotals = statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts))
+            ? await RevenueTotalFacts.Load(knownFacts, _financialConceptRepository, [stock.Id])
+            : RevenueTotals.None;
+        facts = revenueTotals.Read(facts);
         // A foreign filer's owners' profit tagged with the opposite sign reads the sign its filing
         // proves, before a quarter is derived from it (OwnersProfitSign).
         var ownersProfitSign = OwnersProfitSign.Unchanged(facts);
@@ -496,7 +502,9 @@ public class FinancialStatementTools
                 facts = StatementFourthQuarter.Append(
                     facts,
                     allEvidence,
-                    await PriorYearVintages(knownFacts, stock, selectedYear, conceptIds),
+                    revenueTotals.Read(
+                        await PriorYearVintages(knownFacts, stock, selectedYear, conceptIds)
+                    ),
                     statementLines,
                     conceptIdByKey,
                     rejectNegativeConceptIds,

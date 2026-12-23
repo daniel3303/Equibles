@@ -274,7 +274,12 @@ public class FinancialFactsTools
                         bankComponents.NetInterestIncome,
                         bankComponents.NoninterestIncome,
                         conceptPriority,
-                        bankComponents.InterestExpense
+                        bankComponents.InterestExpense,
+                        await RevenueTotalFacts.Load(
+                            _financialFactRepository,
+                            _financialConceptRepository,
+                            [stock.Id]
+                        )
                     );
                 }
                 // The operating-expenses and total-costs lines continue through a filer's

@@ -1,0 +1,861 @@
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
+
+namespace Equibles.UnitTests.Sec;
+
+/// <summary>
+/// A filing that states a part of revenue under the alias's first tag beside the total under a later
+/// one. Figures are the filers' own unless a test says otherwise, each filing's facts for one period.
+/// </summary>
+public class RevenueTotalProofTests
+{
+    private const string Revenues = "Revenues";
+    private const string Contract = "RevenueFromContractWithCustomerExcludingAssessedTax";
+    private const string ContractWithTax = "RevenueFromContractWithCustomerIncludingAssessedTax";
+    private const string SalesNet = "SalesRevenueNet";
+    private const string NetOfInterest = "RevenuesNetOfInterestExpense";
+    private const string GrossProfit = "GrossProfit";
+    private const string Cost = "CostOfGoodsAndServicesSold";
+    private const string CostOfRevenue = "CostOfRevenue";
+    private const string CostBeforeDepreciation =
+        "CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization";
+    private const string CostsAndExpenses = "CostsAndExpenses";
+    private const string OperatingExpenses = "OperatingExpenses";
+    private const string OperatingIncome = "OperatingIncomeLoss";
+    private const string Nonoperating = "NonoperatingIncomeExpense";
+    private const string Pretax =
+        "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest";
+
+    private static readonly Guid Issuer = Guid.NewGuid();
+
+    private static readonly Dictionary<
+        Guid,
+        (FactTaxonomy Taxonomy, string Tag)
+    > ConceptsById = RevenueTotalProof
+        .RevenueConcepts.Select(c => (c.Taxonomy, c.Tag))
+        .Concat(RevenueTotalProof.EvidencePairs)
+        .Distinct()
+        .ToDictionary(_ => Guid.NewGuid());
+
+    private static readonly Dictionary<Guid, int> RevenuePriority = RevenueTotalProof
+        .RevenueConcepts.Select((c, rank) => (Id: Id(c.Tag, c.Taxonomy), Rank: rank))
+        .ToDictionary(c => c.Id, c => c.Rank);
+
+    // Andersons 2015: "Revenues" holds a side line, and gross profit plus cost is the sales figure.
+    [Fact]
+    public void Settle_GrossProfitTiesToALargerFigure_RaisesThePart()
+    {
+        var facts = Year(
+            "0000821026-16-000068",
+            2015,
+            (Revenues, 5_447_000),
+            (SalesNet, 4_198_495_000),
+            (GrossProfit, 375_838_000),
+            (Cost, 3_822_657_000),
+            (OperatingExpenses, 338_114_000)
+        );
+
+        Shown(facts).Should().Be(4_198_495_000);
+    }
+
+    // NetApp fiscal 2026: the gross profit and the two steps to operating income name one figure.
+    [Fact]
+    public void Settle_OperatingIncomeAndGrossProfitAgree_RaisesThePart()
+    {
+        var facts = Filing(
+            "0001193125-26-259683",
+            new(2025, 4, 26),
+            new(2026, 4, 24),
+            (Revenues, 6_237_000_000),
+            (Contract, 6_925_000_000),
+            (GrossProfit, 4_899_000_000),
+            (Cost, 2_026_000_000),
+            (OperatingExpenses, 3_225_000_000),
+            (OperatingIncome, 1_674_000_000),
+            (Nonoperating, -26_000_000),
+            (Pretax, 1_648_000_000)
+        );
+
+        Shown(facts).Should().Be(6_925_000_000);
+        Settle(facts)
+            .Claims.Single()
+            .Identities.Should()
+            .Be(
+                RevenueIdentities.GrossProfit | RevenueIdentities.CostOfRevenueAndOperatingExpenses
+            );
+    }
+
+    // Alliance fiscal 2026 states no gross profit: cost, then operating expenses, leave its income.
+    [Fact]
+    public void Settle_TwoStepsAlone_RaisesThePart()
+    {
+        var facts = Filing(
+            "0001493152-26-042141",
+            new(2025, 7, 1),
+            new(2026, 6, 30),
+            (Revenues, 2_700_000),
+            (Contract, 1_148_986_000),
+            (CostBeforeDepreciation, 996_662_000),
+            (OperatingExpenses, 125_105_000),
+            (OperatingIncome, 27_219_000),
+            (Nonoperating, -8_405_000),
+            (Pretax, 18_814_000)
+        );
+
+        Shown(facts).Should().Be(1_148_986_000);
+    }
+
+    // Verra 2025: operating income and pretax income each lead back to the contract revenue.
+    [Fact]
+    public void Settle_CostsAndExpensesAgreeWithPretaxIncome_RaisesThePart()
+    {
+        var facts = Year(
+            "0001193125-26-067293",
+            2025,
+            (Revenues, 132_969_000),
+            (Contract, 979_079_000),
+            (CostsAndExpenses, 740_665_000),
+            (OperatingIncome, 238_414_000),
+            (Nonoperating, -43_432_000),
+            (Pretax, 194_982_000)
+        );
+
+        Shown(facts).Should().Be(979_079_000);
+    }
+
+    // Xponential 2025: only operating income ties, so the filing's own statement has to agree.
+    [Fact]
+    public void Settle_OperatingIncomeAlone_NeedsTheStatement()
+    {
+        var facts = Xponential();
+
+        Shown(facts).Should().Be(11_092_000);
+        Shown(facts, Statement(2025, (Contract, 314_879, false))).Should().Be(314_879_000);
+    }
+
+    // Blue Owl, first quarter of 2024: it states no operating income, only the pretax identity ties.
+    [Fact]
+    public void Settle_PretaxIncomeAlone_NeedsTheStatement()
+    {
+        DateOnly start = new(2024, 1, 1);
+        DateOnly end = new(2024, 3, 31);
+        var facts = Filing(
+            "0001823945-24-000041",
+            start,
+            end,
+            (Revenues, 120_161_000),
+            (Contract, 513_340_000),
+            (CostsAndExpenses, 357_734_000),
+            (Nonoperating, -28_822_000),
+            (Pretax, 126_784_000)
+        );
+
+        Shown(facts).Should().Be(120_161_000);
+        Shown(facts, Statement(end, "3 Months Ended", 1_000, (Contract, 513_340, false)))
+            .Should()
+            .Be(513_340_000);
+    }
+
+    // Keros 2025 states no cost but its operating expenses; a tie this loose needs the statement.
+    [Fact]
+    public void Settle_OperatingExpensesAlone_NeedsTheStatement()
+    {
+        var facts = Keros();
+
+        Shown(facts).Should().Be(243_864_000);
+        Shown(facts, Statement(2025, (Contract, 244_061, false))).Should().Be(244_061_000);
+    }
+
+    // The same filing with a cost of revenue: its operating expenses are no longer all its costs.
+    [Fact]
+    public void Settle_OperatingExpensesBesideACostOfRevenue_ProveNothing()
+    {
+        List<FinancialFact> facts =
+        [
+            .. Keros(),
+            .. Year("0001664710-26-000018", 2025, (CostOfRevenue, 1_000_000)),
+        ];
+
+        Shown(facts, Statement(2025, (Contract, 244_061, false))).Should().Be(243_864_000);
+    }
+
+    // Williams 2025: its smaller total is right, contract revenue being stated before derivatives.
+    [Fact]
+    public void Settle_TheFirstTagIsTheProvenTotal_KeepsIt()
+    {
+        var facts = Year(
+            "0000107263-26-000006",
+            2025,
+            (Revenues, 11_950_000_000),
+            (Contract, 14_899_000_000),
+            (CostsAndExpenses, 7_754_000_000),
+            (OperatingIncome, 4_196_000_000),
+            (Pretax, 3_625_000_000)
+        );
+
+        Shown(facts).Should().Be(11_950_000_000);
+    }
+
+    // Dollar Tree fiscal 2025: gross profit is on net sales, and other revenue comes on top.
+    [Fact]
+    public void Settle_GrossProfitAloneTiesToASmallerFigure_KeepsTheLarger()
+    {
+        var facts = Filing(
+            "0000935703-26-000025",
+            new(2025, 2, 2),
+            new(2026, 1, 31),
+            (Revenues, 19_411_800_000),
+            (Contract, 19_395_700_000),
+            (GrossProfit, 7_050_700_000),
+            (Cost, 12_345_000_000),
+            (OperatingIncome, 1_653_100_000),
+            (Pretax, 1_629_500_000)
+        );
+
+        Shown(facts).Should().Be(19_411_800_000);
+    }
+
+    // Rocky Mountain Chocolate fiscal 2015: a cost of sales ties to sales, all costs to revenues.
+    // Shell Midstream, second quarter of 2021: operating and pretax income each name another figure.
+    [Fact]
+    public void Settle_TwoFiguresTie_KeepsTheFirstTag()
+    {
+        var partialCosts = Filing(
+            "0001437749-15-011158",
+            new(2014, 3, 1),
+            new(2015, 2, 28),
+            (Revenues, 41_508_376),
+            (SalesNet, 32_100_824),
+            (GrossProfit, 11_884_991),
+            (CostOfRevenue, 20_215_833),
+            (CostsAndExpenses, 35_543_409),
+            (OperatingIncome, 5_964_967)
+        );
+        var conflicting = Filing(
+            "0001610466-21-000027",
+            new(2021, 4, 1),
+            new(2021, 6, 30),
+            (Revenues, 148_000_000),
+            (Contract, 134_000_000),
+            (CostsAndExpenses, 83_000_000),
+            (OperatingIncome, 65_000_000),
+            (Nonoperating, 115_000_000),
+            (Pretax, 166_000_000)
+        );
+
+        Shown(partialCosts).Should().Be(41_508_376);
+        Shown(conflicting).Should().Be(148_000_000);
+    }
+
+    // Labcorp 2015 states two costs, each tying to another revenue figure, so neither is an operand.
+    // MKS, first quarter of 2018: three cost figures, beside contract revenue a thousand times too high.
+    [Fact]
+    public void Settle_ACostStatedTwice_ProvesNothing()
+    {
+        var facts = Year(
+            "0000920148-16-000162",
+            2015,
+            (SalesNet, 8_505_700_000),
+            (Revenues, 8_680_100_000),
+            (GrossProfit, 2_903_300_000),
+            (CostOfRevenue, 5_776_800_000),
+            (Cost, 5_602_400_000),
+            (OperatingIncome, 1_002_900_000)
+        );
+        var scaleError = Filing(
+            "0001193125-18-155740",
+            new(2018, 1, 1),
+            new(2018, 3, 31),
+            (Contract, 554_275_000_000),
+            (SalesNet, 554_275_000),
+            (GrossProfit, 262_855_000),
+            ("CostOfGoodsSold", 261_321_000),
+            ("CostOfServices", 30_099_000),
+            (Cost, 291_420_000),
+            (OperatingIncome, 131_639_000)
+        );
+
+        Settle(facts).Claims.Should().BeEmpty();
+        Settle(scaleError).Claims.Should().BeEmpty();
+    }
+
+    // Iridium, first quarter of 2018: contract revenue tagged a thousand times too high gives way.
+    [Fact]
+    public void Settle_AScaleErrorAboveTheProvenTotal_LowersToTheTotal()
+    {
+        var facts = Filing(
+            "0001418819-18-000010",
+            new(2018, 1, 1),
+            new(2018, 3, 31),
+            (Contract, 89_742_000_000),
+            (SalesNet, 119_148_000),
+            ("CostOfGoodsSold", 15_214_000),
+            (CostsAndExpenses, 99_709_000),
+            (OperatingIncome, 19_439_000),
+            (Nonoperating, -4_128_000),
+            (Pretax, 15_311_000)
+        );
+
+        Shown(facts).Should().Be(119_148_000);
+    }
+
+    // Round numbers: operating expenses of 80 already hold the cost of 30, so 100 is the revenue and
+    // counting the cost again would "prove" 130.
+    [Fact]
+    public void Settle_OperatingExpensesThatHoldTheCost_DoNotCountItTwice()
+    {
+        var facts = Year(
+            "0000000000-26-000001",
+            2025,
+            (Contract, 100),
+            (Revenues, 90),
+            (SalesNet, 130),
+            (OperatingExpenses, 80),
+            (CostOfRevenue, 30),
+            (OperatingIncome, 20)
+        );
+
+        Shown(facts).Should().Be(90);
+    }
+
+    // Coterra 2024: costs tie to contract revenue only because small lines cancel, and the statement's
+    // marked total is the other figure. SM Energy, third quarter of 2025: a rounding tie, the same way.
+    [Fact]
+    public void Settle_TheStatementStatesAnotherTotal_KeepsTheFirstTag()
+    {
+        var coterra = Year(
+            "0000858470-25-000075",
+            2024,
+            (Revenues, 5_458_000_000),
+            (Contract, 5_461_000_000),
+            ("DirectOperatingCosts", 658_000_000),
+            (CostsAndExpenses, 4_072_000_000),
+            (OperatingIncome, 1_389_000_000),
+            (Pretax, 1_345_000_000)
+        );
+        DateOnly end = new(2025, 9, 30);
+        var smEnergy = Filing(
+            "0000893538-26-000147",
+            new(2025, 7, 1),
+            end,
+            (Revenues, 812_000_000),
+            (ContractWithTax, 811_000_000),
+            (CostsAndExpenses, 565_000_000),
+            (OperatingIncome, 246_000_000),
+            (Pretax, 204_000_000)
+        );
+
+        Shown(
+                coterra,
+                Statement(
+                    new(2024, 12, 31),
+                    "12 Months Ended",
+                    1_000_000,
+                    (Contract, 5_461, false),
+                    (Revenues, 5_458, true)
+                )
+            )
+            .Should()
+            .Be(5_458_000_000);
+        Shown(
+                smEnergy,
+                Statement(
+                    end,
+                    "3 Months Ended",
+                    1_000_000,
+                    (ContractWithTax, 811, false),
+                    (Revenues, 812, true)
+                )
+            )
+            .Should()
+            .Be(812_000_000);
+    }
+
+    // The statement refuses even what two identities prove (Verra's figures under another total).
+    [Fact]
+    public void Settle_TheStatementContradictsTwoIdentities_KeepsTheFirstTag()
+    {
+        var facts = Year(
+            "0001193125-26-067293",
+            2025,
+            (Revenues, 132_969_000),
+            (Contract, 979_079_000),
+            (CostsAndExpenses, 740_665_000),
+            (OperatingIncome, 238_414_000),
+            (Nonoperating, -43_432_000),
+            (Pretax, 194_982_000)
+        );
+
+        Shown(facts, Statement(2025, (Revenues, 132_969, true), (Contract, 979_079, false)))
+            .Should()
+            .Be(132_969_000);
+    }
+
+    // Lands' End fiscal 2024: its costs and expenses leave out the cost of sales, so they add up to the
+    // gross profit, a figure no revenue tag states. The statement's only revenue line settles it.
+    [Fact]
+    public void Settle_AnIdentityMatchesNoFigure_NeedsTheStatement()
+    {
+        DateOnly end = new(2025, 1, 31);
+        var facts = LandsEnd();
+
+        Shown(facts).Should().Be(1_154_442_000);
+        Shown(facts, Statement(end, "12 Months Ended", 1_000, (Contract, 1_362_935, false)))
+            .Should()
+            .Be(1_362_935_000);
+        // The same filing, had its statement marked two totals.
+        Shown(
+                facts,
+                Statement(
+                    end,
+                    "12 Months Ended",
+                    1_000,
+                    (Contract, 1_362_935, true),
+                    (Revenues, 1_154_442, true)
+                )
+            )
+            .Should()
+            .Be(1_154_442_000);
+    }
+
+    // Teradata, nine months of 2018: operating and pretax income agree on 737M, a relationship of
+    // their own, so the statement cannot settle the gross profit's figure.
+    [Fact]
+    public void Settle_TwoIdentitiesAgreeOnNoFigure_KeepsTheFirstTag()
+    {
+        DateOnly end = new(2018, 9, 30);
+        var facts = Filing(
+            "0000816761-18-000036",
+            new(2018, 1, 1),
+            end,
+            (Revenues, 27_000_000),
+            (Contract, 1_576_000_000),
+            (GrossProfit, 737_000_000),
+            (Cost, 839_000_000),
+            (CostsAndExpenses, 717_000_000),
+            (OperatingIncome, 20_000_000),
+            (Nonoperating, -12_000_000),
+            (Pretax, 8_000_000)
+        );
+
+        Settle(facts, Statement(end, "9 Months Ended", 1_000_000, (Contract, 1_576, true)))
+            .Claims.Should()
+            .BeEmpty();
+    }
+
+    // Lazard 2024 states revenue before and after interest expense, two totals its costs cannot choose
+    // between.
+    [Fact]
+    public void Settle_RevenueNetOfInterestExpense_NeverReplacesTheGrossFigure()
+    {
+        var facts = Year(
+            "0001311370-26-000008",
+            2024,
+            (Revenues, 3_139_904_000),
+            (NetOfInterest, 3_051_837_000),
+            (CostsAndExpenses, 2_665_365_000),
+            (OperatingIncome, 386_472_000)
+        );
+
+        Shown(facts, Statement(2024, (NetOfInterest, 3_051_837, false)))
+            .Should()
+            .Be(3_139_904_000);
+    }
+
+    // Philip Morris 2022 states revenue with and without excise taxes; the figure without them, the
+    // one its gross profit is on, already ranks first.
+    [Fact]
+    public void Settle_RevenueWithExciseTaxes_IsNotRaised()
+    {
+        var facts = Year(
+            "0001413329-23-000025",
+            2022,
+            (Contract, 31_762_000_000),
+            (ContractWithTax, 80_669_000_000),
+            (GrossProfit, 20_360_000_000),
+            (Cost, 11_402_000_000),
+            (OperatingIncome, 12_246_000_000),
+            ("InterestIncomeExpenseNet", -588_000_000),
+            (Pretax, 11_634_000_000)
+        );
+
+        Shown(facts).Should().Be(31_762_000_000);
+    }
+
+    // A filing with both bank components keeps the bank rule even where an identity ties (Verra's
+    // figures, with the two components added).
+    [Fact]
+    public void Settle_AFilingWithBankComponents_LeavesTheBankRule()
+    {
+        var facts = Year(
+            "0001193125-26-067293",
+            2025,
+            (Revenues, 132_969_000),
+            (Contract, 979_079_000),
+            (CostsAndExpenses, 740_665_000),
+            (OperatingIncome, 238_414_000),
+            (Nonoperating, -43_432_000),
+            (Pretax, 194_982_000),
+            ("InterestIncomeExpenseNet", 677_000_000),
+            ("NoninterestIncome", 460_000_000)
+        );
+
+        Settle(facts).Claims.Should().BeEmpty();
+    }
+
+    // Noah restated 2015 to the thousand. The latest reading and the original one keep the filing each
+    // read before, and show the total that filing proves.
+    [Fact]
+    public void Read_EachReading_KeepsItsFilingAndTakesThatFilingsTotal()
+    {
+        const string first = "0001193125-17-131403";
+        const string restated = "0001193125-18-140948";
+        List<FinancialFact> facts =
+        [
+            .. Year(
+                first,
+                2015,
+                (Revenues, 1_114_710_141),
+                (SalesNet, 2_119_927_841),
+                (CostsAndExpenses, 1_561_151_893),
+                (OperatingIncome, 558_775_948),
+                (Nonoperating, 76_058_379),
+                (Pretax, 634_834_327)
+            ),
+            .. Year(
+                restated,
+                2015,
+                (Revenues, 1_114_711_000),
+                (SalesNet, 2_119_927_000),
+                (CostsAndExpenses, 1_561_151_000),
+                (OperatingIncome, 558_776_000),
+                (Nonoperating, 76_060_000),
+                (Pretax, 634_836_000)
+            ),
+        ];
+        var revenue = RevenueOf(facts);
+        var read = Settle(facts).Read(revenue);
+
+        foreach (var original in new[] { false, true })
+        {
+            var before = Pick(revenue, original);
+            var after = Pick(read, original);
+
+            before.AccessionNumber.Should().Be(original ? first : restated);
+            after.AccessionNumber.Should().Be(before.AccessionNumber);
+            after.Value.Should().Be(original ? 2_119_927_841 : 2_119_927_000);
+            after.FinancialConceptId.Should().Be(Id(SalesNet));
+        }
+    }
+
+    // The original reading judges the first filing alone: without that filing's own proof the later
+    // filing's lends it nothing, and the period, corrected in one filing only, stays as it is.
+    [Fact]
+    public void Read_OnlyTheRestatementIsProven_LeavesTheFirstFilingsFigure()
+    {
+        List<FinancialFact> facts =
+        [
+            .. Year(
+                "0001193125-17-131403",
+                2015,
+                (Revenues, 1_114_710_141),
+                (SalesNet, 2_119_927_841)
+            ),
+            .. Year(
+                "0001193125-18-140948",
+                2015,
+                (Revenues, 1_114_711_000),
+                (SalesNet, 2_119_927_000),
+                (CostsAndExpenses, 1_561_151_000),
+                (OperatingIncome, 558_776_000),
+                (Nonoperating, 76_060_000),
+                (Pretax, 634_836_000)
+            ),
+        ];
+
+        Pick(Settle(facts).Read(RevenueOf(facts)), asOriginallyReported: true)
+            .Value.Should()
+            .Be(1_114_710_141);
+    }
+
+    // Lands' End fiscal 2024: every period its first tag states is proven, so the year is corrected
+    // whole; with either figure left on the part no fourth quarter could be worked out, so both hold.
+    [Fact]
+    public void Settle_APartOfTheYearIsUnproven_HoldsTheYear()
+    {
+        DateOnly start = new(2024, 2, 3);
+        var year = Claimed("0000950170-25-046044", start, new(2025, 1, 31), 1_154_442_000, 1_362_935_000);
+        var nineMonths = Claimed(
+            "0001193125-25-312757",
+            start,
+            new(2024, 11, 1),
+            772_589_000,
+            921_272_000
+        );
+        var facts = RevenueOf([.. year.Facts, .. nineMonths.Facts]);
+
+        RevenueTotalProof
+            .Settle([year.Claim, nineMonths.Claim], NoStatements, facts)
+            .Claims.Should()
+            .HaveCount(2);
+        RevenueTotalProof.Settle([year.Claim], NoStatements, facts).Claims.Should().BeEmpty();
+        RevenueTotalProof.Settle([nineMonths.Claim], NoStatements, facts).Claims.Should().BeEmpty();
+    }
+
+    // Interpace 2022: later filings restated the total's tag for the first two quarters, and a quarter
+    // is never worked out across a restatement, so the whole year keeps the figures it shows.
+    [Fact]
+    public void Settle_TheTotalWasRestatedInsideTheYear_HoldsTheYear()
+    {
+        DateOnly start = new(2022, 1, 1);
+        DateOnly march = new(2022, 3, 31);
+        DateOnly june = new(2022, 6, 30);
+        DateOnly september = new(2022, 9, 30);
+        var corrected = new[]
+        {
+            Claimed("0001493152-23-009106", start, new(2022, 12, 31), 5_678_000, 31_838_000),
+            Claimed("0001493152-23-039909", start, september, 5_678_000, 23_506_000),
+            Claimed("0001493152-23-039909", new(2022, 7, 1), september, 1_267_000, 8_189_000),
+            Claimed("0001493152-23-027295", start, june, 4_410_000, 15_318_000),
+            Claimed("0001493152-23-027295", new(2022, 4, 1), june, 1_956_000, 7_395_000),
+            Claimed("0001493152-23-016658", start, march, 2_454_000, 7_923_000),
+        };
+        List<FinancialFact> originals =
+        [
+            .. Filing("0001493152-22-032191", start, september, (Contract, 23_506_000)),
+            .. Filing("0001493152-22-022932", start, june, (Contract, 19_728_000)),
+            .. Filing("0001493152-22-022932", new(2022, 4, 1), june, (Contract, 9_351_000)),
+            .. Filing("0001493152-22-013869", start, march, (Contract, 10_377_000)),
+        ];
+        var claims = corrected.Select(c => c.Claim).ToList();
+        var facts = corrected.SelectMany(c => c.Facts).ToList();
+
+        RevenueTotalProof
+            .Settle(claims, NoStatements, facts)
+            .Claims.Should()
+            .HaveCount(claims.Count);
+        RevenueTotalProof
+            .Settle(claims, NoStatements, [.. facts, .. originals])
+            .Claims.Should()
+            .BeEmpty();
+    }
+
+    // Beeline, first quarter of 2022: its first tag also states two months ending the same day, the span
+    // the reader shows today. Correcting the quarter alone would show the quarter instead, so it holds.
+    [Fact]
+    public void Settle_AShorterPeriodEndsTheSameDay_HoldsTheQuarter()
+    {
+        const string accession = "0001493152-22-013773";
+        DateOnly end = new(2022, 3, 31);
+        List<FinancialFact> facts =
+        [
+            .. Filing(
+                accession,
+                new(2022, 1, 1),
+                end,
+                (Revenues, 2_270_286),
+                (Contract, 2_052_328)
+            ),
+            .. Filing(accession, new(2022, 2, 1), end, (Revenues, 687_700)),
+        ];
+        var claim = ClaimFor(accession, new(2022, 1, 1), end, 2_270_286, 2_052_328);
+
+        RevenueTotalProof.Settle([claim], NoStatements, facts).Claims.Should().BeEmpty();
+    }
+
+    // The statement line picks the total in the part's place, and names the tag the filing states.
+    [Fact]
+    public void PickConceptFact_ThePartGaveItsPlace_NamesTheTotalsTag()
+    {
+        var facts = Xponential();
+        var read = Settle(facts, Statement(2025, (Contract, 314_879, false)))
+            .Read(RevenueOf(facts));
+        var byConcept = StatementLineFacts.PickCurrentlyReportedByConcept(
+            read,
+            SecFiscalPeriod.FullYear
+        );
+
+        byConcept[Id(Revenues)].Value.Should().Be(314_879_000);
+        byConcept[Id(Revenues)].FinancialConceptId.Should().Be(Id(Contract));
+        byConcept[Id(Contract)].Value.Should().Be(314_879_000);
+    }
+
+    private static readonly ILookup<string, ReportedStatementPayload> NoStatements =
+        Array.Empty<ReportedStatementPayload>().ToLookup(_ => "");
+
+    private static List<FinancialFact> Xponential() =>
+        Year(
+            "0001802156-26-000016",
+            2025,
+            (Revenues, 11_092_000),
+            (Contract, 314_879_000),
+            (CostsAndExpenses, 295_031_000),
+            (OperatingIncome, 19_848_000),
+            (Pretax, -52_349_000)
+        );
+
+    private static List<FinancialFact> Keros() =>
+        Year(
+            "0001664710-26-000018",
+            2025,
+            (Revenues, 243_864_000),
+            (Contract, 244_061_000),
+            (OperatingExpenses, 176_492_000),
+            (OperatingIncome, 67_569_000),
+            (Nonoperating, 24_328_000),
+            (Pretax, 91_897_000)
+        );
+
+    private static List<FinancialFact> LandsEnd() =>
+        Filing(
+            "0000950170-25-046044",
+            new(2024, 2, 3),
+            new(2025, 1, 31),
+            (Revenues, 1_154_442_000),
+            (Contract, 1_362_935_000),
+            (GrossProfit, 653_345_000),
+            (Cost, 709_590_000),
+            (CostsAndExpenses, 602_388_000),
+            (OperatingIncome, 50_957_000)
+        );
+
+    private static (RevenueTotalClaim Claim, List<FinancialFact> Facts) Claimed(
+        string accession,
+        DateOnly start,
+        DateOnly end,
+        decimal part,
+        decimal total
+    ) =>
+        (
+            ClaimFor(accession, start, end, part, total),
+            Filing(accession, start, end, (Revenues, part), (Contract, total))
+        );
+
+    private static RevenueTotalClaim ClaimFor(
+        string accession,
+        DateOnly start,
+        DateOnly end,
+        decimal part,
+        decimal total
+    ) =>
+        new(
+            new RevenueFiling(Issuer, accession, "USD", start, end),
+            Id(Revenues),
+            new HashSet<Guid> { Id(Revenues) },
+            Id(Contract),
+            part,
+            total,
+            RevenueIdentities.GrossProfit,
+            NeedsStatement: false
+        );
+
+    // What the alias shows for the one period the facts state, once the verdict is read.
+    private static decimal Shown(
+        IReadOnlyCollection<FinancialFact> facts,
+        params ReportedStatementPayload[] statements
+    ) => Pick(Settle(facts, statements).Read(RevenueOf(facts))).Value;
+
+    private static FinancialFact Pick(
+        IReadOnlyCollection<FinancialFact> revenue,
+        bool asOriginallyReported = false
+    ) => FinancialFactSeriesShaper.PickBestFact(revenue, RevenuePriority, asOriginallyReported);
+
+    private static RevenueTotals Settle(
+        IReadOnlyCollection<FinancialFact> facts,
+        params ReportedStatementPayload[] statements
+    )
+    {
+        var revenue = RevenueOf(facts);
+        return RevenueTotalProof.Settle(
+            RevenueTotalProof.Claims(
+                RevenueTotalProof.Competing(revenue),
+                facts
+                    .Where(f =>
+                        RevenueTotalProof.EvidencePairs.Contains(ConceptsById[f.FinancialConceptId])
+                    )
+                    .ToList(),
+                ConceptsById
+            ),
+            statements.ToLookup(_ => facts.First().AccessionNumber),
+            revenue
+        );
+    }
+
+    private static List<FinancialFact> RevenueOf(IEnumerable<FinancialFact> facts) =>
+        facts.Where(f => RevenuePriority.ContainsKey(f.FinancialConceptId)).ToList();
+
+    private static Guid Id(string tag, FactTaxonomy taxonomy = FactTaxonomy.UsGaap) =>
+        ConceptsById.Single(c => c.Value == (taxonomy, tag)).Key;
+
+    private static List<FinancialFact> Year(
+        string accession,
+        int year,
+        params (string Tag, decimal Value)[] figures
+    ) => Filing(accession, new(year, 1, 1), new(year, 12, 31), figures);
+
+    private static List<FinancialFact> Filing(
+        string accession,
+        DateOnly start,
+        DateOnly end,
+        params (string Tag, decimal Value)[] figures
+    )
+    {
+        var annual = end.DayNumber - start.DayNumber > 300;
+        // An SEC accession carries its filing year, which orders a period's filings.
+        var filed = new DateOnly(2000 + int.Parse(accession.Split('-')[1]), 3, 1);
+        return figures
+            .Select(figure => new FinancialFact
+            {
+                EquityIssuerId = Issuer,
+                FinancialConceptId = Id(figure.Tag),
+                Unit = "USD",
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = start,
+                PeriodEnd = end,
+                Value = figure.Value,
+                FiscalYear = start.Year,
+                FiscalPeriod = annual ? SecFiscalPeriod.FullYear : SecFiscalPeriod.Q1,
+                Form = annual ? DocumentType.TenK : DocumentType.TenQ,
+                FiledDate = filed,
+                AccessionNumber = accession,
+                DimensionsKey = "",
+            })
+            .ToList();
+    }
+
+    private static ReportedStatementPayload Statement(
+        int year,
+        params (string Tag, decimal Thousands, bool IsTotal)[] rows
+    ) => Statement(new(year, 12, 31), "12 Months Ended", 1_000, rows);
+
+    private static ReportedStatementPayload Statement(
+        DateOnly end,
+        string duration,
+        long scale,
+        params (string Tag, decimal Value, bool IsTotal)[] rows
+    ) =>
+        new()
+        {
+            Columns =
+            [
+                new()
+                {
+                    PeriodEnd = end,
+                    Duration = duration,
+                    Scale = scale,
+                    Currency = "USD",
+                },
+            ],
+            Rows = rows.Select(row => new ReportedStatementRow
+                {
+                    Label = row.Tag,
+                    Taxonomy = "us-gaap",
+                    Concept = row.Tag,
+                    IsTotal = row.IsTotal,
+                    Values = [row.Value],
+                })
+                .ToList(),
+        };
+}
