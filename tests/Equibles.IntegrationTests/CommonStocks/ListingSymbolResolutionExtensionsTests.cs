@@ -121,19 +121,22 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
     // No symbol reaches a line of a market whose prices are unproven, and no reply hints at one, even where the line is
     // stored verified; a market without a price provider (KONEX) answers as ever.
     [Fact]
-    public async Task AMarketAwaitingPrices_AnswersNoSymbolAndIsNeverHinted()
+    public async Task ResolveListing_OpensHoseAndKeepsAwaitingMarketsHidden()
     {
-        Venue("AAA", "XSTC", "VN", "An Phat Bioplastics");
-        Venue("GONE", "XSTC", "VN", "Withdrawn line").Presentation.Listing.Active = false;
+        Venue("AAA", "XIDX", "ID", "An Indonesian issuer");
+        Venue("GONE", "XIDX", "ID", "Withdrawn line").Presentation.Listing.Active = false;
         Venue("064850", "XKON", "KR", "FnGuide");
+        Venue("VNM", "XSTC", "VN", "Vietnam Dairy Products");
         await _dbContext.SaveChangesAsync();
 
-        (await _repository.ResolveListing("XSTC:AAA")).Stock.Should().BeNull();
-        (await _repository.ResolveListing("XSTC:AAA")).Error.Should().NotContain("Phat");
-        (await _repository.ResolveListingIncludingRetired("XSTC:GONE")).Stock.Should().BeNull();
+        (await _repository.ResolveListing("XIDX:AAA")).Stock.Should().BeNull();
+        (await _repository.ResolveListing("XIDX:AAA")).Error.Should().NotContain("Indonesian");
+        (await _repository.ResolveListingIncludingRetired("XIDX:GONE")).Stock.Should().BeNull();
         (await _repository.FindVenuesForBareTicker("AAA")).Venues.Should().BeEmpty();
-        (await _repository.ResolveListing("XPAR:AAA")).Error.Should().NotContain("XSTC");
+        (await _repository.ResolveListing("XPAR:AAA")).Error.Should().NotContain("XIDX");
         (await _repository.ResolveListing("XKON:064850")).Stock.Name.Should().Be("FnGuide");
+        (await _repository.ResolveListing("XSTC:VNM")).Stock.Name.Should().Be("Vietnam Dairy Products");
+        (await _repository.ResolveListing("VNM.VN")).Stock.Name.Should().Be("Vietnam Dairy Products");
     }
 
     // A short ticker abroad can be two companies, so each spelling carries its issuer; an unverified or after-hours

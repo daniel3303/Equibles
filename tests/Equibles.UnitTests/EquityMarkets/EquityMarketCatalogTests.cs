@@ -218,7 +218,7 @@ public class EquityMarketCatalogTests
     [InlineData("twse", "XTAI", "TW", "TWD", ".TW", "Asia/Taipei")]
     [InlineData("tpex", "ROCO", "TW", "TWD", ".TWO", "Asia/Taipei")]
     [InlineData("idx", "XIDX", "ID", "IDR", null, "Asia/Jakarta")]
-    [InlineData("hose", "XSTC", "VN", "VND", null, "Asia/Ho_Chi_Minh")]
+    [InlineData("hose", "XSTC", "VN", "VND", ".VN", "Asia/Ho_Chi_Minh")]
     public void NativeMarketsRequireHostDirectoryEvidenceWithoutFirds(
         string code,
         string mic,
@@ -682,7 +682,7 @@ public class EquityMarketCatalogTests
         market.ClosingAuctionEnd.Should().Be(new TimeOnly(14, 45));
         market.NumericTickerWidth.Should().BeNull();
         market.DelayedTradeSource.Should().BeNull();
-        EquityMarketCatalog.CodesAwaitingPrices.Should().Equal("XIDX", "XSTC");
+        EquityMarketCatalog.CodesAwaitingPrices.Should().Equal("XIDX");
         EquityMarketCatalog.ByMarketIdentifierCode("XSTC").Should().BeSameAs(market);
         EquityMarketCatalog.ByMarketIdentifierCode("HSTC").Should().BeNull();
         EquityMarketCatalog.ByMarketIdentifierCode("XHNX").Should().BeNull();

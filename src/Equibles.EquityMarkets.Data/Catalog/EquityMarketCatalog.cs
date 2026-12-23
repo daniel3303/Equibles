@@ -555,9 +555,8 @@ public static class EquityMarketCatalog
         // their ISINs. Only its own code XSTC is catalogued: the Hanoi exchange (HSTC) and its UPCoM market (XHNX) are other
         // venues. Continuous trading runs 09:15 to 11:30 and 13:00 to 14:30 Ho Chi Minh City time after an opening call from
         // 09:00, and the closing call uncrosses at 14:45; put-through trades to 15:00 set no closing price. Typed from the
-        // exchange's investor guide of February 2026, not read from its prints, so provisional until they confirm it:
+        // exchange's investor guide of February 2026. Recorded trades confirm the closing auction and midday break:
         // https://staticfile.hsx.vn/Uploads/UploadDocuments/2453338/HTGD_Quy%20dinh%20can%20biet%20khi%20GDCK%20tren%20HOSE_T2.2026.pdf
-        // It carries no caller suffix: no provider's suffix and exchange code are both established for it.
         // HOSE lines precede London, so a Ho Chi Minh City line holds the presentation over a London line of its share.
         new(
             "hose",
@@ -565,7 +564,7 @@ public static class EquityMarketCatalog
             "VN",
             ["XSTC"],
             "VND",
-            SymbolSuffix: null,
+            ".VN",
             "Asia/Ho_Chi_Minh",
             new(9, 0),
             new(14, 30),
@@ -579,7 +578,6 @@ public static class EquityMarketCatalog
             MiddayBreakStart = new(11, 30),
             MiddayBreakEnd = new(13, 0),
             AllowsRequestedLinesElsewhere = true,
-            AwaitsPrices = true,
         },
         // The lines US dealers trade over the counter in companies whose home line another market here holds, under OTC
         // Markets' operating code (ISO 10383), never a tier's, since a line changes tier without ending. "US" on a stored
