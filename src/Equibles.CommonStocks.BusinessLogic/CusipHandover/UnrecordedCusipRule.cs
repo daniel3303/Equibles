@@ -29,6 +29,7 @@ public sealed class UnrecordedCusipRule
     private readonly ILookup<Guid, string> _ownCusips;
     private readonly HashSet<string> _unrecorded;
 
+    /// <summary>Prepares the search for one state of the archive and of the records.</summary>
     /// <param name="archive">Every span of the fails archive.</param>
     /// <param name="issuers">The issuers a number may be offered to, with main ticker and main number.</param>
     /// <param name="ownCusips">Every number each issuer holds.</param>
@@ -82,6 +83,7 @@ public sealed class UnrecordedCusipRule
             .Select(span => span.Symbol)
             .ToHashSet(StringComparer.Ordinal);
 
+    /// <summary>The numbers to offer, each with the issuer it is offered to.</summary>
     /// <param name="statements">Who stated each archive symbol on a cover page, and when.</param>
     public IReadOnlyList<UnrecordedCusip> Find(
         ILookup<string, (Guid IssuerId, DateOnly FiledOn)> statements
@@ -97,10 +99,10 @@ public sealed class UnrecordedCusipRule
                 )
                 .Select(statement => statement.IssuerId)
                 .Distinct()
-                .Where(_issuers.ContainsKey);
-            foreach (var issuerId in stating)
+                .Where(_issuers.ContainsKey)
+                .Select(issuerId => OfferTo(offers, issuerId, span.Cusip));
+            foreach (var offer in stating)
             {
-                var offer = OfferTo(offers, issuerId, span.Cusip);
                 offer.IsStated = true;
                 offer.Symbols.Add(span.Symbol);
             }

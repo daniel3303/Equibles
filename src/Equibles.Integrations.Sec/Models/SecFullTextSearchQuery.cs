@@ -1,5 +1,6 @@
 namespace Equibles.Integrations.Sec.Models;
 
+/// <summary>One query of SEC's full-text search.</summary>
 /// <param name="Phrase">The exact text to find.</param>
 /// <param name="RootForms">
 /// Form types without "/A". A root form returns its originals and its amendments; a list that also
