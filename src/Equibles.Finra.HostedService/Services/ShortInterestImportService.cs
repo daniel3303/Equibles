@@ -22,6 +22,9 @@ public class ShortInterestImportService
     private const int FilteredSymbolLimit = 5000;
     private const int CorrectionLookbackDays = 45;
 
+    // FINRA's market class of the lines quoted over the counter, SEC filers' and foreign companies' alike.
+    private const string OverTheCounterClass = "OTC";
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<ShortInterestImportService> _logger;
     private readonly IFinraClient _finraClient;
@@ -61,7 +64,11 @@ public class ShortInterestImportService
         );
         foreach (var (ticker, listing) in secondaryListings)
             tickerMap.TryAdd(ticker, listing);
-        if (tickerMap.Count == 0)
+        var overTheCounter = await _tickerMapService.LoadOverTheCounterClaims(
+            _workerOptions.TickersToSync,
+            cancellationToken
+        );
+        if (tickerMap.Count == 0 && overTheCounter.Lines.Count == 0)
         {
             _logger.LogInformation("No stocks to track for short interest import");
             return;
@@ -207,6 +214,7 @@ public class ShortInterestImportService
                 ReferenceEquals(overlaid, tickerMap)
                     ? trackedListings
                     : overlaid.Values.Select(row => row.EquityListingId).ToHashSet(),
+                stored => overTheCounter.Admitted(date, formerSymbols, stored),
                 correctionFloor,
                 cancellationToken
             );
@@ -244,6 +252,10 @@ public class ShortInterestImportService
 
     /// <returns>Number of records imported, or -1 if the date was already complete.</returns>
     /// <param name="formerSymbols">The former symbols that name a listing of the map that day.</param>
+    /// <param name="admitOverTheCounter">
+    /// The foreign companies' over-the-counter lines that may take the date's rows, given the
+    /// listings that already hold one.
+    /// </param>
     private async Task<int> ImportDate(
         DateOnly date,
         Dictionary<string, EquityListingReference> tickerMap,
@@ -251,6 +263,7 @@ public class ShortInterestImportService
         Dictionary<string, EquityListingReference> formerSymbols,
         Dictionary<Guid, List<string>> reverseMap,
         HashSet<Guid> trackedListings,
+        Func<IReadOnlySet<Guid>, Dictionary<string, EquityListingReference>> admitOverTheCounter,
         DateOnly correctionFloor,
         CancellationToken cancellationToken
     )
@@ -266,15 +279,27 @@ public class ShortInterestImportService
                 existingListings = ids.ToHashSet();
             }
 
+            var overTheCounter = admitOverTheCounter(existingListings);
             var missingListings = trackedListings.Except(existingListings).ToHashSet();
+            var missingOverTheCounter = overTheCounter
+                .Where(line => !existingListings.Contains(line.Value.EquityListingId))
+                .Select(line => line.Key)
+                .ToList();
+            var missingCount = missingListings.Count + missingOverTheCounter.Count;
 
             var refreshCorrections = date >= correctionFloor;
-            if (missingListings.Count == 0 && !refreshCorrections)
+            if (missingCount == 0 && !refreshCorrections)
                 return -1;
 
-            var records = refreshCorrections
-                ? await _finraClient.GetShortInterest(date)
-                : await FetchMissingRecords(date, missingListings, trackedListings, reverseMap);
+            var records =
+                refreshCorrections || missingCount == trackedListings.Count + overTheCounter.Count
+                    ? await _finraClient.GetShortInterest(date)
+                    : await FetchMissingRecords(
+                        date,
+                        missingListings,
+                        missingOverTheCounter,
+                        reverseMap
+                    );
 
             if (records.Count == 0)
             {
@@ -317,10 +342,53 @@ public class ShortInterestImportService
                 .Select(x => x.Listing.EquityListingId)
                 .Where(trackedListings.Contains)
                 .ToHashSet();
-            var items = current
+            // An over-the-counter line takes only what no current or former symbol resolved, by its
+            // exact spelling. The class alone never tells it apart: SEC filers' lines carry it too.
+            var foreignLines = current
+                .Where(x =>
+                    !x.Resolved
+                    && !string.IsNullOrEmpty(x.Record.Symbol)
+                    && !formerSymbols.ContainsKey(x.Record.Symbol)
+                    && string.Equals(
+                        x.Record.MarketClassCode,
+                        OverTheCounterClass,
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                )
+                .Select(x =>
+                    (
+                        x.Record,
+                        Resolved: overTheCounter.TryGetValue(x.Record.Symbol, out var listing),
+                        Listing: listing
+                    )
+                )
+                .Where(x => x.Resolved)
+                .ToList();
+            var usRows = current
                 .Where(x => x.Resolved)
                 .Concat(former)
                 .Where(x => trackedListings.Contains(x.Listing.EquityListingId))
+                .ToList();
+            // The newest stored date dates every market-wide read, so these lines never open one on
+            // their own: without a US row of the date they wait for the retry. A filtered import
+            // states no market and files what it was asked for.
+            if (
+                foreignLines.Count > 0
+                && usRows.Count == 0
+                && !(_workerOptions.TickersToSync?.Count > 0)
+                && !existingListings.Overlaps(trackedListings)
+            )
+            {
+                _logger.LogWarning(
+                    "Left {Count} over-the-counter short interest records for {Date} unfiled: FINRA's answer names no US listing",
+                    foreignLines.Count,
+                    date
+                );
+                foreignLines.Clear();
+            }
+
+            var items = usRows
+                .Concat(foreignLines)
                 .Select(x => new ShortInterest
                 {
                     EquityListingId = x.Listing.EquityListingId,
@@ -343,7 +411,7 @@ public class ShortInterestImportService
                 "Imported {Count} short interest records for {Date} ({Missing} stocks were missing)",
                 inserted,
                 date,
-                missingListings.Count
+                missingCount
             );
 
             return inserted;
@@ -370,18 +438,15 @@ public class ShortInterestImportService
         }
     }
 
-    // Fetch this date's short-interest rows: a single bulk request when most/all tracked
-    // stocks are missing, or a symbol-filtered request when only a few need backfilling.
-    private Task<List<ShortInterestRecord>> FetchMissingRecords(
+    // Fetch this date's rows for the listings that miss one: symbol-filtered while the filter
+    // holds them, the whole date past that.
+    private async Task<List<ShortInterestRecord>> FetchMissingRecords(
         DateOnly date,
         HashSet<Guid> missingListings,
-        HashSet<Guid> trackedListings,
+        List<string> missingOverTheCounter,
         Dictionary<Guid, List<string>> reverseMap
     )
     {
-        if (missingListings.Count == trackedListings.Count)
-            return _finraClient.GetShortInterest(date);
-
         // Request every spelling FINRA may use for a class share ("BRK-B" is "BRKB" in this
         // API) — an unmatched filter returns nothing, and responses map back through the
         // compressed index, so over-asking is harmless while under-asking silently returns
@@ -393,9 +458,19 @@ public class ShortInterestImportService
             .Distinct()
             .ToList();
         // Bound the actual filter, including class-share aliases, rather than listing count.
-        return missingSymbols.Count <= FilteredSymbolLimit
-            ? _finraClient.GetShortInterest(date, missingSymbols)
-            : _finraClient.GetShortInterest(date);
+        if (missingSymbols.Count > FilteredSymbolLimit)
+            return await _finraClient.GetShortInterest(date);
+
+        // The over-the-counter lines never push a date past the limit: when they do not fit beside
+        // the rest they are asked for on their own.
+        var symbols = missingSymbols.Concat(missingOverTheCounter).Distinct().ToList();
+        if (symbols.Count <= FilteredSymbolLimit)
+            return await _finraClient.GetShortInterest(date, symbols);
+        return
+        [
+            .. await _finraClient.GetShortInterest(date, missingSymbols),
+            .. await _finraClient.GetShortInterest(date, missingOverTheCounter),
+        ];
     }
 
     // Revalidate captured listing IDs before writing a batch from the source snapshot.

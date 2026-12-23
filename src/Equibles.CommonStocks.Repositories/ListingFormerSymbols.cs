@@ -29,6 +29,13 @@ public sealed class ListingFormerSymbols
 
     public bool IsEmpty => _spans.Count == 0;
 
+    /// <summary>
+    /// Whether a recorded span gives the symbol to a listing on the date, whichever listing that is.
+    /// </summary>
+    public bool Covers(string ticker, DateOnly date) =>
+        _spans.TryGetValue(ticker, out var spans)
+        && spans.Any(span => span.From <= date && date <= span.Through);
+
     /// <summary>The listings a map names, by id: the universe a former symbol may name.</summary>
     public static Dictionary<Guid, EquityListingReference> Universe(
         IReadOnlyDictionary<string, EquityListingReference> map

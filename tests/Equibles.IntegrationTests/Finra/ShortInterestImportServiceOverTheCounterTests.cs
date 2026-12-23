@@ -1,0 +1,445 @@
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.Core.Configuration;
+using Equibles.Errors.BusinessLogic;
+using Equibles.Finra.Data.Models;
+using Equibles.Finra.HostedService.Services;
+using Equibles.Finra.Repositories;
+using Equibles.Integrations.Finra.Contracts;
+using Equibles.Integrations.Finra.Models;
+using Equibles.IntegrationTests.Helpers;
+using Equibles.Worker;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using NSubstitute;
+using Xunit;
+
+namespace Equibles.IntegrationTests.Finra;
+
+/// <summary>
+/// FINRA reports the short interest of foreign companies' US over-the-counter lines in the same
+/// file as every US listing. Those lines store a country of their own, outside every US ticker map,
+/// so the importer files them through <see cref="OverTheCounterListingClaims"/>. The NSRGY and
+/// RHHBY figures are FINRA's for the 2026-11-30 settlement.
+/// </summary>
+[Collection(ParadeDbCollection.Name)]
+public class ShortInterestImportServiceOverTheCounterTests : ParadeDbMcpTestBase
+{
+    // Past the correction lookback, so the import asks FINRA only for what a date lacks.
+    private static readonly DateOnly Older = DateOnly
+        .FromDateTime(DateTime.UtcNow)
+        .AddDays(-60);
+
+    private int _cik;
+
+    public ShortInterestImportServiceOverTheCounterTests(ParadeDbFixture fixture)
+        : base(fixture) { }
+
+    [Fact]
+    public async Task Import_FilesForeignOverTheCounterLinesBesideTheUsListings()
+    {
+        var us = Us("HAVE");
+        var nestle = OverTheCounter("NSRGY");
+        var roche = OverTheCounter("RHHBY");
+        var canadian = OverTheCounter("CDNAF");
+        var notListed = OverTheCounter("CYSNF");
+        var unverified = OverTheCounter("LEGCY", EquityIdentityState.Legacy);
+        await Save();
+        var client = NewDate(
+            Older,
+            Record("HAVE", 10, "NMS"),
+            Record("NSRGY", 299_296, "OTC"),
+            Record("RHHBY", 3_366_526, "OTC"),
+            Record("CDNAF", 40, "OTC"),
+            Record("LEGCY", 50, "OTC")
+        );
+
+        await Import(client);
+
+        var rows = await Rows();
+        rows[us].Should().Be(("HAVE", 10));
+        rows[nestle].Should().Be(("NSRGY", 299_296));
+        rows[roche].Should().Be(("RHHBY", 3_366_526));
+        rows[canadian].Should().Be(("CDNAF", 40));
+        rows.Should().NotContainKey(notListed).And.NotContainKey(unverified);
+    }
+
+    // An exchange-listed row of the same symbol is another security, and FINRA's compressed class
+    // spelling is never tried for a line outside the US directory.
+    [Fact]
+    public async Task Import_FilesOnlyAnExactSymbolOfTheOverTheCounterClass()
+    {
+        Us("HAVE");
+        OverTheCounter("NMSCL");
+        OverTheCounter("CLS-A");
+        await Save();
+
+        await Import(
+            NewDate(
+                Older,
+                Record("HAVE", 1, "NMS"),
+                Record("NMSCL", 2, "NMS"),
+                Record("CLSA", 3, "OTC")
+            )
+        );
+
+        (await Rows()).Should().ContainSingle();
+    }
+
+    // SEC filers' lines carry the over-the-counter class too, so the class settles no contest: any
+    // spelling an active US listing holds stays that listing's, even one two filers contest and one
+    // the ticker filter leaves out.
+    [Fact]
+    public async Task Import_LeavesASymbolAnyActiveUsListingHolds()
+    {
+        var exact = Us("EXACT");
+        var classShare = Us("DUAL-B");
+        Us("TWICE");
+        Us("TWICE");
+        var line = OverTheCounter("EXACT");
+        var compressed = OverTheCounter("DUALB");
+        var ambiguous = OverTheCounter("TWICE");
+        await Save();
+        ShortInterestRecord[] records =
+        [
+            Record("EXACT", 1, "OTC"),
+            Record("DUALB", 2, "OTC"),
+            Record("TWICE", 3, "OTC"),
+        ];
+
+        await Import(NewDate(Older, records), "DUALB", "TWICE");
+        (await Rows()).Should().BeEmpty("the holders stand outside the filter and keep the symbol");
+
+        await Import(NewDate(Older, records));
+
+        var rows = await Rows();
+        rows[exact].Should().Be(("EXACT", 1));
+        rows[classShare].Should().Be(("DUAL-B", 2));
+        rows.Should()
+            .NotContainKey(line)
+            .And.NotContainKey(compressed)
+            .And.NotContainKey(ambiguous);
+    }
+
+    // Two of these lines on one symbol leave it unknown which one FINRA reports.
+    [Fact]
+    public async Task Import_ASymbolTwoOverTheCounterLinesShare_FilesNeither()
+    {
+        Us("HAVE");
+        OverTheCounter("SHARE");
+        OverTheCounter("SHARE");
+        await Save();
+
+        await Import(NewDate(Older, Record("HAVE", 1, "NMS"), Record("SHARE", 2, "OTC")));
+
+        (await Rows()).Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Import_AFormerSymbolSpanTakesTheRecordOnlyOnTheDatesItCovers()
+    {
+        var renamed = Us("NEWUS");
+        var line = OverTheCounter("RECYC");
+        DbContext.Add(
+            new EquityListingFormerSymbol
+            {
+                EquityListingId = renamed,
+                Ticker = "RECYC",
+                HeldFrom = Older.AddDays(-400),
+                HeldThrough = Older.AddDays(-1),
+                EvidenceSource = ListingFormerSymbolService.EvidenceSource,
+            }
+        );
+        await Save();
+        var held = Older.AddDays(-15);
+        var client = Substitute.For<IFinraClient>();
+        client.GetShortInterestSettlementDates().Returns([Older, held]);
+        client
+            .GetShortInterest(Older)
+            .Returns([Record("NEWUS", 1, "OTC"), Record("RECYC", 2, "OTC")]);
+        client.GetShortInterest(held).Returns([Record("RECYC", 3, "OTC")]);
+
+        await Import(client);
+
+        (await Rows(Older))[line].Should().Be(("RECYC", 2));
+        (await Rows(Older))[renamed].Should().Be(("NEWUS", 1));
+        (await Rows(held)).Should().ContainSingle();
+        (await Rows(held))[renamed].Should().Be(("RECYC", 3));
+    }
+
+    // A US listing withdrawn since keeps the rows filed while it traded under the symbol: the
+    // record of such a date never files a second time under the line that carries the symbol now.
+    [Fact]
+    public async Task Import_ARecycledSymbol_LeavesTheDatesAWithdrawnUsListingHolds()
+    {
+        var us = Us("HAVE");
+        var withdrawn = Us("RECYC", active: false);
+        var line = OverTheCounter("RECYC");
+        await Save();
+        var earlier = Older.AddDays(-15);
+        Store(us, "HAVE", Older);
+        Store(us, "HAVE", earlier);
+        Store(withdrawn, "RECYC", earlier);
+        await Save();
+        var client = Stored();
+        client
+            .GetShortInterest(Arg.Any<DateOnly>(), Arg.Any<IReadOnlyList<string>>())
+            .Returns([Record("RECYC", 7, "OTC")]);
+
+        await Import(client);
+
+        (await Rows(Older))[line].Should().Be(("RECYC", 7));
+        (await Rows(earlier)).Should().NotContainKey(line);
+        await client.DidNotReceive().GetShortInterest(earlier, Arg.Any<IReadOnlyList<string>>());
+    }
+
+    // History fills on the gap retry of dates already stored, and only the missing symbols are
+    // asked for.
+    [Fact]
+    public async Task Import_AStoredDate_AsksForTheMissingLineAndUpdatesNothingElse()
+    {
+        var us = Us("HAVE");
+        var line = OverTheCounter("NSRGY");
+        await Save();
+        Store(us, "HAVE", Older);
+        await Save();
+        var client = Stored();
+        IReadOnlyList<string> requested = null;
+        client
+            .GetShortInterest(Older, Arg.Any<IReadOnlyList<string>>())
+            .Returns(call =>
+            {
+                requested = call.Arg<IReadOnlyList<string>>();
+                return [Record("NSRGY", 299_296, "OTC")];
+            });
+
+        await Import(client);
+
+        requested.Should().Equal("NSRGY");
+        (await Rows(Older))[line].Should().Be(("NSRGY", 299_296));
+        await client.DidNotReceive().GetShortInterest(Arg.Any<DateOnly>());
+    }
+
+    // The date keeps its filtered read although the lines no longer fit in one filter.
+    [Fact]
+    public async Task Import_LinesThatWouldPassTheFilterLimit_AreAskedForOnTheirOwn()
+    {
+        var us = Us("HAVE");
+        // A class share is asked for under three spellings, so 1,666 of them and two more fill the limit.
+        var names = Enumerable.Range(0, 1666).Select(i => $"C{i:D4}-A").ToList();
+        foreach (var name in names)
+            Us(name);
+        Us("FILLA");
+        Us("FILLB");
+        OverTheCounter("NSRGY");
+        await Save();
+        Store(us, "HAVE", Older);
+        await Save();
+        var client = Stored();
+        var requests = new List<IReadOnlyList<string>>();
+        client
+            .GetShortInterest(Older, Arg.Any<IReadOnlyList<string>>())
+            .Returns(call =>
+            {
+                requests.Add(call.Arg<IReadOnlyList<string>>());
+                return new List<ShortInterestRecord>();
+            });
+
+        await Import(client);
+
+        requests.Select(request => request.Count).Should().Equal(5_000, 1);
+        requests[1].Should().Equal("NSRGY");
+        await client.DidNotReceive().GetShortInterest(Arg.Any<DateOnly>());
+    }
+
+    [Fact]
+    public async Task Import_ACorrectionUpdatesTheLinesRowInPlace()
+    {
+        var us = Us("HAVE");
+        var line = OverTheCounter("NSRGY");
+        await Save();
+        var recent = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-14);
+        Store(us, "HAVE", recent);
+        Store(line, "NSRGY", recent);
+        await Save();
+        var id = await DbContext
+            .Set<ShortInterest>()
+            .Where(row => row.EquityListingId == line)
+            .Select(row => row.Id)
+            .SingleAsync();
+        var client = Stored();
+        client
+            .GetShortInterest(recent)
+            .Returns([Record("HAVE", 1, "NMS"), Record("NSRGY", 299_296, "OTC")]);
+
+        await Import(client);
+        await Import(client);
+
+        await using var verify = Fixture.CreateDbContext();
+        var row = await verify.Set<ShortInterest>().SingleAsync(row => row.EquityListingId == line);
+        row.Id.Should().Be(id);
+        row.CurrentShortPosition.Should().Be(299_296);
+    }
+
+    [Fact]
+    public async Task Import_FilteredToALine_TracksThatLineAlone()
+    {
+        Us("HAVE");
+        var line = OverTheCounter("NSRGY");
+        OverTheCounter("RHHBY");
+        await Save();
+        var records = new[]
+        {
+            Record("HAVE", 1, "NMS"),
+            Record("NSRGY", 299_296, "OTC"),
+            Record("RHHBY", 3, "OTC"),
+        };
+
+        await Import(NewDate(Older, records), "NSRGY");
+
+        var rows = await Rows();
+        rows.Should().ContainSingle();
+        rows[line].Should().Be(("NSRGY", 299_296));
+    }
+
+    // The newest stored date dates every market-wide read, so these lines alone never open one.
+    [Fact]
+    public async Task Import_AnAnswerWithoutAnyUsListing_OpensNoSettlementDate()
+    {
+        Us("HAVE");
+        OverTheCounter("NSRGY");
+        await Save();
+
+        await Import(NewDate(Older, Record("NSRGY", 299_296, "OTC")));
+
+        (await Rows()).Should().BeEmpty();
+    }
+
+    private Guid Us(string ticker, bool active = true)
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: $"{++_cik:D10}",
+            Ticker: ticker,
+            Name: ticker,
+            Active: active
+        );
+        DbContext.Add(issuer);
+        return issuer.Presentation.Listing.Id;
+    }
+
+    // The company's home line keeps the presentation; the over-the-counter line is a second security.
+    private Guid OverTheCounter(
+        string ticker,
+        EquityIdentityState state = EquityIdentityState.Verified
+    )
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: $"H{++_cik}",
+            Name: $"{ticker} home company",
+            MarketCountryCode: "CH",
+            MarketIdentifierCode: "XSWX",
+            IdentityState: EquityIdentityState.Verified
+        );
+        var security = new EquitySecurity { Issuer = issuer, EquityIssuerId = issuer.Id };
+        var listing = new EquityListing
+        {
+            Security = security,
+            EquitySecurityId = security.Id,
+            Ticker = ticker,
+            MarketCountryCode = "QY",
+            MarketIdentifierCode = "OTCM",
+            IdentityState = state,
+        };
+        security.Listings.Add(listing);
+        issuer.Securities.Add(security);
+        DbContext.Add(issuer);
+        return listing.Id;
+    }
+
+    private void Store(Guid listingId, string ticker, DateOnly date) =>
+        DbContext.Add(
+            new ShortInterest
+            {
+                EquityListingId = listingId,
+                ListedTicker = ticker,
+                SettlementDate = date,
+                CurrentShortPosition = 1,
+            }
+        );
+
+    private async Task Save()
+    {
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+    }
+
+    private async Task<Dictionary<Guid, (string Ticker, long Position)>> Rows(DateOnly? date = null)
+    {
+        await using var verify = Fixture.CreateDbContext();
+        var rows = await verify
+            .Set<ShortInterest>()
+            .AsNoTracking()
+            .Where(row => row.SettlementDate == (date ?? Older))
+            .ToListAsync();
+        return rows.ToDictionary(
+            row => row.EquityListingId,
+            row => (row.ListedTicker, row.CurrentShortPosition)
+        );
+    }
+
+    private static ShortInterestRecord Record(string symbol, long position, string marketClass) =>
+        new()
+        {
+            Symbol = symbol,
+            CurrentShortPosition = position,
+            MarketClassCode = marketClass,
+        };
+
+    // An empty store whose only settlement FINRA answers with these records.
+    private static IFinraClient NewDate(DateOnly date, params ShortInterestRecord[] records)
+    {
+        var client = Substitute.For<IFinraClient>();
+        client.GetShortInterestSettlementDates().Returns([date]);
+        client.GetShortInterest(date).Returns([.. records]);
+        return client;
+    }
+
+    // A store whose dates are all known: FINRA publishes no other.
+    private static IFinraClient Stored()
+    {
+        var client = Substitute.For<IFinraClient>();
+        client.GetShortInterestSettlementDatesAfter(Arg.Any<DateOnly>()).Returns([]);
+        client
+            .GetShortInterestSettlementDatesBetween(Arg.Any<DateOnly>(), Arg.Any<DateOnly>())
+            .Returns([]);
+        return client;
+    }
+
+    private Task Import(IFinraClient client, params string[] tickersToSync)
+    {
+        var scopeFactory = ServiceScopeSubstitute.Create(
+            (typeof(EquityIssuerRepository), new EquityIssuerRepository(DbContext)),
+            (typeof(EquityListingRepository), new EquityListingRepository(DbContext)),
+            (typeof(ShortInterestRepository), new ShortInterestRepository(DbContext))
+        );
+        return new ShortInterestImportService(
+            scopeFactory,
+            Substitute.For<ILogger<ShortInterestImportService>>(),
+            client,
+            new TickerMapService(scopeFactory),
+            new ErrorReporter(
+                Substitute.For<IServiceScopeFactory>(),
+                Substitute.For<ILogger<ErrorReporter>>()
+            ),
+            Options.Create(
+                new WorkerOptions
+                {
+                    TickersToSync = [.. tickersToSync],
+                    MinSyncDate = DateTime.UtcNow.AddDays(-90),
+                }
+            )
+        ).Import(CancellationToken.None);
+    }
+}

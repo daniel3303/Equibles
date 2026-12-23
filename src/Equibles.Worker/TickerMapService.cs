@@ -238,6 +238,23 @@ public class TickerMapService
     }
 
     /// <summary>
+    /// The foreign companies' US over-the-counter lines that may claim a FINRA symbol, per
+    /// <see cref="OverTheCounterListingClaims"/>; no map this service builds holds them.
+    /// </summary>
+    public async Task<OverTheCounterListingClaims> LoadOverTheCounterClaims(
+        List<string> tickersToSync,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        return await OverTheCounterListingClaims.Build(
+            scope.ServiceProvider.GetRequiredService<EquityListingRepository>(),
+            tickersToSync,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
     /// The other directory-listed US lines of current filers, per
     /// <see cref="SecondaryListingClaims"/>; <paramref name="claimedTickers"/> are the keys the
     /// caller's map already holds.
