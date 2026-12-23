@@ -29,7 +29,9 @@ public class EquityMarketCatalogTests
             if (market.SymbolSuffix != null)
                 market.SymbolSuffix.Should().StartWith(".");
             TimeZoneInfo.FindSystemTimeZoneById(market.TimeZoneId).Should().NotBeNull();
-            if (!market.AwaitsPrices || market.SessionOpen != default || market.SessionClose != default)
+            if (
+                !market.AwaitsPrices || market.SessionOpen != default || market.SessionClose != default
+            )
                 market.SessionOpen.Should().BeBefore(market.SessionClose);
             market.SessionClose.Should().BeOnOrBefore(market.ClosingAuctionEnd);
             (market.MiddayBreakStart == null)
@@ -181,7 +183,12 @@ public class EquityMarketCatalogTests
             .Distinct()
             .Should()
             .BeEquivalentTo([
-                "euronext", "xetra", "nasdaq-nordic", "bme", "gpw", "lse",
+                "euronext",
+                "xetra",
+                "nasdaq-nordic",
+                "bme",
+                "gpw",
+                "lse",
                 EquityMarketCatalog.RegisterDirectorySource,
             ]);
     }

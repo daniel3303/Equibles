@@ -94,7 +94,9 @@ internal sealed class EquityDirectoryInstrumentIdentity(
                 || security.Isin != input.Isin && !Reissued(security)
             )
         )
-            throw new InvalidDataException("The register claim no longer holds the share it replaces.");
+            throw new InvalidDataException(
+                "The register claim no longer holds the share it replaces."
+            );
         if (Reissued(security))
             security.Isin = input.Isin;
         else
@@ -188,24 +190,23 @@ internal sealed class EquityDirectoryInstrumentIdentity(
 
     // Only a security bound to this venue code may take the code's reissued ISIN: one under the same issuer number, or
     // one the source itself proved replaced the recorded number.
-    private bool Reissued(EquitySecurity security) =>
-        securityIdentifier?.Security == security
-        && (
-            input.ExpectedSupersededIsin != null
-                ? security.Isin == input.ExpectedSupersededIsin
-                    && listingIdentifier?.Listing.Security == security
-                    && !listingIdentifier.Listing.SourceIdentifiers.Any(claim =>
-                        claim.IsDirectoryListed && claim.Source != input.Source
-                    )
-                    && !security.Listings.Any(row =>
-                        row.Active && row.Id != listingIdentifier.Listing.Id
-                    )
-                : EquityDirectoryIsinReissue.Proves(security.Isin, input.Isin)
-                    || input.IsinSupersedesRecorded
+    private bool Reissued(EquitySecurity security)
+    {
+        if (securityIdentifier?.Security != security)
+            return false;
+        if (input.ExpectedSupersededIsin != null)
+            return security.Isin == input.ExpectedSupersededIsin
+                && listingIdentifier?.Listing.Security == security
+                && !listingIdentifier.Listing.SourceIdentifiers.Any(claim =>
+                    claim.IsDirectoryListed && claim.Source != input.Source
+                )
+                && !security.Listings.Any(row => row.Active && row.Id != listingIdentifier.Listing.Id);
+        return EquityDirectoryIsinReissue.Proves(security.Isin, input.Isin)
+            || input.IsinSupersedesRecorded
                 && security.Isin != null
                 && input.Isin != null
-                && security.Isin != input.Isin
-        );
+                && security.Isin != input.Isin;
+    }
 
     public void Bind(EquityIssuerRepository repository, EquityListing listing, Guid recordId)
     {

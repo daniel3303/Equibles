@@ -68,7 +68,8 @@ public class EquityMarketDirectoryWorker(
                 Math.Max(1, options.Value.DirectoryRetryIntervalMinutes)
             );
             var now = DateTime.UtcNow;
-            var importer = scope.ServiceProvider.GetRequiredService<EquityMarketDirectoryImporter>();
+            var importer =
+                scope.ServiceProvider.GetRequiredService<EquityMarketDirectoryImporter>();
             due = [];
             foreach (var market in EquityMarketCatalog.All)
             {

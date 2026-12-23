@@ -135,7 +135,8 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         (await importer.ImportListing(successor)).Should().Be(id);
         (await importer.ImportListing(successor)).Should().Be(id);
 
-        var listing = await DbContext.Set<EquityListing>()
+        var listing = await DbContext
+            .Set<EquityListing>()
             .Include(row => row.Security)
             .Include(row => row.TickerAliases)
             .SingleAsync(row => row.Id == id);
@@ -175,7 +176,8 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         (await snapshots.Withdraw(withdrawal)).Should().BeTrue();
         (await snapshots.Withdraw(withdrawal)).Should().BeFalse();
 
-        var listing = await DbContext.Set<EquityListing>()
+        var listing = await DbContext
+            .Set<EquityListing>()
             .Include(row => row.SourceIdentifiers)
             .SingleAsync(row => row.Id == id);
         listing.Active.Should().BeTrue();

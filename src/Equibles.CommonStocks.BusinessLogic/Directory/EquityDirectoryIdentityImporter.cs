@@ -106,15 +106,20 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         if (
             registerLed
             && (
-                listing == null && security.Listings.Any(row =>
-                    row.Active && row.MarketIdentifierCode == input.MarketIdentifierCode
-                )
-                || listing != null && listing.Ticker != input.Ticker && listing.SourceIdentifiers.Any(
-                    claim => claim.IsDirectoryListed && claim.Source != input.Source
-                )
+                listing == null
+                    && security.Listings.Any(row =>
+                        row.Active && row.MarketIdentifierCode == input.MarketIdentifierCode
+                    )
+                || listing != null
+                    && listing.Ticker != input.Ticker
+                    && listing.SourceIdentifiers.Any(claim =>
+                        claim.IsDirectoryListed && claim.Source != input.Source
+                    )
             )
         )
-            throw new InvalidDataException("A register claim cannot displace another directory's line.");
+            throw new InvalidDataException(
+                "A register claim cannot displace another directory's line."
+            );
         var retired = input.DelistedOn.HasValue;
         // The register's terminated record and a live line of the share on the venue disagree: a suspension, a return
         // or a reused code, never a delisting to record.

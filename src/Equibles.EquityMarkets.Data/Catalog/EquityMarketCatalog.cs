@@ -607,20 +607,84 @@ public static class EquityMarketCatalog
             AnswersBareTickers = true,
             AllowsRequestedLinesElsewhere = true,
         },
-        RegisterMarket("vienna", "Vienna Stock Exchange", "AT", ["WBAH", "WBDM"], "EUR", ".VI", "Europe/Vienna", "XWBO"),
-        RegisterMarket("athens", "Athens Exchange", "GR", ["XATH", "ENAX"], "EUR", ".AT", "Europe/Athens"),
-        RegisterMarket("bucharest", "Bucharest Stock Exchange", "RO", ["XBSE"], "RON", ".RO", "Europe/Bucharest"),
-        RegisterMarket("prague", "Prague Stock Exchange", "CZ", ["XPRA", "XPRM"], "CZK", ".PR", "Europe/Prague"),
-        RegisterMarket("vilnius", "Nasdaq Vilnius", "LT", ["XLIT", "FNLT"], "EUR", ".VS", "Europe/Vilnius"),
-        RegisterMarket("tallinn", "Nasdaq Tallinn", "EE", ["XTAL", "FNEE"], "EUR", ".TL", "Europe/Tallinn"),
+        RegisterMarket(
+            "vienna",
+            "Vienna Stock Exchange",
+            "AT",
+            ["WBAH", "WBDM"],
+            "EUR",
+            ".VI",
+            "Europe/Vienna",
+            "XWBO"
+        ),
+        RegisterMarket(
+            "athens",
+            "Athens Exchange",
+            "GR",
+            ["XATH", "ENAX"],
+            "EUR",
+            ".AT",
+            "Europe/Athens"
+        ),
+        RegisterMarket(
+            "bucharest",
+            "Bucharest Stock Exchange",
+            "RO",
+            ["XBSE"],
+            "RON",
+            ".RO",
+            "Europe/Bucharest"
+        ),
+        RegisterMarket(
+            "prague",
+            "Prague Stock Exchange",
+            "CZ",
+            ["XPRA", "XPRM"],
+            "CZK",
+            ".PR",
+            "Europe/Prague"
+        ),
+        RegisterMarket(
+            "vilnius",
+            "Nasdaq Vilnius",
+            "LT",
+            ["XLIT", "FNLT"],
+            "EUR",
+            ".VS",
+            "Europe/Vilnius"
+        ),
+        RegisterMarket(
+            "tallinn",
+            "Nasdaq Tallinn",
+            "EE",
+            ["XTAL", "FNEE"],
+            "EUR",
+            ".TL",
+            "Europe/Tallinn"
+        ),
         RegisterMarket("riga", "Nasdaq Riga", "LV", ["XRIS", "FNLV"], "EUR", ".RG", "Europe/Riga"),
-        RegisterMarket("reykjavik", "Nasdaq Iceland", "IS", ["XICE", "FNIS"], "ISK", ".IC", "Atlantic/Reykjavik")
-            with
-            {
-                FirdsVenueCodes = ["XICE", "FNIS", "DICE", "MICE"],
-                HomeVenueCodes = ["XICE", "FNIS", "DICE", "MICE"],
-            },
-        RegisterMarket("budapest", "Budapest Stock Exchange", "HU", ["XBUD"], "HUF", ".BD", "Europe/Budapest"),
+        RegisterMarket(
+            "reykjavik",
+            "Nasdaq Iceland",
+            "IS",
+            ["XICE", "FNIS"],
+            "ISK",
+            ".IC",
+            "Atlantic/Reykjavik"
+        ) with
+        {
+            FirdsVenueCodes = ["XICE", "FNIS", "DICE", "MICE"],
+            HomeVenueCodes = ["XICE", "FNIS", "DICE", "MICE"],
+        },
+        RegisterMarket(
+            "budapest",
+            "Budapest Stock Exchange",
+            "HU",
+            ["XBUD"],
+            "HUF",
+            ".BD",
+            "Europe/Budapest"
+        ),
         // Last on purpose: the FCA register homes the EEA issuers' London lines too, so their EEA directories
         // run first and hold the presentation before a London listing of the same share arrives. AIM is its own
         // venue code, so the growth market is a market identifier here rather than a segment of XLON. Trading runs

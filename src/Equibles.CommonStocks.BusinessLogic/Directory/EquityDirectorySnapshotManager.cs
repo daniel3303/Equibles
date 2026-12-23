@@ -206,7 +206,12 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
             claim.IsDirectoryListed = false;
             if (listing.SourceIdentifiers.Any(row => row.IsDirectoryListed))
             {
-                await evidence.Append(input.Source, input.SourceRecordKey, input.PayloadJson, token);
+                await evidence.Append(
+                    input.Source,
+                    input.SourceRecordKey,
+                    input.PayloadJson,
+                    token
+                );
                 await issuers.SaveChanges();
                 await transaction.CommitAsync(token);
                 return true;

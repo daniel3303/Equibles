@@ -139,27 +139,29 @@ public class EquityMarketDirectoryImporter(
             ? await EndedCommoditiesAndNotes(market, snapshot.Rows, cancellationToken)
             : [];
         // A missing second statement says nothing about a register line's departure.
-        Guid? snapshotId = registerLed ? null : await snapshotManager.Reconcile(
-            new EquityDirectorySnapshotInput
-            {
-                Source = sourceKey,
-                EvidenceSource = snapshot.EvidenceSource,
-                SourceRecordKey = snapshot.SourceUrl.AbsoluteUri,
-                PayloadJson = snapshot.PayloadJson,
-                ObservedAt = snapshot.CapturedAt,
-                MarketCountryCode = market.CountryCode,
-                MarketIdentifierCodes = market.MarketIdentifierCodes,
-                ExchangeTradedProducts = products,
-                ProvesNoListing = snapshot.ProvesNoListing,
-                ExtendedSessionMarketIdentifierCodes = EquityMarketCatalog.ExtendedSessionCodes,
-                MarketCurrencies = EquityMarketCatalog.MarketCurrencies,
-                Listings = snapshot
-                    .Rows.Where(row => !ended.Contains(row.Isin))
-                    .Select(ListingKey)
-                    .ToList(),
-            },
-            cancellationToken
-        );
+        Guid? snapshotId = registerLed
+            ? null
+            : await snapshotManager.Reconcile(
+                new EquityDirectorySnapshotInput
+                {
+                    Source = sourceKey,
+                    EvidenceSource = snapshot.EvidenceSource,
+                    SourceRecordKey = snapshot.SourceUrl.AbsoluteUri,
+                    PayloadJson = snapshot.PayloadJson,
+                    ObservedAt = snapshot.CapturedAt,
+                    MarketCountryCode = market.CountryCode,
+                    MarketIdentifierCodes = market.MarketIdentifierCodes,
+                    ExchangeTradedProducts = products,
+                    ProvesNoListing = snapshot.ProvesNoListing,
+                    ExtendedSessionMarketIdentifierCodes = EquityMarketCatalog.ExtendedSessionCodes,
+                    MarketCurrencies = EquityMarketCatalog.MarketCurrencies,
+                    Listings = snapshot
+                        .Rows.Where(row => !ended.Contains(row.Isin))
+                        .Select(ListingKey)
+                        .ToList(),
+                },
+                cancellationToken
+            );
         var preparer = new EquityMarketDirectoryRowPreparer(gleifClient, scopeFactory);
         foreach (var row in snapshot.Rows)
         {
@@ -659,10 +661,11 @@ public class EquityMarketDirectoryImporter(
             // A row the home rule admitted may take its company's presentation from a line of its share in another
             // country, such as a requested line admitted before this home market joined the catalog.
             HomeListing = !exchangeTradedProduct && !requestedLine,
-            ListedOn = sourceKey == EquityMarketCatalog.RegisterDirectorySource
+            ListedOn =
+                sourceKey == EquityMarketCatalog.RegisterDirectorySource
                 && firds.FirstTradeDate is { } first
-                ? DateOnly.FromDateTime(first)
-                : null,
+                    ? DateOnly.FromDateTime(first)
+                    : null,
             ExtendedSessionMarketIdentifierCodes = [.. EquityMarketCatalog.ExtendedSessionCodes],
             MarketCurrencies = new(EquityMarketCatalog.MarketCurrencies, StringComparer.Ordinal),
             TradingCurrency = quoted ? currency : null,
