@@ -500,6 +500,7 @@ public class CusipCandidateVerdictService(
         CancellationToken cancellationToken
     )
     {
+        var byId = candidates.ToDictionary(row => row.Id);
         var rows = (
             await services
                 .GetRequiredService<CusipHolderContinuityRepository>()
@@ -507,7 +508,11 @@ public class CusipCandidateVerdictService(
                 .AsNoTracking()
                 .Where(row => row.Candidate.ClosedOn == null)
                 .ToListAsync(cancellationToken)
-        ).ToLookup(row => row.CandidateId);
+        )
+            .Where(row =>
+                byId.TryGetValue(row.CandidateId, out var candidate) && IsPresent(row, candidate)
+            )
+            .ToLookup(row => row.CandidateId);
         var issuers = candidates.Select(row => row.EquityIssuerId).Distinct().ToList();
         var splits = (
             await services
@@ -569,11 +574,7 @@ public class CusipCandidateVerdictService(
             }
             var row = rows[candidate.Id]
                 .FirstOrDefault(row => row.ComparedCusip == candidate.NextCusipAtQuarterAfter);
-            if (
-                row == null
-                || row.QuarterBefore != candidate.QuarterBefore
-                || row.QuarterAfter != candidate.QuarterAfter
-            )
+            if (row == null)
                 continue;
             var explanation = Explain(candidate, row.Ratio);
             holders[candidate.Id] = (
@@ -588,6 +589,18 @@ public class CusipCandidateVerdictService(
         }
         return holders;
     }
+
+    // Figures of another window or an earlier calculation stand for nothing until they are redone.
+    private static bool IsPresent(CusipHolderContinuity row, CusipHandoverCandidate candidate) =>
+        row.RuleVersion == HolderContinuity.Version
+        && row.QuarterBefore == candidate.QuarterBefore
+        && row.QuarterAfter == candidate.QuarterAfter
+        && row.ComparedFrom
+            == UnrecordedCusipRule.ComparedQuarters(
+                candidate.QuarterBefore,
+                candidate.LastSettledOn,
+                candidate.QuarterAfter
+            )[0];
 
     private async Task<int> Store(
         IServiceProvider services,
