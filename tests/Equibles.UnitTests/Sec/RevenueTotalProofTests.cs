@@ -577,6 +577,68 @@ public class RevenueTotalProofTests
             .Be(1_114_710_141);
     }
 
+    // A reader can hold the part without the total: the total stamped into another fiscal year, or left
+    // out by its filter. The part is a filed figure and stays, in the original reading too.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Read_TheTotalIsNotInTheInput_KeepsThePart(bool stampedIntoAnotherYear)
+    {
+        var facts = Xponential();
+        var totals = Settle(facts, Statement(2025, (Contract, 314_879, true)));
+        var revenue = RevenueOf(facts);
+        var part = revenue.Single(f => f.FinancialConceptId == Id(Revenues));
+        List<FinancialFact> held = [part];
+        if (stampedIntoAnotherYear)
+            held.Add(
+                revenue
+                    .Single(f => f.FinancialConceptId == Id(Contract))
+                    .Restamped(2026, SecFiscalPeriod.FullYear)
+            );
+
+        var read = totals.Read(held);
+
+        totals.Claims.Should().ContainSingle();
+        read.Should().BeEquivalentTo(held, options => options.WithStrictOrdering());
+        Pick(read).Value.Should().Be(11_092_000);
+        Pick(read, asOriginallyReported: true).Value.Should().Be(11_092_000);
+    }
+
+    // Evidence on one tag reads the list from before, so the part has to stay in it.
+    [Fact]
+    public void Read_AProvenTotal_LeavesTheListItWasGiven()
+    {
+        var facts = Xponential();
+        var revenue = RevenueOf(facts);
+        var before = revenue.ToList();
+        var totals = Settle(facts, Statement(2025, (Contract, 314_879, true)));
+
+        var read = totals.Read(revenue);
+
+        revenue.Should().Equal(before);
+        read.Should().NotContain(f => f.FinancialConceptId == Id(Revenues));
+        // Reading twice adds no second copy.
+        totals.Read(read).Should().Equal(read);
+    }
+
+    // Invented: the tag that would win states two figures for the period, so neither is the total.
+    [Fact]
+    public void Settle_TheWinningTagStatesTwoFigures_KeepsTheFirstTag()
+    {
+        var facts = Year(
+            "0000000000-26-000001",
+            2025,
+            (Revenues, 20_000),
+            (Contract, 100_000),
+            (Contract, 110_000),
+            (GrossProfit, 40_000),
+            (Cost, 60_000)
+        );
+
+        Shown(facts).Should().Be(20_000);
+        Shown(facts.Where(f => f.Value != 110_000).ToList()).Should().Be(100_000);
+    }
+
     // Lands' End fiscal 2024: every period its first tag states is proven, so the year is corrected
     // whole; with either figure left on the part no fourth quarter could be worked out, so both hold.
     [Fact]
@@ -738,26 +800,7 @@ public class RevenueTotalProofTests
     [Fact]
     public void Comparable_TheTotalsTagStatesTheSameFigure_IsAllowed()
     {
-        DateOnly start = new(2017, 1, 1);
-        DateOnly end = new(2017, 3, 31);
-        var proven = Filing(
-            "0000821026-16-000079",
-            new(2016, 1, 1),
-            new(2016, 3, 31),
-            (Revenues, 2_077_000),
-            (SalesNet, 887_879_000),
-            (GrossProfit, 67_755_000),
-            (Cost, 820_124_000),
-            (OperatingExpenses, 79_881_000)
-        );
-        var original = Filing("0000821026-17-000026", start, end, (SalesNet, 852_016_000));
-        var restamped = Filing(
-            "0000821026-19-000026",
-            start,
-            end,
-            (Revenues, 852_016_000),
-            (GrossProfit, 76_458_000)
-        );
+        var (proven, original, restamped) = Andersons();
         var totals = Judge([.. proven, .. original, .. restamped]);
         var withoutTheOriginal = Judge([.. proven, .. restamped]);
 
@@ -770,10 +813,21 @@ public class RevenueTotalProofTests
 
     // Sonendo's 2023 report states two cost tags that differ, so no sum ties; its statement does.
     [Fact]
-    public void Weigh_OnlyTheStatementStatesTheFigure_IsATotal()
+    public void Comparable_OnlyTheStatementStatesTheFigure_FollowsTheStatement()
     {
+        const string before = "0000950170-24-029257";
+        var year = Year(
+            "0000950170-25-045214",
+            2024,
+            (Revenues, 33_200_000),
+            (Contract, 31_702_000),
+            (GrossProfit, 11_842_000),
+            (CostOfRevenue, 19_860_000),
+            (OperatingExpenses, 41_208_000),
+            (OperatingIncome, -29_366_000)
+        );
         var filing = Year(
-            "0000950170-24-029257",
+            before,
             2023,
             (Revenues, 43_865_000),
             (GrossProfit, 10_722_000),
@@ -782,22 +836,121 @@ public class RevenueTotalProofTests
             (OperatingExpenses, 68_465_000),
             (OperatingIncome, -57_743_000)
         );
-        var statement = Statement(2023, (Revenues, 43_865, true));
+        List<FinancialFact> facts = [.. year, .. filing];
 
-        Weigh(NoStatements).Should().BeEmpty();
-        Weigh(new[] { statement }.ToLookup(_ => "0000950170-24-029257"))
+        Growth(Judge(facts)).Should().BeFalse();
+        Growth(Judge(facts, (before, Statement(2023, (Revenues, 43_865, true))))).Should().BeTrue();
+
+        bool Growth(RevenueTotals totals) =>
+            totals.Comparable(Shown(totals, year), Shown(totals, filing));
+    }
+
+    // Invented, after the review: the earlier filing's gross profit and cost add up to the part, and its
+    // own income statement marks another revenue figure as the total.
+    [Fact]
+    public void Comparable_TheStatementContradictsTheSums_IsRefused()
+    {
+        const string before = "0000000000-25-000001";
+        var year = Year(
+            "0000000000-26-000001",
+            2025,
+            (Revenues, 10_000),
+            (Contract, 100_000),
+            (GrossProfit, 40_000),
+            (Cost, 60_000)
+        );
+        var filing = Year(before, 2024, (Revenues, 9_000), (GrossProfit, 4_000), (Cost, 5_000));
+        List<FinancialFact> facts = [.. year, .. filing];
+        var marked = Statement(2024, (Revenues, 9, false), (SalesNet, 90, true));
+
+        Growth(Judge(facts)).Should().BeTrue();
+        Growth(Judge(facts, (before, marked))).Should().BeFalse();
+
+        bool Growth(RevenueTotals totals) =>
+            totals.Comparable(Shown(totals, year), Shown(totals, filing));
+    }
+
+    // Invented: the gross profit ties to the part while the costs and expenses come to another figure, so
+    // the filing's sums do not agree on what its revenue is.
+    [Fact]
+    public void Comparable_TheSumsDisagree_IsRefused()
+    {
+        var year = Year(
+            "0000000000-26-000001",
+            2025,
+            (Revenues, 10_000),
+            (Contract, 100_000),
+            (GrossProfit, 40_000),
+            (Cost, 60_000)
+        );
+        var filing = Year(
+            "0000000000-25-000001",
+            2024,
+            (Revenues, 9_000),
+            (GrossProfit, 4_000),
+            (Cost, 5_000),
+            (CostsAndExpenses, 70_000),
+            (OperatingIncome, 20_000)
+        );
+        var totals = Judge([.. year, .. filing]);
+
+        totals.Comparable(Shown(totals, year), Shown(totals, filing)).Should().BeFalse();
+    }
+
+    // The filing that restates the figure under the total's tag is outweighed by either filing's own
+    // income statement (Andersons' figures; the contradicting statements are invented).
+    [Theory]
+    [InlineData("0000821026-19-000026")]
+    [InlineData("0000821026-17-000026")]
+    public void Comparable_AStatementContradictsTheRestatedFigure_IsRefused(string contradicted)
+    {
+        var (proven, original, restamped) = Andersons();
+        List<FinancialFact> facts = [.. proven, .. original, .. restamped];
+        var other = Statement(
+            new(2017, 3, 31),
+            "3 Months Ended",
+            1_000,
+            (Revenues, 852_016, false),
+            (ContractWithTax, 990_000, true)
+        );
+
+        var silent = Judge(facts);
+        var refused = Judge(facts, (contradicted, other));
+
+        silent.Comparable(Shown(silent, proven), Shown(silent, restamped)).Should().BeTrue();
+        refused.Comparable(Shown(refused, proven), Shown(refused, restamped)).Should().BeFalse();
+    }
+
+    // A tag can round what the statement prints in full (Aytu's 3.175M beside 3,175,236): the same figure,
+    // so the statement contradicts nothing. Andersons' figures with an invented statement.
+    [Fact]
+    public void Comparable_TheStatementPrintsTheRestatedFigureInFull_IsAllowed()
+    {
+        var (proven, original, restamped) = Andersons();
+        var totals = Judge(
+            [.. proven, .. original, .. restamped],
+            (
+                restamped[0].AccessionNumber,
+                Statement(new(2017, 3, 31), "3 Months Ended", 1, (Revenues, 852_016_236, true))
+            )
+        );
+
+        totals.Comparable(Shown(totals, proven), Shown(totals, restamped)).Should().BeTrue();
+    }
+
+    // What another filing states is no evidence on a figure as it was first reported.
+    [Fact]
+    public void AsOriginallyReported_OnlyAnotherFilingNamesTheTotal_IsRefused()
+    {
+        var (proven, original, restamped) = Andersons();
+        var totals = Judge([.. proven, .. original, .. restamped]);
+
+        totals.Comparable(Shown(totals, proven), Shown(totals, restamped)).Should().BeTrue();
+        totals
+            .AsOriginallyReported()
+            .Comparable(Shown(totals, proven), Shown(totals, restamped))
             .Should()
-            .ContainSingle()
-            .Which.ConceptId.Should()
-            .Be(Id(Revenues));
-
-        HashSet<RevenueFigure> Weigh(ILookup<string, ReportedStatementPayload> statements) =>
-            RevenueTotalProof.Weigh(
-                RevenueOf(filing).GroupBy(f => RevenueFiling.TryOf(f, out var key) ? key : default),
-                EvidenceOf(filing),
-                ConceptsById,
-                statements
-            );
+            .BeFalse();
     }
 
     // Verra 2025 against 2024: a part stands beside the total in both, and both read the total.
@@ -823,6 +976,7 @@ public class RevenueTotalProofTests
         );
         var totals = new RevenueTotals(
             [.. Settle(year).Claims, claim],
+            new HashSet<RevenueFigure>(),
             new HashSet<RevenueFigure>()
         );
 
@@ -863,6 +1017,7 @@ public class RevenueTotalProofTests
                     NeedsStatement: false
                 ),
             ],
+            new HashSet<RevenueFigure>(),
             new HashSet<RevenueFigure>()
         );
         var other = new RevenueFigure(
@@ -881,6 +1036,26 @@ public class RevenueTotalProofTests
             .Comparable(new RevenueFigure(filing, Id(ContractWithTax)), other)
             .Should()
             .Be(comparable);
+    }
+
+    // One result at a time: the part of 2017 refuses the growth it is an end of, and only that one.
+    [Fact]
+    public void Comparable_AWholeHistoryAtOnce_RefusesUnrelatedResults()
+    {
+        var part = MaterionFirstQuarterOf2017();
+        var year = MaterionFirstQuarterOf2018();
+        var next = Filing(
+            "0001104657-20-000013",
+            new(2019, 1, 1),
+            new(2019, 3, 29),
+            (Contract, 301_441_000)
+        );
+        var totals = Judge([.. part, .. year, .. next]);
+        var history = new[] { part, year, next }.Select(f => Shown(totals, f)).ToList();
+
+        totals.Comparable(history[1], history[2]).Should().BeTrue();
+        totals.Comparable(history[0], history[1]).Should().BeFalse();
+        totals.Comparable(history).Should().BeFalse();
     }
 
     // Materion's second quarter of 2017 is its half year less its first quarter, both the part's tag.
@@ -959,15 +1134,50 @@ public class RevenueTotalProofTests
             year.Single(f => f.FinancialConceptId == Id(Contract)),
             .. quarters.Where(f => f.FinancialConceptId == Id(Revenues)),
         ];
-        var totals = new RevenueTotals([claim], new HashSet<RevenueFigure>());
+        var totals = new RevenueTotals(
+            [claim],
+            new HashSet<RevenueFigure>(),
+            new HashSet<RevenueFigure>()
+        );
 
         DerivedFourthQuarter.Append(picked, true, stated).Should().HaveCount(5);
         DerivedFourthQuarter.Append(picked, true, stated, totals).Should().HaveCount(4);
     }
 
-    private static readonly ILookup<string, ReportedStatementPayload> NoStatements = Array
-        .Empty<ReportedStatementPayload>()
-        .ToLookup(_ => "");
+    private static readonly ILookup<
+        (Guid IssuerId, string AccessionNumber),
+        ReportedStatementPayload
+    > NoStatements = StatementsOf();
+
+    private static (
+        List<FinancialFact> Proven,
+        List<FinancialFact> Original,
+        List<FinancialFact> Restamped
+    ) Andersons()
+    {
+        DateOnly start = new(2017, 1, 1);
+        DateOnly end = new(2017, 3, 31);
+        return (
+            Filing(
+                "0000821026-16-000079",
+                new(2016, 1, 1),
+                new(2016, 3, 31),
+                (Revenues, 2_077_000),
+                (SalesNet, 887_879_000),
+                (GrossProfit, 67_755_000),
+                (Cost, 820_124_000),
+                (OperatingExpenses, 79_881_000)
+            ),
+            Filing("0000821026-17-000026", start, end, (SalesNet, 852_016_000)),
+            Filing(
+                "0000821026-19-000026",
+                start,
+                end,
+                (Revenues, 852_016_000),
+                (GrossProfit, 76_458_000)
+            )
+        );
+    }
 
     private static List<FinancialFact> MaterionFirstQuarterOf2018() =>
         Filing(
@@ -993,25 +1203,38 @@ public class RevenueTotalProofTests
         );
 
     // The verdict a reader loads over several filings, what the part's tag is in the others included.
-    private static RevenueTotals Judge(IReadOnlyCollection<FinancialFact> facts)
+    private static RevenueTotals Judge(
+        IReadOnlyCollection<FinancialFact> facts,
+        params (string Accession, ReportedStatementPayload Statement)[] statements
+    )
     {
         var revenue = RevenueOf(facts);
-        var totals = Settle(facts);
-        return new(
-            totals.Claims,
-            RevenueTotalProof
-                .Restated(totals, revenue)
-                .Union(
-                    RevenueTotalProof.Weigh(
-                        RevenueTotalProof.PartReadings(totals, revenue),
-                        EvidenceOf(facts),
-                        ConceptsById,
-                        NoStatements
-                    )
-                )
-                .ToHashSet()
+        var stored = StatementsOf(statements);
+        var totals = RevenueTotalProof.Settle(
+            RevenueTotalProof.Claims(
+                RevenueTotalProof.Competing(revenue),
+                EvidenceOf(facts),
+                ConceptsById
+            ),
+            stored,
+            revenue
+        );
+        var readings = RevenueTotalProof.PartReadings(totals, revenue);
+        return RevenueTotalProof.Weigh(
+            totals,
+            readings,
+            RevenueTotalProof.Restatements(totals, readings, revenue),
+            EvidenceOf(facts),
+            ConceptsById,
+            stored
         );
     }
+
+    private static ILookup<
+        (Guid IssuerId, string AccessionNumber),
+        ReportedStatementPayload
+    > StatementsOf(params (string Accession, ReportedStatementPayload Statement)[] statements) =>
+        statements.ToLookup(s => (Issuer, s.Accession), s => s.Statement);
 
     private static FinancialFact Shown(
         RevenueTotals totals,
@@ -1114,7 +1337,7 @@ public class RevenueTotalProofTests
                 EvidenceOf(facts),
                 ConceptsById
             ),
-            statements.ToLookup(_ => facts.First().AccessionNumber),
+            StatementsOf([.. statements.Select(s => (facts.First().AccessionNumber, s))]),
             revenue
         );
     }

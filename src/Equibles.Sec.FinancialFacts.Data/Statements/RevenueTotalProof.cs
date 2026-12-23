@@ -95,7 +95,7 @@ public static class RevenueTotalProof
     /// </summary>
     public static List<IGrouping<RevenueFiling, FinancialFact>> Competing(
         IReadOnlyCollection<FinancialFact> revenue
-    ) => Filings(RevenueSlices.Without(revenue)).Where(HoldsTwoFigures).ToList();
+    ) => Filings(WithoutSlices(revenue)).Where(HoldsTwoFigures).ToList();
 
     /// <summary>
     /// What the figures of <paramref name="competing"/> filings prove, before the income statements are
@@ -138,6 +138,7 @@ public static class RevenueTotalProof
             .Select(f => (Fact: f, Rank: RankOf(conceptsById[f.FinancialConceptId])))
             .Where(c => c.Rank >= 0)
             .OrderBy(c => c.Rank)
+            .ThenBy(c => c.Fact.Value)
             .ToList();
         var values = candidates.Select(c => c.Fact.Value).ToHashSet();
         if (values.Count < 2)
@@ -158,6 +159,9 @@ public static class RevenueTotalProof
         if (total < part && identities == RevenueIdentities.GrossProfit)
             return null;
         var winner = candidates.First(c => c.Fact.Value == total);
+        // A tag the filing states at two figures names neither of them as the total.
+        if (candidates.Any(c => c.Rank == winner.Rank && c.Fact.Value != total))
+            return null;
         var parts = candidates.Where(c => c.Rank < winner.Rank).ToList();
         if (
             parts.Any(c => IsNetOfInterest(c.Fact))
@@ -260,23 +264,19 @@ public static class RevenueTotalProof
     /// <summary>
     /// The verdict over <paramref name="claims"/>: each filing's income statements are asked first, then
     /// a fiscal year keeps today's figures where correcting it would lose one (<see cref="Hold"/>).
-    /// <paramref name="statements"/> are the income statements of the claims' filings by accession, and
+    /// <paramref name="statements"/> are the income statements of the claims' filings, and
     /// <paramref name="revenue"/> the issuers' whole revenue history.
     /// </summary>
     public static RevenueTotals Settle(
         IReadOnlyCollection<RevenueTotalClaim> claims,
-        ILookup<string, ReportedStatementPayload> statements,
+        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload> statements,
         IReadOnlyCollection<FinancialFact> revenue
     ) =>
         new(
             Hold(
                 claims
                     .Where(claim =>
-                        Ask(
-                            claim.Filing,
-                            claim.Total,
-                            statements[claim.Filing.AccessionNumber]
-                        ) switch
+                        Ask(claim.Filing, claim.Total, statements) switch
                         {
                             StatementAnswer.Refused => false,
                             StatementAnswer.Confirmed => true,
@@ -284,8 +284,9 @@ public static class RevenueTotalProof
                         }
                     )
                     .ToList(),
-                Filings(RevenueSlices.Without(revenue))
+                Filings(WithoutSlices(revenue))
             ),
+            new HashSet<RevenueFigure>(),
             new HashSet<RevenueFigure>()
         );
 
@@ -307,7 +308,7 @@ public static class RevenueTotalProof
                 )
             )
             .ToHashSet();
-        return Filings(RevenueSlices.Without(revenue))
+        return Filings(WithoutSlices(revenue))
             .Where(filing =>
                 !corrected.Contains(filing.Key)
                 && filing.Any(f => parts.Contains((f.EquityIssuerId, f.Unit, f.FinancialConceptId)))
@@ -316,16 +317,18 @@ public static class RevenueTotalProof
     }
 
     /// <summary>
-    /// The figures under a part's tag that a filing also states under the total's tag for that period: a
-    /// filer that moves its total from one tag to the other states one measure (Andersons' first quarter
-    /// of 2017: 852.016M under SalesRevenueNet, and under Revenues a year later).
+    /// For each figure of <paramref name="readings"/> under a part's tag, the filings that state the same
+    /// figure for the same period under the total's tag: a filer that moves its total from one tag to
+    /// the other states one measure (Andersons' first quarter of 2017: 852.016M under SalesRevenueNet,
+    /// and under Revenues a year later).
     /// </summary>
-    public static HashSet<RevenueFigure> Restated(
+    public static ILookup<RevenueFigure, RevenueFiling> Restatements(
         RevenueTotals totals,
+        IEnumerable<IGrouping<RevenueFiling, FinancialFact>> readings,
         IReadOnlyCollection<FinancialFact> revenue
     )
     {
-        var pairs = totals
+        var totalTags = totals
             .Claims.SelectMany(claim =>
                 claim.PartConceptIds.Select(tag =>
                     (
@@ -338,69 +341,84 @@ public static class RevenueTotalProof
             )
             .Distinct()
             .ToLookup(pair => (pair.IssuerId, pair.Unit, pair.Part), pair => pair.Total);
-        var stated = revenue
-            .Where(f => RevenueFiling.TryOf(f, out _))
-            .Select(f =>
-                (
-                    f.EquityIssuerId,
-                    f.Unit,
-                    f.PeriodStart,
-                    f.PeriodEnd,
-                    f.Value,
-                    f.FinancialConceptId
-                )
+        var stated = Filings(revenue)
+            .SelectMany(filing =>
+                OneFigureTags(filing)
+                    .Select(tag => (Filing: filing.Key, ConceptId: tag.Key, Value: tag.Value))
             )
-            .ToHashSet();
-        return PartReadings(totals, revenue)
-            .SelectMany(filing => filing.Select(f => (Filing: filing.Key, Fact: f)))
-            .Where(x =>
-                pairs[(x.Fact.EquityIssuerId, x.Fact.Unit, x.Fact.FinancialConceptId)]
-                    .Any(total =>
-                        stated.Contains(
-                            (
-                                x.Fact.EquityIssuerId,
-                                x.Fact.Unit,
-                                x.Fact.PeriodStart,
-                                x.Fact.PeriodEnd,
-                                x.Fact.Value,
-                                total
+            .ToLookup(x => (PeriodOf(x.Filing), x.ConceptId, x.Value), x => x.Filing);
+        return readings
+            .SelectMany(filing =>
+                OneFigureTags(filing)
+                    .SelectMany(tag =>
+                        totalTags[(filing.Key.IssuerId, filing.Key.Unit, tag.Key)]
+                            .SelectMany(total => stated[(PeriodOf(filing.Key), total, tag.Value)])
+                            .Select(witness =>
+                                (Figure: new RevenueFigure(filing.Key, tag.Key), Witness: witness)
                             )
-                        )
                     )
             )
-            .Select(x => new RevenueFigure(x.Filing, x.Fact.FinancialConceptId))
-            .ToHashSet();
+            .Distinct()
+            .ToLookup(x => x.Figure, x => x.Witness);
+
+        static (Guid, string, DateOnly, DateOnly) PeriodOf(RevenueFiling filing) =>
+            (filing.IssuerId, filing.Unit, filing.Start, filing.End);
     }
 
     /// <summary>
-    /// The figures of <paramref name="readings"/> that are a total in their own filing: the filing's
-    /// costs and income add up to the figure, or its income statement states it as the total.
+    /// <paramref name="totals"/> with the figures of <paramref name="readings"/> that are a total in
+    /// their own right. A figure the filing's income statement contradicts never is, whatever else
+    /// supports it. Otherwise it is one where the statement marks it as the total, where the filing's
+    /// sums come to it and to no other figure, or, in the latest reading alone, where one of
+    /// <paramref name="restatements"/> names it.
     /// </summary>
-    public static HashSet<RevenueFigure> Weigh(
+    public static RevenueTotals Weigh(
+        RevenueTotals totals,
         IEnumerable<IGrouping<RevenueFiling, FinancialFact>> readings,
+        ILookup<RevenueFigure, RevenueFiling> restatements,
         IReadOnlyCollection<FinancialFact> evidence,
         IReadOnlyDictionary<Guid, (FactTaxonomy Taxonomy, string Tag)> conceptsById,
-        ILookup<string, ReportedStatementPayload> statements
+        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload> statements
     )
     {
         var evidenceByFiling = Filings(evidence).ToLookup(g => g.Key);
-        return readings
-            .SelectMany(filing =>
+        var standing = new HashSet<RevenueFigure>();
+        var restated = new HashSet<RevenueFigure>();
+        foreach (var filing in readings)
+        {
+            var values = filing.Select(f => f.Value).ToHashSet();
+            var implied = Implied(
+                Operands(evidenceByFiling[filing.Key].SelectMany(g => g), conceptsById),
+                values
+            )
+                .Values.Distinct()
+                .ToList();
+            foreach (var (tag, value) in OneFigureTags(filing))
             {
-                var implied = Implied(
-                    Operands(evidenceByFiling[filing.Key].SelectMany(g => g), conceptsById),
-                    filing.Select(f => f.Value).ToHashSet()
-                );
-                return filing
-                    .Where(f =>
-                        implied.ContainsValue(f.Value)
-                        || Ask(filing.Key, f.Value, statements[filing.Key.AccessionNumber])
-                            == StatementAnswer.Confirmed
-                    )
-                    .Select(f => new RevenueFigure(filing.Key, f.FinancialConceptId));
-            })
-            .ToHashSet();
+                var figure = new RevenueFigure(filing.Key, tag);
+                var answer = Ask(filing.Key, value, statements);
+                if (answer == StatementAnswer.Refused)
+                    continue;
+                if (answer == StatementAnswer.Confirmed || (implied is [var sum] && sum == value))
+                    standing.Add(figure);
+                else if (
+                    restatements[figure]
+                        .Any(witness => Ask(witness, value, statements) != StatementAnswer.Refused)
+                )
+                    restated.Add(figure);
+            }
+        }
+        return new RevenueTotals(totals.Claims, standing, restated);
     }
+
+    // The tags of one filing and period with their figure; a tag stated at two figures names none.
+    private static Dictionary<Guid, decimal> OneFigureTags(
+        IGrouping<RevenueFiling, FinancialFact> filing
+    ) =>
+        filing
+            .GroupBy(f => f.FinancialConceptId, f => f.Value)
+            .Where(tag => tag.Distinct().Count() == 1)
+            .ToDictionary(tag => tag.Key, tag => tag.First());
 
     private enum StatementAnswer
     {
@@ -412,11 +430,14 @@ public static class RevenueTotalProof
     private static StatementAnswer Ask(
         RevenueFiling filing,
         decimal total,
-        IEnumerable<ReportedStatementPayload> statements
+        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload> statements
     )
     {
         var answer = StatementAnswer.Silent;
-        foreach (var one in statements.Select(statement => Ask(filing, total, statement)))
+        foreach (
+            var one in statements[(filing.IssuerId, filing.AccessionNumber)]
+                .Select(statement => Ask(filing, total, statement))
+        )
         {
             if (one == StatementAnswer.Refused)
                 return one;
@@ -428,6 +449,7 @@ public static class RevenueTotalProof
 
     // The statement's one total confirms the figure or refuses it: its only revenue figure, or the only
     // one of several it marks as a total. Two marked totals are two measures, and refuse it.
+    // The same figure rounded is no other total: it neither confirms nor refuses.
     private static StatementAnswer Ask(
         RevenueFiling filing,
         decimal total,
@@ -457,7 +479,10 @@ public static class RevenueTotalProof
         var figures = rows.Any(row => row.IsTotal) ? rows.Where(row => row.IsTotal) : rows;
         var stated = figures.Select(row => row.Value).Distinct().ToList();
         if (stated.Count == 1)
-            return stated[0] == total ? StatementAnswer.Confirmed : StatementAnswer.Refused;
+            return stated[0] == total ? StatementAnswer.Confirmed
+                : total != 0 && GrossProfitMistag.SameFigure(stated[0], total)
+                    ? StatementAnswer.Silent
+                : StatementAnswer.Refused;
         return rows.Any(row => row.IsTotal) || !stated.Contains(total)
             ? StatementAnswer.Refused
             : StatementAnswer.Silent;
@@ -597,6 +622,20 @@ public static class RevenueTotalProof
                 return rank;
         return -1;
     }
+
+    // RevenueSlices keys its evidence by tag, dates and unit, not by issuer, so each issuer is judged on
+    // its own figures; the order makes the verdict the same however the rows were read.
+    private static List<FinancialFact> WithoutSlices(IEnumerable<FinancialFact> revenue) =>
+        revenue
+            .GroupBy(f => f.EquityIssuerId)
+            .SelectMany(own =>
+                RevenueSlices.Without([
+                    .. own.OrderBy(f => f.FiledDate)
+                        .ThenBy(f => f.AccessionNumber, StringComparer.Ordinal)
+                        .ThenBy(f => f.Id),
+                ])
+            )
+            .ToList();
 
     private static bool HoldsTwoFigures(IGrouping<RevenueFiling, FinancialFact> filing) =>
         filing.Select(f => f.Value).Distinct().Take(2).Count() == 2;

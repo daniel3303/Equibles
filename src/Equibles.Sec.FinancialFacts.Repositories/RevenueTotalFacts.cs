@@ -54,6 +54,8 @@ public static class RevenueTotalFacts
 
         var history = await financialFactRepository
             .GetConsolidatedByIssuerIds(issuerIds)
+            // Read only: a caller reading many issuers in one scope would otherwise hold every fact tracked.
+            .AsNoTracking()
             .Where(f =>
                 revenueIds.Contains(f.FinancialConceptId) && f.PeriodType == FactPeriodType.Duration
             )
@@ -82,44 +84,25 @@ public static class RevenueTotalFacts
         if (totals.Claims.Count == 0)
             return RevenueTotals.None;
 
-        // What the part's tag is in the filings that stay on it, the cheapest proof first: the total's
-        // tag at the same figure, then the filing's own sums, then its income statement.
+        // What the part's tag is in the filings that stay on it. Their statements are always asked: one
+        // that names another total outweighs any other sign that the figure is one.
         var readings = RevenueTotalProof.PartReadings(totals, history);
-        var standing = RevenueTotalProof.Restated(totals, history);
-        var open = Open();
-        if (open.Count > 0)
-            standing.UnionWith(
-                RevenueTotalProof.Weigh(
-                    open,
-                    await LoadEvidence(open.Select(filing => filing.Key).ToList()),
-                    concepts,
-                    Array.Empty<ReportedStatementPayload>().ToLookup(_ => "")
-                )
-            );
-        open = Open();
-        if (open.Count > 0)
-            standing.UnionWith(
-                RevenueTotalProof.Weigh(
-                    open,
-                    [],
-                    concepts,
-                    await LoadStatements(
-                        financialFactRepository,
-                        open.Select(filing => filing.Key).ToList(),
-                        cancellationToken
-                    )
-                )
-            );
-        return new RevenueTotals(totals.Claims, standing);
-
-        List<IGrouping<RevenueFiling, FinancialFact>> Open() =>
-            readings
-                .Where(filing =>
-                    filing.Any(f =>
-                        !standing.Contains(new RevenueFigure(filing.Key, f.FinancialConceptId))
-                    )
-                )
-                .ToList();
+        if (readings.Count == 0)
+            return totals;
+        var restatements = RevenueTotalProof.Restatements(totals, readings, history);
+        var filings = readings.Select(filing => filing.Key).ToList();
+        return RevenueTotalProof.Weigh(
+            totals,
+            readings,
+            restatements,
+            await LoadEvidence(filings),
+            concepts,
+            await LoadStatements(
+                financialFactRepository,
+                [.. filings, .. restatements.SelectMany(witnesses => witnesses)],
+                cancellationToken
+            )
+        );
 
         async Task<List<FinancialFact>> LoadEvidence(IReadOnlyCollection<RevenueFiling> filings)
         {
@@ -127,6 +110,7 @@ public static class RevenueTotalFacts
             var accessions = filings.Select(filing => filing.AccessionNumber).Distinct().ToList();
             return await financialFactRepository
                 .GetConsolidatedByIssuerIds(issuers)
+                .AsNoTracking()
                 .Where(f =>
                     evidenceIds.Contains(f.FinancialConceptId)
                     && f.PeriodType == FactPeriodType.Duration
@@ -137,8 +121,11 @@ public static class RevenueTotalFacts
     }
 
     // The income statements of the filings; a filer without other comprehensive income
-    // presents one under that kind too.
-    private static async Task<ILookup<string, ReportedStatementPayload>> LoadStatements(
+    // presents one under that kind too. One filing can cover several registrants, and a statement speaks
+    // only for its own.
+    private static async Task<
+        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload>
+    > LoadStatements(
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<RevenueFiling> filings,
         CancellationToken cancellationToken
@@ -157,12 +144,17 @@ public static class RevenueTotalFacts
                 && !s.IsParenthetical
                 && accessions.Contains(s.AccessionNumber)
             )
-            .Select(s => new { s.AccessionNumber, s.Payload })
+            .Select(s => new
+            {
+                s.EquityIssuerId,
+                s.AccessionNumber,
+                s.Payload,
+            })
             .ToListAsync(cancellationToken);
         return statements
             .Where(s => !string.IsNullOrEmpty(s.Payload))
             .ToLookup(
-                s => s.AccessionNumber,
+                s => (s.EquityIssuerId, s.AccessionNumber),
                 s => JsonSerializer.Deserialize<ReportedStatementPayload>(s.Payload)
             );
     }
