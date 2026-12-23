@@ -616,6 +616,41 @@ public class EsefReportImportServiceTests
     }
 
     [Fact]
+    public async Task Import_AConnectionDroppedOnAMiddlePage_AsksForThatPageAgainAndReadsTheRest()
+    {
+        var harness = await Harness.CreateTwo(splitAcrossPages: true);
+        harness.Handler.Drops[IndexPage(2)] = 1;
+
+        await harness.Service.Import(CancellationToken.None);
+
+        harness
+            .Handler.Requests.Select(uri => uri.PathAndQuery)
+            .Where(path => path.StartsWith("/api/"))
+            .Should()
+            .Equal(IndexPage(1), IndexPage(2), IndexPage(2), IndexPage(3), IndexPage(4));
+        harness.Saved.Should().HaveCount(2);
+    }
+
+    // The pages after the lost one may hold an issuer's newest report or its home country's filing, so what was
+    // read before it is never captured from.
+    [Fact]
+    public async Task Import_APageWhoseConnectionKeepsDropping_FailsThePassWithNothingCaptured()
+    {
+        var harness = await Harness.CreateTwo(splitAcrossPages: true);
+        harness.Handler.Drops[IndexPage(4)] = int.MaxValue;
+
+        await FluentActions
+            .Awaiting(() => harness.Service.Import(CancellationToken.None))
+            .Should()
+            .ThrowAsync<HttpRequestException>();
+
+        harness.Saved.Should().BeEmpty();
+    }
+
+    private static string IndexPage(int page) =>
+        XbrlFilingsClient.IndexUrl(page, EsefReportImportService.IndexPageSize).PathAndQuery;
+
+    [Fact]
     public async Task Import_AnIssuerWithNoFilingInTheIndex_IsNotAFailure()
     {
         var issuer = Issuer("FR");
@@ -1185,11 +1220,7 @@ public class EsefReportImportServiceTests
             }
             for (var page = 1; page <= pages.Count; page++)
             {
-                bodies[
-                    XbrlFilingsClient
-                        .IndexUrl(page, EsefReportImportService.IndexPageSize)
-                        .PathAndQuery
-                ] = pages[page - 1];
+                bodies[IndexPage(page)] = pages[page - 1];
             }
             var handler = new EsefIndexTestHandler(bodies);
             var client = new XbrlFilingsClient(new HttpClient(handler))
@@ -1197,6 +1228,11 @@ public class EsefReportImportServiceTests
                 Pace = new Equibles.Integrations.Common.RateLimiter.RateLimiter(
                     1000,
                     TimeSpan.FromSeconds(1)
+                ),
+                Gate = new Equibles.Integrations.Common.RateLimiter.ThrottleGate(
+                    new SkippedTime(),
+                    XbrlFilingsClient.RefusalPause,
+                    TimeSpan.FromMinutes(XbrlFilingsClient.MaxThrottlePauseMinutes)
                 ),
             };
 
