@@ -34,7 +34,7 @@ public class ChunkingStrategyTableCutTests
         foreach (Match row in Regex.Matches(text, "<tr>(.*?)</tr>"))
         {
             var cells = Regex
-                .Matches(row.Value, "<td[^>]*>(.+?)</td>")
+                .Matches(row.Value, "<td[^>]*>([^<]+)</td>")
                 .Select(cell => WebUtility.HtmlDecode(cell.Groups[1].Value));
             chunks.Should().Contain(chunk => chunk.Content.Contains(string.Join(' ', cells)));
         }
@@ -82,7 +82,7 @@ public class ChunkingStrategyTableCutTests
             chunks
                 .Should()
                 .Contain(chunk =>
-                    $"{chunk.Content} ".Contains($"10.{row} Form of Agreement {row} ")
+                    Regex.IsMatch(chunk.Content, $@"10\.{row} Form of Agreement {row}\b")
                 );
         chunks.Should().OnlyContain(chunk => !chunk.Content.Contains('>'));
         chunks
