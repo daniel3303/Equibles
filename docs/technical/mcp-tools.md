@@ -104,8 +104,8 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 
 `FinancialFactsTools`:
 
-- `GetFinancialFact` — time series for one XBRL concept (e.g. `us-gaap:Revenues`) on one ticker, with the exact period start/end and a coverage warning when the alias materially trails the company's other structured facts. A missing fourth quarter of an additive flow is the shown year less its three shown quarters, only where one concept states all four as shown, with each period's version chosen by source priority and filing vintage first (`FourthQuarterProof.Witness`, `FilingVintage`); revenue, like the other nonnegative lines, never derives below zero.
-- `CompareFinancialFact` — same concept compared across multiple tickers, by fiscal year or (`basis` `calendar`) lined up by calendar year.
+- `GetFinancialFact` — time series for one XBRL concept (e.g. `us-gaap:Revenues`) on one ticker, with the exact period start/end and a coverage warning when the alias materially trails the company's other structured facts. A missing fourth quarter of an additive flow is the shown year less its three shown quarters, only where one concept states all four as shown, with each period's version chosen by source priority and filing vintage first (`FourthQuarterProof.Witness`, `FilingVintage`); revenue, like the other nonnegative lines, never derives below zero. A year a later annual report restates under another revenue tag shows that report's figure, only where its stored income statement presents the row as the headline and states the exact period (`LaterReportRevenue`); quarters keep the year as its own report filed it.
+- `CompareFinancialFact` — same concept compared across multiple tickers, by fiscal year or (`basis` `calendar`) lined up by calendar year. Annual revenue reads the same later-report rule as `GetFinancialFact`.
 
 `FinancialStatementTools`:
 

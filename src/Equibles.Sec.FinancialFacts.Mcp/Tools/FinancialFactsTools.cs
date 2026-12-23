@@ -56,9 +56,11 @@ public class FinancialFactsTools
     private readonly FinancialConceptCalculationRepository _financialConceptCalculationRepository;
     private readonly IReadOnlyList<IStandInFactSource> _standInSources;
     private readonly IAnnualFinancialFactsReader _annualFactsReader;
+    private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
 
     // The document repository is optional: a host without the filings module has no stored
-    // earnings release to point at. Without an annual facts reader, annual rows are the facts'.
+    // earnings release to point at. Without an annual facts reader, annual rows are the facts',
+    // where the statement repository proves the years later reports restated.
     public FinancialFactsTools(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
@@ -72,9 +74,11 @@ public class FinancialFactsTools
         FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
         IEnumerable<IStandInFactSource> standInSources = null,
         FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
-        IAnnualFinancialFactsReader annualFactsReader = null
+        IAnnualFinancialFactsReader annualFactsReader = null,
+        ReportedFinancialStatementRepository reportedStatementRepository = null
     )
     {
+        _reportedStatementRepository = reportedStatementRepository;
         _annualFactsReader = annualFactsReader;
         _netIncomeFactsReader = netIncomeFactsReader;
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
@@ -98,7 +102,8 @@ public class FinancialFactsTools
             financialConceptAnchorRepository,
             _standInSources,
             financialConceptCalculationRepository,
-            annualFactsReader
+            annualFactsReader,
+            reportedStatementRepository
         );
     }
 
@@ -340,6 +345,22 @@ public class FinancialFactsTools
                     formFilter,
                     derived
                 );
+                // A year a later annual report restates under another tag shows that report's figure
+                // (LaterReportRevenue), read after the quarters are worked out so they keep the year as
+                // its own report filed it. A form filter and the as-originally-reported reading ask for
+                // filed figures, and a host that states annual figures its own way decides this itself.
+                if (
+                    _annualFactsReader == null
+                    && formFilter == null
+                    && !asOriginallyReported
+                    && BankTopLine.IsRevenue(conceptRefs)
+                )
+                    picked = await LaterReportRevenueFacts.Replace(
+                        _reportedStatementRepository,
+                        picked,
+                        facts,
+                        conceptsById
+                    );
                 // The stated annual rows replace the picked ones after the quarters are worked out, so every quarter
                 // stays the facts'; the coverage the note judges is then the history shown.
                 if (annualMetric is { } replacedMetric)
