@@ -56,6 +56,7 @@ public class FinancialFactsTools
     private readonly FinancialConceptCalculationRepository _financialConceptCalculationRepository;
     private readonly IReadOnlyList<IStandInFactSource> _standInSources;
     private readonly IAnnualFinancialFactsReader _annualFactsReader;
+    private readonly RevenueTotalsOptIn _revenueTotalsOptIn;
     private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
 
     // The document repository is optional: a host without the filings module has no stored
@@ -75,9 +76,11 @@ public class FinancialFactsTools
         IEnumerable<IStandInFactSource> standInSources = null,
         FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
         IAnnualFinancialFactsReader annualFactsReader = null,
-        ReportedFinancialStatementRepository reportedStatementRepository = null
+        ReportedFinancialStatementRepository reportedStatementRepository = null,
+        RevenueTotalsOptIn revenueTotalsOptIn = null
     )
     {
+        _revenueTotalsOptIn = revenueTotalsOptIn;
         _reportedStatementRepository = reportedStatementRepository;
         _annualFactsReader = annualFactsReader;
         _netIncomeFactsReader = netIncomeFactsReader;
@@ -103,7 +106,8 @@ public class FinancialFactsTools
             _standInSources,
             financialConceptCalculationRepository,
             annualFactsReader,
-            reportedStatementRepository
+            reportedStatementRepository,
+            revenueTotalsOptIn
         );
     }
 
@@ -271,15 +275,27 @@ public class FinancialFactsTools
                 }
                 if (noOwnConcepts && facts.Count == 0)
                     return NothingIngested();
+                // The alias's rows as filed, before any reading below replaces one.
+                var filedFacts = facts;
+                var revenueTotals = ComparableRevenueTotals.None;
                 if (BankTopLine.IsRevenue(conceptRefs))
                 {
+                    revenueTotals = await RevenueTotalFacts.LoadComparable(
+                        _revenueTotalsOptIn,
+                        _financialFactRepository,
+                        _financialConceptRepository,
+                        [stock.Id]
+                    );
+                    if (asOriginallyReported)
+                        revenueTotals = revenueTotals.AsOriginallyReported();
                     var bankComponents = await LoadBankTopLineComponents(issuerFacts);
                     (facts, conceptPriority) = BankTopLine.Fold(
                         facts,
                         bankComponents.NetInterestIncome,
                         bankComponents.NoninterestIncome,
                         conceptPriority,
-                        bankComponents.InterestExpense
+                        bankComponents.InterestExpense,
+                        revenueTotals
                     );
                 }
                 // The operating-expenses and total-costs lines continue through a filer's
@@ -341,6 +357,7 @@ public class FinancialFactsTools
                     facts,
                     conceptPriority,
                     hostNetIncome,
+                    revenueTotals,
                     asOriginallyReported,
                     formFilter,
                     derived
@@ -349,7 +366,10 @@ public class FinancialFactsTools
                 // (LaterReportRevenue), read after the quarters are worked out so they keep the year as
                 // its own report filed it. A form filter and the as-originally-reported reading ask for
                 // filed figures, and a host that states annual figures its own way says whether its rows do.
-                var restatedYears = new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
+                // Each such year is kept with the figure its own report filed.
+                var restatedYears = new Dictionary<FinancialFact, decimal>(
+                    ReferenceEqualityComparer.Instance
+                );
                 if (
                     _annualFactsReader is null or { ReadsLaterReports: true }
                     && statedAnnual == null
@@ -358,7 +378,7 @@ public class FinancialFactsTools
                     && BankTopLine.IsRevenue(conceptRefs)
                 )
                 {
-                    var filed = picked.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
+                    var filed = picked;
                     picked = await LaterReportRevenueFacts.Replace(
                         _financialFactRepository,
                         _reportedStatementRepository?.GetAll(),
@@ -366,15 +386,23 @@ public class FinancialFactsTools
                         conceptPriority.Keys.ToList(),
                         conceptsById
                     );
-                    restatedYears.UnionWith(picked.Where(f => !filed.Contains(f)));
+                    foreach (var (own, later) in filed.Zip(picked))
+                        if (!ReferenceEquals(own, later))
+                            restatedYears.Add(later, own.Value);
                 }
                 // The stated annual rows replace the picked ones after the quarters are worked out, so every quarter
                 // stays the facts'; the coverage the note judges is then the history shown.
                 if (annualMetric is { } replacedMetric)
                 {
                     picked = annual.ReplaceAnnual(stock.Id, replacedMetric, picked);
-                    restatedYears.UnionWith(picked.Where(annual.IsRestated));
+                    foreach (var year in picked.Where(annual.IsRestated))
+                        restatedYears.Add(year, annual.InOwnReport(year).Value);
                 }
+                var changeRefusals = new ChangeRefusals(
+                    picked,
+                    revenueTotals,
+                    RestatedYearBreaks.Find(picked, restatedYears, filedFacts)
+                );
                 var aliasLatestPeriodEnd =
                     statedAnnual != null
                         ? picked.Count == 0
@@ -458,6 +486,7 @@ public class FinancialFactsTools
                                 facts,
                                 conceptPriority,
                                 hostNetIncome,
+                                revenueTotals,
                                 false,
                                 null,
                                 new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance)
@@ -496,7 +525,8 @@ public class FinancialFactsTools
                         shown.Where(f => !derived.Contains(f))
                     ),
                     derived,
-                    annual
+                    annual,
+                    changeRefusals
                 );
                 var notes = capture.Notes.ToList();
                 table += DepreciationFootnotes(shown, notes);
@@ -529,7 +559,7 @@ public class FinancialFactsTools
                         statedAnnual != null
                         || shown.Any(f =>
                             derived.Contains(f)
-                            && restatedYears.Any(year =>
+                            && restatedYears.Keys.Any(year =>
                                 year.PeriodStart <= f.PeriodStart && year.PeriodEnd >= f.PeriodEnd
                             )
                         );
@@ -540,7 +570,7 @@ public class FinancialFactsTools
                             : DerivedFootnoteCardText
                     );
                 }
-                var shownRestated = shown.Where(restatedYears.Contains).ToList();
+                var shownRestated = shown.Where(restatedYears.ContainsKey).ToList();
                 if (shownRestated.Count > 0)
                 {
                     var note = RestatedYearNote(shownRestated);
@@ -597,6 +627,7 @@ public class FinancialFactsTools
         List<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
         NetIncomeReading hostNetIncome,
+        ComparableRevenueTotals revenueTotals,
         bool asOriginallyReported,
         DocumentType formFilter,
         HashSet<FinancialFact> derived
@@ -623,6 +654,7 @@ public class FinancialFactsTools
                 StatementQuarterDerivation.IsNonNegative(
                     FinancialConceptAliases.Canonical(concept)
                 ),
+                revenueTotals,
                 derived
             );
         return PickFlowRows(facts, conceptPriority, asOriginallyReported, formFilter);
@@ -754,6 +786,7 @@ public class FinancialFactsTools
         List<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
         bool nonNegative,
+        ComparableRevenueTotals revenueTotals,
         HashSet<FinancialFact> derived
     )
     {
@@ -768,7 +801,12 @@ public class FinancialFactsTools
         derived.UnionWith(withQuarters.Where(f => !filed.Contains(f)));
         var picked = PickFlowRows(withQuarters, conceptPriority, false, null);
         var shown = new HashSet<FinancialFact>(picked, ReferenceEqualityComparer.Instance);
-        var withFourth = DerivedFourthQuarter.Append(picked, nonNegative, withQuarters);
+        var withFourth = DerivedFourthQuarter.Append(
+            picked,
+            nonNegative,
+            withQuarters,
+            revenueTotals
+        );
         derived.UnionWith(withFourth.Where(f => !shown.Contains(f)));
         return withFourth;
     }
@@ -1144,10 +1182,12 @@ public class FinancialFactsTools
         IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById,
         FactDocuments sources,
         IReadOnlySet<FinancialFact> derived = null,
-        AnnualFactRows annual = null
+        AnnualFactRows annual = null,
+        ChangeRefusals changeRefusals = null
     )
     {
         annual ??= AnnualFactRows.Empty;
+        changeRefusals ??= ChangeRefusals.None;
         var rows = new List<FinancialFactCaptureRow>();
         var notes = new List<string>();
         var basis = asOriginallyReported ? "as originally reported" : "latest restated";
@@ -1185,7 +1225,11 @@ public class FinancialFactsTools
                         documentId,
                         annual.FiledDateOf(f),
                         isDerived
-                    )
+                    ) with
+                    {
+                        YearChangeRefusal = changeRefusals.Against(f, yearsBack: 1),
+                        FiveYearChangeRefusal = changeRefusals.Against(f, yearsBack: 5),
+                    }
                 );
                 return $"| {f.PeriodStart:yyyy-MM-dd} | {f.PeriodEnd:yyyy-MM-dd} | {FiscalYearLabel.For(f.FiscalYear, stock)} | "
                     + $"{f.FiscalPeriod.NameForHumans()} | "

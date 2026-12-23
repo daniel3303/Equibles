@@ -25,7 +25,7 @@ public class BacktestLeftOutTests
     )]
     [InlineData(
         "TACK SPRB TACK VSEE NCL OIO",
-        "leaves out TACK, SPRB, VSEE and 2 more, at most 0.02% of the portfolio, because their stock splits are not"
+        "leaves out 5 stocks (TACK, SPRB, VSEE and 2 more), at most 0.02% of the portfolio, because their stock splits are not"
     )]
     public void Note_NamesEachStockOnceAndAtMostThree(string splits, string expected)
     {

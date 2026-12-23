@@ -35,7 +35,7 @@ public class FredScraperWorkerStartupTests : IDisposable
     [InlineData(10, FredReleaseImportance.High, "2027-01-22", true)]
     [InlineData(180, FredReleaseImportance.Medium, "2026-12-31", false)]
     [InlineData(18, FredReleaseImportance.Low, "2026-12-31", true)]
-    // FRED fills the FOMC's days instead of scheduling them, so it never has a date to run out of.
+    // A release that never had a date has none to run out of.
     [InlineData(101, FredReleaseImportance.High, null, true)]
     public async Task LastCycle_IsFreshOnlyWhileScheduledReleasesReachPastThirtyDays(
         int releaseId,

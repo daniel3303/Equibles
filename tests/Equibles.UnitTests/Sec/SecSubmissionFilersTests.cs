@@ -1,4 +1,5 @@
 using Equibles.Sec.BusinessLogic;
+using Equibles.Sec.Data.Models;
 
 namespace Equibles.UnitTests.Sec;
 
@@ -49,6 +50,85 @@ public class SecSubmissionFilersTests
         header.FileNumberOf("2166715").Should().Be("021-606990");
         header.FileNumberOf("320193").Should().BeNull();
     }
+
+    [Theory]
+    [InlineData("hdr.sgml")]
+    [InlineData("txt")]
+    public void Parse_RecordedSubjectAndFiledBy_PreservesRolesWithoutFiler(string layout)
+    {
+        var first = Recorded($"subject-with-file-number-0001193125-26-487737.{layout}");
+        var second = Recorded($"subject-and-filed-by-0000921895-26-003311.{layout}");
+
+        first
+            .Parties.Should()
+            .Equal(
+                new SecSubmissionPartyEvidence(
+                    SecSubmissionPartyRole.SubjectCompany,
+                    "1380106",
+                    0,
+                    "RAPID MICRO BIOSYSTEMS, INC.",
+                    "005-92824"
+                ),
+                new SecSubmissionPartyEvidence(
+                    SecSubmissionPartyRole.FiledBy,
+                    "1764133",
+                    1,
+                    "Merck KGaA",
+                    null
+                )
+            );
+        second
+            .Parties.Select(party => (party.Role, party.Cik, party.ConformedName))
+            .Should()
+            .Equal(
+                (SecSubmissionPartyRole.SubjectCompany, "1065088", "EBAY INC"),
+                (SecSubmissionPartyRole.FiledBy, "1326380", "GameStop Corp.")
+            );
+        foreach (var header in new[] { first, second })
+        {
+            header.Filers.Should().BeEmpty();
+            header.Parties.Should().NotContain(party => header.ListsFiler(party.Cik));
+            header.FilingDate.Should().Be(new DateOnly(2026, 12, 4));
+        }
+    }
+
+    [Theory]
+    [InlineData("hdr.sgml")]
+    [InlineData("txt")]
+    public void Parse_RecordedCoRegistrants_PreservesBothFilerBlocks(string layout)
+    {
+        var header = Recorded($"co-registrants-0001104659-26-134614.{layout}");
+
+        header
+            .Parties.Should()
+            .Equal(
+                new SecSubmissionPartyEvidence(
+                    SecSubmissionPartyRole.Filer,
+                    "1884046",
+                    0,
+                    "Spark I Acquisition Corp",
+                    "333-299215"
+                ),
+                new SecSubmissionPartyEvidence(
+                    SecSubmissionPartyRole.Filer,
+                    "1658385",
+                    1,
+                    "ZincFive, Inc.",
+                    "333-299215-01"
+                )
+            );
+        header
+            .Filers.Should()
+            .Equal(
+                new SecSubmissionFiler("0001884046", "333-299215"),
+                new SecSubmissionFiler("0001658385", "333-299215-01")
+            );
+    }
+
+    private static SecSubmissionFilers Recorded(string file) =>
+        SecSubmissionFilers.Parse(
+            File.ReadAllText(Path.Combine("TestAssets", "Sec", "SubmissionParties", file))
+        );
 
     // A tender offer lists its target as the subject company; only a FILER block makes a filer.
     [Fact]

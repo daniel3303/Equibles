@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Equibles.CommonStocks.BusinessLogic.Directory;
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
@@ -10,6 +11,7 @@ using Equibles.EquityMarkets.Data.Models;
 using Equibles.EquityMarkets.Repositories;
 using Equibles.Integrations.Gleif;
 using Equibles.Integrations.Gleif.Models;
+using Equibles.UnitTests.Euronext;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
@@ -67,8 +69,10 @@ public class EquityMarketDirectoryImporterTests
         services.AddScoped(_ => NewContext(options));
         services.AddScoped<FirdsImportRunRepository>();
         services.AddScoped<FirdsInstrumentRecordRepository>();
+        services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<EquityListingRepository>();
         services.AddScoped<EquityDirectorySourceRecordRepository>();
+        services.AddScoped<IsinLegalEntityLookupRepository>();
         return services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
     }
 
@@ -557,6 +561,262 @@ public class EquityMarketDirectoryImporterTests
 
     // ABN AMRO lists certificates of its shares on Amsterdam and no share (FIRDS row read on 2026-12-02). The second
     // receipt is not a register row: its issuer also lists a share, so the receipt is a second line of the company.
+    [Theory]
+    [InlineData("GB00B9275X97", "213800VT5KBM7JLIV118", "2138003PFXHA22YPN676", false, true)]
+    [InlineData("US46625H1005", "54930049CEWDI46Y3U28", "8I5DZWZKVSZI1NUHU748", false, false)]
+    [InlineData("US46625H1005", "54930049CEWDI46Y3U28", "8I5DZWZKVSZI1NUHU748", true, true)]
+    public async Task RecordedIssuerEntitiesPassThroughPreparationAndOperatorsNeedCorroboration(
+        string isin,
+        string registerLei,
+        string agencyLei,
+        bool corroborates,
+        bool admits
+    )
+    {
+        var market = EquityMarketCatalog.TryGet("lse");
+        var now = new DateTime(2026, 12, 23, 12, 0, 0, DateTimeKind.Utc);
+        var opts = NewDbOptions();
+        using var context = NewContext(opts);
+        var home = new FirdsInstrumentRecord
+        {
+            Authority = "FCA",
+            Isin = isin,
+            Cfi = "ESVUFR",
+            Lei = registerLei,
+            Mic = "AIMX",
+            RelevantTradingVenue = "AIMX",
+            FirstTradeDate = now.AddYears(-1),
+        };
+        context.Add(home);
+        if (corroborates)
+        {
+            // Use the recorded operator's own share and an issuer-requested corroborating claim to
+            // test that the positive operator list does not prohibit its admission.
+            context.Add(
+                new FirdsInstrumentRecord
+                {
+                    Authority = "ESMA",
+                    Isin = isin,
+                    Cfi = "ESVUFR",
+                    Lei = agencyLei,
+                    Mic = "HAMB",
+                    RelevantTradingVenue = "HAMB",
+                    FirstTradeDate = now.AddYears(-1),
+                    IssuerRequested = true,
+                }
+            );
+        }
+        await context.SaveChangesAsync();
+        var captured = JsonNode.Parse(
+            await File.ReadAllTextAsync(
+                Path.Combine(
+                    AppContext.BaseDirectory,
+                    "TestAssets",
+                    "Gleif",
+                    "firds-disagreement-entities.json"
+                )
+            )
+        );
+        var agency = (JsonObject)captured[agencyLei].DeepClone();
+        agency["relationships"] = new JsonObject
+        {
+            ["isins"] = new JsonObject
+            {
+                ["links"] = new JsonObject
+                {
+                    ["related"] = $"https://api.gleif.org/api/v1/lei-records/{agencyLei}/isins",
+                },
+            },
+        };
+        var meta = new JsonObject
+        {
+            ["goldenCopy"] = new JsonObject { ["publishDate"] = "2026-12-23T00:00:00Z" },
+            ["pagination"] = new JsonObject { ["total"] = 1 },
+        };
+        var bodies = new[]
+        {
+            new JsonObject
+            {
+                ["meta"] = meta.DeepClone(),
+                ["data"] = new JsonArray(agency),
+            }.ToJsonString(),
+            new JsonObject
+            {
+                ["meta"] = meta.DeepClone(),
+                ["links"] = new JsonObject(),
+                ["data"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["type"] = "isins",
+                        ["attributes"] = new JsonObject { ["lei"] = agencyLei, ["isin"] = isin },
+                    }
+                ),
+            }.ToJsonString(),
+            new JsonObject
+            {
+                ["meta"] = meta.DeepClone(),
+                ["data"] = captured[registerLei].DeepClone(),
+            }.ToJsonString(),
+        };
+        using var http = new HttpClient(new EuronextDirectoryTestHandler(bodies));
+        var preparer = new EquityMarketDirectoryRowPreparer(
+            new GleifIdentityClient(http, NullLogger<GleifIdentityClient>.Instance),
+            ScopeFactory(opts)
+        );
+        var url = new Uri("https://www.londonstockexchange.com/");
+        var row = new EquityMarketDirectoryRow
+        {
+            Isin = isin,
+            MarketIdentifierCode = "AIMX",
+            Symbol = "SHARE",
+            SourceUrl = url,
+        };
+        var product = new EquityMarketDirectoryProduct
+        {
+            SourceIssuerIdentifier = registerLei,
+            SourceUrl = url,
+        };
+        var admission = new EquityMarketDirectoryAdmission(home);
+        if (!admits)
+        {
+            var refusal = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                preparer.Prepare(
+                    market,
+                    "lse",
+                    row,
+                    product,
+                    admission,
+                    false,
+                    true,
+                    now,
+                    CancellationToken.None
+                )
+            );
+            Assert.Equal("FIRDS and GLEIF disagree on the security's issuer.", refusal.Message);
+            return;
+        }
+        var input = await preparer.Prepare(
+            market,
+            "lse",
+            row,
+            product,
+            admission,
+            false,
+            true,
+            now,
+            CancellationToken.None
+        );
+        Assert.True(input.ProvisionalIssuer);
+        Assert.Equal(corroborates ? agencyLei : registerLei, input.LegalEntityIdentifier);
+        Assert.Equal([isin], input.RelatedIsins);
+    }
+
+    [Fact]
+    public async Task CasaDeBucovinaWaitsWhenTheHomeRegisterNamesTheInactiveIssuer()
+    {
+        const string isin = "ROBUCMACNOR5";
+        const string homeLei = "2549003JCE4UBBB88S53";
+        const string reporterLei = "213800D1EI4B9WTWWD28";
+        var market = EquityMarketCatalog.TryGet("bucharest");
+        var london = EquityMarketCatalog.TryGet("lse");
+        var url = new Uri("https://bvb.ro/");
+        var row = new EquityMarketDirectoryRow
+        {
+            Isin = isin,
+            MarketIdentifierCode = "XBSE",
+            Symbol = "BCM",
+            ReportedCurrency = "RON",
+            SourceUrl = url,
+        };
+        var options = NewDbOptions();
+        await using var context = NewContext(options);
+        context.AddRange(
+            new FirdsInstrumentRecord
+            {
+                Authority = "ESMA",
+                Isin = isin,
+                Cfi = "ESVUFR",
+                Lei = homeLei,
+                Mic = "XBSE",
+                RelevantTradingVenue = "XBSE",
+                Currency = "RON",
+            },
+            new FirdsInstrumentRecord
+            {
+                Authority = "FCA",
+                Isin = isin,
+                Cfi = "ESVUFR",
+                Lei = reporterLei,
+                Mic = "XLOM",
+                RelevantTradingVenue = "XLOM",
+            }
+        );
+        await context.SaveChangesAsync();
+        var register = new FirdsInstrumentRecordRepository(context);
+        var now = DateTime.UtcNow;
+        var home = await register.GetLiveShare(
+            isin,
+            market.FirdsAuthority,
+            market.FirdsVenueCodes,
+            now
+        );
+        Assert.Equal(homeLei, home.Lei);
+        Assert.True(EquityMarketDirectoryGate.IsHomeShare(market, row, home));
+        Assert.Null(
+            await register.GetLiveShare(isin, london.FirdsAuthority, london.FirdsVenueCodes, now)
+        );
+
+        var gleif = new GleifIssuerIdentity
+        {
+            RequestedIsin = isin,
+            LegalEntityIdentifier = homeLei,
+            LegalName = "Casa de Bucovina",
+            RelatedIsins = [isin],
+            EntityStatus = "INACTIVE",
+            RegistrationStatus = "RETIRED",
+        };
+        Assert.False(FirdsIssuerDisagreement.Applies(home, gleif));
+        var product = new EquityMarketDirectoryProduct
+        {
+            SourceIssuerIdentifier = homeLei,
+            SourceUrl = url,
+        };
+        var refusal = Assert.Throws<InvalidDataException>(() =>
+            EquityMarketDirectoryImporter.CreateInput(
+                market,
+                EquityMarketCatalog.RegisterDirectorySource,
+                row,
+                product,
+                home,
+                gleif
+            )
+        );
+        Assert.Equal("GLEIF issuer is not a current legal identity.", refusal.Message);
+
+        using var http = new HttpClient();
+        var client = Substitute.For<GleifIdentityClient>(
+            http,
+            NullLogger<GleifIdentityClient>.Instance
+        );
+        client.GetIssuerForIsin(isin, Arg.Any<CancellationToken>()).Returns(gleif);
+        var preparer = new EquityMarketDirectoryRowPreparer(client, ScopeFactory(options));
+
+        var preparedRefusal = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            preparer.Prepare(
+                market,
+                EquityMarketCatalog.RegisterDirectorySource,
+                row,
+                product,
+                new EquityMarketDirectoryAdmission(home),
+                false,
+                now,
+                CancellationToken.None
+            )
+        );
+        Assert.Equal(refusal.Message, preparedRefusal.Message);
+        Assert.Empty(await context.Set<EquityDirectorySourceRecord>().ToListAsync());
+    }
+
     [Fact]
     public async Task AReceiptThatIsItsIssuersOnlyLine_IsImportedAsADepositaryReceipt()
     {
@@ -1295,17 +1555,119 @@ public class EquityMarketDirectoryImporterTests
     }
 
     [Fact]
-    public async Task ALineTheCompanyNeverRequestedOfAShareHeldOnAnotherMarket_StaysRefused()
+    public async Task ALineTheCompanyNeverRequestedOfAShareHeldOnAnotherMarket_StaysRefusedOffTheSecondLineList()
     {
         var options = NewDbOptions();
         await SeedAustrianLines(options, requestedOnXetra: false);
         await SeedListing(options, AustrianIsin, "XWBO", "AT");
         var harness = Build(options, "xetra", "xetra", [AustrianRow()]);
 
-        var result = await harness.Importer.Import(Xetra, CancellationToken.None);
+        var result = await harness.Importer.Import(
+            Xetra with
+            {
+                SecondLineCodes = [],
+            },
+            CancellationToken.None
+        );
 
         (result.Imported, result.Requested, result.Skipped).Should().Be((0, 0, 1));
         harness.Source.Resolved.Should().BeEmpty();
+    }
+
+    // The write names the security it may join, so it never opens another, and the line never arrives as the home.
+    [Fact]
+    public async Task ALineTheCompanyNeverRequestedOfAShareHeldOnAnotherMarket_JoinsItAsASecondLine()
+    {
+        var options = NewDbOptions();
+        await SeedAustrianLines(options, requestedOnXetra: false);
+        await SeedListing(options, AustrianIsin, "XWBO", "AT");
+        Guid held;
+        using (var context = NewContext(options))
+            held = (await context.Set<EquitySecurity>().SingleAsync()).Id;
+        var harness = Build(options, "xetra", "xetra", [AustrianRow()]);
+
+        var result = await harness.Importer.Import(Xetra, CancellationToken.None);
+
+        (result.Imported, result.SecondLines, result.Requested, result.Skipped)
+            .Should()
+            .Be((1, 1, 0, 0));
+        await harness
+            .Identity.Received(1)
+            .ImportListing(
+                Arg.Is<EquityDirectoryListingInput>(input =>
+                    input.SecondLine
+                    && input.ProvenSecurityId == held
+                    && !input.HomeListing
+                    && input.SecurityType == null
+                    && input.MarketIdentifierCode == "XETR"
+                ),
+                Arg.Any<CancellationToken>()
+            );
+        await harness
+            .Snapshots.Received(1)
+            .Reconcile(
+                Arg.Is<EquityDirectorySnapshotInput>(input =>
+                    input.SecondLineMarketIdentifierCodes.SequenceEqual(new[] { "XETR" })
+                ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    private const string OtherLei = "HWUPKR0MPOU8FGXBT394";
+
+    // The company's LEI is never a second line's to write: a different one in the register or in GLEIF refuses the row.
+    [Fact]
+    public async Task ASecondLineWhoseIssuerIsNotTheCompanyHoldingTheShare_IsRefused()
+    {
+        var byRegister = NewDbOptions();
+        await SeedAustrianLines(byRegister, requestedOnXetra: false);
+        await SeedListing(byRegister, AustrianIsin, "XWBO", "AT", lei: OtherLei);
+        var register = Build(byRegister, "xetra", "xetra", [AustrianRow()]);
+
+        var refused = await register.Importer.Import(Xetra, CancellationToken.None);
+
+        (refused.Imported, refused.SecondLines, refused.Skipped).Should().Be((0, 0, 1));
+        register.Source.Resolved.Should().BeEmpty();
+
+        var byGleif = NewDbOptions();
+        await SeedAustrianLines(byGleif, requestedOnXetra: false);
+        await SeedListing(byGleif, AustrianIsin, "XWBO", "AT");
+        var gleif = Build(byGleif, "xetra", "xetra", [AustrianRow()]);
+        gleif
+            .Gleif.GetIssuerForIsin(AustrianIsin, Arg.Any<CancellationToken>())
+            .Returns(Issuer(AustrianIsin, OtherLei));
+
+        (await gleif.Importer.Import(Xetra, CancellationToken.None)).Failed.Should().Be(1);
+        await gleif
+            .Identity.DidNotReceive()
+            .ImportListing(Arg.Any<EquityDirectoryListingInput>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task NewSecondLines_BeyondThePassLimit_WaitForTheNextPass()
+    {
+        var options = NewDbOptions();
+        await SeedFullImport(options);
+        string[] isins = [AustrianIsin, "AT0000A18XM4", "AT0000A3EPA4"];
+        foreach (var isin in isins)
+        {
+            await SeedFirds(options, isin, "XETB", "WBAH", authority: "AT", issuerRequested: false);
+            await SeedListing(options, isin, "XWBO", "AT");
+        }
+        var harness = Build(
+            options,
+            "xetra",
+            "xetra",
+            [.. isins.Select((isin, index) => Row(isin, "AT" + index, "XETR", "XWBO"))]
+        );
+        harness.Importer.MaxNewSecondLinesPerPass = 2;
+
+        var result = await harness.Importer.Import(Xetra, CancellationToken.None);
+
+        (result.Imported, result.SecondLines, result.Deferred, result.Skipped)
+            .Should()
+            .Be((2, 2, 1, 1));
+        harness.Source.Resolved.Should().Equal(isins.Take(2));
     }
 
     [Fact]

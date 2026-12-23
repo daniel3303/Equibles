@@ -128,6 +128,26 @@ public class FinancialFact
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 
     /// <summary>
+    /// The concept whose place in an alias's order this figure takes, set only on a read model's copy:
+    /// a proven revenue total read where its filing states a part under a better-ranked tag
+    /// (<see cref="Statements.RevenueTotals"/>). Null for every stored fact.
+    /// </summary>
+    [NotMapped]
+    public Guid? AliasPlaceConceptId { get; private set; }
+
+    /// <summary>The concept an alias ranks this figure by; the figure's own tag stays <see cref="FinancialConceptId"/>.</summary>
+    [NotMapped]
+    public Guid AliasRankConceptId => AliasPlaceConceptId ?? FinancialConceptId;
+
+    /// <summary>
+    /// The figures a worked-out quarter was subtracted from and by, null for every stored fact. A rule
+    /// that judges a figure by the filing that states it judges these instead
+    /// (<see cref="Statements.ComparableRevenueTotals"/>).
+    /// </summary>
+    [NotMapped]
+    public IReadOnlyList<FinancialFact> WorkedOutFrom { get; init; }
+
+    /// <summary>
     /// A consolidated copy filed under another fiscal stamp, for read models that re-home a figure;
     /// a copy, never a mutation, since the source rows may be EF-tracked.
     /// </summary>
@@ -150,5 +170,18 @@ public class FinancialFact
             Frame = Frame,
             DimensionsKey = DimensionsKey,
             Source = Source,
+            AliasPlaceConceptId = AliasPlaceConceptId,
+            WorkedOutFrom = WorkedOutFrom,
         };
+
+    /// <summary>A copy that ranks in its alias where <paramref name="conceptId"/> does, never a mutation of a tracked row.</summary>
+    public FinancialFact InPlaceOf(Guid conceptId)
+    {
+        var copy = Restamped(FiscalYear, FiscalPeriod);
+        copy.Id = Id;
+        copy.Decimals = Decimals;
+        copy.CreationTime = CreationTime;
+        copy.AliasPlaceConceptId = conceptId;
+        return copy;
+    }
 }

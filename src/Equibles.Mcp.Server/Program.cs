@@ -150,6 +150,8 @@ public partial class Program
             stdio
         );
 
+        // Both public hosts read proven revenue totals everywhere revenue is shown.
+        builder.Services.AddSingleton<Equibles.Sec.FinancialFacts.Repositories.RevenueTotalsOptIn>();
         builder.Services.AddSingleton<IApiKeyValidator, SimpleApiKeyValidator>();
         // The holder list tools' first read after a start would otherwise compile its code and queries.
         builder.Services.AddHolderListStartupRead();

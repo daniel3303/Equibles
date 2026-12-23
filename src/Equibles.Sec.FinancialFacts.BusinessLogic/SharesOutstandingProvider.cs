@@ -10,6 +10,7 @@ using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Holdings.Repositories;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
@@ -583,7 +584,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
     // clear, no double application. Scoped to the primary price series (exact primary ticker plus
     // legacy null attribution): the entity total moves with the issuer's common stock, and a
     // split attributed only to a sibling listing must not rescale it. A ratio the issuer's own
-    // counts contradict is a price factor, never a count change.
+    // filings refute (FactSplitScope) is a price factor, never a count change.
     private async Task<List<StockSplit>> LoadEffectiveSplits(
         EquityIssuer stock,
         DateOnly today,
@@ -608,17 +609,16 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                 .FirstOrDefaultAsync(cancellationToken);
             _primaryTickerByStock[stock.Id] = primaryTicker;
         }
-        return await _stockSplitRepository
+        var splits = await _stockSplitRepository
             .GetEffectiveByStock(stock.Id, today)
             .Where(split =>
                 split.PriceSeriesTicker == null
                 || (primaryTicker != null && split.PriceSeriesTicker == primaryTicker)
             )
-            .Where(split =>
-                split.ShareCountEvidence == null
-                || split.ShareCountEvidence != StockSplitShareCountEvidence.Contradicted
-            )
             .ToListAsync(cancellationToken);
+        return splits
+            .Where(split => !FactSplitScope.Refutes(FactSplitKind.ObservedShareCount, split))
+            .ToList();
     }
 
     private static long RestateWithSplits(SharesFact fact, IReadOnlyList<StockSplit> splits)
