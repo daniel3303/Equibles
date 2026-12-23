@@ -446,8 +446,7 @@ public static class RevenueTotalProof
             .ToList();
         if (days < FiscalPeriodSpanDays.MinAnnual)
             return shorter.Count > 0 ? ([period, .. shorter], true) : ([], false);
-        return
-            shorter.Count > 0 || inside.Count(p => IsQuarter(Days(p.Start, p.End))) >= 3
+        return shorter.Count > 0 || inside.Count(p => IsQuarter(Days(p.Start, p.End))) >= 3
             ? (inside, true)
             : ([], false);
     }

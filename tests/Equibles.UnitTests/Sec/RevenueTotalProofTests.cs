@@ -457,9 +457,7 @@ public class RevenueTotalProofTests
             (OperatingIncome, 386_472_000)
         );
 
-        Shown(facts, Statement(2024, (NetOfInterest, 3_051_837, false)))
-            .Should()
-            .Be(3_139_904_000);
+        Shown(facts, Statement(2024, (NetOfInterest, 3_051_837, false))).Should().Be(3_139_904_000);
     }
 
     // Philip Morris 2022 states revenue with and without excise taxes; the figure without them, the
@@ -686,8 +684,9 @@ public class RevenueTotalProofTests
         byConcept[Id(Contract)].Value.Should().Be(314_879_000);
     }
 
-    private static readonly ILookup<string, ReportedStatementPayload> NoStatements =
-        Array.Empty<ReportedStatementPayload>().ToLookup(_ => "");
+    private static readonly ILookup<string, ReportedStatementPayload> NoStatements = Array
+        .Empty<ReportedStatementPayload>()
+        .ToLookup(_ => "");
 
     private static List<FinancialFact> Xponential() =>
         Year(
