@@ -229,6 +229,14 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         var newId = await importer.ImportListing(agreed);
         Assert.NotEqual(originalId, newId);
         Assert.Equal(newId, await importer.ImportListing(agreed));
+        agreed.LegalEntityIdentifier = "213800SNEJL2ZM642D98";
+        var thirdClaim = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            importer.ImportListing(agreed)
+        );
+        Assert.Equal(
+            "Directory source conflicts with the issuer's legal identity.",
+            thirdClaim.Message
+        );
         var lines = await DbContext
             .Set<EquityListing>()
             .AsNoTracking()
