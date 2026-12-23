@@ -194,6 +194,9 @@ internal sealed class EquityDirectoryInstrumentIdentity(
             input.ExpectedSupersededIsin != null
                 ? security.Isin == input.ExpectedSupersededIsin
                     && listingIdentifier?.Listing.Security == security
+                    && !listingIdentifier.Listing.SourceIdentifiers.Any(claim =>
+                        claim.IsDirectoryListed && claim.Source != input.Source
+                    )
                     && !security.Listings.Any(row =>
                         row.Active && row.Id != listingIdentifier.Listing.Id
                     )

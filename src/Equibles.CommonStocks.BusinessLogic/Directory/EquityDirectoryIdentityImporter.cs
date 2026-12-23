@@ -208,23 +208,6 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             Withdraw(listing, input, created);
         else
         {
-            // A correction to a register-opened line preserves its route and its listing-scoped history.
-            if (
-                listing.Ticker is { } previousTicker
-                && previousTicker != input.Ticker
-                && (registerLed || listing.SourceIdentifiers.Any(
-                    claim => claim.Source == EquityMarketCatalog.RegisterDirectorySource
-                ))
-                && !listing.TickerAliases.Any(alias => alias.Ticker == previousTicker)
-            )
-                listing.TickerAliases.Add(
-                    new EquityListingTickerAlias
-                    {
-                        Listing = listing,
-                        Ticker = previousTicker,
-                        EvidenceSource = input.Source,
-                    }
-                );
             listing.Ticker = input.Ticker;
             listing.Active = true;
             listing.IsDirectoryListed = true;
