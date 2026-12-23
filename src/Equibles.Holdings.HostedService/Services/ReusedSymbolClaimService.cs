@@ -176,19 +176,12 @@ public class ReusedSymbolClaimService(
         return (withdraw, kept);
     }
 
-    private static async Task<bool> HasPositions(
+    // Under any label: a position stored under another symbol of the issuer loses its claim as well.
+    private static Task<bool> HasPositions(
         EquiblesFinancialDbContext dbContext,
         WithdrawnCusipClaim claim,
         CancellationToken cancellationToken
-    )
-    {
-        foreach (var positions in PositionsOf(dbContext, AsReused(claim)))
-        {
-            if (await positions.AnyAsync(cancellationToken))
-                return true;
-        }
-        return false;
-    }
+    ) => PositionsUnderAnyLabel(dbContext, AsReused(claim)).AnyAsync(cancellationToken);
 
     private void LogKept(List<(WithdrawnCusipClaim Claim, string Reason)> kept)
     {
@@ -450,18 +443,24 @@ public class ReusedSymbolClaimService(
         ReusedSymbolClaim claim
     )
     {
-        var holdings = dbContext
-            .Set<InstitutionalHolding>()
-            .Where(holding =>
-                holding.EquityIssuerId == claim.EquityIssuerId
-                && holding.Cusip.ToUpper() == claim.Cusip
-            );
+        var holdings = PositionsUnderAnyLabel(dbContext, claim);
         return
         [
             holdings.Where(holding => holding.ListedTicker == claim.ListedTicker),
             holdings.Where(holding => holding.ListedTicker == null),
         ];
     }
+
+    private static IQueryable<InstitutionalHolding> PositionsUnderAnyLabel(
+        EquiblesFinancialDbContext dbContext,
+        ReusedSymbolClaim claim
+    ) =>
+        dbContext
+            .Set<InstitutionalHolding>()
+            .Where(holding =>
+                holding.EquityIssuerId == claim.EquityIssuerId
+                && holding.Cusip.ToUpper() == claim.Cusip
+            );
 
     private static async Task<List<RemovedPosition>> ReadPositions(
         EquiblesFinancialDbContext dbContext,

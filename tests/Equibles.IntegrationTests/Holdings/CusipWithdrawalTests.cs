@@ -246,9 +246,14 @@ public class CusipWithdrawalTests(ParadeDbFixture fixture) : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Reconcile_LaterUserNobodyIsKnownToOwn_GoesOnlyWithoutPositions(bool held)
+    [InlineData(true, null)]
+    [InlineData(true, "PTNT")]
+    [InlineData(true, "PTN")]
+    [InlineData(false, null)]
+    public async Task Reconcile_LaterUserNobodyIsKnownToOwn_GoesOnlyWithoutPositions(
+        bool held,
+        string label
+    )
     {
         var palatin = await SeedIssuer("PTN", "911216", "696077601", gone: "PTNT");
         await SeedSpan("696077601", "PTNT", new(2025, 9, 22), new(2025, 11, 7));
@@ -263,7 +268,7 @@ public class CusipWithdrawalTests(ParadeDbFixture fixture) : IAsyncLifetime
             CusipWithdrawalProof.LaterUser
         );
         if (held)
-            await SeedHolding(palatin, null, "218946648", new(2026, 9, 30));
+            await SeedHolding(palatin, label, "218946648", new(2026, 9, 30));
 
         var result = await Reconcile();
 
