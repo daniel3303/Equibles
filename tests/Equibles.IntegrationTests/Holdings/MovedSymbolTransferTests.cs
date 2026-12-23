@@ -426,6 +426,15 @@ public class MovedSymbolTransferTests : IAsyncLifetime
     {
         var edgar = await SeedIssuer("Quality EDGAR Solutions, LLC", "1387131", gone: "GRNY");
         await SeedIssuer("Tidal Trust III", "1722388", lists: "GRNY");
+        await using (var seed = FreshContext())
+            await seed.Set<EquitySecurity>()
+                .Where(security =>
+                    security.EquityIssuerId == edgar
+                    && security.Listings.Any(listing => listing.Ticker != "GRNY")
+                )
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(security => security.Cusip, "74736A103")
+                );
         await Save(new EquityIssuerCusipAlias { EquityIssuerId = edgar, Cusip = "886364231" });
         await SeedSpan("886364231", "GRNY", new(2024, 11, 8), new(2026, 11, 23));
         await SeedReport(
@@ -435,7 +444,10 @@ public class MovedSymbolTransferTests : IAsyncLifetime
             "2549006IMQU1DGTKW325",
             new(2025, 10, 31)
         );
-        await SeedHolding(edgar, null, "886364231", new DateOnly(2026, 3, 31), lines: 2);
+        var quarter = new DateOnly(2026, 3, 31);
+        await SeedHolding(edgar, null, "886364231", quarter, lines: 2);
+        await SeedHolding(edgar, null, "74736A103", quarter, _otherHolder, lines: 2);
+        await SeedHolding(edgar, null, "74736A103", quarter.AddMonths(-3));
         var passes = new List<Result>();
         List<HoldingsImportFailure> queued = null;
 
@@ -445,7 +457,7 @@ public class MovedSymbolTransferTests : IAsyncLifetime
             async () => queued = await QueueRows()
         );
 
-        passes[0].Queued.Should().Be(1);
+        passes[0].Queued.Should().Be(2);
         passes[1].Should().Be(new Result(0, 0, 0, 0));
         // Queuing a filing again restarts its attempt, which moves the row's times.
         (await QueueRows())
