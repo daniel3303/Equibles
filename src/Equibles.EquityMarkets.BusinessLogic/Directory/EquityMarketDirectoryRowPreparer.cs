@@ -107,7 +107,8 @@ public class EquityMarketDirectoryRowPreparer(
         bool products,
         bool resolveIssuerDisagreements,
         DateTime now,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Guid? snapshotId = null
     )
     {
         var firds = admission.Firds;
@@ -205,7 +206,7 @@ public class EquityMarketDirectoryRowPreparer(
             && FirdsIssuerDisagreement.Applies(firds, issuer)
                 ? await ResolveDisagreement(market, firds, issuer, now, cancellationToken)
                 : null;
-        return EquityMarketDirectoryImporter.CreateInput(
+        var input = EquityMarketDirectoryImporter.ReadInput(
             market,
             sourceKey,
             row,
@@ -222,8 +223,23 @@ public class EquityMarketDirectoryRowPreparer(
             admission.Requested,
             disputed,
             admission.SecondLineOf,
-            resolution
+            resolution,
+            out var inactiveIssuer
         );
+        input.DirectorySnapshotId = snapshotId;
+        if (inactiveIssuer)
+        {
+            // The refused row can still disprove an earlier admission. Only the writer can read and revoke that claim.
+            if (
+                input.ConfirmedIssuerByBothSources
+                && FirdsIssuerDisagreement.IsOrdinaryOrPreferenceShare(firds.Cfi)
+            )
+                await new EquityDirectoryIdentityImporter(
+                    scopeFactory
+                ).WithdrawDisprovedProvisionalIssuer(input, cancellationToken);
+            throw new InvalidDataException(EquityMarketDirectoryImporter.InactiveIssuerMessage);
+        }
+        return input;
     }
 
     private async Task<FirdsIssuerResolution> ResolveDisagreement(

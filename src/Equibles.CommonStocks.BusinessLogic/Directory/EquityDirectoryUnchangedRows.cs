@@ -83,7 +83,6 @@ internal sealed class EquityDirectoryUnchangedRows(IServiceScopeFactory scopeFac
                 is not {
                     DelistedOn: null,
                     ProvisionalIssuer: false,
-                    IssuerReconciliationOnly: false,
                     SourceIssuerIdentifier: not null,
                     SourceSecurityIdentifier: not null,
                     SourceListingIdentifier: not null

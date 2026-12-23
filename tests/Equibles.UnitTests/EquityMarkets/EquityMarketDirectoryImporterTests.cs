@@ -728,7 +728,8 @@ public class EquityMarketDirectoryImporterTests
             ReportedCurrency = "RON",
             SourceUrl = url,
         };
-        await using var context = NewContext(NewDbOptions());
+        var options = NewDbOptions();
+        await using var context = NewContext(options);
         context.AddRange(
             new FirdsInstrumentRecord
             {
@@ -769,6 +770,8 @@ public class EquityMarketDirectoryImporterTests
         {
             RequestedIsin = isin,
             LegalEntityIdentifier = homeLei,
+            LegalName = "Casa de Bucovina",
+            RelatedIsins = [isin],
             EntityStatus = "INACTIVE",
             RegistrationStatus = "RETIRED",
         };
@@ -778,17 +781,40 @@ public class EquityMarketDirectoryImporterTests
             SourceIssuerIdentifier = homeLei,
             SourceUrl = url,
         };
-        var input = EquityMarketDirectoryImporter.CreateInput(
-            market,
-            EquityMarketCatalog.RegisterDirectorySource,
-            row,
-            product,
-            home,
-            gleif
+        var refusal = Assert.Throws<InvalidDataException>(() =>
+            EquityMarketDirectoryImporter.CreateInput(
+                market,
+                EquityMarketCatalog.RegisterDirectorySource,
+                row,
+                product,
+                home,
+                gleif
+            )
         );
-        Assert.True(input.ConfirmedIssuerByBothSources);
-        Assert.True(input.IssuerReconciliationOnly);
-        Assert.False(input.ProvisionalIssuer);
+        Assert.Equal("GLEIF issuer is not a current legal identity.", refusal.Message);
+
+        using var http = new HttpClient();
+        var client = Substitute.For<GleifIdentityClient>(
+            http,
+            NullLogger<GleifIdentityClient>.Instance
+        );
+        client.GetIssuerForIsin(isin, Arg.Any<CancellationToken>()).Returns(gleif);
+        var preparer = new EquityMarketDirectoryRowPreparer(client, ScopeFactory(options));
+
+        var preparedRefusal = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            preparer.Prepare(
+                market,
+                EquityMarketCatalog.RegisterDirectorySource,
+                row,
+                product,
+                new EquityMarketDirectoryAdmission(home),
+                false,
+                now,
+                CancellationToken.None
+            )
+        );
+        Assert.Equal(refusal.Message, preparedRefusal.Message);
+        Assert.Empty(await context.Set<EquityDirectorySourceRecord>().ToListAsync());
     }
 
     [Fact]

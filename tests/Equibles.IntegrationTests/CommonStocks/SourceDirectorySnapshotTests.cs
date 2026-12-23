@@ -154,13 +154,14 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         consensus.ConfirmedIssuerByBothSources = true;
         Assert.Equal(id, await importer.ImportListing(consensus));
         consensus.LegalEntityIdentifier = "213800U7SBKWW79CBG88";
-        consensus.IssuerReconciliationOnly = true;
+        consensus.HomeListing = true;
         consensus.Source = "restored-directory";
         consensus.SourceUrl = "https://live.euronext.com/en/restored-directory";
         consensus.MarketIdentifierCode = "ENXL";
         consensus.Ticker = "MOVED";
         consensus.PayloadJson = JsonSerializer.Serialize(new { consensus.LegalEntityIdentifier });
-        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(consensus));
+        Assert.True(await importer.WithdrawDisprovedProvisionalIssuer(consensus));
+        Assert.False(await importer.WithdrawDisprovedProvisionalIssuer(consensus));
         provisional.RejoinsWithdrawnLine = true;
         await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(provisional));
         var fallback = Listing();
@@ -196,6 +197,26 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
     }
 
     [Fact]
+    public async Task ARefusedInactiveIssuerWithoutAProvisionalClaimWritesNothing()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var refused = Listing();
+        refused.HomeListing = true;
+        refused.ConfirmedIssuerByBothSources = true;
+        refused.LegalEntityIdentifier = "213800U7SBKWW79CBG88";
+
+        Assert.False(await importer.WithdrawDisprovedProvisionalIssuer(refused));
+
+        Assert.Empty(await DbContext.Set<EquityIssuer>().ToListAsync());
+        Assert.Empty(await DbContext.Set<EquitySecurity>().ToListAsync());
+        Assert.Empty(await DbContext.Set<EquityListing>().ToListAsync());
+        Assert.Empty(await DbContext.Set<EquityDirectorySourceRecord>().ToListAsync());
+    }
+
+    [Fact]
     public async Task LaterActiveAgreementCreatesANewListingAndLeavesWithdrawnPricesInPlace()
     {
         await using var services = Services();
@@ -222,10 +243,9 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         var agreed = Listing();
         agreed.LegalEntityIdentifier = "213800U7SBKWW79CBG88";
         agreed.ConfirmedIssuerByBothSources = true;
-        agreed.IssuerReconciliationOnly = true;
-        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(agreed));
-        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(agreed));
-        agreed.IssuerReconciliationOnly = false;
+        agreed.HomeListing = true;
+        Assert.True(await importer.WithdrawDisprovedProvisionalIssuer(agreed));
+        Assert.False(await importer.WithdrawDisprovedProvisionalIssuer(agreed));
         var newId = await importer.ImportListing(agreed);
         Assert.NotEqual(originalId, newId);
         Assert.Equal(newId, await importer.ImportListing(agreed));

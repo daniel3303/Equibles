@@ -38,25 +38,7 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             throw new InvalidOperationException(
                 "Directory imports require an independent relational transaction."
             );
-        if (
-            await evidence
-                .GetSnapshotStates()
-                .AnyAsync(row => row.Source == input.Source, cancellationToken)
-            && (
-                !input.DirectorySnapshotId.HasValue
-                || !await evidence
-                    .GetSnapshotStates()
-                    .AnyAsync(
-                        row =>
-                            row.Source == input.Source
-                            && row.SourceRecordId == input.DirectorySnapshotId.Value,
-                        cancellationToken
-                    )
-            )
-        )
-            throw new InvalidDataException(
-                "The listing input belongs to a superseded directory snapshot."
-            );
+        await RequireCurrentSnapshot(evidence, input, cancellationToken);
         // A second line follows its own directory and anchor. Its row cannot decide a dispute about the home share.
         var admission = input.SecondLine
             ? null
@@ -143,8 +125,6 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                     "The provisional issuer requires independent confirmation."
                 );
         }
-        if (input.IssuerReconciliationOnly)
-            throw new InvalidDataException("GLEIF issuer is not a current legal identity.");
         var sourceIdentifier = await issuers
             .GetSourceIdentifiers()
             .SingleOrDefaultAsync(
@@ -455,6 +435,102 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         await issuers.SaveChanges();
         await transaction.CommitAsync(cancellationToken);
         return listing.Id;
+    }
+
+    /// <summary>
+    /// Lets an exact home agreement on an ineligible issuer revoke a different provisional claim. The refused row
+    /// itself never reaches the listing writer. Recheck the directory snapshot and the claim under the write lock.
+    /// </summary>
+    public async Task<bool> WithdrawDisprovedProvisionalIssuer(
+        EquityDirectoryListingInput input,
+        CancellationToken cancellationToken = default
+    )
+    {
+        EquityDirectoryListingInputValidator.Validate(input);
+        if (
+            !input.HomeListing
+            || !input.ConfirmedIssuerByBothSources
+            || input.SecondLine
+            || !InternationalSecurityIdentifiers.IsValidLei(input.LegalEntityIdentifier)
+        )
+            return false;
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var issuers = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+        var listings = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
+        var evidence =
+            scope.ServiceProvider.GetRequiredService<EquityDirectorySourceRecordRepository>();
+        // A refused row without a conflicting claim needs no directory write lock. Reread after taking it.
+        if (await ReadOpenContradictedClaim(evidence, input, cancellationToken) == null)
+            return false;
+        await using var transaction = await issuers.BeginDirectoryIdentityWrite(cancellationToken);
+        if (transaction == null)
+            throw new InvalidOperationException(
+                "Directory imports require an independent relational transaction."
+            );
+        await RequireCurrentSnapshot(evidence, input, cancellationToken);
+        var admission = await ReadOpenContradictedClaim(evidence, input, cancellationToken);
+        if (admission == null)
+            return false;
+        await EquityDirectoryIssuerDisagreement.Withdraw(
+            issuers,
+            listings,
+            evidence,
+            input,
+            admission,
+            cancellationToken
+        );
+        await transaction.CommitAsync(cancellationToken);
+        return true;
+    }
+
+    private static async Task<EquityDirectoryIssuerDisagreement.Admission> ReadOpenContradictedClaim(
+        EquityDirectorySourceRecordRepository evidence,
+        EquityDirectoryListingInput input,
+        CancellationToken cancellationToken
+    )
+    {
+        var admission = await EquityDirectoryIssuerDisagreement.Read(
+            evidence,
+            input.Isin,
+            cancellationToken
+        );
+        return
+            admission != null
+            && admission.LegalEntityIdentifier != input.LegalEntityIdentifier
+            && !await EquityDirectoryIssuerDisagreement.IsWithdrawn(
+                evidence,
+                input.Isin,
+                cancellationToken
+            )
+            ? admission
+            : null;
+    }
+
+    private static async Task RequireCurrentSnapshot(
+        EquityDirectorySourceRecordRepository evidence,
+        EquityDirectoryListingInput input,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            await evidence
+                .GetSnapshotStates()
+                .AnyAsync(row => row.Source == input.Source, cancellationToken)
+            && (
+                !input.DirectorySnapshotId.HasValue
+                || !await evidence
+                    .GetSnapshotStates()
+                    .AnyAsync(
+                        row =>
+                            row.Source == input.Source
+                            && row.SourceRecordId == input.DirectorySnapshotId.Value,
+                        cancellationToken
+                    )
+            )
+        )
+            throw new InvalidDataException(
+                "The listing input belongs to a superseded directory snapshot."
+            );
     }
 
     // A second line exists only on a venue code its market lists for them, whoever writes it. The gate read the store before

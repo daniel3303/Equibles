@@ -16,12 +16,15 @@ internal static class FirdsIssuerDisagreement
             StringComparison.OrdinalIgnoreCase
         );
 
-    internal static bool Applies(FirdsInstrumentRecord line, GleifIssuerIdentity agency) =>
-        line.Cfi is { Length: 6 }
+    internal static bool IsOrdinaryOrPreferenceShare(string cfi) =>
+        cfi is { Length: 6 }
         && (
-            line.Cfi.StartsWith("ES", StringComparison.Ordinal)
-            || line.Cfi.StartsWith("EP", StringComparison.Ordinal)
-        )
+            cfi.StartsWith("ES", StringComparison.Ordinal)
+            || cfi.StartsWith("EP", StringComparison.Ordinal)
+        );
+
+    internal static bool Applies(FirdsInstrumentRecord line, GleifIssuerIdentity agency) =>
+        IsOrdinaryOrPreferenceShare(line.Cfi)
         && InternationalSecurityIdentifiers.IsValidIsin(line.Isin)
         && InternationalSecurityIdentifiers.IsValidLei(line.Lei)
         && agency.RequestedIsin == line.Isin

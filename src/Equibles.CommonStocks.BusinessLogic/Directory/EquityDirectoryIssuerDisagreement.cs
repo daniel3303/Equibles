@@ -80,7 +80,6 @@ internal static class EquityDirectoryIssuerDisagreement
     {
         if (
             !input.ConfirmedIssuerByBothSources
-            || input.IssuerReconciliationOnly
             || input.DelistedOn.HasValue
             || input.LegalEntityIdentifier == admission.LegalEntityIdentifier
         )
