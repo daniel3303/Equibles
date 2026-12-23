@@ -72,6 +72,13 @@ public static class TickerNormalizer
         return normalized.Length is > 0 and <= MaxListedLength ? normalized : null;
     }
 
+    /// <summary>
+    /// The spelling under which symbols of the SEC fails archive are stored and compared: upper case,
+    /// A-Z and 0-9 only. Empty when nothing is left.
+    /// </summary>
+    public static string ArchiveSymbol(string ticker) =>
+        string.Concat((ticker ?? string.Empty).ToUpperInvariant().Where(char.IsAsciiLetterOrDigit));
+
     public static string NormalizePrimary(string ticker)
     {
         var normalized = NormalizeListed(ticker);

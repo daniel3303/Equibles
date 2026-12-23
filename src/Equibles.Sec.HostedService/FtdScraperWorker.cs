@@ -91,11 +91,35 @@ public class FtdScraperWorker : BaseScraperWorker
             stoppingToken
         );
 
+        // Those dates decide whether a number held under a former symbol is the main share's earlier one.
+        var handoverBacklog =
+            !listedSettlementBacklog && await JudgeCusipHandovers(scope, stoppingToken);
+
         // The old data importer admitted primary symbols only. Replay a bounded, durable slice
         // until historical secondary ETF/listing FTD rows have been restored.
         var listedRecordBacklog = await ftdService.BackfillListedRecords(stoppingToken);
 
-        if (listedCusipBacklog || listedSettlementBacklog || listedRecordBacklog)
+        if (listedCusipBacklog || listedSettlementBacklog || handoverBacklog || listedRecordBacklog)
             RequestImmediateContinuation();
+    }
+
+    // The verdicts change no identity, so a failure here must not keep the later passes from running.
+    private async Task<bool> JudgeCusipHandovers(
+        AsyncServiceScope scope,
+        CancellationToken stoppingToken
+    )
+    {
+        try
+        {
+            return await scope
+                .ServiceProvider.GetRequiredService<CusipHandoverVerdictService>()
+                .Refresh(stoppingToken);
+        }
+        catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+        {
+            Logger.LogError(ex, "FTD scraper: judging CUSIP handovers failed");
+            await ErrorReporter.Report(ErrorSource, "FtdScraper.CusipHandoverVerdicts", ex);
+            return false;
+        }
     }
 }
