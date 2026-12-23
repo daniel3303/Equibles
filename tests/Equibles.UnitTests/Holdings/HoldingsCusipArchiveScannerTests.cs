@@ -168,6 +168,41 @@ public class HoldingsCusipArchiveScannerTests
         affected.Single().UnreadCusips.Should().Equal("30303M102");
     }
 
+    [Theory]
+    [InlineData("invalid", false, 600L)]
+    [InlineData("", false, 600L)]
+    [InlineData("0", true, 600L)]
+    [InlineData("400", true, 1000L)]
+    public async Task FindAffectedFilings_MultipleShareRows_RequiresEachFiledValue(
+        string secondValue,
+        bool positionsRead,
+        long filedValue
+    )
+    {
+        using var archive = Archive(
+            "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                + "0001000001-21-000010\t30303M102\tSH\t\t60\t600\n"
+                + $"0001000001-21-000010\t30303M102\tSH\t\t40\t{secondValue}\n"
+                + "0001000001-21-000010\t37954Y673\tSH\t\t7\t0\n",
+            "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
+                + "0001000001-21-000010\t0001000001\t12-AUG-2021\t30-JUN-2021\t13F-HR\n"
+        );
+
+        var affected = await HoldingsCusipArchiveScanner.FindAffectedFilings(
+            archive,
+            ["30303M102", "37954Y673"],
+            Floor,
+            CancellationToken.None
+        );
+
+        var filing = affected.Should().ContainSingle().Which;
+        string[] unreadCusips = positionsRead ? [] : ["30303M102"];
+        filing.PositionsRead.Should().Be(positionsRead);
+        filing.UnreadCusips.Should().Equal(unreadCusips);
+        filing.FiledValues[new("30303M102", ShareType.Shares, null)].Should().Be(filedValue);
+        filing.FiledValues[new("37954Y673", ShareType.Shares, null)].Should().Be(0);
+    }
+
     // The importer refuses a 13F row whose period is not a quarter end, so the row never stands
     // for the accession, wherever it is listed.
     [Theory]
