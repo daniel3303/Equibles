@@ -4,12 +4,15 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
+using Microsoft.Extensions.Logging;
 using static Equibles.Integrations.Sec.Models.SecArchiveCheckpoint;
 using static Equibles.Integrations.Sec.Models.SecArchiveRunResult;
 
 namespace Equibles.Integrations.Sec;
 
-public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
+public partial class SecEdgarClient
+    : ISecEdgarStorageAwareArchiveEnumerator,
+        ISecEdgarArchiveSliceEnumerator
 {
     private readonly ConditionalWeakTable<SecArchiveResumeState, ArchiveListingScan> _archiveScans =
         new();
@@ -49,18 +52,7 @@ public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
         ArgumentNullException.ThrowIfNull(budget);
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(acknowledgeStorage);
-        ArgumentNullException.ThrowIfNull(selection.Ciks);
-        ArgumentNullException.ThrowIfNull(selection.Forms);
-        var ciks = selection
-            .Ciks.Select(ValidateSubmissionsCik)
-            .Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal)
-            .ToArray();
-        var forms = selection.Forms.ToHashSet(StringComparer.Ordinal);
-        if (ciks.Length == 0 || forms.Count == 0 || forms.Any(string.IsNullOrWhiteSpace))
-            throw new ArgumentException("SEC archive selection requires CIKs and forms");
-        if (selection.FiledFrom > selection.FiledThrough)
-            throw new ArgumentException("SEC archive filing dates are reversed");
+        selection = selection.Normalize();
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
@@ -68,27 +60,29 @@ public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
         );
         var token = linked.Token;
         token.ThrowIfCancellationRequested();
-        state.Begin(
-            selection with
-            {
-                Ciks = ciks,
-                Forms = forms.Order(StringComparer.Ordinal).ToArray(),
-            }
-        );
+        state.Begin(selection);
         try
         {
             budget.Begin();
             try
             {
                 return await RunArchive(
-                    selection,
-                    ciks,
-                    forms,
-                    budget,
-                    state,
-                    findStored,
-                    acknowledgeStorage,
-                    token
+                    new(selection, budget, state, token)
+                    {
+                        FindKnown =
+                            findStored == null
+                                ? null
+                                : async (entries, ct) =>
+                                    (await findStored(entries, ct)).ToDictionary(
+                                        accession => accession,
+                                        _ => SecArchiveStoreOutcome.AlreadyHeld,
+                                        StringComparer.Ordinal
+                                    ),
+                        Store = async (entry, submission, ct) =>
+                            await acknowledgeStorage(entry, submission, ct)
+                                ? SecArchiveStoreOutcome.Stored
+                                : SecArchiveStoreOutcome.RetryableFailure,
+                    }
                 );
             }
             finally
@@ -102,30 +96,127 @@ public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
         }
     }
 
-    private async Task<SecArchiveRunResult> RunArchive(
+    public async Task<SecArchiveSliceRun> EnumerateArchiveSlice(
         SecArchiveSelection selection,
-        string[] ciks,
-        HashSet<string> forms,
-        SecArchiveBudget budget,
+        SecArchiveSliceOptions options,
         SecArchiveResumeState state,
-        Func<
+        ISecArchiveSliceStorage storage,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(state);
+        ArgumentNullException.ThrowIfNull(storage);
+        selection = selection.Normalize();
+        var budget = options.CreateBudget();
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            _hostStopping
+        );
+        var token = linked.Token;
+        token.ThrowIfCancellationRequested();
+        state.Begin(selection);
+        var lane = new ArchiveRequestLane(
+            options.Gate,
+            _archiveRequestsPerSecond,
+            _archiveMaxOutstanding
+        );
+        try
+        {
+            ArchiveLane.Value = lane;
+            var run = new ArchiveRun(selection, budget, state, token)
+            {
+                FindKnown = storage.FindKnown,
+                Store = storage.Store,
+                Slice = new(options, lane, storage.SaveCheckpoint),
+            };
+            SecArchiveRunResult result;
+            try
+            {
+                result = await RunArchive(run);
+            }
+            catch (ArchiveYieldException)
+            {
+                result = WithArchiveIssues(new(Outcome.Yielded), run);
+            }
+
+            await run.SaveCheckpoint();
+            return new(
+                result,
+                options.MaxDocuments - budget.RemainingDocuments,
+                options.MaxDecodedBytes - budget.RemainingBytes,
+                lane.ListingRequests
+            );
+        }
+        finally
+        {
+            lane.FinishReading();
+            ArchiveLane.Value = null;
+            state.End();
+        }
+    }
+
+    private sealed record ArchiveSlice(
+        SecArchiveSliceOptions Options,
+        ArchiveRequestLane Lane,
+        Func<SecArchiveCheckpoint, CancellationToken, Task> Save
+    )
+    {
+        public bool ListingSpent => Lane.ListingRequests >= Options.MaxListingRequests;
+    }
+
+    /// <summary>What one enumeration works on. <see cref="Slice"/> is null for a whole run.</summary>
+    private sealed record ArchiveRun(
+        SecArchiveSelection Selection,
+        SecArchiveBudget Budget,
+        SecArchiveResumeState State,
+        CancellationToken Token
+    )
+    {
+        public Func<
             IReadOnlyList<SecArchiveListingEntry>,
             CancellationToken,
-            Task<IReadOnlySet<string>>
-        > findStored,
-        Func<
+            Task<IReadOnlyDictionary<string, SecArchiveStoreOutcome>>
+        > FindKnown { get; init; }
+
+        public Func<
             SecArchiveListingEntry,
             ReadOnlyMemory<byte>,
             CancellationToken,
-            ValueTask<bool>
-        > acknowledgeStorage,
-        CancellationToken token
-    )
-    {
-        if (budget.IsExhausted)
-            return WithArchiveIssues(new(Outcome.BudgetExhausted), state, selection, forms);
+            ValueTask<SecArchiveStoreOutcome>
+        > Store { get; init; }
 
-        var selectedCiks = ciks.ToHashSet(StringComparer.Ordinal);
+        public ArchiveSlice Slice { get; init; }
+
+        /// <summary>
+        /// A slice keeps its checkpoint small: rows the selection excludes stay in the listing
+        /// being read, and leave no resolution and no entry in the finished listing.
+        /// </summary>
+        public bool Lists(SecArchiveListingEntry row)
+        {
+            var match = Selection.Matches(row.Filing);
+            return Slice == null ? match != SecArchiveMatch.OutsideWindow : !IsExcluded(match);
+        }
+
+        public Task SaveCheckpoint() =>
+            Slice?.Save(State.GetCheckpoint(), Token) ?? Task.CompletedTask;
+
+        public Task SaveListing(ArchiveListingScan scan, bool verifying)
+        {
+            if (Slice != null)
+                State.PartialListing = scan.Save(verifying);
+            return SaveCheckpoint();
+        }
+    }
+
+    private async Task<SecArchiveRunResult> RunArchive(ArchiveRun run)
+    {
+        var (selection, budget, state, token) = run;
+        if (budget.IsExhausted)
+            return WithArchiveIssues(new(Outcome.BudgetExhausted), run);
+
+        var selectedCiks = selection.Ciks.ToHashSet(StringComparer.Ordinal);
         if (state.Listing != null)
         {
             state.Listing = state
@@ -149,185 +240,74 @@ public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
                 .ToArray();
         }
 
-        async Task<SecArchiveRunResult> AccountRows(
-            IEnumerable<SecArchiveListingEntry> rows,
-            Action<SecArchiveListingEntry> account = null
-        )
-        {
-            foreach (var batch in rows.Chunk(128))
-            {
-                token.ThrowIfCancellationRequested();
-                IReadOnlySet<string> stored = null;
-                if (findStored != null)
-                {
-                    var eligible = batch
-                        .Where(row =>
-                            GetArchiveSkipReason(row, selection, forms) == null
-                            && state
-                                .GetResolution(ArchiveListingKey(row.Filing.AccessionNumber))
-                                ?.Reason != ResolutionReason.Tombstone
-                        )
-                        .ToArray();
-                    if (eligible.Length > 0)
-                        stored = await findStored(eligible, token);
-                }
-
-                foreach (var row in batch)
-                {
-                    var stop = await AccountRow(row, stored);
-                    if (stop != null)
-                        return stop;
-                    account?.Invoke(row);
-                }
-            }
-
-            return null;
-        }
-
-        async Task<SecArchiveRunResult> AccountRow(
-            SecArchiveListingEntry row,
-            IReadOnlySet<string> stored
-        )
-        {
-            token.ThrowIfCancellationRequested();
-            var accession = ArchiveListingKey(row.Filing.AccessionNumber);
-            var resolution = state.GetResolution(accession);
-            if (findStored != null && resolution?.Reason != ResolutionReason.Tombstone)
-            {
-                if (stored?.Contains(accession) == true)
-                {
-                    resolution = new(accession, ResolutionReason.AlreadyHeld, row);
-                    state.Resolve(resolution);
-                }
-                else if (IsHeldOrTombstoned(resolution))
-                {
-                    state.ReopenMissingDocument(accession);
-                    resolution = null;
-                }
-            }
-
-            var resolved = IsResolved(resolution, row, budget.MaxDocumentBytes);
-            var advances =
-                row.Filing.FilingDate.HasValue
-                && CanonicalArchiveAccession(accession) != null
-                && IsAfterArchiveCursor(row.Filing, state.Cursor);
-
-            // Rows at or behind the cursor still need a matching ledger entry.
-            if (!advances && resolved)
-                return null;
-
-            if (!resolved)
-            {
-                if (budget.IsExhausted)
-                    return new(Outcome.BudgetExhausted) { Accession = accession };
-
-                var skip = GetArchiveSkipReason(row, selection, forms);
-                if (skip.HasValue)
-                    state.Resolve(new(accession, skip.Value, row));
-                else
-                {
-                    var stop = await ProcessArchiveDocument(
-                        row,
-                        accession,
-                        ciks,
-                        budget,
-                        state,
-                        acknowledgeStorage,
-                        token
-                    );
-                    if (stop != null)
-                        return stop;
-                }
-            }
-
-            if (advances)
-                state.Cursor = new(row.Filing.FilingDate.Value, accession);
-            return null;
-        }
-
+        // Only a slice records a partial listing, so only a slice can continue one.
+        var saved = run.Slice == null ? null : RestoreArchiveScan(run);
+        var fresh = saved is { Fresh: true } ? saved : null;
         SecArchiveRunResult result;
-        if (state.HasFreshListing)
+        if (state.HasFreshListing || fresh != null)
         {
-            var ready = OrderArchiveRows(
-                (state.Listing ?? []).Where(row =>
-                    ciks.Contains(row.Cik, StringComparer.Ordinal)
-                    && ClassifyArchiveRow(row.Filing, selection, forms)
-                        != ArchiveEligibility.OutsideWindow
-                )
-            );
-            result = await AccountRows(ready);
+            var ready = OrderArchiveRows((state.Listing ?? []).Where(run.Lists));
+            result = await AccountArchiveRows(run, ready, null);
+        }
+        else if (run.Slice != null)
+        {
+            result = await ScanArchive(run, saved);
         }
         else
         {
-            if (!_archiveScans.TryGetValue(state, out var scan))
-            {
-                scan = await ReadArchiveDirectory(selection, ciks, forms, fresh: false, token);
-                _archiveScans.Add(state, scan);
-            }
-            else if (findStored != null)
-            {
-                scan.RecheckHeld(state);
-            }
-
-            try
-            {
-                scan.RecheckOversize(budget.MaxDocumentBytes);
-                var (stop, unavailablePage) = await DrainArchiveScan(
-                    scan,
-                    budget,
-                    AccountRows,
-                    refreshOnMissingPage: true,
-                    token
-                );
-                if (unavailablePage)
-                {
-                    RememberArchiveScan(state, scan, selection, forms);
-                    _archiveScans.Remove(state);
-                    scan = await ReadArchiveDirectory(selection, ciks, forms, fresh: true, token);
-                    _archiveScans.Add(state, scan);
-                    scan.RecheckOversize(budget.MaxDocumentBytes);
-                    (stop, _) = await DrainArchiveScan(
-                        scan,
-                        budget,
-                        AccountRows,
-                        refreshOnMissingPage: false,
-                        token
-                    );
-                }
-                result = stop;
-            }
-            finally
-            {
-                RememberArchiveScan(state, scan, selection, forms);
-            }
+            result = await ScanArchive(
+                run,
+                _archiveScans.TryGetValue(state, out var remembered) ? remembered : null
+            );
         }
 
         token.ThrowIfCancellationRequested();
         if (result != null)
-            return WithArchiveIssues(result, state, selection, forms);
+            return WithArchiveIssues(result, run);
         if (budget.IsExhausted)
-            return WithArchiveIssues(new(Outcome.BudgetExhausted), state, selection, forms);
+            return WithArchiveIssues(new(Outcome.BudgetExhausted), run);
 
-        var fresh = await ReadArchiveDirectory(selection, ciks, forms, fresh: true, token);
+        if (fresh == null)
+        {
+            if (run.Slice?.ListingSpent == true)
+                return WithArchiveIssues(new(Outcome.ListingDeferred), run);
+            fresh = await ReadArchiveDirectory(selection, fresh: true, token);
+            await run.SaveListing(fresh, verifying: true);
+        }
         while (fresh.Pages.TryPeek(out var page))
-            await ReadArchivePage(fresh, page, token);
+        {
+            if (run.Slice?.ListingSpent == true)
+                return WithArchiveIssues(new(Outcome.ListingDeferred), run);
+            try
+            {
+                await ReadArchivePage(fresh, page, token);
+            }
+            catch (HttpRequestException ex)
+                when (run.Slice != null && IsArchiveMissing(ex.StatusCode))
+            {
+                // SEC re-cut its pages since the directory was read, so the next slice reads both.
+                state.PartialListing = null;
+                await run.SaveCheckpoint();
+                throw;
+            }
+            await run.SaveListing(fresh, verifying: true);
+        }
 
-        var rows = OrderArchiveRows(fresh.RelevantRows).ToArray();
+        var rows = OrderArchiveRows(fresh.RelevantRows.Where(run.Lists)).ToArray();
         var issues = fresh.GetIssues();
-        var changes = ReconcileArchiveListing(state, fresh, rows, selection, forms);
+        var changes = ReconcileArchiveListing(run, fresh, rows);
         var changed =
             changes.Count != 0
             || !state.ListingIssues.SequenceEqual(issues, StringComparer.Ordinal);
         state.Listing = rows;
         state.ListingIssues = issues;
         state.HasFreshListing = true;
+        state.PartialListing = null;
         _archiveScans.Remove(state);
 
         var verification = WithArchiveIssues(
             new(changed ? Outcome.ListingChanged : Outcome.Complete) { Changes = changes },
-            state,
-            selection,
-            forms
+            run
         );
         return !changed && verification.ListingIssues.Count != 0
             ? verification with
@@ -337,19 +317,209 @@ public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
             : verification;
     }
 
-    private static void RememberArchiveScan(
-        SecArchiveResumeState state,
-        ArchiveListingScan scan,
-        SecArchiveSelection selection,
-        HashSet<string> forms
+    private static ArchiveListingScan RestoreArchiveScan(ArchiveRun run)
+    {
+        var state = run.State;
+        var scan = ArchiveListingScan.Restore(run.Selection, state.PartialListing);
+        var usable =
+            scan != null
+            && (
+                scan.Fresh
+                    ? state.PartialListing.StartedAt
+                        >= DateTime.UtcNow - run.Slice.Options.LongestVerification
+                    : !state.HasFreshListing
+            );
+        if (!usable)
+        {
+            state.PartialListing = null;
+            return null;
+        }
+        if (!scan.Fresh)
+            scan.RecheckRetries(state);
+        return scan;
+    }
+
+    private async Task<SecArchiveRunResult> ScanArchive(ArchiveRun run, ArchiveListingScan scan)
+    {
+        var (selection, budget, state, token) = run;
+
+        async Task<ArchiveListingScan> Start(bool refresh)
+        {
+            var started = await ReadArchiveDirectory(selection, refresh, token);
+            if (run.Slice == null)
+                _archiveScans.AddOrUpdate(state, started);
+            started.RecheckOversize(budget.MaxDocumentBytes);
+            await run.SaveListing(started, verifying: false);
+            return started;
+        }
+
+        if (scan == null)
+            scan = await Start(refresh: false);
+        else if (run.Slice == null && run.FindKnown != null)
+            scan.RecheckHeld(state);
+
+        try
+        {
+            scan.RecheckOversize(budget.MaxDocumentBytes);
+            var (stop, unavailablePage) = await DrainArchiveScan(
+                run,
+                scan,
+                refreshOnMissingPage: true
+            );
+            if (unavailablePage)
+            {
+                RememberArchiveScan(run, scan);
+                _archiveScans.Remove(state);
+                scan = await Start(refresh: true);
+                (stop, _) = await DrainArchiveScan(run, scan, refreshOnMissingPage: false);
+            }
+            return stop;
+        }
+        finally
+        {
+            RememberArchiveScan(run, scan);
+        }
+    }
+
+    private async Task<SecArchiveRunResult> AccountArchiveRows(
+        ArchiveRun run,
+        IEnumerable<SecArchiveListingEntry> rows,
+        ArchiveListingScan scan
     )
     {
+        var state = run.State;
+        Task Save() =>
+            scan == null ? run.SaveCheckpoint() : run.SaveListing(scan, verifying: false);
+
+        foreach (var batch in rows.Chunk(128))
+        {
+            run.Token.ThrowIfCancellationRequested();
+            IReadOnlyDictionary<string, SecArchiveStoreOutcome> known = null;
+            if (run.FindKnown != null)
+            {
+                var eligible = batch
+                    .Where(row =>
+                        GetArchiveSkipReason(row, run.Selection) == null
+                        && state
+                            .GetResolution(ArchiveListingKey(row.Filing.AccessionNumber))
+                            ?.Reason != ResolutionReason.Tombstone
+                    )
+                    .ToArray();
+                if (eligible.Length > 0)
+                    known = await run.FindKnown(eligible, run.Token);
+            }
+
+            var unsaved = false;
+            foreach (var row in batch)
+            {
+                var (stop, step) = await AccountArchiveRow(run, row, known);
+                if (stop != null)
+                    return stop;
+                scan?.Account(row);
+                unsaved |= step != ArchiveRowStep.None;
+                if (step == ArchiveRowStep.Downloaded)
+                {
+                    await Save();
+                    unsaved = false;
+                }
+            }
+            if (unsaved)
+                await Save();
+        }
+
+        return null;
+    }
+
+    private enum ArchiveRowStep
+    {
+        None,
+        Recorded,
+        Downloaded,
+    }
+
+    private async Task<(SecArchiveRunResult Stop, ArchiveRowStep Step)> AccountArchiveRow(
+        ArchiveRun run,
+        SecArchiveListingEntry row,
+        IReadOnlyDictionary<string, SecArchiveStoreOutcome> known
+    )
+    {
+        var (selection, budget, state, token) = run;
+        token.ThrowIfCancellationRequested();
+        run.Slice?.Lane.ThrowIfEnded();
+        var accession = ArchiveListingKey(row.Filing.AccessionNumber);
+        var resolution = state.GetResolution(accession);
+        var step = ArchiveRowStep.None;
+        if (run.FindKnown != null && resolution?.Reason != ResolutionReason.Tombstone)
+        {
+            if (known != null && known.TryGetValue(accession, out var outcome))
+            {
+                var reason =
+                    outcome == SecArchiveStoreOutcome.AssociationOnly
+                        ? ResolutionReason.AssociationOnly
+                        : ResolutionReason.AlreadyHeld;
+                if (resolution?.Reason != reason)
+                    step = ArchiveRowStep.Recorded;
+                resolution = new(accession, reason, row);
+                state.Resolve(resolution);
+            }
+            else if (
+                IsHeldOrTombstoned(resolution)
+                || resolution?.Reason == ResolutionReason.AssociationOnly
+            )
+            {
+                state.ReopenMissingDocument(accession);
+                resolution = null;
+            }
+        }
+
+        var resolved = IsResolved(resolution, row, budget.MaxDocumentBytes);
+        var advances =
+            row.Filing.FilingDate.HasValue
+            && CanonicalArchiveAccession(accession) != null
+            && IsAfterArchiveCursor(row.Filing, state.Cursor);
+
+        // Rows at or behind the cursor still need a matching ledger entry.
+        if (!advances && resolved)
+            return (null, step);
+
+        if (!resolved)
+        {
+            var skip = GetArchiveSkipReason(row, selection);
+            var excluded = skip is ResolutionReason.ExcludedForm or ResolutionReason.ExcludedItem;
+            if (run.Slice != null && excluded)
+            {
+                state.Forget(accession);
+            }
+            else if (budget.IsExhausted)
+            {
+                return (new(Outcome.BudgetExhausted) { Accession = accession }, step);
+            }
+            else if (skip.HasValue)
+            {
+                state.Resolve(new(accession, skip.Value, row));
+                step = ArchiveRowStep.Recorded;
+            }
+            else
+            {
+                var stop = await AttemptArchiveDocument(run, row, accession);
+                if (stop != null)
+                    return (stop, step);
+                step = ArchiveRowStep.Downloaded;
+            }
+        }
+
+        if (advances)
+            state.Cursor = new(row.Filing.FilingDate.Value, accession);
+        return (null, step);
+    }
+
+    private static void RememberArchiveScan(ArchiveRun run, ArchiveListingScan scan)
+    {
+        var state = run.State;
         // A partial scan cannot tell whether earlier observations have disappeared.
         state.Listing = scan
             .RelevantRows.Concat(state.Listing ?? [])
-            .Where(row =>
-                ClassifyArchiveRow(row.Filing, selection, forms) != ArchiveEligibility.OutsideWindow
-            )
+            .Where(run.Lists)
             .GroupBy(row => ArchiveListingKey(row.Filing.AccessionNumber), StringComparer.Ordinal)
             .Select(group =>
             {
@@ -369,56 +539,105 @@ public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
             })
             .ToArray();
         state.ListingIssues = scan.GetIssues();
+        if (run.Slice != null)
+            state.PartialListing = scan.Save(verifying: false);
     }
 
     private async Task<(SecArchiveRunResult Stop, bool UnavailablePage)> DrainArchiveScan(
+        ArchiveRun run,
         ArchiveListingScan scan,
-        SecArchiveBudget budget,
-        Func<
-            IEnumerable<SecArchiveListingEntry>,
-            Action<SecArchiveListingEntry>,
-            Task<SecArchiveRunResult>
-        > account,
-        bool refreshOnMissingPage,
-        CancellationToken token
+        bool refreshOnMissingPage
     )
     {
-        while (!budget.IsExhausted)
+        while (!run.Budget.IsExhausted)
         {
-            var stop = await account(scan.ReadyRows(), scan.Account);
+            var stop = await AccountArchiveRows(run, scan.ReadyRows(), scan);
             if (stop != null)
                 return (stop, false);
 
-            if (budget.IsExhausted || !scan.Pages.TryPeek(out var page))
+            if (run.Budget.IsExhausted || !scan.Pages.TryPeek(out var page))
                 break;
+            if (run.Slice?.ListingSpent == true)
+                return (new(Outcome.ListingDeferred), false);
             try
             {
-                await ReadArchivePage(scan, page, token);
+                await ReadArchivePage(scan, page, run.Token);
             }
             catch (HttpRequestException ex)
                 when (refreshOnMissingPage && IsArchiveMissing(ex.StatusCode))
             {
                 return (null, true);
             }
+            await run.SaveListing(scan, verifying: false);
         }
         return (null, false);
     }
 
-    private async Task<SecArchiveRunResult> ProcessArchiveDocument(
+    /// <summary>
+    /// In a slice a failed download is recorded against its own accession, so an unreadable
+    /// filing is tried again later without holding back the ones after it.
+    /// </summary>
+    private async Task<SecArchiveRunResult> AttemptArchiveDocument(
+        ArchiveRun run,
         SecArchiveListingEntry row,
-        string accession,
-        string[] ciks,
-        SecArchiveBudget budget,
-        SecArchiveResumeState state,
-        Func<
-            SecArchiveListingEntry,
-            ReadOnlyMemory<byte>,
-            CancellationToken,
-            ValueTask<bool>
-        > acknowledgeStorage,
-        CancellationToken token
+        string accession
     )
     {
+        if (run.Slice == null)
+            return await ProcessArchiveDocument(run, row, accession);
+
+        try
+        {
+            return await ProcessArchiveDocument(run, row, accession);
+        }
+        catch (Exception ex)
+            when (ex
+                    is HttpRequestException
+                        or IOException
+                        or InvalidDataException
+                        or OperationCanceledException
+                && !run.Token.IsCancellationRequested
+            )
+        {
+            _logger.LogWarning(ex, "Archive submission {Accession} was not read", accession);
+            RecordArchiveFailure(run, row, accession);
+            return null;
+        }
+        finally
+        {
+            run.Slice.Lane.FinishReading();
+        }
+    }
+
+    private static void RecordArchiveFailure(
+        ArchiveRun run,
+        SecArchiveListingEntry row,
+        string accession
+    )
+    {
+        var policy = run.Slice.Options.Retry;
+        var prior = run.State.GetResolution(accession);
+        var attempts =
+            1 + (prior?.Reason == ResolutionReason.RetryableFailure ? prior.Attempts : 0);
+        run.State.Resolve(
+            new(accession, ResolutionReason.RetryableFailure, row)
+            {
+                Attempts = attempts,
+                RetryAt =
+                    attempts < policy.MaxDocumentAttempts
+                        ? DateTime.UtcNow + policy.DelayAfter(attempts)
+                        : null,
+            }
+        );
+    }
+
+    private async Task<SecArchiveRunResult> ProcessArchiveDocument(
+        ArchiveRun run,
+        SecArchiveListingEntry row,
+        string accession
+    )
+    {
+        var (selection, budget, state, token) = run;
         var advertised = Math.Max(0, row.Filing.SizeBytes.GetValueOrDefault());
         var priorRead = state.GetReadBound(accession);
         if (advertised > budget.MaxDocumentBytes)
@@ -445,7 +664,7 @@ public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
 
         var locators = row
             .AlternateCiks.Prepend(row.Cik)
-            .Where(cik => ciks.Contains(cik, StringComparer.Ordinal))
+            .Where(cik => selection.Ciks.Contains(cik, StringComparer.Ordinal))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
         var retryBudget = Math.Max(1, requiredBudget);
@@ -487,16 +706,7 @@ public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
                                 .Order(StringComparer.Ordinal)
                                 .ToArray(),
                         };
-                return await StoreArchiveDocument(
-                    response,
-                    row,
-                    servingRow,
-                    accession,
-                    budget,
-                    state,
-                    acknowledgeStorage,
-                    token
-                );
+                return await StoreArchiveDocument(run, response, row, servingRow, accession);
             }
         }
 
@@ -539,21 +749,14 @@ public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
     }
 
     private static async Task<SecArchiveRunResult> StoreArchiveDocument(
+        ArchiveRun run,
         HttpResponseMessage response,
         SecArchiveListingEntry row,
         SecArchiveListingEntry servingRow,
-        string accession,
-        SecArchiveBudget budget,
-        SecArchiveResumeState state,
-        Func<
-            SecArchiveListingEntry,
-            ReadOnlyMemory<byte>,
-            CancellationToken,
-            ValueTask<bool>
-        > acknowledgeStorage,
-        CancellationToken token
+        string accession
     )
     {
+        var (_, budget, state, token) = run;
         response.EnsureSuccessStatusCode();
         if (
             response.StatusCode != HttpStatusCode.OK
@@ -579,23 +782,43 @@ public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
             throw new InvalidDataException("SEC returned an empty submission document");
 
         token.ThrowIfCancellationRequested();
-        if (!await acknowledgeStorage(servingRow, body.Content, token))
-            return new(Outcome.StorageUnacknowledged) { Accession = accession };
+        run.Slice?.Lane.FinishReading();
+        var outcome = await run.Store(servingRow, body.Content, token);
+        if (outcome == SecArchiveStoreOutcome.RetryableFailure)
+        {
+            if (run.Slice == null)
+                return new(Outcome.StorageUnacknowledged) { Accession = accession };
+            RecordArchiveFailure(run, row, accession);
+            return null;
+        }
 
-        state.Resolve(new(accession, ResolutionReason.Stored, servingRow));
+        var held = outcome is SecArchiveStoreOutcome.Stored or SecArchiveStoreOutcome.AlreadyHeld;
+        state.Resolve(new(accession, ToResolution(outcome), held ? servingRow : row));
         token.ThrowIfCancellationRequested();
         return null;
     }
 
+    private static ResolutionReason ToResolution(SecArchiveStoreOutcome outcome) =>
+        outcome switch
+        {
+            SecArchiveStoreOutcome.Stored => ResolutionReason.Stored,
+            SecArchiveStoreOutcome.AlreadyHeld => ResolutionReason.AlreadyHeld,
+            SecArchiveStoreOutcome.AssociationOnly => ResolutionReason.AssociationOnly,
+            SecArchiveStoreOutcome.OwnershipConflict => ResolutionReason.OwnershipConflict,
+            SecArchiveStoreOutcome.UnresolvedIssuer => ResolutionReason.UnresolvedIssuer,
+            SecArchiveStoreOutcome.HeldWithoutContent => ResolutionReason.HeldWithoutContent,
+            SecArchiveStoreOutcome.InvalidContent => ResolutionReason.InvalidContent,
+            _ => throw new ArgumentOutOfRangeException(nameof(outcome), outcome, null),
+        };
+
     private static IReadOnlyList<Change> ReconcileArchiveListing(
-        SecArchiveResumeState state,
+        ArchiveRun run,
         ArchiveListingScan fresh,
-        IReadOnlyList<SecArchiveListingEntry> freshRows,
-        SecArchiveSelection selection,
-        HashSet<string> forms
+        IReadOnlyList<SecArchiveListingEntry> freshRows
     )
     {
-        var before = state.Listing.ToDictionary(
+        var state = run.State;
+        var before = (state.Listing ?? []).ToDictionary(
             row => ArchiveListingKey(row.Filing.AccessionNumber),
             StringComparer.Ordinal
         );
@@ -620,9 +843,10 @@ public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
                 oldRow != null
                 && newRow == null
                 && CanonicalArchiveAccession(accession) != null
-                && ClassifyArchiveRow(oldRow.Filing, selection, forms)
-                    is ArchiveEligibility.Eligible
-                        or ArchiveEligibility.UnknownDateOrForm
+                && run.Selection.Matches(oldRow.Filing)
+                    is SecArchiveMatch.Selected
+                        or SecArchiveMatch.UnknownDateOrForm
+                        or SecArchiveMatch.UnknownItems
             )
                 state.MissingAccessions.Add(accession);
 
@@ -631,13 +855,21 @@ public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
         return changes;
     }
 
-    private static SecArchiveRunResult WithArchiveIssues(
-        SecArchiveRunResult result,
-        SecArchiveResumeState state,
-        SecArchiveSelection selection,
-        HashSet<string> forms
-    ) =>
-        result with
+    private static SecArchiveRunResult WithArchiveIssues(SecArchiveRunResult result, ArchiveRun run)
+    {
+        var state = run.State;
+        IEnumerable<string> Unreadable(SecArchiveMatch match, string missing) =>
+            (state.Listing ?? [])
+                .Where(row => run.Selection.Matches(row.Filing) == match)
+                .Where(row =>
+                    !IsHeldOrTombstoned(
+                        state.GetResolution(ArchiveListingKey(row.Filing.AccessionNumber))
+                    )
+                )
+                .Select(row => $"{missing}: {row.Cik}/{row.Filing.AccessionNumber}")
+                .Order(StringComparer.Ordinal);
+
+        return result with
         {
             ListingIssues = state
                 .ListingIssues.Concat(
@@ -649,36 +881,27 @@ public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
                         .Select(accession => $"Accession missing from fresh listing: {accession}")
                 )
                 .Concat(
-                    (state.Listing ?? [])
-                        .Where(row =>
-                            ClassifyArchiveRow(row.Filing, selection, forms)
-                            == ArchiveEligibility.UnknownDateOrForm
-                        )
-                        .Where(row =>
-                            !IsHeldOrTombstoned(
-                                state.GetResolution(ArchiveListingKey(row.Filing.AccessionNumber))
-                            )
-                        )
-                        .Select(row =>
-                            $"Missing filing date or form: {row.Cik}/{row.Filing.AccessionNumber}"
-                        )
-                        .Order(StringComparer.Ordinal)
+                    Unreadable(SecArchiveMatch.UnknownDateOrForm, "Missing filing date or form")
+                )
+                .Concat(
+                    Unreadable(SecArchiveMatch.UnknownItems, "Missing or malformed item codes")
                 )
                 .ToArray(),
         };
+    }
 
     private static ResolutionReason? GetArchiveSkipReason(
         SecArchiveListingEntry row,
-        SecArchiveSelection selection,
-        HashSet<string> forms
+        SecArchiveSelection selection
     ) =>
-        ClassifyArchiveRow(row.Filing, selection, forms) switch
+        selection.Matches(row.Filing) switch
         {
-            ArchiveEligibility.ExcludedForm => ResolutionReason.ExcludedForm,
-            ArchiveEligibility.UnknownDateOrForm => ResolutionReason.UnknownDateOrForm,
-            _ => CanonicalArchiveAccession(row.Filing.AccessionNumber) == null
-                ? ResolutionReason.InvalidAccession
-                : null,
+            SecArchiveMatch.ExcludedForm => ResolutionReason.ExcludedForm,
+            SecArchiveMatch.ExcludedItem => ResolutionReason.ExcludedItem,
+            SecArchiveMatch.UnknownDateOrForm => ResolutionReason.UnknownDateOrForm,
+            SecArchiveMatch.UnknownItems => ResolutionReason.UnknownItems,
+            SecArchiveMatch.InvalidAccession => ResolutionReason.InvalidAccession,
+            _ => null,
         };
 
     private static bool IsResolved(Resolution resolution, SecArchiveListingEntry row, int maxBytes)
@@ -689,12 +912,17 @@ public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
             return true;
         if (!SameArchiveEntry(resolution.Entry, row))
             return false;
-        return resolution.Reason
-                is ResolutionReason.DocumentMissing
-                    or ResolutionReason.InvalidAccession
-                    or ResolutionReason.ExcludedForm
-                    or ResolutionReason.UnknownDateOrForm
-            || resolution.SizeEvidenceBytes > maxBytes;
+        return resolution.Reason switch
+        {
+            ResolutionReason.AdvertisedOversize
+            or ResolutionReason.IdentityLengthOversize
+            or ResolutionReason.DecodedOversize => resolution.SizeEvidenceBytes > maxBytes,
+            ResolutionReason.RetryableFailure => !SecArchiveResumeState.IsRetryDue(
+                resolution,
+                DateTime.UtcNow
+            ),
+            _ => true,
+        };
     }
 
     private static bool SameArchiveEntry(
