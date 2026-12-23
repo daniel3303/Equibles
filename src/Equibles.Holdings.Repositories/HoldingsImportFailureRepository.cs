@@ -94,6 +94,20 @@ public class HoldingsImportFailureRepository(EquiblesFinancialDbContext dbContex
                 row.ResolvedAt == null && row.Reason != HoldingsImportFailureReason.StoredReplay
             );
 
+    /// <summary>
+    /// <see cref="GetWithheld"/> without the filings a CUSIP rescan queued: they owe positions of
+    /// that request's issuers alone. A queued filing that then failed carries the reason of that
+    /// failure and counts for every issuer again.
+    /// </summary>
+    public IQueryable<HoldingsImportFailure> GetWithheldBeyondRescans() =>
+        GetWithheld()
+            .Where(row =>
+                row.Reason != HoldingsImportFailureReason.PendingRecovery
+                || !DbContext
+                    .Set<HoldingsRescanFiling>()
+                    .Any(link => link.AccessionNumber == row.AccessionNumber)
+            );
+
     // Discovery is not an import attempt and must not postpone an existing retry. A reopened row
     // drops the reason it closed under, which a later write would otherwise contradict. Returns 1
     // when the filing was queued or reopened, 0 when it was already waiting.
@@ -124,25 +138,30 @@ public class HoldingsImportFailureRepository(EquiblesFinancialDbContext dbContex
         );
 
     // A reason restates why the row closed without an import (a withdrawn filing); null keeps it.
+    // The filing's rescan rows go in the same statement: one left behind would count again for its
+    // old request when another cause reopens the filing.
     public Task Resolve(
         string accession,
         CancellationToken cancellationToken,
         DateTime? attemptedBefore = null,
         HoldingsImportFailureReason? reason = null
     ) =>
-        GetAll()
-            .Where(row =>
-                row.AccessionNumber == accession
-                && row.ResolvedAt == null
-                && (attemptedBefore == null || row.LastAttemptAt <= attemptedBefore)
+        DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            WITH resolved AS (
+                UPDATE "HoldingsImportFailure"
+                SET "ResolvedAt" = {DateTime.UtcNow},
+                    "Reason" = COALESCE({(int?)reason}::integer, "Reason")
+                WHERE "AccessionNumber" = {accession} AND "ResolvedAt" IS NULL
+                  AND ({attemptedBefore}::timestamptz IS NULL OR "LastAttemptAt" <= {attemptedBefore})
+                RETURNING "AccessionNumber"
             )
-            .ExecuteUpdateAsync(
-                setters =>
-                    setters
-                        .SetProperty(row => row.ResolvedAt, DateTime.UtcNow)
-                        .SetProperty(row => row.Reason, row => reason ?? row.Reason),
-                cancellationToken
-            );
+            DELETE FROM "HoldingsRescanFiling" AS link
+            USING resolved
+            WHERE link."AccessionNumber" = resolved."AccessionNumber"
+            """,
+            cancellationToken
+        );
 
     /// <summary>
     /// Restates a resolved row after another import of its filing (a realtime replay or a

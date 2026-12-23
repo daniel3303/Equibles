@@ -23,11 +23,4 @@ public class FailToDeliverCusipSpan
     public DateOnly FirstSettledOn { get; set; }
 
     public DateOnly LastSettledOn { get; set; }
-
-    /// <summary>A symbol as <see cref="Symbol"/> keys it, matching the claim-side
-    /// <c>regexp_replace</c> that dates claims.</summary>
-    public static string SymbolKey(string symbol) =>
-        string.Concat(
-            symbol.ToUpperInvariant().Where(c => c is (>= 'A' and <= 'Z') or (>= '0' and <= '9'))
-        );
 }

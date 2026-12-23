@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
@@ -111,7 +112,7 @@ public class OverTheCounterLineRule
             holders.Where(holder => holder.IsUs && !holder.Active).Select(holder => holder.Id),
             cancellationToken
         );
-        var symbols = candidates.ConvertAll(line => FailToDeliverCusipSpan.SymbolKey(line.Ticker));
+        var symbols = candidates.ConvertAll(line => TickerNormalizer.ArchiveSymbol(line.Ticker));
         var settled = (
             await _spans
                 .GetAll()
@@ -131,7 +132,7 @@ public class OverTheCounterLineRule
             var cusip = InternationalSecurityIdentifiers.EmbeddedCusip(line.Isin);
             if (contested || cusip == null)
                 continue;
-            var spans = settled[FailToDeliverCusipSpan.SymbolKey(line.Ticker)].ToList();
+            var spans = settled[TickerNormalizer.ArchiveSymbol(line.Ticker)].ToList();
             if (Start(cusip, spans) is not { } start)
                 continue;
             claims.Add(

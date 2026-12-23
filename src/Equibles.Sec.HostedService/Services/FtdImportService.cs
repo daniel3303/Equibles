@@ -754,7 +754,7 @@ public class FtdImportService
     )
     {
         var cusip = record.Cusip.Trim().ToUpperInvariant();
-        var symbol = FailToDeliverCusipSpan.SymbolKey(record.Symbol);
+        var symbol = SpanSymbol(record.Symbol);
         if (cusip.Length > 9 || symbol.Length is 0 or > 32)
             return;
         if (!spans.TryGetValue((cusip, symbol), out var span))
@@ -773,6 +773,10 @@ public class FtdImportService
         if (record.SettlementDate > span.LastSettledOn)
             span.LastSettledOn = record.SettlementDate;
     }
+
+    /// <summary>The symbol as <see cref="FailToDeliverCusipSpan.Symbol"/> keys it: upper case,
+    /// A-Z and 0-9 only, matching the claim-side <c>regexp_replace</c> that dates claims.</summary>
+    internal static string SpanSymbol(string symbol) => TickerNormalizer.ArchiveSymbol(symbol);
 
     private async Task WidenSpans(
         IReadOnlyCollection<FailToDeliverCusipSpan> spans,
@@ -871,11 +875,29 @@ public class FtdImportService
                 stock,
                 candidates,
                 refuse: pairs =>
-                    RefuseReusedSymbolPairs(dbContext, stock.Id, pairs, cancellationToken)
+                    RefuseReusedSymbolPairs(dbContext, stock.Id, pairs, cancellationToken),
+                heldElsewhere: pairs => WarnHeldElsewhere(stock, pairs)
             );
         }
 
         return recorded;
+    }
+
+    // One number has one owner, so a pair another issuer holds is not stored, and the fund's page
+    // stays without those holders until the holdings transfer moves the number.
+    private void WarnHeldElsewhere(
+        EquityIssuer stock,
+        IReadOnlyCollection<(string ListedTicker, string Cusip, Guid HeldBy)> pairs
+    )
+    {
+        foreach (var pair in pairs.Where(pair => WarnedRefusals.TryAdd((stock.Id, pair.Cusip), 0)))
+            _logger.LogWarning(
+                "Listed-CUSIP sweep: did not record {ListedTicker} {Cusip} for {Issuer}, issuer {HeldBy} already holds it",
+                pair.ListedTicker,
+                pair.Cusip,
+                stock.Name,
+                pair.HeldBy
+            );
     }
 
     // The archive goes back years before a fund listed under its symbol, so a read of it offers the
@@ -1494,6 +1516,17 @@ public class FtdImportService
     {
         var half = frontier.Day > 1 ? "b" : "a";
         return $"cnsfails{frontier:yyyyMM}{half}.zip";
+    }
+
+    /// <summary>
+    /// Whether a sweep whose frontier is <paramref name="frontier"/> read the whole archive: only
+    /// files the SEC may not have published yet are left. A frontier no file name matches says nothing.
+    /// </summary>
+    internal static bool IsArchiveReadThrough(DateTime frontier)
+    {
+        var fileNames = GetFileNames(OldestAvailableDate);
+        var index = fileNames.IndexOf(FileNameOf(frontier));
+        return index >= 0 && fileNames.Skip(index + 1).All(IsRecentFtdFile);
     }
 
     internal static bool SweepHasBacklog(IReadOnlyList<string> requested, string lastCompleted) =>
@@ -2197,7 +2230,7 @@ public class FtdImportService
             )
                 continue;
 
-            var presentationSymbol = FailToDeliverCusipSpan.SymbolKey(candidate.PresentationTicker);
+            var presentationSymbol = SpanSymbol(candidate.PresentationTicker);
             var cusipSpans = spansByCusip[candidate.Cusip].ToList();
             var presentationSpan = cusipSpans.FirstOrDefault(span =>
                 span.Symbol == presentationSymbol

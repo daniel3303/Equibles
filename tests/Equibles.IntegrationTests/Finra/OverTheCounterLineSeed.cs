@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
@@ -96,7 +97,7 @@ internal static class OverTheCounterLineSeed
             new FailToDeliverCusipSpan
             {
                 Cusip = cusip,
-                Symbol = FailToDeliverCusipSpan.SymbolKey(symbol),
+                Symbol = TickerNormalizer.ArchiveSymbol(symbol),
                 FirstSettledOn = first,
                 LastSettledOn = last,
             }

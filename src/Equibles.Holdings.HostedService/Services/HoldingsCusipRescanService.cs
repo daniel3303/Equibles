@@ -12,6 +12,7 @@ namespace Equibles.Holdings.HostedService.Services;
 public class HoldingsCusipRescanService(
     HoldingsCusipRescanRepository requests,
     ProcessedDataSetRepository processed,
+    RealtimeSweepStateRepository sweepStates,
     HoldingsDataSetClient dataSets,
     HoldingsImportFailureRepository failures,
     InstitutionalHoldingRepository holdings,
@@ -54,6 +55,14 @@ public class HoldingsCusipRescanService(
             await requests.SaveChanges();
         }
         var claimed = await LoadClaimedCusips(pending, cancellationToken);
+        // Requests stored before the column existed, or by a release that did not write it.
+        var unnamed = pending.Where(row => row.AffectedIssuerIds == null).ToList();
+        if (unnamed.Count != 0)
+        {
+            foreach (var request in unnamed)
+                request.AffectedIssuerIds = AffectedIssuers(request, claimed.Owner);
+            await requests.SaveChanges();
+        }
         var names = await processed
             .GetAll()
             .Select(row => row.FileName)
@@ -74,10 +83,19 @@ public class HoldingsCusipRescanService(
                 .ToList();
             if (batch.Count == 0)
                 continue;
-            var cusips = batch
-                .SelectMany(row => ScannedCusips(row, claimed))
-                .Where(value => !string.IsNullOrWhiteSpace(value))
-                .Select(value => value.Trim())
+            var requestsByCusip = batch
+                .SelectMany(row =>
+                    ScannedCusips(row, claimed)
+                        .Where(value => !string.IsNullOrWhiteSpace(value))
+                        .Select(value => (Cusip: value.Trim(), RescanId: row.Id))
+                )
+                .ToLookup(
+                    pair => pair.Cusip,
+                    pair => pair.RescanId,
+                    StringComparer.OrdinalIgnoreCase
+                );
+            var cusips = requestsByCusip
+                .Select(group => group.Key)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             using var source = await dataSets.DownloadDataSet(archive.Name, cancellationToken);
             var named = await HoldingsCusipArchiveScanner.FindAffectedFilings(
@@ -114,6 +132,21 @@ public class HoldingsCusipRescanService(
                         ? HoldingsImportFailureReason.StoredReplay
                         : HoldingsImportFailureReason.PendingRecovery
                 );
+            await requests.RecordFilings(
+                affected
+                    .SelectMany(filing =>
+                        filing
+                            .Positions.Keys.SelectMany(position => requestsByCusip[position.Cusip])
+                            .Distinct()
+                            .Select(rescanId => new HoldingsRescanFiling
+                            {
+                                RescanId = rescanId,
+                                AccessionNumber = filing.AccessionNumber,
+                            })
+                    )
+                    .ToList(),
+                cancellationToken
+            );
             foreach (var request in batch)
                 request.ScannedThrough = archive.End;
             await requests.SaveChanges();
@@ -137,9 +170,14 @@ public class HoldingsCusipRescanService(
             )
         )
         {
-            await processed.QueueRealtimeReplay(cancellationToken);
+            // One instant for the batch and its catch-up row, whose readers compare the two.
+            var now = DateTime.UtcNow;
+            var replayWasWaiting =
+                await processed.QueueRescanRealtimeReplay(cancellationToken) == 0;
+            if (!replayWasWaiting && !await IsCatchingUp(cancellationToken))
+                await processed.StartRescanCatchUp(now, cancellationToken);
             foreach (var request in pending)
-                request.CompletedAt = DateTime.UtcNow;
+                request.CompletedAt = now;
             await requests.SaveChanges();
             await transaction.CommitAsync(cancellationToken);
         }
@@ -152,6 +190,25 @@ public class HoldingsCusipRescanService(
                 )
         )
             signal.RequestRescan();
+    }
+
+    // Whether the sweep still has to reach the day of an earlier batch. Valid only when no replay
+    // was waiting: a batch still owed its rewind looks caught up, as the sweep is past its day.
+    private async Task<bool> IsCatchingUp(CancellationToken cancellationToken)
+    {
+        if (await processed.GetRescanCatchUpSince(cancellationToken) is not { } since)
+            return false;
+        var lastScan = await requests
+            .GetAll()
+            .Where(row => row.CompletedAt >= since)
+            .MaxAsync(row => row.CompletedAt, cancellationToken);
+        if (lastScan is not { } completed)
+            return false;
+        var swept = await sweepStates
+            .GetByWorker(Holdings13FRealtimeWorker.WorkerStateName)
+            .Select(row => (DateOnly?)row.SweptThrough)
+            .SingleOrDefaultAsync(cancellationToken);
+        return swept == null || swept < DateOnly.FromDateTime(completed);
     }
 
     // A request naming the CUSIPs whose security changed, with those of the listings they left or
@@ -186,6 +243,40 @@ public class HoldingsCusipRescanService(
             );
     }
 
+    private static IEnumerable<string> NamedCusips(HoldingsCusipRescan row) =>
+        new[] { row.PreviousCusip, row.Cusip }
+            .Concat(row.ChangedCusips ?? [])
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Select(value => value.Trim());
+
+    /// <summary>The security each CUSIP the requests name resolves to now, for every issuer.</summary>
+    internal static async Task<Dictionary<string, CusipTarget>> LoadOwners(
+        EquityIssuerRepository issuers,
+        IReadOnlyCollection<HoldingsCusipRescan> rows,
+        CancellationToken cancellationToken
+    ) =>
+        CusipResolution.Resolve(
+            await CusipResolution.Load(
+                issuers,
+                issuers.GetAll(),
+                rows.SelectMany(NamedCusips).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                cancellationToken
+            ),
+            contested: []
+        );
+
+    /// <summary>The issuers a request can leave incomplete: its own and each named CUSIP's owner.</summary>
+    internal static List<Guid> AffectedIssuers(
+        HoldingsCusipRescan row,
+        IReadOnlyDictionary<string, CusipTarget> owners
+    ) =>
+        NamedCusips(row)
+            .Where(owners.ContainsKey)
+            .Select(cusip => owners[cusip].CommonStockId)
+            .Prepend(row.EquityIssuerId)
+            .Distinct()
+            .ToList();
+
     // Every CUSIP claimed by a request's issuer and by whichever issuer now owns a CUSIP the
     // request names, by issuer and by the listing each resolves to.
     private async Task<ClaimedCusips> LoadClaimedCusips(
@@ -193,20 +284,7 @@ public class HoldingsCusipRescanService(
         CancellationToken cancellationToken
     )
     {
-        var named = pending
-            .SelectMany(row =>
-                new[] { row.PreviousCusip, row.Cusip }.Concat(row.ChangedCusips ?? [])
-            )
-            .Where(value => !string.IsNullOrWhiteSpace(value))
-            .Select(value => value.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        var owner = CusipResolution
-            .Resolve(
-                await CusipResolution.Load(issuers, issuers.GetAll(), named, cancellationToken),
-                contested: []
-            )
-            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+        var owner = await LoadOwners(issuers, pending, cancellationToken);
         var issuerIds = pending
             .Select(row => row.EquityIssuerId)
             .Concat(owner.Values.Select(target => target.CommonStockId))
