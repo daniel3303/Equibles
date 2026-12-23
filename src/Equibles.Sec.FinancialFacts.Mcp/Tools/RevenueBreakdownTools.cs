@@ -477,14 +477,26 @@ public class RevenueBreakdownTools
             )
             .Select(f => new
             {
+                f.PeriodStart,
                 f.PeriodEnd,
                 f.Unit,
                 f.FinancialConceptId,
                 f.DocumentId,
+                f.AccessionNumber,
                 f.Value,
                 f.FiledDate,
             })
             .ToListAsync();
+        // The year shown reads the total its filing proves where a part is tagged above it, the figure
+        // GetFinancialFact shows (RevenueTotalProof).
+        var proven =
+            priorityById == null
+                ? RevenueTotals.None
+                : await RevenueTotalFacts.Load(
+                    _financialFactRepository,
+                    _financialConceptRepository,
+                    [stock.Id]
+                );
 
         var totals = consolidated
             .GroupBy(f => (f.PeriodEnd, f.Unit))
@@ -506,7 +518,17 @@ public class RevenueBreakdownTools
                     var winner = g.OrderBy(f => ConceptRank(priorityById, f.FinancialConceptId))
                         .ThenByDescending(f => f.FiledDate)
                         .First();
-                    return (winner.Value, winner.DocumentId);
+                    var filing = new RevenueFiling(
+                        stock.Id,
+                        winner.AccessionNumber,
+                        winner.Unit,
+                        winner.PeriodStart,
+                        winner.PeriodEnd
+                    );
+                    return (
+                        proven.TotalFor(filing, winner.FinancialConceptId) ?? winner.Value,
+                        winner.DocumentId
+                    );
                 }
             );
         return (totals, displayTotals);

@@ -891,6 +891,16 @@ public class StockTabService
                 fiscalYear,
                 conceptIdByKey
             );
+        // Revenue reads the total its filing proves where a part is tagged above it, the figure the MCP
+        // statement tool shows (RevenueTotalProof).
+        if (statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts)))
+            facts = (
+                await RevenueTotalFacts.Load(
+                    _financialFactRepository,
+                    _financialConceptRepository,
+                    [stock.Id]
+                )
+            ).Read(facts);
         // A foreign filer's owners' profit tagged with the opposite sign reads the sign its filing
         // proves, as the MCP statement tool reads it (OwnersProfitSign).
         if (

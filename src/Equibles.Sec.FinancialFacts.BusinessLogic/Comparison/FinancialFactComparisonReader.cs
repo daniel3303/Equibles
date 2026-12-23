@@ -107,6 +107,15 @@ public class FinancialFactComparisonReader
                 NoninterestIncome: new HashSet<Guid>(),
                 InterestExpense: new HashSet<Guid>()
             );
+        // A total proven against a part tagged above it is judged on each issuer's whole history, so the
+        // period compared shows the figure GetFinancialFact shows (RevenueTotalProof).
+        var revenueTotals = foldsRevenue
+            ? await RevenueTotalFacts.Load(
+                _financialFactRepository,
+                _financialConceptRepository,
+                stockIds
+            )
+            : RevenueTotals.None;
         // The cost lines continue through operating costs per issuer
         // (OperatingCostsContinuation); gross profit loads what proves a mis-tag.
         var claimableAlias = OperatingCostsContinuation.ClaimableAlias(conceptRefs);
@@ -346,7 +355,8 @@ public class FinancialFactComparisonReader
                             g.Where(f =>
                                     bankComponentIds.InterestExpense.Contains(f.FinancialConceptId)
                                 )
-                                .ToList()
+                                .ToList(),
+                            revenueTotals
                         );
                     (candidates, priority) = OperatingCostsContinuation.Fold(
                         claimableAlias,

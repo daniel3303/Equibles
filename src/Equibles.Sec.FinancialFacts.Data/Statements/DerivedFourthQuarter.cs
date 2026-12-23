@@ -17,12 +17,14 @@ public static class DerivedFourthQuarter
     /// <summary>
     /// The picked rows plus each fourth quarter they imply; <paramref name="stated"/> is every fact
     /// the rows were picked from, every version and fiscal stamp included. Without it the picked rows
-    /// alone must prove the remainder.
+    /// alone must prove the remainder. <paramref name="totals"/> refuses a remainder between a proven
+    /// revenue total and a part of it (<see cref="RevenueTotals.Comparable"/>).
     /// </summary>
     public static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> picked,
         bool rejectNegative,
-        IReadOnlyCollection<FinancialFact> stated = null
+        IReadOnlyCollection<FinancialFact> stated = null,
+        RevenueTotals totals = null
     )
     {
         var result = picked.ToList();
@@ -45,6 +47,7 @@ public static class DerivedFourthQuarter
                 || rows[2].PeriodEnd >= year.PeriodEnd
                 || !rows.All(f => StatementQuarterDerivation.OneBasis(f, year))
                 || !Chains(year, rows)
+                || totals?.Comparable([year, .. rows]) == false
             )
                 continue;
             var witness = FourthQuarterProof.Witness(
@@ -83,6 +86,7 @@ public static class DerivedFourthQuarter
                     // The basis of the figures that prove it, so a statement-table year stays apart
                     // from tagged figures downstream.
                     Source = witness.Source,
+                    WorkedOutFrom = [year, .. rows],
                 }
             );
         }
