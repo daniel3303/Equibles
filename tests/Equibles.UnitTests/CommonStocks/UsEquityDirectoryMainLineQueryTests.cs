@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 
 namespace Equibles.UnitTests.CommonStocks;
 
@@ -139,6 +140,28 @@ public class UsEquityDirectoryMainLineQueryTests
             .ToQueryString();
 
         sql.Should().Contain("CASE").And.Contain("PreviousEquityListingId");
+    }
+
+    // A scope's own context over the same store: a second expander would give it another service provider, and an empty store.
+    [Fact]
+    public async Task ContextBuiltFromAnothersOptions_ReadsTheSameStore()
+    {
+        var modules = new IModuleConfiguration[] { new CommonStocksModuleConfiguration() };
+        await using var first = new EquiblesFinancialDbContext(
+            new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
+                .UseInMemoryDatabase(Guid.NewGuid().ToString())
+                .Options,
+            modules
+        );
+        first.Add(Company("AAAF", home: null));
+        await first.SaveChangesAsync();
+
+        await using var second = new EquiblesFinancialDbContext(
+            (DbContextOptions<EquiblesFinancialDbContext>)first.GetService<IDbContextOptions>(),
+            modules
+        );
+
+        (await second.Set<EquityIssuer>().CountAsync()).Should().Be(1);
     }
 
     private static EquityIssuer Company(string us, string home)
