@@ -12,7 +12,8 @@ namespace Equibles.Sec.Data.Models;
 [Index(nameof(SeriesId))]
 public class DocumentFundSeries
 {
-    public Guid Id { get; set; } = Guid.NewGuid();
+    // No value here: a row that joins a stored document with its id already set would be saved as an update.
+    public Guid Id { get; set; }
 
     public Guid DocumentId { get; set; }
     public virtual Document Document { get; set; }
