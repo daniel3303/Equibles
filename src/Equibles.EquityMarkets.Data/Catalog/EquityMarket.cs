@@ -42,16 +42,7 @@ public sealed record EquityMarket(
     public EquityTradingWeek RegularTradingWeek { get; init; }
 
     // Dated closures and special sessions are applied by the calendar reader.
-    public bool IsRegularTradingDay(DateOnly date)
-    {
-        var day = date.DayOfWeek;
-        return RegularTradingWeek switch
-        {
-            EquityTradingWeek.MondayToFriday => day is >= DayOfWeek.Monday and <= DayOfWeek.Friday,
-            EquityTradingWeek.SundayToThursday => day is >= DayOfWeek.Sunday and <= DayOfWeek.Thursday,
-            _ => throw new ArgumentOutOfRangeException(nameof(RegularTradingWeek)),
-        };
-    }
+    public bool IsRegularTradingDay(DateOnly date) => RegularTradingWeek.Includes(date.DayOfWeek);
 
     // A staged market has no settlement window until its regular session has been established.
     public bool HasSessionTimes => SessionOpen < SessionClose && SessionClose <= ClosingAuctionEnd;
