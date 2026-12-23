@@ -132,6 +132,61 @@ public class XbrlFactExtractionServiceCollapseToNaturalKeyTests
             );
     }
 
+    // A filing Company Facts covers only gives its precision to rows already stored.
+    [Theory]
+    [InlineData("1339000@-3 1300000@-5", 0)]
+    [InlineData("1339000@-3 1339000@-5", 1)]
+    public void CollapseToNaturalKey_UnanimousOnly_DropsAFactStatedInTwoValues(
+        string renderings,
+        int kept
+    )
+    {
+        var candidates = XbrlFactExtractionService.SelectPersistable(
+            new InlineXbrlParser().Parse(QuarterlyReport(renderings)),
+            new Document
+            {
+                DocumentType = DocumentType.TenQ,
+                Issuer = new EquityIssuer { Cik = "1234567" },
+            },
+            periodicFill: true
+        );
+
+        XbrlFactExtractionService
+            .CollapseToNaturalKey(candidates, unanimousOnly: true)
+            .Should()
+            .HaveCount(kept);
+    }
+
+    // 5.64 dirhams and 5.6 dollars a share, both restated in euros, are two figures and no roundings
+    // of one.
+    [Fact]
+    public void CollapseToNaturalKey_FiguresRestatedFromTwoCurrencies_AreDropped()
+    {
+        XbrlFactExtractionService
+            .CollapseToNaturalKey([Restated(5.64m, 2), Restated(5.6m, 1)])
+            .Should()
+            .BeEmpty();
+    }
+
+    private static XbrlFactExtractionService.PersistableXbrlFact Restated(
+        decimal value,
+        int decimals
+    ) =>
+        new()
+        {
+            Fact = new ParsedXbrlFact
+            {
+                Tag = "BasicEarningsLossPerShare",
+                Unit = "EUR/shares",
+                Value = value,
+                Decimals = decimals,
+                HasRestatedUnit = true,
+            },
+            Taxonomy = Equibles.Sec.FinancialFacts.Data.Enums.FactTaxonomy.IfrsFull,
+            Tag = "BasicEarningsLossPerShare",
+            DimensionsKey = "",
+        };
+
     private static (string Value, string Decimals) Rendering(string rendering)
     {
         var parts = rendering.Split('@');

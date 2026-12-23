@@ -313,6 +313,28 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             .Equal(document);
     }
 
+    [Fact]
+    public void BeginAttempt_GivesAnEarlierVersionsStopOneNewBudget()
+    {
+        var document = Filing(0, "TenQ", "2019-03-01");
+        document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+
+        XbrlFactExtractionService.BeginAttempt(document, null);
+        document.XbrlFactsAttempts.Should().Be(0);
+
+        // The evidence is still missing, so this version stops at the limit too, for good.
+        document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        XbrlFactsExtractionWorker
+            .SelectDueDocuments(
+                new[] { document }.AsQueryable(),
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable()
+            )
+            .Should()
+            .BeEmpty();
+        XbrlFactExtractionService.BeginAttempt(document, null);
+        document.XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
+    }
+
     private static Document Filing(int version, string form, string filed) =>
         new()
         {

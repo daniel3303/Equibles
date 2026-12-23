@@ -161,12 +161,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             {
                 stoppingToken.ThrowIfCancellationRequested();
                 fingerprints.TryGetValue(document.EquityIssuerId, out var fingerprint);
-                if (document.XbrlCalendarEvidenceFingerprint != fingerprint)
-                {
-                    document.XbrlFactsAttempts = 0;
-                    document.XbrlFactsVersion = 0;
-                }
-                document.XbrlCalendarEvidenceFingerprint = fingerprint;
+                XbrlFactExtractionService.BeginAttempt(document, fingerprint);
                 try
                 {
                     extracted += await extractionService.Extract(document, stoppingToken);
@@ -308,10 +303,14 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             )
             // Every captured periodic financial report re-reads once so its stored facts take the
             // reported precision and the facts it states at several precisions are filled; Form
-            // 8-K / 8-K/A stays out.
+            // 8-K / 8-K/A stays out. One an earlier version gave up on is read too, once: this version
+            // stamps its own attempt, which an older container beside it leaves alone.
             || (
                 d.XbrlFactsVersion < XbrlFactExtractionService.PrecisionReplayVersion
-                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && (
+                    d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                    || d.XbrlFactsAttemptVersion < XbrlFactExtractionService.PrecisionReplayVersion
+                )
                 && (
                     d.DocumentType == DocumentType.TenK
                     || d.DocumentType == DocumentType.TenKa

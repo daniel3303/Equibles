@@ -113,6 +113,24 @@ public class XbrlFactExtractionService
     /// </summary>
     public const int PrecisionReplayVersion = 18;
 
+    /// <summary>
+    /// Starts one reading of a document: a company calendar that changed makes it unread, and the
+    /// failures an earlier version counted, or its stop at evidence still missing for one period, do
+    /// not count against this one.
+    /// </summary>
+    public static void BeginAttempt(Document document, string calendarFingerprint)
+    {
+        if (document.XbrlCalendarEvidenceFingerprint != calendarFingerprint)
+        {
+            document.XbrlFactsAttempts = 0;
+            document.XbrlFactsVersion = 0;
+        }
+        document.XbrlCalendarEvidenceFingerprint = calendarFingerprint;
+        if (document.XbrlFactsAttemptVersion < CurrentVersion)
+            document.XbrlFactsAttempts = 0;
+        document.XbrlFactsAttemptVersion = CurrentVersion;
+    }
+
     /// <summary>The version recent Form 8-K / 8-K/A inline envelopes were last re-read at for cover renames.</summary>
     public const int CoverNameReplayVersion = 16;
 
@@ -309,7 +327,7 @@ public class XbrlFactExtractionService
             // The filer's own concepts are kept, as the inline route keeps them: a report that tags its capex line
             // itself otherwise lost that line in every year it arrived as JSON.
             parsed = new JsonXbrlParser()
-                .Parse(envelope, includeExtensions: true)
+                .Parse(envelope, includeExtensions: true, chooseAmongRoundings: true)
                 .Where(fact =>
                     fact.Taxonomy == "ifrs-full" || IsFilerExtensionNamespace(fact.Namespace)
                 )
@@ -366,7 +384,7 @@ public class XbrlFactExtractionService
         if (!periodicFill)
             await TakeCoveredTotalsPrecision(
                 document,
-                CollapseToNaturalKey(periodicTotals),
+                CollapseToNaturalKey(periodicTotals, unanimousOnly: true),
                 cancellationToken
             );
         var persistable = CollapseToNaturalKey(SelectPersistable(parsed, document, periodicFill));
@@ -841,10 +859,13 @@ public class XbrlFactExtractionService
     /// <c>decimals</c>). A consolidated standard fact whose renderings
     /// conflict beyond their precision (<see cref="XbrlDuplicateFacts"/>) is
     /// dropped: it is not a recoverable missing value, and document order
-    /// must never choose it.
+    /// must never choose it. With <paramref name="unanimousOnly"/> it is dropped when any two values
+    /// differ, for a caller that writes to rows already stored; so are figures restated from two
+    /// currencies, which are no roundings of one amount.
     /// </summary>
     internal static List<PersistableXbrlFact> CollapseToNaturalKey(
-        List<PersistableXbrlFact> candidates
+        List<PersistableXbrlFact> candidates,
+        bool unanimousOnly = false
     ) =>
         candidates
             .GroupBy(c =>
@@ -860,7 +881,9 @@ public class XbrlFactExtractionService
             .Select(g =>
                 g.Key.Taxonomy == FactTaxonomy.Custom || g.Key.DimensionsKey != ""
                     ? g.OrderByDescending(c => c.Fact.Decimals ?? int.MinValue).First()
-                    : XbrlDuplicateFacts.MostPreciseConsistent(g.ToList(), c => c.Fact)
+                : unanimousOnly || g.Any(c => c.Fact.HasRestatedUnit)
+                    ? XbrlDuplicateFacts.Unanimous(g.ToList(), c => c.Fact)
+                : XbrlDuplicateFacts.MostPreciseConsistent(g.ToList(), c => c.Fact)
             )
             .Where(c => c != null)
             .ToList();

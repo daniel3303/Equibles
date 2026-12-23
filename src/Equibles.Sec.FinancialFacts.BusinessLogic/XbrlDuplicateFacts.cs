@@ -1,3 +1,4 @@
+using System.Numerics;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic;
@@ -9,9 +10,9 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 /// </summary>
 public static class XbrlDuplicateFacts
 {
-    // A decimal carries 28 fractional digits, and no report rounds coarser than 10^20.
-    private const int FinestDecimals = 28;
-    private const int CoarsestDecimals = -20;
+    // The bounds are whole numbers of 10^-29, half of the last digit a decimal can carry, so every
+    // one is exact. Rounding finer than that moves no amount, and half of 10^30 spans them all.
+    private const int BoundDigits = 29;
 
     /// <summary>
     /// The most precise of one fact's renderings, or null when they conflict: no single amount fits
@@ -41,32 +42,51 @@ public static class XbrlDuplicateFacts
             .First();
     }
 
+    /// <summary>
+    /// The most precise of one fact's renderings, or null when any two state different values.
+    /// </summary>
+    public static T Unanimous<T>(IReadOnlyCollection<T> renderings, Func<T, ParsedXbrlFact> factOf)
+        where T : class =>
+        renderings.Select(rendering => factOf(rendering).Value).Distinct().Take(2).Count() == 1
+            ? renderings
+                .OrderByDescending(rendering => factOf(rendering).Decimals ?? int.MinValue)
+                .First()
+            : null;
+
     private static bool ShareAnAmount(IEnumerable<ParsedXbrlFact> facts)
     {
-        var lowest = decimal.MinValue;
-        var highest = decimal.MaxValue;
+        BigInteger? lowest = null;
+        BigInteger? highest = null;
         foreach (var fact in facts)
         {
-            var rounding = Rounding(Precision(fact));
-            lowest = Math.Max(lowest, fact.Value - rounding);
-            highest = Math.Min(highest, fact.Value + rounding);
+            var decimals = Precision(fact);
+            if (decimals <= -BoundDigits - 1)
+                continue;
+            var rounding =
+                decimals >= BoundDigits
+                    ? BigInteger.Zero
+                    : 5 * BigInteger.Pow(10, BoundDigits - 1 - decimals);
+            var value = InBoundUnits(fact.Value);
+            lowest = lowest is { } low ? BigInteger.Max(low, value - rounding) : value - rounding;
+            highest = highest is { } high
+                ? BigInteger.Min(high, value + rounding)
+                : value + rounding;
         }
-        return lowest <= highest;
+        return lowest is null || lowest <= highest;
+    }
+
+    private static BigInteger InBoundUnits(decimal value)
+    {
+        Span<int> bits = stackalloc int[4];
+        decimal.GetBits(value, bits);
+        var digits =
+            (new BigInteger((uint)bits[2]) << 64)
+            + (new BigInteger((uint)bits[1]) << 32)
+            + (uint)bits[0];
+        var units = digits * BigInteger.Pow(10, BoundDigits - value.Scale);
+        return value < 0 ? -units : units;
     }
 
     // An amount without a stated precision is taken as exact, as one stated INF is.
     private static int Precision(ParsedXbrlFact fact) => fact.Decimals ?? int.MaxValue;
-
-    /// <summary>Half of the last digit <paramref name="decimals"/> keeps: 500,000 for -6.</summary>
-    private static decimal Rounding(int decimals)
-    {
-        if (decimals >= FinestDecimals)
-            return 0m;
-        var half = 0.5m;
-        for (var place = Math.Max(decimals, CoarsestDecimals); place < 0; place++)
-            half *= 10m;
-        for (var place = 0; place < decimals; place++)
-            half /= 10m;
-        return half;
-    }
 }

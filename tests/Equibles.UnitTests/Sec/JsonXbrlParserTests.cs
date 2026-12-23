@@ -228,7 +228,7 @@ public class JsonXbrlParserTests
         root["facts"]["rounded"] = rounded;
 
         new JsonXbrlParser()
-            .Parse(root.ToString())
+            .Parse(root.ToString(), chooseAmongRoundings: true)
             .Select(fact => fact.Value.ToString())
             .Should()
             .Equal(kept == null ? [] : [kept]);
@@ -257,7 +257,7 @@ public class JsonXbrlParserTests
         root["facts"]["own-rounded"] = rounded;
 
         new JsonXbrlParser()
-            .Parse(root.ToString(), includeExtensions: true)
+            .Parse(root.ToString(), includeExtensions: true, chooseAmongRoundings: true)
             .Where(fact => fact.Taxonomy == "filer")
             .Select(fact => fact.Value.ToString())
             .Should()
