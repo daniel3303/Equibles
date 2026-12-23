@@ -173,6 +173,8 @@ public class ChunkingStrategyTableCutTests
     [Theory]
     [InlineData("<table><tr><td>Open</td></tr>")]
     [InlineData("<table><tr><td>Open<table><tr><td>Closed</td></tr></table></td></tr>")]
+    [InlineData("<table\n class=\"wide\"><tr><td>Open</td></tr>")]
+    [InlineData("<table><tr><td\n class=\"wide\">Open</td></tr>")]
     public void SplitIntoChunks_TablesAfterOneNeverClosed_KeepTheirRowsWhole(string neverClosed)
     {
         var text =
@@ -206,6 +208,24 @@ public class ChunkingStrategyTableCutTests
                 text[chunk.StartPosition - 1] == '\n'
                 || text.Substring(chunk.StartPosition, 3) == "<tr"
             );
+    }
+
+    // This much prose puts the start of the overlap at the opening tag, whose own line break is where
+    // the table would end: the second passage then started with the rest of the tag.
+    [Theory]
+    [InlineData("<table\n class=\"wide\">")]
+    [InlineData("<table><tr><td\n class=\"wide\">")]
+    public void SplitIntoChunks_TagOverALineBreakInATableNeverClosed_IsNotCut(string opening)
+    {
+        for (var words = 880; words < 900; words++)
+        {
+            var text =
+                string.Concat(Enumerable.Repeat(" word", words))
+                + $"\n{opening}Open\n"
+                + string.Concat(Enumerable.Repeat("The table was not closed. ", 300));
+
+            Split(text).Should().OnlyContain(chunk => !chunk.Content.Contains("wide"));
+        }
     }
 
     // What holds for every text: no stretch is lost, each piece is later than the one before it and
