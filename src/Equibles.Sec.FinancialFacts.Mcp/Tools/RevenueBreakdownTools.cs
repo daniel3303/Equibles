@@ -168,7 +168,7 @@ public class RevenueBreakdownTools
                 foreach (var family in RevenueBreakdownCore.AxisFamilies)
                 {
                     rows.AddRange(
-                        RevenueBreakdownCore.RollUpCrossCuts(crossCuts, family, rows, totals)
+                        RevenueBreakdownCore.RollUpCrossCuts(crossCuts, family, rows, null, totals)
                     );
                 }
 
@@ -177,18 +177,21 @@ public class RevenueBreakdownTools
                     rows,
                     RevenueBreakdownCore.SegmentAxes,
                     years,
+                    null,
                     totals
                 );
                 var geography = RevenueBreakdownCore.BuildAxisSeries(
                     rows,
                     RevenueBreakdownCore.GeographyAxes,
                     years,
+                    null,
                     totals
                 );
                 var products = RevenueBreakdownCore.BuildAxisSeries(
                     rows,
                     RevenueBreakdownCore.ProductAxes,
                     years,
+                    null,
                     totals
                 );
                 var income = await LoadSegmentOperatingIncome(stock, years);
@@ -313,6 +316,11 @@ public class RevenueBreakdownTools
             )
             .Select(f => new
             {
+                Qualified = members.Any(d =>
+                    d.DimensionSetKey == f.DimensionsKey
+                    && RevenueBreakdownCore.QualifierAxes.Contains(d.Axis)
+                    && RevenueBreakdownCore.QualifierMembers.Contains(d.Member)
+                ),
                 Axis = members
                     .Where(d => d.DimensionSetKey == f.DimensionsKey && axes.Contains(d.Axis))
                     .Select(d => d.Axis)
@@ -344,6 +352,7 @@ public class RevenueBreakdownTools
                 ConceptRank(rankByConceptId, f.FinancialConceptId)
             )
             {
+                IsOperatingSegmentsQualified = f.Qualified,
                 DocumentIds = f.DocumentId is Guid id && id != Guid.Empty ? [id] : null,
             })
             .ToList();
@@ -395,6 +404,11 @@ public class RevenueBreakdownTools
                 f.FiscalYear,
                 f.DocumentId,
                 f.FinancialConceptId,
+                Qualified = members.Any(d =>
+                    d.DimensionSetKey == f.DimensionsKey
+                    && RevenueBreakdownCore.QualifierAxes.Contains(d.Axis)
+                    && RevenueBreakdownCore.QualifierMembers.Contains(d.Member)
+                ),
                 Dims = members
                     .Where(d =>
                         d.DimensionSetKey == f.DimensionsKey
@@ -420,6 +434,7 @@ public class RevenueBreakdownTools
                 ConceptRank(rankByConceptId, f.FinancialConceptId)
             )
             {
+                IsOperatingSegmentsQualified = f.Qualified,
                 DocumentId = f.DocumentId,
             })
             .ToList();
@@ -456,15 +471,14 @@ public class RevenueBreakdownTools
             rows,
             RevenueBreakdownCore.SegmentAxes,
             years,
-            totals
+            null,
+            totals,
+            selectBasis: false
         );
         return (series, rows, displayTotals);
     }
 
-    private async Task<(
-        Dictionary<(DateOnly PeriodEnd, string Unit), IReadOnlyList<decimal>> Totals,
-        DisplayTotals DisplayTotals
-    )> LoadTotals(
+    private async Task<(RevenueBreakdownTotals Totals, DisplayTotals DisplayTotals)> LoadTotals(
         EquityIssuer stock,
         List<Guid> conceptIds,
         IReadOnlyDictionary<Guid, int> priorityById = null
@@ -486,6 +500,7 @@ public class RevenueBreakdownTools
                 f.FinancialConceptId,
                 f.DocumentId,
                 f.AccessionNumber,
+                f.Id,
                 f.Value,
                 f.FiledDate,
             })
@@ -502,40 +517,41 @@ public class RevenueBreakdownTools
                     [stock.Id]
                 );
 
-        var totals = consolidated
-            .GroupBy(f => (f.PeriodEnd, f.Unit))
-            .ToDictionary(
-                g => g.Key,
-                g =>
-                    (IReadOnlyList<decimal>)
-                        g.GroupBy(f => f.FinancialConceptId)
-                            .Select(c => c.OrderByDescending(f => f.FiledDate).First().Value)
-                            .ToList()
-            );
+        var rows = consolidated
+            .Select(f => new ConsolidatedRevenueRow(
+                f.PeriodStart,
+                f.PeriodEnd,
+                f.Unit,
+                f.Value,
+                f.FiledDate,
+                ConceptRank(priorityById, f.FinancialConceptId),
+                f.FinancialConceptId,
+                f.DocumentId,
+                f.Id
+            ))
+            .ToList();
+        var accessionById = consolidated.ToDictionary(f => f.Id, f => f.AccessionNumber);
         // Revenue prefers the primary alias, then filing date. Income uses filing date alone.
-        var displayTotals = consolidated
-            .GroupBy(f => (f.PeriodEnd, f.Unit))
+        var displayTotals = rows.GroupBy(f => (f.PeriodEnd, f.Unit))
             .ToDictionary(
                 g => g.Key,
                 g =>
                 {
-                    var winner = g.OrderBy(f => ConceptRank(priorityById, f.FinancialConceptId))
-                        .ThenByDescending(f => f.FiledDate)
-                        .First();
+                    var winner = RevenueBreakdownTotals.Order(g).First();
                     var filing = new RevenueFiling(
                         stock.Id,
-                        winner.AccessionNumber,
+                        accessionById[winner.FactId],
                         winner.Unit,
-                        winner.PeriodStart,
+                        winner.PeriodStart.Value,
                         winner.PeriodEnd
                     );
                     return (
-                        proven.TotalFor(filing, winner.FinancialConceptId) ?? winner.Value,
+                        proven.TotalFor(filing, winner.ConceptId) ?? winner.Value,
                         winner.DocumentId
                     );
                 }
             );
-        return (totals, displayTotals);
+        return (new RevenueBreakdownTotals(rows), displayTotals);
     }
 
     // The consolidated revenue totals the tables show: each annual revenue figure the host states, by period end and

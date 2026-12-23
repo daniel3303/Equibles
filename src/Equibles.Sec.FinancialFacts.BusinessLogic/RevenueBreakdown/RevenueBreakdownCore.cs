@@ -11,7 +11,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.RevenueBreakdown;
 /// on what a company's segments are (EquiblesCommercial#7166). Consumers keep their own
 /// queries and rendering; the selection rules live here.
 /// </summary>
-public static class RevenueBreakdownCore
+public static partial class RevenueBreakdownCore
 {
     // Issuers moved geography/product from us-gaap to the srt taxonomy in 2018; both
     // QNames identify the same axis, so each bucket accepts both spellings. IFRS filers
@@ -114,6 +114,15 @@ public static class RevenueBreakdownCore
         string[] family,
         IReadOnlyList<DimensionalRevenueRow> singleAxisRows,
         IReadOnlyDictionary<(DateOnly PeriodEnd, string Unit), IReadOnlyList<decimal>> totals
+    ) => RollUpCrossCuts(crossCuts, family, singleAxisRows, totals, null);
+
+    /// <summary>Uses the exact-span consolidated facts when supplied.</summary>
+    public static List<DimensionalRevenueRow> RollUpCrossCuts(
+        IReadOnlyList<CrossCutRevenueRow> crossCuts,
+        string[] family,
+        IReadOnlyList<DimensionalRevenueRow> singleAxisRows,
+        IReadOnlyDictionary<(DateOnly PeriodEnd, string Unit), IReadOnlyList<decimal>> totals,
+        RevenueBreakdownTotals exactTotals
     )
     {
         var coveredPeriods = singleAxisRows
@@ -159,7 +168,13 @@ public static class RevenueBreakdownCore
             .ToList();
 
         var result = new List<DimensionalRevenueRow>();
-        foreach (var periodGroup in oriented.GroupBy(c => (c.Row.PeriodEnd, c.Row.Unit)))
+        foreach (
+            var periodGroup in oriented
+                .GroupBy(c => (c.Row.PeriodStart, c.Row.PeriodEnd, c.Row.Unit))
+                .OrderBy(group => group.Key.PeriodEnd)
+                .ThenBy(group => group.Key.PeriodStart)
+                .ThenBy(group => group.Key.Unit, StringComparer.Ordinal)
+        )
         {
             // One rolled candidate per partner family present in this period.
             var candidates = periodGroup
@@ -168,15 +183,28 @@ public static class RevenueBreakdownCore
                 {
                     Family = fg.Key,
                     Rows = fg.GroupBy(c => (c.OwnAxis, c.OwnMember))
+                        .OrderBy(group => group.Key.OwnAxis, StringComparer.Ordinal)
+                        .ThenBy(group => group.Key.OwnMember, StringComparer.Ordinal)
                         .Select(mg =>
                         {
                             var legs = mg.GroupBy(c => (c.OtherAxis, c.OtherMember))
                                 .Select(leg =>
                                     leg.OrderByDescending(c => c.Row.FiledDate)
                                         .ThenBy(c => c.Row.ConceptRank)
+                                        .ThenBy(c => c.Row.IsOperatingSegmentsQualified)
+                                        .ThenBy(c => c.Row.AxisA, StringComparer.Ordinal)
+                                        .ThenBy(c => c.Row.MemberA, StringComparer.Ordinal)
+                                        .ThenBy(c => c.Row.AxisB, StringComparer.Ordinal)
+                                        .ThenBy(c => c.Row.MemberB, StringComparer.Ordinal)
+                                        .ThenByDescending(c => c.Row.FiscalYear)
+                                        .ThenBy(c => c.Row.Value)
+                                        .ThenBy(c => c.Row.DocumentId)
                                         .First()
                                         .Row
                                 )
+                                .ToList();
+                            var bases = legs.Select(leg => leg.IsOperatingSegmentsQualified)
+                                .Distinct()
                                 .ToList();
                             return new DimensionalRevenueRow(
                                 mg.Key.OwnAxis,
@@ -185,10 +213,11 @@ public static class RevenueBreakdownCore
                                 legs.Sum(l => l.Value),
                                 periodGroup.Key.Unit,
                                 legs.Max(l => l.FiledDate),
-                                legs.Min(l => l.PeriodStart),
+                                periodGroup.Key.PeriodStart,
                                 legs.Min(l => l.FiscalYear)
                             )
                             {
+                                IsOperatingSegmentsQualified = bases.Count == 1 ? bases[0] : null,
                                 DocumentIds = SourceIds(
                                     legs.Select(l => l.DocumentId.GetValueOrDefault())
                                 ),
@@ -198,9 +227,18 @@ public static class RevenueBreakdownCore
                 })
                 .ToList();
 
-            var totalCandidates = totals.TryGetValue(periodGroup.Key, out var totalsForPeriod)
-                ? totalsForPeriod
-                : [];
+            var totalCandidates =
+                exactTotals == null
+                    ? totals?.GetValueOrDefault((periodGroup.Key.PeriodEnd, periodGroup.Key.Unit))
+                        ?? []
+                    : exactTotals
+                        .ForSpan(
+                            periodGroup.Key.PeriodStart,
+                            periodGroup.Key.PeriodEnd,
+                            periodGroup.Key.Unit
+                        )
+                        .Select(row => row.Value)
+                        .ToArray();
             var best = candidates
                 .OrderBy(c => ReconciliationScore(c.Rows.Sum(r => r.Value), totalCandidates))
                 .ThenByDescending(c => c.Rows.Count)
@@ -272,64 +310,16 @@ public static class RevenueBreakdownCore
         IEnumerable<DimensionalRevenueRow> axisRowsInUnit,
         string unit,
         IReadOnlyDictionary<(DateOnly PeriodEnd, string Unit), IReadOnlyList<decimal>> totals
-    )
-    {
-        var result = new List<DimensionalRevenueRow>();
-        foreach (var period in PreferRankedConcept(axisRowsInUnit).GroupBy(r => r.PeriodEnd))
-        {
-            var latestFiled = period.Max(r => r.FiledDate);
-            var latestFiling = period.Where(r => r.FiledDate == latestFiled).ToList();
-            var latestSum = latestFiling.Sum(r => r.Value);
+    ) => ReconcileToTotal(axisRowsInUnit, unit, totals, null);
 
-            // Compared against the consolidated total in the SAME unit as the pinned
-            // members. Several revenue concepts may each report a total; the members
-            // complete the period if they reconcile to any one of them (e.g. ASC 606
-            // revenue vs. total Revenues).
-            var candidates = totals.TryGetValue((period.Key, unit), out var totalsForPeriod)
-                ? totalsForPeriod
-                : [];
-            var complete = candidates.Any(total =>
-                total != 0m
-                && Math.Abs(latestSum - total) <= Math.Abs(total) * ReconciliationTolerance
-            );
-
-            List<DimensionalRevenueRow> periodRows;
-            if (complete)
-            {
-                // Latest filing re-disaggregates the whole period — keep only its members,
-                // collapsing any duplicate member within the same filing to its first fact.
-                periodRows = latestFiling.GroupBy(r => r.Member).Select(g => g.First()).ToList();
-            }
-            else
-            {
-                // Partial amendment — latest-filed fact wins per member, older members
-                // carried.
-                periodRows = period
-                    .GroupBy(r => r.Member)
-                    .Select(g => g.OrderByDescending(r => r.FiledDate).First())
-                    .ToList();
-            }
-
-            // An issuer can tag two overlapping disaggregation schemes on the same axis
-            // in one filing (e.g. a regional partition AND a by-country partition), each
-            // summing to consolidated total revenue. Both survive the merge above, so the
-            // axis would show ~2x actual revenue (#3897). Collapse to one scheme when the
-            // members partition cleanly into 2+ full-total subsets; otherwise leave the
-            // period untouched.
-            result.AddRange(CollapseOverlappingSchemes(periodRows, candidates));
-        }
-        return result;
-    }
-
-    // One filing can tag a member under two revenue concepts of different scope (IFRS
-    // Revenue next to contract-only revenue); summing or mixing both overstates the axis
-    // and defeats the reconciliation, so the alias's preferred concept wins per cell.
-    private static List<DimensionalRevenueRow> PreferRankedConcept(
-        IEnumerable<DimensionalRevenueRow> rows
-    ) =>
-        rows.GroupBy(r => (r.Member, r.PeriodStart, r.PeriodEnd, r.FiledDate, r.Unit))
-            .Select(g => g.MinBy(r => r.ConceptRank))
-            .ToList();
+    /// <summary>Uses the exact-span consolidated facts when supplied.</summary>
+    public static List<DimensionalRevenueRow> ReconcileToTotal(
+        IEnumerable<DimensionalRevenueRow> axisRowsInUnit,
+        string unit,
+        IReadOnlyDictionary<(DateOnly PeriodEnd, string Unit), IReadOnlyList<decimal>> totals,
+        RevenueBreakdownTotals exactTotals,
+        bool selectBasis = true
+    ) => SelectColumns(axisRowsInUnit, unit, totals, exactTotals, selectBasis);
 
     // When the members of one period partition into 2+ DISJOINT subsets that EACH
     // reconcile to a consolidated total revenue (with no member left over), the issuer
@@ -371,7 +361,14 @@ public static class RevenueBreakdownCore
                 return partition
                     .OrderByDescending(subset => subset.Count)
                     .ThenByDescending(subset => subset.Sum(r => r.Value))
-                    .ThenBy(subset => string.Join("|", subset.Select(r => r.Member).Order()))
+                    .ThenBy(
+                        subset =>
+                            string.Join(
+                                "|",
+                                subset.Select(r => r.Member).Order(StringComparer.Ordinal)
+                            ),
+                        StringComparer.Ordinal
+                    )
                     .First();
             }
         }
@@ -575,24 +572,20 @@ public static class RevenueBreakdownCore
         string[] axes,
         int maxYears,
         IReadOnlyDictionary<(DateOnly PeriodEnd, string Unit), IReadOnlyList<decimal>> totals
+    ) => BuildAxisSeries(rows, axes, maxYears, totals, null);
+
+    /// <summary>Uses the exact-span consolidated facts when supplied.</summary>
+    public static AxisSeries BuildAxisSeries(
+        List<DimensionalRevenueRow> rows,
+        string[] axes,
+        int maxYears,
+        IReadOnlyDictionary<(DateOnly PeriodEnd, string Unit), IReadOnlyList<decimal>> totals,
+        RevenueBreakdownTotals exactTotals,
+        bool selectBasis = true
     )
     {
-        var axisRows = rows.Where(r => axes.Contains(r.Axis)).ToList();
-        if (axisRows.Count == 0)
-        {
-            return new AxisSeries(null, [], []);
-        }
-
-        // Pin the unit first (latest-filed fact's unit) so the reconciliation sum and the
-        // consolidated total are always in the same currency.
-        var unit = axisRows.OrderByDescending(r => r.FiledDate).First().Unit;
-        // Rename proof runs BEFORE reconciliation: ReconcileToTotal keeps each period's
-        // latest filing, which is exactly the cross-filing overlap the proof reads.
-        var inUnit = XbrlMemberRenames.Unify(
-            PreferRankedConcept(axisRows.Where(r => r.Unit == unit))
-        );
-        var current = ReconcileToTotal(inUnit, unit, totals);
-        if (current.Count == 0)
+        var (unit, current) = SelectAxisRows(rows, axes, totals, exactTotals, selectBasis);
+        if (current.Count == 0 || maxYears <= 0)
         {
             return new AxisSeries(null, [], []);
         }
@@ -612,13 +605,11 @@ public static class RevenueBreakdownCore
             {
                 Key = g.OrderByDescending(r => r.FiledDate)
                     .ThenByDescending(r => r.PeriodEnd)
+                    .ThenBy(r => r.Member, StringComparer.Ordinal)
                     .First()
                     .Member,
                 ByPeriod = g.GroupBy(r => r.PeriodEnd)
-                    .ToDictionary(
-                        pg => pg.Key,
-                        pg => pg.OrderByDescending(r => r.FiledDate).First()
-                    ),
+                    .ToDictionary(pg => pg.Key, pg => OrderRows(pg).First()),
             })
             .Select(m => new
             {
@@ -638,6 +629,9 @@ public static class RevenueBreakdownCore
                             : null
                     )
                     .ToArray(),
+                QualifiedByPeriod = periodEnds
+                    .Select(p => m.ByPeriod.GetValueOrDefault(p)?.IsOperatingSegmentsQualified)
+                    .ToArray(),
                 PeriodStarts = periodEnds
                     .Select(p =>
                         m.ByPeriod.TryGetValue(p, out var row) ? row.PeriodStart : (DateOnly?)null
@@ -646,10 +640,11 @@ public static class RevenueBreakdownCore
             })
             .Where(m => m.Values.Any(v => v.HasValue))
             .OrderByDescending(m => m.Latest ?? decimal.MinValue)
-            .ThenBy(m => m.Key)
+            .ThenBy(m => m.Key, StringComparer.Ordinal)
             .Select(m => new AxisMemberSeries(m.Key, Humanize(m.Key), m.Values, m.PeriodStarts)
             {
                 DocumentIdsByPeriod = m.DocumentIdsByPeriod,
+                QualifiedByPeriod = m.QualifiedByPeriod,
             })
             .ToList();
 
@@ -697,6 +692,8 @@ public static class RevenueBreakdownCore
 
             var values = new List<decimal?>();
             var sources = new Guid[revenue.PeriodEnds.Count][];
+            var bases = new bool?[revenue.PeriodEnds.Count];
+            var starts = new DateOnly?[revenue.PeriodEnds.Count];
             var any = false;
             for (var i = 0; i < revenue.PeriodEnds.Count; i++)
             {
@@ -710,6 +707,9 @@ public static class RevenueBreakdownCore
                 )
                 {
                     margin = incomeValue / revenueValue * 100m;
+                    starts[i] = revenueMember.PeriodStartAt(i);
+                    var basis = revenueMember.QualifiedByPeriod?[i];
+                    bases[i] = basis == incomeMember.QualifiedByPeriod?[incomeIndex] ? basis : null;
                     sources[i] = SourceIds(
                         (revenueMember.DocumentIdsByPeriod?[i] ?? []).Concat(
                             incomeMember.DocumentIdsByPeriod?[incomeIndex] ?? []
@@ -724,9 +724,15 @@ public static class RevenueBreakdownCore
             if (any)
             {
                 members.Add(
-                    new AxisMemberSeries(revenueMember.Member, revenueMember.Label, values)
+                    new AxisMemberSeries(
+                        revenueMember.Member,
+                        revenueMember.Label,
+                        values,
+                        [.. starts]
+                    )
                     {
                         DocumentIdsByPeriod = sources,
+                        QualifiedByPeriod = bases,
                     }
                 );
             }
@@ -755,6 +761,7 @@ public static class RevenueBreakdownCore
                     DocumentIdsByPeriod = keptIndexes
                         .Select(i => m.DocumentIdsByPeriod[i])
                         .ToArray(),
+                    QualifiedByPeriod = keptIndexes.Select(i => m.QualifiedByPeriod[i]).ToArray(),
                 })
                 .ToList()
         );

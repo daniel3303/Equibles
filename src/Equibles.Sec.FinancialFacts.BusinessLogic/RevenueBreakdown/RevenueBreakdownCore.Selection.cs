@@ -1,0 +1,275 @@
+namespace Equibles.Sec.FinancialFacts.BusinessLogic.RevenueBreakdown;
+
+public static partial class RevenueBreakdownCore
+{
+    /// <summary>Pins one unit for the axis and resolves its cells before the consumer limits the report's periods.</summary>
+    public static (string Unit, List<DimensionalRevenueRow> Rows) SelectAxisRows(
+        IEnumerable<DimensionalRevenueRow> rows,
+        string[] axes,
+        IReadOnlyDictionary<(DateOnly PeriodEnd, string Unit), IReadOnlyList<decimal>> totals,
+        RevenueBreakdownTotals exactTotals = null,
+        bool selectBasis = true,
+        IReadOnlyCollection<DateOnly> pinForPeriods = null
+    )
+    {
+        var axisRows = rows.Where(row => axes.Contains(row.Axis)).ToList();
+        var pinRows =
+            pinForPeriods == null
+                ? axisRows
+                : axisRows.Where(row => pinForPeriods.Contains(row.PeriodEnd)).ToList();
+        if (pinRows.Count == 0)
+        {
+            return (null, []);
+        }
+
+        var unit = PinUnit(pinRows, exactTotals);
+        var inUnit = axisRows.Where(row => row.Unit == unit).ToList();
+        // Rank is meaningful within a basis; the rename proof still sees conflicting assertions
+        // across the two bases and cannot treat an ambiguous amount as a match.
+        var proofRows = inUnit
+            .GroupBy(row =>
+                (
+                    XbrlMemberNames.Fold(row.Member),
+                    row.PeriodStart,
+                    row.PeriodEnd,
+                    row.FiledDate,
+                    row.IsOperatingSegmentsQualified
+                )
+            )
+            .SelectMany(group =>
+            {
+                var rank = group.Min(row => row.ConceptRank);
+                return group.Where(row => row.ConceptRank == rank);
+            })
+            .ToList();
+        var renamed = XbrlMemberRenames.Unify(proofRows);
+        var aliases = proofRows
+            .Zip(renamed)
+            .Where(pair => pair.First.Member != pair.Second.Member)
+            .GroupBy(pair => XbrlMemberNames.Fold(pair.First.Member), StringComparer.Ordinal)
+            .ToDictionary(
+                group => group.Key,
+                group => group.Select(pair => pair.Second.Member).Distinct().Single(),
+                StringComparer.Ordinal
+            );
+        var unified = inUnit.Select(row =>
+            aliases.TryGetValue(XbrlMemberNames.Fold(row.Member), out var member)
+                ? row with
+                {
+                    Member = member,
+                }
+                : row
+        );
+        var selected = SelectColumns(unified, unit, totals, exactTotals, selectBasis);
+
+        // The existing series has one slot per period end. If several exact spans end together, retain
+        // the latest-filed span for the whole column so no two cells in that slot describe different durations.
+        return (
+            unit,
+            selected
+                .GroupBy(row => row.PeriodEnd)
+                .SelectMany(period =>
+                    period
+                        .GroupBy(row => row.PeriodStart)
+                        .OrderByDescending(span => span.Max(row => row.FiledDate))
+                        .ThenByDescending(span => span.Count())
+                        .ThenByDescending(span => span.Key)
+                        .First()
+                )
+                .ToList()
+        );
+    }
+
+    private static string PinUnit(
+        List<DimensionalRevenueRow> rows,
+        RevenueBreakdownTotals exactTotals
+    )
+    {
+        var newest = rows.Max(row => row.FiledDate);
+        var filing = rows.Where(row => row.FiledDate == newest).ToList();
+        var latestEnd = filing.Max(row => row.PeriodEnd);
+        var latestStart = filing
+            .Where(row => row.PeriodEnd == latestEnd)
+            .Max(row => row.PeriodStart);
+        var units = filing.GroupBy(row => row.Unit, StringComparer.Ordinal).ToList();
+        var preferredTotals = units
+            .Select(unit => exactTotals?.ForSpan(latestStart, latestEnd, unit.Key).FirstOrDefault())
+            .OfType<ConsolidatedRevenueRow>()
+            .ToList();
+        if (preferredTotals.Count > 0)
+        {
+            var preferred = RevenueBreakdownTotals.Order(preferredTotals).First();
+            var preferredUnits = preferredTotals
+                .Where(total =>
+                    total.ConceptRank == preferred.ConceptRank
+                    && total.FiledDate == preferred.FiledDate
+                )
+                .ToList();
+            if (preferredUnits.Count == 1)
+            {
+                return preferredUnits[0].Unit;
+            }
+        }
+        return units
+            .OrderByDescending(unit =>
+                unit.Select(row => (row.PeriodStart, row.PeriodEnd)).Distinct().Count()
+            )
+            .ThenByDescending(unit =>
+                unit.Where(row => row.PeriodEnd == latestEnd && row.PeriodStart == latestStart)
+                    .Select(row => XbrlMemberNames.Fold(row.Member))
+                    .Distinct(StringComparer.Ordinal)
+                    .Count()
+            )
+            .ThenBy(unit => unit.Key, StringComparer.Ordinal)
+            .First()
+            .Key;
+    }
+
+    private static List<DimensionalRevenueRow> SelectColumns(
+        IEnumerable<DimensionalRevenueRow> rows,
+        string unit,
+        IReadOnlyDictionary<(DateOnly PeriodEnd, string Unit), IReadOnlyList<decimal>> totals,
+        RevenueBreakdownTotals exactTotals,
+        bool selectBasis
+    )
+    {
+        var columns = rows.Where(row => row.Unit == unit)
+            .GroupBy(row => (Start: row.PeriodStart, End: row.PeriodEnd))
+            .OrderBy(group => group.Key.End)
+            .ThenBy(group => group.Key.Start)
+            .Select(group =>
+            {
+                var stated = exactTotals?.ForSpan(group.Key.Start, group.Key.End, unit);
+                var candidates =
+                    stated == null
+                        ? totals?.GetValueOrDefault((group.Key.End, unit)) ?? []
+                        : stated.Select(row => row.Value).ToArray();
+                return BuildColumn(group, candidates, stated?.FirstOrDefault()?.Value, selectBasis);
+            })
+            .ToList();
+
+        // Only a direct reconciliation can teach the default for another period.
+        var decisions = columns
+            .Select(column => column.ReconciledBasis)
+            .OfType<bool>()
+            .Distinct()
+            .ToList();
+        var inferred = decisions.Count == 1 && decisions[0];
+        return columns
+            .SelectMany(column =>
+            {
+                var chosen = column.ReconciledBasis ?? inferred;
+                var winners = column
+                    .Cells.Select(cell => cell.Pick(chosen, column.ReconciledBasis.HasValue))
+                    .ToList();
+                return CollapseOverlappingSchemes(winners, column.TotalCandidates);
+            })
+            .ToList();
+    }
+
+    private static BasisColumn BuildColumn(
+        IEnumerable<DimensionalRevenueRow> rows,
+        IReadOnlyList<decimal> candidates,
+        decimal? preferred,
+        bool selectBasis
+    )
+    {
+        var latest = rows.Max(row => row.FiledDate);
+        var latestCells = BuildCells(rows.Where(row => row.FiledDate == latest), selectBasis);
+        var latestBare = latestCells.Sum(cell => cell.Pick(false, false).Value);
+        var latestQualified = latestCells.Sum(cell => cell.Pick(true, false).Value);
+        var complete = candidates.Any(total =>
+            Reconciles(latestBare, total) || Reconciles(latestQualified, total)
+        );
+        var latestMembers = rows.Where(row => row.FiledDate == latest)
+            .Select(row => XbrlMemberNames.Fold(row.Member))
+            .ToHashSet(StringComparer.Ordinal);
+        var cells = BuildCells(
+            complete
+                ? rows.Where(row => latestMembers.Contains(XbrlMemberNames.Fold(row.Member)))
+                : rows,
+            selectBasis
+        );
+        bool? reconciled = null;
+        if (selectBasis && preferred is decimal total)
+        {
+            var bare = Reconciles(cells.Sum(cell => cell.Pick(false, true).Value), total);
+            var qualified = Reconciles(cells.Sum(cell => cell.Pick(true, true).Value), total);
+            if (bare != qualified)
+            {
+                reconciled = qualified;
+            }
+        }
+        return new(cells, reconciled, candidates);
+    }
+
+    private static List<BasisCell> BuildCells(
+        IEnumerable<DimensionalRevenueRow> rows,
+        bool selectBasis
+    ) =>
+        rows.GroupBy(row => XbrlMemberNames.Fold(row.Member), StringComparer.Ordinal)
+            .OrderBy(member => member.Key, StringComparer.Ordinal)
+            .Select(member =>
+            {
+                var ordered = OrderRows(member).ToList();
+                var fallback = ordered[0];
+                if (!selectBasis || fallback.IsOperatingSegmentsQualified == null)
+                {
+                    return new BasisCell(fallback, null, null);
+                }
+                return new BasisCell(
+                    fallback,
+                    ordered.Find(row => row.IsOperatingSegmentsQualified == false),
+                    ordered.Find(row => row.IsOperatingSegmentsQualified == true)
+                );
+            })
+            .ToList();
+
+    private static bool Reconciles(decimal sum, decimal total) =>
+        total != 0m && Math.Abs(sum - total) <= Math.Abs(total) * ReconciliationTolerance;
+
+    // Prefer the latest filing and its best concept. The remaining fields break storage ties without input order.
+    private static IOrderedEnumerable<DimensionalRevenueRow> OrderRows(
+        IEnumerable<DimensionalRevenueRow> rows
+    ) =>
+        rows.OrderByDescending(row => row.FiledDate)
+            .ThenBy(row => row.ConceptRank)
+            .ThenBy(row => row.IsOperatingSegmentsQualified)
+            .ThenBy(row => row.Member, StringComparer.Ordinal)
+            .ThenBy(row => row.Axis, StringComparer.Ordinal)
+            .ThenBy(row => row.PeriodStart)
+            .ThenBy(row => row.PeriodEnd)
+            .ThenBy(row => row.Unit, StringComparer.Ordinal)
+            .ThenByDescending(row => row.FiscalYear)
+            .ThenBy(row => row.Value)
+            .ThenBy(
+                row => row.DocumentIds == null ? null : string.Join(",", row.DocumentIds),
+                StringComparer.Ordinal
+            );
+
+    private sealed record BasisColumn(
+        List<BasisCell> Cells,
+        bool? ReconciledBasis,
+        IReadOnlyList<decimal> TotalCandidates
+    );
+
+    private sealed record BasisCell(
+        DimensionalRevenueRow Fallback,
+        DimensionalRevenueRow Bare,
+        DimensionalRevenueRow Qualified
+    )
+    {
+        public DimensionalRevenueRow Pick(bool preferQualified, bool allowRankOverride)
+        {
+            if (
+                Bare == null
+                || Qualified == null
+                || (!allowRankOverride && Bare.ConceptRank != Qualified.ConceptRank)
+            )
+            {
+                return Fallback;
+            }
+            return preferQualified ? Qualified : Bare;
+        }
+    }
+}

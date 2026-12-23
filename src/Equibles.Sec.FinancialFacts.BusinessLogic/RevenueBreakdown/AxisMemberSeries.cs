@@ -20,6 +20,9 @@ public sealed record AxisMemberSeries(
     /// </summary>
     public Guid[][] DocumentIdsByPeriod { get; init; }
 
+    /// <summary>The selected fact's qualifier status for each period column.</summary>
+    public bool?[] QualifiedByPeriod { get; init; }
+
     public DateOnly? PeriodStartAt(int index) =>
         PeriodStarts != null && index < PeriodStarts.Count ? PeriodStarts[index] : null;
 }
