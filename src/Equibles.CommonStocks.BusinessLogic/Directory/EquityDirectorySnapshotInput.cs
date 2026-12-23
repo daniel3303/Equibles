@@ -25,6 +25,10 @@ public class EquityDirectorySnapshotInput
     public IReadOnlyDictionary<string, string> MarketCurrencies { get; set; } =
         new Dictionary<string, string>();
 
+    // The market's venue codes that admit second lines. A second line on any other code, or whose share no other market
+    // holds any more (EquityIssuerRepository.GetSecondLineAnchors), is withdrawn although the capture states it.
+    public IReadOnlyList<string> SecondLineMarketIdentifierCodes { get; set; } = [];
+
     // An empty capture is refused as a failed read unless its source proved the market lists nothing here; only then
     // may a capture without rows withdraw the market's last listings. It withdraws every active listed line of its half
     // on the market's venues, whichever source claimed it, so it is safe only for a source without its own listing

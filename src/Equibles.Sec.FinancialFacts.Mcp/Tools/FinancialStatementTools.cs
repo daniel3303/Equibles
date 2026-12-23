@@ -50,6 +50,7 @@ public class FinancialStatementTools
 
     // Optional: without it, the revenue, net income and diluted EPS lines of a fiscal year are the facts'.
     private readonly IAnnualFinancialFactsReader _annualFactsReader;
+    private readonly RevenueTotalsOptIn _revenueTotalsOptIn;
 
     public FinancialStatementTools(
         StatementFactRepository financialFactRepository,
@@ -64,9 +65,11 @@ public class FinancialStatementTools
         IEnumerable<IStandInFactSource> standInSources = null,
         ReportedFinancialStatementRepository reportedStatementRepository = null,
         FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
-        IAnnualFinancialFactsReader annualFactsReader = null
+        IAnnualFinancialFactsReader annualFactsReader = null,
+        RevenueTotalsOptIn revenueTotalsOptIn = null
     )
     {
+        _revenueTotalsOptIn = revenueTotalsOptIn;
         _annualFactsReader = annualFactsReader;
         _reportedStatementRepository = reportedStatementRepository;
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
@@ -460,6 +463,17 @@ public class FinancialStatementTools
                 selectedYear,
                 conceptIdByKey
             );
+        // Revenue reads the total its filing proves where a part is tagged above it, before a quarter is
+        // derived from it, the figure the fact series shows for the period (RevenueTotalProof).
+        var revenueTotals = statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts))
+            ? await RevenueTotalFacts.Load(
+                _revenueTotalsOptIn,
+                knownFacts,
+                _financialConceptRepository,
+                [stock.Id]
+            )
+            : RevenueTotals.None;
+        facts = revenueTotals.Read(facts);
         // A foreign filer's owners' profit tagged with the opposite sign reads the sign its filing
         // proves, before a quarter is derived from it (OwnersProfitSign).
         var ownersProfitSign = OwnersProfitSign.Unchanged(facts);
@@ -496,7 +510,9 @@ public class FinancialStatementTools
                 facts = StatementFourthQuarter.Append(
                     facts,
                     allEvidence,
-                    await PriorYearVintages(knownFacts, stock, selectedYear, conceptIds),
+                    revenueTotals.Read(
+                        await PriorYearVintages(knownFacts, stock, selectedYear, conceptIds)
+                    ),
                     statementLines,
                     conceptIdByKey,
                     rejectNegativeConceptIds,

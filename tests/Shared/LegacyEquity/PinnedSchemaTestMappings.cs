@@ -55,6 +55,10 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
         // Added by 20261115153855_AddEquityListingWasReferenceListed.
         builder.Entity<EquityListing>().Ignore(listing => listing.WasReferenceListed);
 
+        // Added by 20261223071530_AddSecondLineMarker.
+        builder.Entity<EquityListing>().Ignore(listing => listing.IsSecondLine);
+        builder.Entity<EquityListing>().Ignore(listing => listing.SecondLineIsin);
+
         // Added by 20260928022742_AddDurableImportRecovery.
         builder.Entity<FinancialFactsSyncStatus>().Ignore(status => status.ImportAttemptId);
         builder.Entity<FinancialFactsSyncStatus>().Ignore(status => status.ImportAttempts);

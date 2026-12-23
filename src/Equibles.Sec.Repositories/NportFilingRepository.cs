@@ -542,10 +542,11 @@ public class NportFilingRepository : BaseRepository<NportFiling>
 
     /// <summary>
     /// All filings of a single fund series, identified the same way as <see cref="GetLatestPerSeries"/>
-    /// — a tracked fund by its <see cref="NportFiling.EquityIssuerId"/>, a sweep-discovered trust by
-    /// its <see cref="NportFiling.RegistrantCik"/>, never name text; an id-less filing belongs to the
-    /// registrant's single fund, so an empty <paramref name="seriesId"/> matches the id-less reports.
-    /// Pass the series' own <c>CommonStockId</c> (or null for a trust) and its <c>RegistrantCik</c>.
+    /// — never by name text. An SEC series id is globally unique and decides alone: the same series'
+    /// reports can sit under a tracked stock for some periods and under the trust's registrant for
+    /// others, and scoping by either would hide the rest. Only an empty <paramref name="seriesId"/>
+    /// needs the population, a tracked fund's <see cref="NportFiling.EquityIssuerId"/> or a trust's
+    /// <see cref="NportFiling.RegistrantCik"/>, and matches that registrant's id-less reports.
     /// </summary>
     public IQueryable<NportFiling> GetSeriesFilings(
         Guid? commonStockId,
@@ -553,20 +554,15 @@ public class NportFilingRepository : BaseRepository<NportFiling>
         string seriesId
     )
     {
+        if (!string.IsNullOrEmpty(seriesId))
+            return GetAll().Where(f => f.SeriesId == seriesId);
+
         return GetAll()
+            .Where(f => string.IsNullOrEmpty(f.SeriesId))
             .Where(f =>
-                (
-                    (commonStockId != null && f.EquityIssuerId == commonStockId)
-                    || (
-                        commonStockId == null
-                        && f.EquityIssuerId == null
-                        && f.RegistrantCik == registrantCik
-                    )
-                )
-                && (
-                    f.SeriesId == seriesId
-                    || (string.IsNullOrEmpty(f.SeriesId) && string.IsNullOrEmpty(seriesId))
-                )
+                commonStockId != null
+                    ? f.EquityIssuerId == commonStockId
+                    : f.EquityIssuerId == null && f.RegistrantCik == registrantCik
             );
     }
 

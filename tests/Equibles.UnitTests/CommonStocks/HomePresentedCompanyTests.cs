@@ -159,6 +159,29 @@ public class HomePresentedCompanyTests
         (await SilentCompanies(db)).Should().Equal(company.Id);
     }
 
+    // The nomination and the public page ask in SQL what the rule asks in memory: a second line is no home listing.
+    [Fact]
+    public async Task CompanyWithOnlyASecondLineAtHome_StaysOnItsUsLine()
+    {
+        await using var db = NewDb();
+        var company = UsPresented();
+        var second = company
+            .Securities.SelectMany(security => security.Listings)
+            .Single(line => line.Ticker == "ABC");
+        second.IsSecondLine = true;
+        db.AddRange(company, Observation("1001", "ABCF", "OTC", 400));
+        await db.SaveChangesAsync();
+        var repository = new EquityIssuerRepository(db);
+
+        (await SilentCompanies(db)).Should().BeEmpty();
+        (await repository.GetVenuePresentations()).Should().BeEmpty();
+
+        second.IsSecondLine = false;
+        await db.SaveChangesAsync();
+        (await SilentCompanies(db)).Should().Equal(company.Id);
+        (await repository.GetVenuePresentations()).Keys.Should().Equal(company.Id);
+    }
+
     [Theory]
     [InlineData(-1, true)]
     [InlineData(0, false)]

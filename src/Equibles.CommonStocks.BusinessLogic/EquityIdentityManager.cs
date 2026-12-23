@@ -1079,10 +1079,12 @@ public class EquityIdentityManager
         var holder = commonStock.Securities.SingleOrDefault(security =>
             security.Id == holderIds.Single() && security.Id != presentation.EquitySecurityId
         );
+        // A quotation the company never requested abroad says nothing about where the security trades.
+        var holderLines = holder?.Listings.Where(listing => !listing.IsSecondLine).ToList();
         if (
             holder == null
-            || holder.Listings.Count == 0
-            || holder.Listings.Any(listing =>
+            || holderLines.Count == 0
+            || holderLines.Any(listing =>
                 (listing.Active && listing.DelistedOn == null)
                 || listing.DelistedOn > settledOn
                 || listing.WasReferenceListed

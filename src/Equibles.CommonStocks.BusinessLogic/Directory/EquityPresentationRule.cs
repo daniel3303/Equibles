@@ -57,7 +57,8 @@ public static class EquityPresentationRule
 
     /// <summary>
     /// A line that can present a company: active, still in its directory, verified, a company share rather than an
-    /// exchange-traded product, on a regular session and on a market whose lines may present one.
+    /// exchange-traded product, on a regular session and on a market whose lines may present one. A second line
+    /// (<see cref="EquityListing.IsSecondLine"/>) never can, even when no other line of the company is left.
     /// </summary>
     public static bool IsEligible(
         EquitySecurity security,
@@ -65,6 +66,7 @@ public static class EquityPresentationRule
         IReadOnlyCollection<string> extendedSessionCodes
     ) =>
         IsHealthy(listing)
+        && !listing.IsSecondLine
         && security.SecurityType
             is not (EquitySecurityKind.ExchangeTradedFund or EquitySecurityKind.ExchangeTradedNote)
         && !extendedSessionCodes.Contains(listing.MarketIdentifierCode, StringComparer.Ordinal)
@@ -328,6 +330,7 @@ public static class EquityPresentationRule
                         || registerLed
                             && line.Security.Listings.Any(old =>
                                 old.DelistedOn != null
+                                && !old.IsSecondLine
                                 && old.MarketCountryCode == home.MarketCountryCode
                                 && old.SourceIdentifiers.Any(claim =>
                                     claim.Source == EquityMarketCatalog.RegisterDirectorySource

@@ -1,8 +1,10 @@
+using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Worker;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -36,6 +38,11 @@ public class XbrlDocumentSetRecaptureWorker : BaseScraperWorker
 
     protected override bool SkipStartupCycleWhenFresh => true;
 
+    // Each selecting query looks up the first fact of every filing it passes, so once few filings are
+    // left it reads through all of them. That takes minutes on a small server, where this host's 30s
+    // default ended it with "Timeout during reading attempt" and the repair never advanced.
+    private static readonly TimeSpan PendingCommandTimeout = TimeSpan.FromMinutes(30);
+
     public XbrlDocumentSetRecaptureWorker(
         ILogger<XbrlDocumentSetRecaptureWorker> logger,
         IServiceScopeFactory scopeFactory,
@@ -63,6 +70,8 @@ public class XbrlDocumentSetRecaptureWorker : BaseScraperWorker
 
         var batchSize = _options.RecaptureBatchSize;
         await using var scope = ScopeFactory.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        dbContext.Database.SetCommandTimeout(PendingCommandTimeout);
         var service = scope.ServiceProvider.GetRequiredService<XbrlDocumentSetRecaptureService>();
         var result = await service.Recapture(batchSize, stoppingToken);
 

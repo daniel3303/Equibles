@@ -310,7 +310,8 @@ public partial class ListedCusipTransferService
                   AND NOT EXISTS (
                       SELECT 1 FROM "EquityListing" AS o
                       JOIN "EquitySecurity" AS os ON os."Id" = o."EquitySecurityId"
-                      WHERE os."EquityIssuerId" = s."EquityIssuerId" AND o."Active")
+                      WHERE os."EquityIssuerId" = s."EquityIssuerId"
+                        AND o."Active" AND NOT o."IsSecondLine")
                   AND NOT EXISTS (
                       SELECT 1 FROM "EquityListing" AS o
                       JOIN "EquitySecurity" AS os ON os."Id" = o."EquitySecurityId"
@@ -338,7 +339,7 @@ public partial class ListedCusipTransferService
                             SELECT 1 FROM "EquityListing" AS o
                             JOIN "EquitySecurity" AS os ON os."Id" = o."EquitySecurityId"
                             WHERE os."EquityIssuerId" = ts."EquityIssuerId"
-                              AND (o."Active"
+                              AND ((o."Active" AND NOT o."IsSecondLine")
                                    OR (o."MarketCountryCode" = 'US' AND o."Ticker" = l."Ticker"
                                        AND o."DelistedOn" IS NOT NULL)))
                         AND NOT EXISTS (
