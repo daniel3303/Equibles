@@ -14,7 +14,7 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261223075424_AddSecArchiveProgress")]
+    [Migration("20261223081709_AddSecArchiveProgress")]
     partial class AddSecArchiveProgress
     {
         /// <inheritdoc />
@@ -2956,6 +2956,9 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<DateOnly>("SettlementDate")
                         .HasColumnType("date");
+
+                    b.Property<bool?>("SplitInCycle")
+                        .HasColumnType("boolean");
 
                     b.HasKey("Id");
 
