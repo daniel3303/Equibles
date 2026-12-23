@@ -202,7 +202,7 @@ public class CusipArchiveEvidenceService(
     {
         var outright = positions
             .Where(position => position.Key is { ShareType: ShareType.Shares, OptionType: null })
-            .Select(position => position.Value)
+            .Select(position => (Shares: position.Value, Value: filing.FiledValues[position.Key]))
             .ToList();
         var title = filing.ClassTitles.GetValueOrDefault(cusip);
         return new CusipArchiveFiling
@@ -215,7 +215,8 @@ public class CusipArchiveEvidenceService(
             IsAmendment = filing.IsAmendment,
             IsRestated = filing.Restated,
             PositionsRead = !filing.UnreadCusips.Contains(cusip),
-            Shares = outright.Count == 0 ? null : outright.Sum(),
+            Shares = outright.Count == 0 ? null : outright.Sum(row => row.Shares),
+            FiledValue = outright.Count == 0 ? null : outright.Sum(row => row.Value),
             TitleOfClass = title?.Length > LongestTitle ? title[..LongestTitle] : title,
         };
     }

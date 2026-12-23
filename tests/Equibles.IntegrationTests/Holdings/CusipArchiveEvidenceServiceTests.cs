@@ -114,6 +114,35 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
         rows["c-1"].TitleOfClass.Should().Be("COM NEW");
     }
 
+    [Fact]
+    public async Task Read_SumsTheFiledValueOverTheRowsOfTheSharesHeldOutright()
+    {
+        Serve(
+            Second,
+            [
+                ("a-3", "0000123", "02-MAY-2023", "31-MAR-2023", "13F-HR"),
+                ("b-3", "0000456", "02-MAY-2023", "31-MAR-2023", "13F-HR"),
+            ],
+            [
+                $"a-3\t{Old}\tCOM\tSH\t\t10\t1200",
+                $"a-3\t{Old}\tCOM\tSH\t\t30\t3700",
+                $"a-3\t{Old}\tPUT\tSH\tPut\t50\t6000",
+                $"a-3\t{Old}\tCALL\tSH\tCall\t70\t8000",
+                $"a-3\t{Old}\tNOTE\tPRN\t\t90\t9000",
+                $"b-3\t{Old}\tCALL\tSH\tCall\t70\t8000",
+                $"b-3\t{Old}\tNOTE\tPRN\t\t90\t9000",
+            ]
+        );
+
+        await Read();
+
+        (await Filings())
+            .Where(row => row.AccessionNumber is "a-3" or "b-3")
+            .Select(row => (row.AccessionNumber, row.Shares, row.FiledValue, row.PositionsRead))
+            .Should()
+            .BeEquivalentTo([("a-3", 40L, 4900L, true), ("b-3", (long?)null, (long?)null, true)]);
+    }
+
     // The archive states a value of 5000 for every row, and a share count that repeats it is odd.
     [Fact]
     public async Task Read_OneNumberOfAFilingIsNotStatedPlainly_LeavesTheOtherRead()
@@ -263,13 +292,28 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
         (string Accession, string Cik, string Filed, string Period, string Type)[] submissions,
         (string Accession, string Cusip, string Title, string PutCall, long Amount)[] positions
     ) =>
+        Serve(
+            name,
+            submissions,
+            positions
+                .Select(row =>
+                    $"{row.Accession}\t{row.Cusip}\t{row.Title}\tSH\t{row.PutCall}\t{row.Amount}\t5000"
+                )
+                .ToArray()
+        );
+
+    private void Serve(
+        string name,
+        (string Accession, string Cik, string Filed, string Period, string Type)[] submissions,
+        string[] positions
+    ) =>
         _edgar
             .DownloadStream(Arg.Is<string>(url => url.EndsWith(name)))
             .Returns(_ => Archive(submissions, positions));
 
     private static Stream Archive(
         (string Accession, string Cik, string Filed, string Period, string Type)[] submissions,
-        (string Accession, string Cusip, string Title, string PutCall, long Amount)[] positions
+        string[] positions
     )
     {
         var stream = new MemoryStream();
@@ -279,9 +323,7 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
                 archive,
                 "INFOTABLE.tsv",
                 "ACCESSION_NUMBER\tCUSIP\tTITLEOFCLASS\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE",
-                positions.Select(row =>
-                    $"{row.Accession}\t{row.Cusip}\t{row.Title}\tSH\t{row.PutCall}\t{row.Amount}\t5000"
-                )
+                positions
             );
             Write(
                 archive,
