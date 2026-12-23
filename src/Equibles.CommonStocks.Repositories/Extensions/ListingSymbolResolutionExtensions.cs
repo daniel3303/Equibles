@@ -11,7 +11,9 @@ namespace Equibles.CommonStocks.Repositories.Extensions;
 /// listing it names. A bare ticker keeps its US meaning, so AIR stays the US filer and only XPAR:AIR
 /// reaches Euronext Paris; one no US listing holds may name a US over-the-counter line (RHHBY). <see cref="ResolveListing"/> names active lines only; a venue line its exchange
 /// directory withdrew is read only through <see cref="ResolveListingIncludingRetired"/>, by readers of its
-/// stored history, under the rule <see cref="GetReadableRetiredVenueListings"/> states.
+/// stored history, under the rule <see cref="GetReadableRetiredVenueListings"/> states. A symbol whose line a new ISIN
+/// replaced names the line that trades on (<see cref="EquityListingSuccession"/>) only once nothing current or
+/// recorded claims it; that table is read here and nowhere else.
 /// </summary>
 public static class ListingSymbolResolutionExtensions
 {
@@ -162,6 +164,14 @@ public static class ListingSymbolResolutionExtensions
                     );
                 if (retired != null)
                     return (retired.Security.Issuer, retired, null);
+            }
+            if (!found.Claimed)
+            {
+                var replaced = await repository.FindSuccessor([code], ticker);
+                if (!replaced.Claimed && siblings.Length > 0)
+                    replaced = await repository.FindSuccessor(siblings, ticker);
+                if (replaced.Listing != null)
+                    return (replaced.Listing.Security.Issuer, replaced.Listing, null);
             }
             if (found.Claimed || !crossExchangeHint)
                 return (found.Stock, found.Venue, found.Error);
@@ -339,6 +349,34 @@ public static class ListingSymbolResolutionExtensions
             .ThenBy(candidate => candidate.Listing.MarketIdentifierCode)
             .ToList();
 
+        if (candidates.Count == 0)
+        {
+            var replaced = await repository
+                .GetListingSuccessions()
+                .Where(claim => claim.Ticker == typedSpelling || claim.Ticker == listedSpelling)
+                .OrderBy(claim => claim.ReplacedIsin)
+                .Take(2)
+                .Select(claim => new { claim.MarketIdentifierCode, claim.Ticker })
+                .ToListAsync();
+            if (replaced is [var line])
+            {
+                var (issuer, successor, _) = await repository.ResolveListing(
+                    $"{line.MarketIdentifierCode}{EquityListingSymbol.DisplaySeparator}{line.Ticker}",
+                    crossExchangeHint: false,
+                    includeRetired: false
+                );
+                if (successor != null)
+                    candidates.Add(
+                        new
+                        {
+                            Listing = successor,
+                            IssuerName = issuer.Name,
+                            Main = issuer.Presentation?.EquityListingId == successor.Id,
+                        }
+                    );
+            }
+        }
+
         // An after-hours line repeats its share's ticker, and a spelling whose own read lands elsewhere would miss. The
         // reader's filter runs before the cap, so a served listing past unserved ones is still named.
         var venues = new List<BareTickerVenue>();
@@ -457,6 +495,11 @@ public static class ListingSymbolResolutionExtensions
     )
     {
         var found = await repository.FindVenueListing(symbol, codes, ticker);
+        if (
+            !found.Claimed
+            && await repository.FindSuccessor(codes, ticker) is { Listing: { } successor }
+        )
+            return (successor.Security.Issuer, successor, null);
         return (found.Stock, found.Venue, found.Error);
     }
 
@@ -509,6 +552,42 @@ public static class ListingSymbolResolutionExtensions
                     : (null, null, VenueNotFound(symbol), true);
         }
         return (null, null, VenueNotFound(symbol), false);
+    }
+
+    // The active line that trades on for the one these codes listed under the ticker until a new ISIN replaced it. Asked
+    // only once no line there claims the ticker, current or recorded; two lines replaced under one symbol name neither.
+    private static async Task<(EquityListing Listing, bool Claimed)> FindSuccessor(
+        this EquityIssuerRepository repository,
+        string[] codes,
+        string ticker
+    )
+    {
+        foreach (var spelling in VenueSpellings(codes, ticker))
+        {
+            var claims = await repository
+                .GetListingSuccessions()
+                .Include(claim => claim.Listing)
+                    .ThenInclude(listing => listing.Security)
+                        .ThenInclude(security => security.Issuer)
+                            .ThenInclude(issuer => issuer.Presentation)
+                .Where(claim =>
+                    claim.Ticker == spelling && codes.Contains(claim.MarketIdentifierCode)
+                )
+                .OrderBy(claim => claim.ReplacedIsin)
+                .Take(2)
+                .ToListAsync();
+            if (claims.Count == 0)
+                continue;
+            var answers =
+                claims is [{ Listing: var successor }]
+                && successor.Active
+                && successor.IdentityState == EquityIdentityState.Verified
+                && !EquityMarketCatalog.CodesAwaitingPrices.Contains(
+                    successor.MarketIdentifierCode
+                );
+            return (answers ? claims[0].Listing : null, true);
+        }
+        return (null, false);
     }
 
     // The one readable withdrawn line these codes hold under the first caller spelling that names any; two such

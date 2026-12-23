@@ -1,0 +1,189 @@
+using Equibles.CommonStocks.BusinessLogic.Directory;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.Core.AutoWiring;
+using Equibles.EquityMarkets.Data.Catalog;
+using Equibles.EquityMarkets.Data.Models;
+using Equibles.EquityMarkets.Repositories;
+using Microsoft.EntityFrameworkCore;
+
+namespace Equibles.EquityMarkets.BusinessLogic.Firds;
+
+/// <summary>
+/// Reads, from the lines a market's directory withdrew and the market's register, which of them trade on under a new ISIN
+/// and another symbol, and records each so the old symbol keeps answering. It changes no line, and a line an exchange
+/// notice speaks of is the notice's to say (<see cref="EquityListingSuccessionManager"/>).
+/// </summary>
+[Service]
+public class RegisterSuccessionRecorder(
+    EquityListingRepository listings,
+    FirdsInstrumentRecordRepository register,
+    FirdsImportRunRepository imports,
+    EquityListingSuccessionManager successions
+)
+{
+    public virtual async Task<int> Record(
+        EquityMarket market,
+        DateTime now,
+        CancellationToken cancellationToken = default
+    )
+    {
+        // Without the whole register, a second line of the company could be missing from it rather than absent.
+        if (
+            market.FirdsAuthority == null
+            || !await imports.HasFullImport(
+                market.FirdsAuthority,
+                cancellationToken: cancellationToken
+            )
+        )
+            return 0;
+        var pairs = await Pairs(market, cancellationToken);
+        if (pairs.Count == 0)
+            return 0;
+        var rows = await Rows(market, pairs, cancellationToken);
+        var proven = pairs
+            .Select(pair => new
+            {
+                pair.Replaced,
+                pair.Successor,
+                Proof = RegisterSuccessionEvidence.Prove(
+                    market,
+                    pair.Replaced.Isin,
+                    pair.Successor.Isin,
+                    rows,
+                    now
+                ),
+            })
+            .Where(pair => pair.Proof != null)
+            .ToList();
+        var recorded = 0;
+        foreach (var pair in proven)
+        {
+            // One line continues one line: a second candidate on either side leaves both unproven.
+            var rivals = proven.Count(other =>
+                other.Replaced.Mic == pair.Replaced.Mic
+                && (
+                    other.Replaced.Isin == pair.Replaced.Isin
+                    || other.Successor.Isin == pair.Successor.Isin
+                )
+            );
+            if (rivals > 1 || pair.Replaced.Ticker == pair.Successor.Ticker)
+                continue;
+            var (effectiveOn, venue) = pair.Proof.Value;
+            if (
+                await successions.Record(
+                    new EquityListingSuccessionInput
+                    {
+                        MarketIdentifierCode = pair.Replaced.Mic,
+                        ReplacedIsin = pair.Replaced.Isin,
+                        SuccessorIsin = pair.Successor.Isin,
+                        StatedTicker = pair.Replaced.Ticker,
+                        Evidence = EquityListingSuccessionEvidence.InstrumentRegister,
+                        EvidenceSource =
+                            $"firds:{market.FirdsAuthority}:{venue}:{pair.Replaced.Isin}:{pair.Successor.Isin}",
+                        EffectiveOn = effectiveOn,
+                    },
+                    cancellationToken
+                )
+            )
+                recorded++;
+        }
+        return recorded;
+    }
+
+    // Every withdrawn share line beside the only other share its company lists on the market now, in the same unit. A
+    // company with two listed shares there is left out, whatever the register calls them.
+    private async Task<List<(Line Replaced, Line Successor)>> Pairs(
+        EquityMarket market,
+        CancellationToken cancellationToken
+    )
+    {
+        var codes = market.MarketIdentifierCodes.ToArray();
+        var shares = listings
+            .GetAll()
+            .Where(line =>
+                codes.Contains(line.MarketIdentifierCode)
+                && line.Security.Isin != null
+                && line.Security.SecurityType != EquitySecurityKind.ExchangeTradedFund
+                && line.Security.SecurityType != EquitySecurityKind.ExchangeTradedNote
+            );
+        var lines = await shares
+            .Where(line =>
+                shares.Any(other =>
+                    !other.Active && other.Security.EquityIssuerId == line.Security.EquityIssuerId
+                )
+                && shares.Any(other =>
+                    other.Active && other.Security.EquityIssuerId == line.Security.EquityIssuerId
+                )
+            )
+            .Select(line => new Line(
+                line.Security.EquityIssuerId,
+                line.Security.Isin,
+                line.MarketIdentifierCode,
+                line.Ticker,
+                line.TradingCurrency,
+                line.QuoteUnitMultiplier,
+                line.Active,
+                line.IdentityState == EquityIdentityState.Verified
+            ))
+            .ToListAsync(cancellationToken);
+        return
+        [
+            .. from company in lines.GroupBy(line => line.IssuerId)
+            where
+                company.Where(line => line.Active).Select(line => line.Isin).Distinct().Count() == 1
+            from successor in company
+            where successor.Active && successor.Verified
+            from replaced in company
+            where
+                !replaced.Active
+                && replaced.Verified
+                && replaced.Isin != successor.Isin
+                && replaced.Mic == successor.Mic
+                && replaced.Currency == successor.Currency
+                && replaced.Unit == successor.Unit
+            select (replaced, successor),
+        ];
+    }
+
+    private async Task<List<FirdsInstrumentRecord>> Rows(
+        EquityMarket market,
+        IReadOnlyCollection<(Line Replaced, Line Successor)> pairs,
+        CancellationToken cancellationToken
+    )
+    {
+        var isins = pairs
+            .SelectMany(pair => new[] { pair.Replaced.Isin, pair.Successor.Isin })
+            .Distinct()
+            .ToArray();
+        var named = await register
+            .GetAll()
+            .AsNoTracking()
+            .Where(row => isins.Contains(row.Isin))
+            .ToListAsync(cancellationToken);
+        var issuers = named.Select(row => row.Lei).Where(lei => lei != null).Distinct().ToArray();
+        var venues = market.FirdsVenueCodes.ToArray();
+        var beside = await register
+            .GetAll()
+            .AsNoTracking()
+            .Where(row =>
+                issuers.Contains(row.Lei)
+                && row.Authority == market.FirdsAuthority
+                && venues.Contains(row.Mic)
+                && !isins.Contains(row.Isin)
+            )
+            .ToListAsync(cancellationToken);
+        return [.. named, .. beside];
+    }
+
+    private sealed record Line(
+        Guid IssuerId,
+        string Isin,
+        string Mic,
+        string Ticker,
+        string Currency,
+        decimal? Unit,
+        bool Active,
+        bool Verified
+    );
+}

@@ -423,6 +423,73 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
         latest.Should().NotContain("121.50");
     }
 
+    // The old symbol of a renumbered line reads the line that trades on, whose history stays its own: the old line's bars
+    // are never joined to it, and the new symbol answers as it did before.
+    [Fact]
+    public async Task ReplacedVenueLine_ReadsTheSuccessorsOwnBarsAlone()
+    {
+        var issuer = SeedVenue(
+            "NEWS",
+            "XETR",
+            "DE",
+            "Renumbered AG",
+            "EUR",
+            (new DateOnly(2025, 3, 5), 131.25m)
+        );
+        var successor = issuer.Presentation.Listing;
+        var replaced = new EquityListing
+        {
+            Security = new EquitySecurity { Issuer = issuer, EquityIssuerId = issuer.Id },
+            Ticker = "OLDS",
+            MarketCountryCode = "DE",
+            MarketIdentifierCode = "XETR",
+            IdentityState = EquityIdentityState.Verified,
+            IdentitySourceUrl = "https://example.org/OLDS",
+            TradingCurrency = "EUR",
+            QuoteUnitMultiplier = 1m,
+            Active = false,
+        };
+        replaced.EquitySecurityId = replaced.Security.Id;
+        DbContext.Add(replaced);
+        DbContext.Add(
+            new EquityDailyStockPrice
+            {
+                Listing = replaced,
+                EquityListingId = replaced.Id,
+                Date = new DateOnly(2025, 3, 4),
+                Open = 121.5m,
+                High = 121.5m,
+                Low = 121.5m,
+                Close = 121.5m,
+                AdjustedClose = 121.5m,
+                Volume = 1_000,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        var before = await Sut().GetStockPrices("XETR:NEWS", "2025-03-01", "2025-03-31");
+        (await Sut().GetStockPrices("XETR:OLDS", "2025-03-01", "2025-03-31"))
+            .Should()
+            .Contain("not found");
+
+        DbContext.Add(
+            new EquityListingSuccession
+            {
+                MarketIdentifierCode = "XETR",
+                ReplacedIsin = "DE000A2YNT30",
+                Ticker = "OLDS",
+                EquityListingId = successor.Id,
+                Evidence = EquityListingSuccessionEvidence.InstrumentRegister,
+                EvidenceSource = "test",
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetStockPrices("XETR:NEWS", "2025-03-01", "2025-03-31")).Should().Be(before);
+        var old = await Sut().GetStockPrices("XETR:OLDS", "2025-03-01", "2025-03-31");
+        old.Should().Contain("Daily prices for XETR:NEWS (Renumbered AG)");
+        old.Should().Contain("131.25").And.NotContain("121.50");
+    }
+
     // A bare ticker only one listing abroad uses (Xetra's SXR8) reads that listing, says so, and is not unknown.
     [Fact]
     public async Task BareTickerListedOnlyAbroad_ReadsItsSoleListingAndSaysSo()

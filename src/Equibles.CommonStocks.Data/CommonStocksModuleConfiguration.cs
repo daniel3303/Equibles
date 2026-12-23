@@ -209,6 +209,14 @@ public class CommonStocksModuleConfiguration : Equibles.Data.IFinancialModule
             .WithMany()
             .HasForeignKey(former => former.EquityListingId)
             .OnDelete(DeleteBehavior.Restrict);
+        // A succession says nothing without its listing, and a release that does not know the table must still be able to
+        // remove one.
+        builder
+            .Entity<EquityListingSuccession>()
+            .HasOne(succession => succession.Listing)
+            .WithMany()
+            .HasForeignKey(succession => succession.EquityListingId)
+            .OnDelete(DeleteBehavior.Cascade);
         builder.Entity<EquityListing>(listing =>
         {
             listing.HasIndex(row => new { row.MarketCountryCode, row.Ticker });

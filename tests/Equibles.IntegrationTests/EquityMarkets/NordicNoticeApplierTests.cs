@@ -1,6 +1,7 @@
 using Equibles.CommonStocks.BusinessLogic.Directory;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.Data;
 using Equibles.EquityMarkets.BusinessLogic.Directory;
 using Equibles.EquityMarkets.Data.Catalog;
@@ -115,6 +116,20 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         "1481012"
     );
     private static readonly Company AlligatorAfter = Alligator with { Isin = "SE0031315098" };
+    private static readonly Company Sveafastigheter = new(
+        NasdaqNordicMarket.Stockholm,
+        "SE0022243812",
+        "SVEAF",
+        "636700W1VM86O2G2AA36",
+        "SEK",
+        "notice.isin-and-symbol-change.STO.html",
+        "1466001"
+    );
+    private static readonly Company SveafastigheterAfter = Sveafastigheter with
+    {
+        Isin = "SE0029856053",
+        Symbol = "SVEAF-B",
+    };
 
     private readonly Clock _clock = new();
     private readonly Gleif _gleif = new();
@@ -135,10 +150,12 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
             .AddSingleton<IEquityMarketDirectorySource>(_list)
             .AddScoped<EquityDirectoryIdentityImporter>()
             .AddScoped<EquityDirectorySnapshotManager>()
+            .AddScoped<EquityListingSuccessionManager>()
             .AddScoped<EquityMarketDirectoryRowPreparer>()
             .AddScoped<EquityMarketDirectoryImporter>()
             .AddSingleton<EquityMarketPassGate>()
             .AddSingleton<NordicNoticeArchive>()
+            .AddSingleton<NordicNoticeSuccessions>()
             .AddSingleton<NordicNoticeApplier>()
             .BuildServiceProvider();
 
@@ -736,6 +753,97 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
             .Be((true, "ATORX", "SEK", EquityIdentityState.Verified));
         now.Security.EquityIssuerId.Should().Be(old.Security.EquityIssuerId);
         now.Security.Issuer.Presentation.EquityListingId.Should().Be(now.Id);
+        // The new line answers the symbol itself, so there is no old one to keep.
+        (await RecordSuccessions(services, Alligator)).Should().Be(0);
+        (await Successions()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AChangeOfIsinAndSymbol_LetsTheOldSymbolAnswerWithTheNewLine()
+    {
+        await using var services = Services();
+        await Listed(services, Sveafastigheter, "main");
+        await RefreshedAt("2026-09-17T09:00:00Z");
+        await End(Sveafastigheter, "XSTO", "2026-09-17T23:59:59Z");
+        await Register(SveafastigheterAfter, "XSTO", first: "2026-09-18T06:00:00Z");
+        await Store(services, Sveafastigheter);
+        (await RecordSuccessions(services, Sveafastigheter))
+            .Should()
+            .Be(0, "its line still stands");
+
+        var swapped = await Apply(services, Sveafastigheter, Utc("2026-09-18T12:00:00Z"));
+
+        swapped.Renumbered.Should().Be(1);
+        var lines = await Lines();
+        var now = Line(lines, SveafastigheterAfter, "XSTO");
+        var succession = (await Successions()).Should().ContainSingle().Subject;
+        (
+            succession.MarketIdentifierCode,
+            succession.ReplacedIsin,
+            succession.Ticker,
+            succession.EquityListingId,
+            succession.Evidence,
+            succession.EvidenceSource,
+            succession.EffectiveOn
+        )
+            .Should()
+            .Be(
+                (
+                    "XSTO",
+                    Sveafastigheter.Isin,
+                    "SVEAF",
+                    now.Id,
+                    EquityListingSuccessionEvidence.ExchangeNotice,
+                    Address(Sveafastigheter.NoticeId).ToString(),
+                    new DateOnly(2026, 9, 18)
+                )
+            );
+        await using var db = Fixture.CreateDbContext();
+        var issuers = new EquityIssuerRepository(db);
+        foreach (var symbol in new[] { "XSTO:SVEAF", "XSTO:SVEAF-B", "SVEAF.ST" })
+            (await issuers.ResolveListing(symbol)).Venue.Id.Should().Be(now.Id, symbol);
+        (await issuers.FindVenuesForBareTicker("SVEAF"))
+            .Venues.Select(venue => venue.Symbol)
+            .Should()
+            .Equal("XSTO:SVEAF-B");
+        // It is no recorded symbol of the new line, so nothing that reads those joins the two lines.
+        (await issuers.GetListingTickerAliases().AnyAsync()).Should().BeFalse();
+
+        var again = await Apply(services, Sveafastigheter, Utc("2026-09-18T12:15:00Z"));
+
+        again.Renumbered.Should().Be(0);
+        (await RecordSuccessions(services, Sveafastigheter)).Should().Be(0);
+        var kept = (await Successions()).Should().ContainSingle().Subject;
+        (kept.EquityListingId, kept.RecordedAt)
+            .Should()
+            .Be((succession.EquityListingId, succession.RecordedAt));
+        (await Lines()).Select(State).Should().BeEquivalentTo(lines.Select(State));
+    }
+
+    // The exchange's own list, answering again, ended the old line and stored the new one before the notice was followed.
+    [Fact]
+    public async Task ASwapTheListAlreadyStored_IsRecordedFromTheHeldNoticeOnce()
+    {
+        await using var services = Services();
+        await Listed(services, Sveafastigheter, "main");
+        await Store(services, Sveafastigheter);
+        await End(Sveafastigheter, "XSTO", "2026-09-17T23:59:59Z");
+        await Register(SveafastigheterAfter, "XSTO", first: "2026-09-18T06:00:00Z");
+        _list.Rows = [Row(SveafastigheterAfter, "XSTO")];
+        (await ReadList(services, Sveafastigheter)).Error.Should().BeNull();
+        var lines = await Lines();
+        Line(lines, Sveafastigheter, "XSTO").Active.Should().BeFalse();
+
+        var first = await RecordSuccessions(services, Sveafastigheter);
+        var second = await RecordSuccessions(services, Sveafastigheter);
+
+        (first, second).Should().Be((1, 0));
+        (await Successions())
+            .Should()
+            .ContainSingle()
+            .Which.EquityListingId.Should()
+            .Be(Line(lines, SveafastigheterAfter, "XSTO").Id);
+        (await Lines()).Select(State).Should().BeEquivalentTo(lines.Select(State));
     }
 
     [Theory]
@@ -777,6 +885,8 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         var kept = Line(await Lines(), Alligator, "XSTO");
         (kept.Active, kept.IsDirectoryListed).Should().Be((true, true));
         kept.Security.Issuer.Presentation.EquityListingId.Should().Be(kept.Id);
+        (await RecordSuccessions(services, Alligator)).Should().Be(0);
+        (await Successions()).Should().BeEmpty();
     }
 
     // No notice was understood, but the register shows another share of the issuer where the ended line was.
@@ -957,6 +1067,17 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
             .Apply(company.Market, CancellationToken.None);
     }
 
+    private static Task<int> RecordSuccessions(ServiceProvider services, Company company) =>
+        services
+            .GetRequiredService<NordicNoticeSuccessions>()
+            .Record(company.Market, CancellationToken.None);
+
+    private async Task<List<EquityListingSuccession>> Successions()
+    {
+        await using var db = Fixture.CreateDbContext();
+        return await db.Set<EquityListingSuccession>().AsNoTracking().ToListAsync();
+    }
+
     private async Task<List<EquityListing>> Lines()
     {
         await using var db = Fixture.CreateDbContext();
@@ -1042,6 +1163,8 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
             Netel,
             Alligator,
             AlligatorAfter,
+            Sveafastigheter,
+            SveafastigheterAfter,
         ];
 
         public int Asked { get; private set; }
