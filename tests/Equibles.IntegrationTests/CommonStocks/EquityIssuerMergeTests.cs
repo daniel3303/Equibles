@@ -681,12 +681,11 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                 Symbol = "OLD",
             };
         var kept = Candidate(survivor, "000001100");
-        DbContext.AddRange(
-            retired,
-            survivor,
-            kept,
-            Candidate(retired, "000001100"),
-            Candidate(retired, "000002100")
+        var dropped = Candidate(retired, "000002100");
+        DbContext.AddRange(retired, survivor, kept, Candidate(retired, "000001100"), dropped);
+        await DbContext.SaveChangesAsync();
+        DbContext.Add(
+            new CusipHolderContinuity { CandidateId = dropped.Id, ComparedCusip = "000009100" }
         );
         await DbContext.SaveChangesAsync();
         var evidence = await Evidence();
@@ -694,6 +693,7 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         var report = await Manager().Merge(Request(retired.Id, survivor.Id, evidence.Id));
 
         report.Refusals.Should().BeEmpty();
+        (await DbContext.Set<CusipHolderContinuity>().CountAsync()).Should().Be(0);
         // The next pass offers the survivor whatever its merged evidence leads to.
         (await DbContext.Set<CusipHandoverCandidate>().AsNoTracking().ToListAsync())
             .Should()

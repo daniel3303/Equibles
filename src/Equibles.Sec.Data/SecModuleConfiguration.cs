@@ -129,6 +129,16 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .OnDelete(DeleteBehavior.Restrict);
             b.Property(row => row.ClosedReason).HasConversion<string>().HasMaxLength(32);
         });
+        builder.Entity<CusipHolderContinuity>(b =>
+        {
+            // The figures go with their candidate, also when an issuer merge drops it.
+            b.HasOne(row => row.Candidate)
+                .WithMany()
+                .HasForeignKey(row => row.CandidateId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.Property(row => row.CancelledShare).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.MovedCancelledShare).HasConversion<string>().HasMaxLength(16);
+        });
         builder
             .Entity<CusipSubjectRead>()
             .Property(row => row.Status)
