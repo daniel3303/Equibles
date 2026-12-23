@@ -12,8 +12,8 @@ namespace Equibles.CommonStocks.Repositories.Extensions;
 /// reaches Euronext Paris; one no US listing holds may name a US over-the-counter line (RHHBY). <see cref="ResolveListing"/> names active lines only; a venue line its exchange
 /// directory withdrew is read only through <see cref="ResolveListingIncludingRetired"/>, by readers of its
 /// stored history, under the rule <see cref="GetReadableRetiredVenueListings"/> states. A symbol whose line a new ISIN
-/// replaced names the line that trades on (<see cref="EquityListingSuccession"/>) only once nothing current or
-/// recorded claims it; that table is read here and nowhere else.
+/// replaced resolves to nothing here; <see cref="FindReplacedListing"/> names the line that trades on, for a caller that
+/// can say so.
 /// </summary>
 public static class ListingSymbolResolutionExtensions
 {
@@ -164,14 +164,6 @@ public static class ListingSymbolResolutionExtensions
                     );
                 if (retired != null)
                     return (retired.Security.Issuer, retired, null);
-            }
-            if (!found.Claimed)
-            {
-                var replaced = await repository.FindSuccessor([code], ticker);
-                if (!replaced.Claimed && siblings.Length > 0)
-                    replaced = await repository.FindSuccessor(siblings, ticker);
-                if (replaced.Listing != null)
-                    return (replaced.Listing.Security.Issuer, replaced.Listing, null);
             }
             if (found.Claimed || !crossExchangeHint)
                 return (found.Stock, found.Venue, found.Error);
@@ -349,34 +341,6 @@ public static class ListingSymbolResolutionExtensions
             .ThenBy(candidate => candidate.Listing.MarketIdentifierCode)
             .ToList();
 
-        if (candidates.Count == 0)
-        {
-            var replaced = await repository
-                .GetListingSuccessions()
-                .Where(claim => claim.Ticker == typedSpelling || claim.Ticker == listedSpelling)
-                .OrderBy(claim => claim.ReplacedIsin)
-                .Take(2)
-                .Select(claim => new { claim.MarketIdentifierCode, claim.Ticker })
-                .ToListAsync();
-            if (replaced is [var line])
-            {
-                var (issuer, successor, _) = await repository.ResolveListing(
-                    $"{line.MarketIdentifierCode}{EquityListingSymbol.DisplaySeparator}{line.Ticker}",
-                    crossExchangeHint: false,
-                    includeRetired: false
-                );
-                if (successor != null)
-                    candidates.Add(
-                        new
-                        {
-                            Listing = successor,
-                            IssuerName = issuer.Name,
-                            Main = issuer.Presentation?.EquityListingId == successor.Id,
-                        }
-                    );
-            }
-        }
-
         // An after-hours line repeats its share's ticker, and a spelling whose own read lands elsewhere would miss. The
         // reader's filter runs before the cap, so a served listing past unserved ones is still named.
         var venues = new List<BareTickerVenue>();
@@ -495,11 +459,6 @@ public static class ListingSymbolResolutionExtensions
     )
     {
         var found = await repository.FindVenueListing(symbol, codes, ticker);
-        if (
-            !found.Claimed
-            && await repository.FindSuccessor(codes, ticker) is { Listing: { } successor }
-        )
-            return (successor.Security.Issuer, successor, null);
         return (found.Stock, found.Venue, found.Error);
     }
 
@@ -554,40 +513,80 @@ public static class ListingSymbolResolutionExtensions
         return (null, null, VenueNotFound(symbol), false);
     }
 
-    // The active line that trades on for the one these codes listed under the ticker until a new ISIN replaced it. Asked
-    // only once no line there claims the ticker, current or recorded; two lines replaced under one symbol name neither.
-    private static async Task<(EquityListing Listing, bool Claimed)> FindSuccessor(
+    /// <summary>
+    /// The line that trades on for a <c>MIC:TICKER</c> or suffixed symbol whose own line its exchange replaced with a new
+    /// ISIN (<see cref="EquityListingSuccession"/>); null for a bare ticker, for a symbol anything else has or had, and
+    /// once the line is no longer the one the evidence proved. No resolver falls back to it: a caller that reads the other
+    /// line has to say so (<see cref="ReplacedListing"/>) and keep earlier periods out of it
+    /// (<see cref="ReplacedListingPeriod"/>).
+    /// </summary>
+    public static async Task<ReplacedListing> FindReplacedListing(
         this EquityIssuerRepository repository,
-        string[] codes,
-        string ticker
+        string symbol,
+        CancellationToken cancellationToken = default
     )
     {
-        foreach (var spelling in VenueSpellings(codes, ticker))
+        string[] codes;
+        var qualified = TryParseCallerVenue(symbol, out var code, out var ticker);
+        if (qualified)
         {
-            var claims = await repository
-                .GetListingSuccessions()
-                .Include(claim => claim.Listing)
-                    .ThenInclude(listing => listing.Security)
-                        .ThenInclude(security => security.Issuer)
-                            .ThenInclude(issuer => issuer.Presentation)
-                .Where(claim =>
-                    claim.Ticker == spelling && codes.Contains(claim.MarketIdentifierCode)
-                )
-                .OrderBy(claim => claim.ReplacedIsin)
-                .Take(2)
-                .ToListAsync();
-            if (claims.Count == 0)
-                continue;
-            var answers =
-                claims is [{ Listing: var successor }]
-                && successor.Active
-                && successor.IdentityState == EquityIdentityState.Verified
-                && !EquityMarketCatalog.CodesAwaitingPrices.Contains(
-                    successor.MarketIdentifierCode
-                );
-            return (answers ? claims[0].Listing : null, true);
+            var market = EquityMarketCatalog.ByCallerVenueCode(code);
+            codes =
+                market == null || market.IsExtendedSession(code)
+                    ? [code]
+                    : [code, .. market.RegularLineCodes.Where(other => other != code)];
         }
-        return (null, false);
+        else if (!TrySplitSuffix(symbol, out codes, out ticker))
+            return null;
+
+        // One indexed read answers almost every call, since few symbols were ever replaced.
+        var spellings = VenueSpellings(codes, ticker).ToArray();
+        var claims = await repository
+            .GetListingSuccessions()
+            .Include(claim => claim.Listing)
+                .ThenInclude(listing => listing.Security)
+            .Where(claim =>
+                spellings.Contains(claim.Ticker) && codes.Contains(claim.MarketIdentifierCode)
+            )
+            .OrderBy(claim => claim.ReplacedIsin)
+            .Take(2)
+            .ToListAsync(cancellationToken);
+        if (
+            claims is not [{ Listing: var successor } claimed]
+            || !successor.Active
+            || successor.IdentityState != EquityIdentityState.Verified
+            || EquityMarketCatalog.CodesAwaitingPrices.Contains(successor.MarketIdentifierCode)
+            || successor.Security.Isin != claimed.SuccessorIsin
+            || successor.Security.EquityIssuerId != claimed.EquityIssuerId
+        )
+            return null;
+
+        // A provider suffix can be a US ticker's own dot, so anything but a plain US miss keeps the US meaning.
+        if (!qualified)
+        {
+            var (stock, error) = await repository.ResolveByTickerIncludingDelisted(symbol);
+            if (stock != null || error != CommonStockRepositoryExtensions.NotFound(symbol))
+                return null;
+        }
+        if ((await repository.FindVenueListing(symbol, codes, ticker)).Claimed)
+            return null;
+        // Another company's line had the symbol there too, so which of the two the caller remembers is not known.
+        var another = await repository
+            .GetListings()
+            .AnyAsync(
+                listing =>
+                    spellings.Contains(listing.Ticker)
+                    && codes.Contains(listing.MarketIdentifierCode)
+                    && listing.Security.EquityIssuerId != claimed.EquityIssuerId,
+                cancellationToken
+            );
+        return another
+            ? null
+            : new ReplacedListing(
+                symbol.Trim().ToUpperInvariant(),
+                EquityListingSymbol.Display(successor),
+                claimed.EffectiveOn
+            );
     }
 
     // The one readable withdrawn line these codes hold under the first caller spelling that names any; two such

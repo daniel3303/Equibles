@@ -19,6 +19,8 @@ namespace Equibles.Migrations.Migrations
                     ReplacedIsin = table.Column<string>(type: "character varying(12)", maxLength: 12, nullable: false),
                     Ticker = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
                     EquityListingId = table.Column<Guid>(type: "uuid", nullable: false),
+                    SuccessorIsin = table.Column<string>(type: "character varying(12)", maxLength: 12, nullable: false),
+                    EquityIssuerId = table.Column<Guid>(type: "uuid", nullable: false),
                     Evidence = table.Column<int>(type: "integer", nullable: false),
                     EvidenceSource = table.Column<string>(type: "character varying(256)", maxLength: 256, nullable: false),
                     EffectiveOn = table.Column<DateOnly>(type: "date", nullable: false),

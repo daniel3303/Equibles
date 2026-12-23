@@ -38,9 +38,7 @@ public class RegisterSuccessionRecorder(
         )
             return 0;
         var pairs = await Pairs(market, cancellationToken);
-        if (pairs.Count == 0)
-            return 0;
-        var rows = await Rows(market, pairs, cancellationToken);
+        var rows = pairs.Count == 0 ? [] : await Rows(market, pairs, cancellationToken);
         var proven = pairs
             .Select(pair => new
             {
@@ -56,7 +54,7 @@ public class RegisterSuccessionRecorder(
             })
             .Where(pair => pair.Proof != null)
             .ToList();
-        var recorded = 0;
+        var successors = new List<EquityListingSuccessionInput>();
         foreach (var pair in proven)
         {
             // One line continues one line: a second candidate on either side leaves both unproven.
@@ -70,22 +68,30 @@ public class RegisterSuccessionRecorder(
             if (rivals > 1 || pair.Replaced.Ticker == pair.Successor.Ticker)
                 continue;
             var (effectiveOn, venue) = pair.Proof.Value;
-            if (
-                await successions.Record(
-                    new EquityListingSuccessionInput
-                    {
-                        MarketIdentifierCode = pair.Replaced.Mic,
-                        ReplacedIsin = pair.Replaced.Isin,
-                        SuccessorIsin = pair.Successor.Isin,
-                        StatedTicker = pair.Replaced.Ticker,
-                        Evidence = EquityListingSuccessionEvidence.InstrumentRegister,
-                        EvidenceSource =
-                            $"firds:{market.FirdsAuthority}:{venue}:{pair.Replaced.Isin}:{pair.Successor.Isin}",
-                        EffectiveOn = effectiveOn,
-                    },
-                    cancellationToken
-                )
-            )
+            successors.Add(
+                new EquityListingSuccessionInput
+                {
+                    MarketIdentifierCode = pair.Replaced.Mic,
+                    ReplacedIsin = pair.Replaced.Isin,
+                    SuccessorIsin = pair.Successor.Isin,
+                    StatedTicker = pair.Replaced.Ticker,
+                    Evidence = EquityListingSuccessionEvidence.InstrumentRegister,
+                    EvidenceSource =
+                        $"firds:{market.FirdsAuthority}:{venue}:{pair.Replaced.Isin}:{pair.Successor.Isin}",
+                    EffectiveOn = effectiveOn,
+                }
+            );
+        }
+        // The register is corrected and lines change after a claim is written, so every pass proves each one again.
+        await successions.RetractRegister(
+            market.MarketIdentifierCodes,
+            successors,
+            cancellationToken
+        );
+        var recorded = 0;
+        foreach (var successor in successors)
+        {
+            if (await successions.Record(successor, cancellationToken))
                 recorded++;
         }
         return recorded;

@@ -1,10 +1,16 @@
+using System.Text.Json;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Mcp;
 using Equibles.Prices.Data.Models;
 using Equibles.Prices.Mcp.Tools;
 using Equibles.Prices.Repositories;
+using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
+using NSubstitute;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -423,10 +429,11 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
         latest.Should().NotContain("121.50");
     }
 
-    // The old symbol of a renumbered line reads the line that trades on, whose history stays its own: the old line's bars
-    // are never joined to it, and the new symbol answers as it did before.
+    // Called as a client calls it, the old symbol of a renumbered line reads the line that trades on and says so. The old
+    // line's bars are never joined to it, a range from before the replacement is not answered with the new line's gap, and
+    // the new symbol answers as it did before.
     [Fact]
-    public async Task ReplacedVenueLine_ReadsTheSuccessorsOwnBarsAlone()
+    public async Task ReplacedVenueLine_ReadsTheSuccessorsOwnBarsAndSaysSo()
     {
         var issuer = SeedVenue(
             "NEWS",
@@ -437,6 +444,7 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
             (new DateOnly(2025, 3, 5), 131.25m)
         );
         var successor = issuer.Presentation.Listing;
+        successor.Security.Isin = "DE000A41YHG1";
         var replaced = new EquityListing
         {
             Security = new EquitySecurity { Issuer = issuer, EquityIssuerId = issuer.Id },
@@ -466,10 +474,8 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
             }
         );
         await DbContext.SaveChangesAsync();
-        var before = await Sut().GetStockPrices("XETR:NEWS", "2025-03-01", "2025-03-31");
-        (await Sut().GetStockPrices("XETR:OLDS", "2025-03-01", "2025-03-31"))
-            .Should()
-            .Contain("not found");
+        var before = await Call("XETR:NEWS", "2025-03-31");
+        (await Call("XETR:OLDS", "2025-03-31")).Should().Contain("not found");
 
         DbContext.Add(
             new EquityListingSuccession
@@ -478,16 +484,71 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
                 ReplacedIsin = "DE000A2YNT30",
                 Ticker = "OLDS",
                 EquityListingId = successor.Id,
+                SuccessorIsin = successor.Security.Isin,
+                EquityIssuerId = issuer.Id,
                 Evidence = EquityListingSuccessionEvidence.InstrumentRegister,
                 EvidenceSource = "test",
+                EffectiveOn = new DateOnly(2025, 3, 5),
             }
         );
         await DbContext.SaveChangesAsync();
 
-        (await Sut().GetStockPrices("XETR:NEWS", "2025-03-01", "2025-03-31")).Should().Be(before);
-        var old = await Sut().GetStockPrices("XETR:OLDS", "2025-03-01", "2025-03-31");
-        old.Should().Contain("Daily prices for XETR:NEWS (Renumbered AG)");
-        old.Should().Contain("131.25").And.NotContain("121.50");
+        (await Call("XETR:NEWS", "2025-03-31")).Should().Be(before);
+        foreach (var symbol in new[] { "XETR:OLDS", "olds.de" })
+        {
+            var old = await Call(symbol, "2025-03-31");
+            old.Should()
+                .StartWith(
+                    $"{symbol.ToUpperInvariant()} was replaced by XETR:NEWS on 2025-03-05, when its exchange gave the share a new ISIN."
+                );
+            old.Should().EndWith(before).And.Contain("131.25").And.NotContain("121.50");
+            (await Call(symbol, "2025-03-04"))
+                .Should()
+                .Contain("not found")
+                .And.Contain("XETR:NEWS on 2025-03-05")
+                .And.NotContain("131.25");
+        }
+        // A tool that writes is never moved to another symbol than the one it was given.
+        foreach (var (readOnly, reads) in new[] { (true, "XETR:NEWS"), (false, "XETR:OLDS") })
+        {
+            var echo = McpServerTool.Create(
+                (string ticker) => $"asked {ticker}",
+                new McpServerToolCreateOptions { ReadOnly = readOnly }
+            );
+            (await Call("XETR:OLDS", "2025-03-31", echo)).Should().EndWith($"asked {reads}");
+        }
+    }
+
+    // The tool with the decorator every registered tool gets.
+    private async Task<string> Call(string ticker, string endDate, McpServerTool inner = null)
+    {
+        var tool = new ReplacedListingTool(
+            inner
+                ?? McpServerTool.Create(
+                    typeof(StockPriceTools).GetMethod(nameof(StockPriceTools.GetStockPrices)),
+                    Sut()
+                ),
+            NullLogger<ReplacedListingTool>()
+        );
+        var arguments = new Dictionary<string, JsonElement>
+        {
+            ["ticker"] = JsonSerializer.SerializeToElement(ticker),
+            ["startDate"] = JsonSerializer.SerializeToElement("2025-03-01"),
+            ["endDate"] = JsonSerializer.SerializeToElement(endDate),
+        };
+        var request = new RequestContext<CallToolRequestParams>(
+            Substitute.For<McpServer>(),
+            new JsonRpcRequest { Method = RequestMethods.ToolsCall },
+            new CallToolRequestParams { Name = "GetStockPrices", Arguments = arguments }
+        )
+        {
+            Services = new ServiceCollection()
+                .AddSingleton(new EquityIssuerRepository(DbContext))
+                .BuildServiceProvider(),
+        };
+        var result = await tool.InvokeAsync(request);
+        arguments["ticker"].GetString().Should().Be(ticker, "what the caller sent is what is recorded");
+        return result.Content.OfType<TextContentBlock>().Single().Text;
     }
 
     // A bare ticker only one listing abroad uses (Xetra's SXR8) reads that listing, says so, and is not unknown.

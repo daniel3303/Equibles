@@ -681,6 +681,8 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
     )
     {
         var issuer = Venue(successor, mic, country, name);
+        var now = issuer.Presentation.Listing;
+        now.Security.Isin = Guid.NewGuid().ToString("N")[..12];
         var security = new EquitySecurity { Issuer = issuer, EquityIssuerId = issuer.Id };
         security.Listings.Add(
             new EquityListing
@@ -695,26 +697,30 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
             }
         );
         issuer.Securities.Add(security);
-        Succession(ticker, mic, issuer.Presentation.Listing);
-        return issuer.Presentation.Listing;
-    }
-
-    private void Succession(string ticker, string mic, EquityListing successor) =>
         _dbContext.Add(
             new EquityListingSuccession
             {
                 MarketIdentifierCode = mic,
                 ReplacedIsin = Guid.NewGuid().ToString("N")[..12],
                 Ticker = ticker,
-                Listing = successor,
-                EquityListingId = successor.Id,
+                Listing = now,
+                EquityListingId = now.Id,
+                SuccessorIsin = now.Security.Isin,
+                EquityIssuerId = issuer.Id,
                 Evidence = EquityListingSuccessionEvidence.ExchangeNotice,
                 EvidenceSource = "test",
+                EffectiveOn = new DateOnly(2026, 9, 17),
             }
         );
+        return now;
+    }
 
+    private async Task<string> Successor(string symbol) =>
+        (await _repository.FindReplacedListing(symbol))?.Successor;
+
+    // Only a caller that asks for the replacement by name learns of it; every resolver keeps answering "not found".
     [Fact]
-    public async Task ReplacedSymbol_NamesTheLineThatTradesOn()
+    public async Task ReplacedSymbol_NamesTheLineThatTradesOnToACallerThatAsksForIt()
     {
         Replaced("OLDS", "NEWS", "XETR", "DE", "Renumbered AG");
         Replaced("OLDM", "NEWM", "MTAA", "IT", "Renumbered SpA");
@@ -722,30 +728,26 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
 
         foreach (var symbol in new[] { "XETR:OLDS", "XETRA:olds", "OLDS.DE" })
         {
-            var found = await _repository.ResolveListing(symbol);
-            found.Error.Should().BeNull();
-            EquityListingSymbol.Display(found.Venue).Should().Be("XETR:NEWS", symbol);
+            (await _repository.FindReplacedListing(symbol))
+                .Should()
+                .Be(
+                    new ReplacedListing(
+                        symbol.ToUpperInvariant(),
+                        "XETR:NEWS",
+                        new DateOnly(2026, 9, 17)
+                    )
+                );
+            (await _repository.ResolveListing(symbol)).Stock.Should().BeNull(symbol);
+            (await _repository.ResolveListingIncludingRetired(symbol)).Stock.Should().BeNull();
         }
-        EquityListingSymbol
-            .Display((await _repository.ResolveListingIncludingRetired("XETR:OLDS")).Venue)
-            .Should()
-            .Be("XETR:NEWS");
-        EquityListingSymbol
-            .Display((await _repository.ResolveListing("XMIL:OLDM")).Venue)
-            .Should()
-            .Be("MTAA:NEWM");
-        (await _repository.FindVenuesForBareTicker("OLDS"))
-            .Venues.Select(venue => venue.Symbol)
-            .Should()
-            .Equal("XETR:NEWS");
-        // On another exchange the symbol is no line's, so the reply only points to the one that trades on.
-        var elsewhere = await _repository.ResolveListing("XPAR:OLDS");
-        elsewhere.Stock.Should().BeNull();
-        elsewhere.Error.Should().Contain("XETR:NEWS");
+        (await Successor("XMIL:OLDM")).Should().Be("MTAA:NEWM");
+        (await _repository.FindVenuesForBareTicker("OLDS")).Venues.Should().BeEmpty();
+        foreach (var symbol in new[] { "OLDS", "XPAR:OLDS", "XETR:NEWS", "NEWS.DE", "", null })
+            (await Successor(symbol)).Should().BeNull(symbol);
     }
 
     [Fact]
-    public async Task ReplacedSymbolSomethingElseClaims_IsNeverAnsweredFromTheSuccession()
+    public async Task ReplacedSymbolSomethingElseHasOrHad_NamesNothing()
     {
         Replaced("LIVE", "NEW1", "XETR", "DE", "Renumbered one");
         Venue("LIVE", "XETR", "DE", "Current holder");
@@ -763,43 +765,34 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
         );
         Replaced("SEG", "NEW4", "MTAA", "IT", "Renumbered four");
         Venue("SEG", "BGEM", "IT", "Holder on a sibling board");
+        Replaced("GONE", "NEW5", "XETR", "DE", "Renumbered five");
+        Venue("GONE", "XETR", "DE", "Withdrawn holder").Presentation.Listing.Active = false;
+        Replaced("TWICE", "NEW6", "XETR", "DE", "Renumbered six");
+        Replaced("TWICE", "NEW7", "XETR", "DE", "Renumbered seven");
+        Replaced("US", "NEW8", "XETR", "DE", "Renumbered eight");
+        Us("US.DE", "Holder of the dotted US ticker");
         await _dbContext.SaveChangesAsync();
 
+        foreach (var ticker in new[] { "LIVE", "HELD", "NAMED", "GONE", "TWICE" })
+        {
+            (await Successor($"XETR:{ticker}")).Should().BeNull(ticker);
+            (await Successor($"{ticker}.DE")).Should().BeNull(ticker);
+        }
+        (await Successor("MTAA:SEG")).Should().BeNull();
+        (await Successor("US.DE")).Should().BeNull();
+        (await Successor("XETR:US")).Should().Be("XETR:NEW8");
         (await _repository.ResolveListing("XETR:LIVE")).Stock.Name.Should().Be("Current holder");
-        (await _repository.ResolveListing("LIVE.DE")).Stock.Name.Should().Be("Current holder");
-        (await _repository.ResolveListing("XETR:HELD")).Stock.Should().BeNull();
-        (await _repository.ResolveListing("XETR:NAMED")).Stock.Name.Should().Be("Renamed holder");
-        (await _repository.ResolveListing("MTAA:SEG"))
-            .Stock.Name.Should()
-            .Be("Holder on a sibling board");
-        (await _repository.FindVenuesForBareTicker("LIVE"))
-            .Venues.Select(venue => venue.Symbol)
-            .Should()
-            .Equal("XETR:LIVE");
     }
 
     [Fact]
-    public async Task TwoReplacedLinesUnderOneSymbol_AnswerNothing()
-    {
-        Replaced("TWICE", "NEW1", "XETR", "DE", "Renumbered one");
-        Replaced("TWICE", "NEW2", "XETR", "DE", "Renumbered two");
-        await _dbContext.SaveChangesAsync();
-
-        (await _repository.ResolveListing("XETR:TWICE")).Stock.Should().BeNull();
-        (await _repository.ResolveListing("TWICE.DE")).Stock.Should().BeNull();
-        (await _repository.FindVenuesForBareTicker("TWICE")).Venues.Should().BeEmpty();
-    }
-
-    // The table names a line only while that line itself answers its own symbol.
-    [Fact]
-    public async Task ASuccessorThatNoLongerTradesOrIsUnverified_AnswersNothing()
+    public async Task ASuccessorThatNoLongerTradesOrIsUnverified_NamesNothing()
     {
         Replaced("OLD1", "NEW1", "XETR", "DE", "Ended since").Active = false;
         Replaced("OLD2", "NEW2", "XETR", "DE", "Unverified since").IdentityState =
             EquityIdentityState.Legacy;
         await _dbContext.SaveChangesAsync();
 
-        (await _repository.ResolveListing("XETR:OLD1")).Stock.Should().BeNull();
-        (await _repository.ResolveListing("XETR:OLD2")).Stock.Should().BeNull();
+        (await Successor("XETR:OLD1")).Should().BeNull();
+        (await Successor("XETR:OLD2")).Should().BeNull();
     }
 }

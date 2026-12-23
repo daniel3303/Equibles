@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.BusinessLogic.Directory;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
@@ -135,7 +136,10 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
     private readonly Gleif _gleif = new();
     private readonly ShareList _list = new();
 
-    private ServiceProvider Services() =>
+    private ServiceProvider Services() => Services<EquityListingSuccessionManager>();
+
+    private ServiceProvider Services<TSuccessions>()
+        where TSuccessions : EquityListingSuccessionManager =>
         new ServiceCollection()
             .AddLogging()
             .AddSingleton<TimeProvider>(_clock)
@@ -150,7 +154,8 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
             .AddSingleton<IEquityMarketDirectorySource>(_list)
             .AddScoped<EquityDirectoryIdentityImporter>()
             .AddScoped<EquityDirectorySnapshotManager>()
-            .AddScoped<EquityListingSuccessionManager>()
+            .AddScoped<EquityListingSuccessionManager, TSuccessions>()
+            .AddSingleton<Interruption>()
             .AddScoped<EquityMarketDirectoryRowPreparer>()
             .AddScoped<EquityMarketDirectoryImporter>()
             .AddSingleton<EquityMarketPassGate>()
@@ -801,12 +806,11 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
             );
         await using var db = Fixture.CreateDbContext();
         var issuers = new EquityIssuerRepository(db);
-        foreach (var symbol in new[] { "XSTO:SVEAF", "XSTO:SVEAF-B", "SVEAF.ST" })
-            (await issuers.ResolveListing(symbol)).Venue.Id.Should().Be(now.Id, symbol);
-        (await issuers.FindVenuesForBareTicker("SVEAF"))
-            .Venues.Select(venue => venue.Symbol)
-            .Should()
-            .Equal("XSTO:SVEAF-B");
+        foreach (var symbol in new[] { "XSTO:SVEAF", "SVEAF.ST" })
+            (await issuers.FindReplacedListing(symbol))
+                .Should()
+                .Be(new ReplacedListing(symbol, "XSTO:SVEAF-B", new DateOnly(2026, 9, 18)));
+        (await issuers.ResolveListing("XSTO:SVEAF-B")).Venue.Id.Should().Be(now.Id);
         // It is no recorded symbol of the new line, so nothing that reads those joins the two lines.
         var recordedSymbols = await issuers.GetListingTickerAliases().CountAsync();
         recordedSymbols.Should().Be(0);
@@ -819,6 +823,44 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         (kept.EquityListingId, kept.RecordedAt)
             .Should()
             .Be((succession.EquityListingId, succession.RecordedAt));
+        (await Lines()).Select(State).Should().BeEquivalentTo(lines.Select(State));
+    }
+
+    // Both lines stood when the notice was followed. The old one's end is saved, and the process stops before the succession
+    // is: the day's reading of the stored notices finds exactly that state and records it.
+    [Fact]
+    public async Task ASwapInterruptedBetweenTheEndAndTheSuccession_IsFinishedByTheDailyPass()
+    {
+        await using var services = Services<InterruptedSuccessions>();
+        await Listed(services, Sveafastigheter, "main");
+        await Listed(services, SveafastigheterAfter, "main");
+        await RefreshedAt("2026-09-17T09:00:00Z");
+        await End(Sveafastigheter, "XSTO", "2026-09-17T23:59:59Z");
+        await DbContext
+            .Set<FirdsInstrumentRecord>()
+            .Where(row => row.Isin == SveafastigheterAfter.Isin)
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(row => row.FirstTradeDate, Utc("2026-09-18T06:00:00Z"))
+            );
+        await Store(services, Sveafastigheter);
+        var interruption = services.GetRequiredService<Interruption>();
+        interruption.Pending = true;
+
+        await Apply(services, Sveafastigheter, Utc("2026-09-18T12:00:00Z"));
+
+        interruption.Pending.Should().BeFalse("the write of the succession was reached and stopped");
+        var lines = await Lines();
+        Line(lines, Sveafastigheter, "XSTO").Active.Should().BeFalse();
+        Line(lines, SveafastigheterAfter, "XSTO").Active.Should().BeTrue();
+        (await Successions()).Should().BeEmpty();
+
+        (await RecordSuccessions(services, Sveafastigheter)).Should().Be(1);
+
+        (await Successions())
+            .Should()
+            .ContainSingle()
+            .Which.EquityListingId.Should()
+            .Be(Line(lines, SveafastigheterAfter, "XSTO").Id);
         (await Lines()).Select(State).Should().BeEquivalentTo(lines.Select(State));
     }
 
@@ -1067,6 +1109,28 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         return services
             .GetRequiredService<NordicNoticeApplier>()
             .Apply(company.Market, CancellationToken.None);
+    }
+
+    private sealed class Interruption
+    {
+        public bool Pending { get; set; }
+    }
+
+    private sealed class InterruptedSuccessions(
+        IServiceScopeFactory scopeFactory,
+        Interruption interruption
+    ) : EquityListingSuccessionManager(scopeFactory)
+    {
+        public override Task<bool> Record(
+            EquityListingSuccessionInput input,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (!interruption.Pending)
+                return base.Record(input, cancellationToken);
+            interruption.Pending = false;
+            throw new InvalidOperationException("The process stopped here.");
+        }
     }
 
     private static Task<int> RecordSuccessions(ServiceProvider services, Company company) =>

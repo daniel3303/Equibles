@@ -908,6 +908,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateOnly>("EffectiveOn")
                         .HasColumnType("date");
 
+                    b.Property<Guid>("EquityIssuerId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("EquityListingId")
                         .HasColumnType("uuid");
 
@@ -921,6 +924,11 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<DateTime>("RecordedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SuccessorIsin")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("character varying(12)");
 
                     b.Property<string>("Ticker")
                         .IsRequired()

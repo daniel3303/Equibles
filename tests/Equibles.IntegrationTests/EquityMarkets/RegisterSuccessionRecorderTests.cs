@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.BusinessLogic.Directory;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
@@ -21,6 +22,7 @@ public class RegisterSuccessionRecorderTests(ParadeDbFixture fixture) : ParadeDb
     private const string Old = "DE000A2YNT30";
     private const string New = "DE000A41YHG1";
     private const string Lei = "8945004EL7WZK3ERG181";
+    private const string MedondoLei = "529900NZYUC5IBOIDC88";
     private static readonly DateTime Now = Utc("2026-12-23T12:00:00Z");
     private static readonly EquityMarket Xetra = EquityMarketCatalog.TryGet("xetra");
 
@@ -60,7 +62,10 @@ public class RegisterSuccessionRecorderTests(ParadeDbFixture fixture) : ParadeDb
         (await Lines()).Should().Equal(before);
         await using var db = Fixture.CreateDbContext();
         var issuers = new EquityIssuerRepository(db);
-        (await issuers.ResolveListing("XETR:ACT")).Venue.Ticker.Should().Be("ACT0");
+        (await issuers.FindReplacedListing("XETR:ACT"))
+            .Should()
+            .Be(new ReplacedListing("XETR:ACT", "XETR:ACT0", new DateOnly(2026, 9, 17)));
+        (await issuers.ResolveListing("XETR:ACT")).Venue.Should().BeNull();
         (await issuers.GetListingTickerAliases().AnyAsync()).Should().BeFalse();
     }
 
@@ -138,12 +143,38 @@ public class RegisterSuccessionRecorderTests(ParadeDbFixture fixture) : ParadeDb
             .Be((EquityListingSuccessionEvidence.ExchangeNotice, stated.Id));
     }
 
+    // A market's candidates are read together, so what another company lists must not weigh on this one's proof.
     [Fact]
-    public async Task ANoticeOfAnotherLineUnderTheSameSymbol_TakesTheRegistersPlace()
+    public async Task TwoCompaniesInOnePass_AreEachProvenFromTheirOwnLinesAlone()
     {
         await using var services = Services();
         await Alzchem();
-        await Record(services);
+        await Medondo();
+
+        (await Record(services)).Should().Be(2);
+
+        (await Successions())
+            .Select(row => (row.Ticker, row.ReplacedIsin, row.EffectiveOn))
+            .Should()
+            .BeEquivalentTo([
+                ("ACT", Old, new DateOnly(2026, 9, 17)),
+                ("AMI", "DE0008131350", new DateOnly(2026, 10, 26)),
+            ]);
+    }
+
+    // Two companies' lines had the symbol one after the other: each claim stands on its own evidence, whichever came first,
+    // so the symbol names neither.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ANoticeOfAnotherCompanysLineUnderTheSameSymbol_LeavesBothClaimsAndNoAnswer(
+        bool registerFirst
+    )
+    {
+        await using var services = Services();
+        await Alzchem();
+        if (registerFirst)
+            (await Record(services)).Should().Be(1);
         var issuer = Issuer("Another company", "DE0008131350", "ACT", active: false);
         AddLine(issuer, "DE000A41YGH1", "ACT9", active: true);
         await DbContext.SaveChangesAsync();
@@ -154,13 +185,67 @@ public class RegisterSuccessionRecorderTests(ParadeDbFixture fixture) : ParadeDb
         };
 
         (await Write(services, notice)).Should().BeTrue();
-        (await Record(services)).Should().Be(0);
+        (await Record(services)).Should().Be(registerFirst ? 0 : 1);
 
         (await Successions())
+            .Select(row => row.ReplacedIsin)
             .Should()
-            .ContainSingle()
-            .Which.ReplacedIsin.Should()
-            .Be("DE0008131350");
+            .BeEquivalentTo(Old, "DE0008131350");
+        (await Named("XETR:ACT")).Should().BeNull();
+    }
+
+    // The register is corrected: the company had a second class on the market when the lines changed.
+    [Fact]
+    public async Task ARegisterClaimWhoseProofNoLongerHolds_IsTakenBackByTheNextPass()
+    {
+        await using var services = Services();
+        await Alzchem();
+        await Medondo();
+        (await Record(services)).Should().Be(2);
+        (await Named("XETR:ACT")).Should().Be("XETR:ACT0");
+        var second = Row("DE000CBK1001", "EPVUFB", "2020-01-02T06:00:00Z", null);
+        DbContext.Add(second);
+        await DbContext.SaveChangesAsync();
+
+        (await Record(services)).Should().Be(0);
+
+        (await Successions()).Should().ContainSingle().Which.Ticker.Should().Be("AMI");
+        (await Named("XETR:ACT")).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("the listing is bound to another security")]
+    [InlineData("its security states another ISIN")]
+    [InlineData("its security is another company's")]
+    public async Task ASuccessorThatIsNoLongerTheLineProven_AnswersNothing(string because)
+    {
+        await using var services = Services();
+        var (issuer, _, now) = await Alzchem();
+        (await Record(services)).Should().Be(1);
+        // Another line presents the company, so the successor can be moved.
+        issuer.Presentation.Listing = AddLine(issuer, "DE000CBK1001", "ACT3", active: true);
+        issuer.Presentation.EquityListingId = issuer.Presentation.Listing.Id;
+        await DbContext.SaveChangesAsync();
+        (await Named("XETR:ACT")).Should().Be("XETR:ACT0");
+        switch (because)
+        {
+            case "the listing is bound to another security":
+                now.Security = issuer.Presentation.Listing.Security;
+                now.EquitySecurityId = now.Security.Id;
+                break;
+            case "its security states another ISIN":
+                now.Security.Isin = "DE000A41YGH1";
+                break;
+            case "its security is another company's":
+                var other = new EquityIssuer { Name = "Another company" };
+                DbContext.Add(other);
+                now.Security.Issuer = other;
+                now.Security.EquityIssuerId = other.Id;
+                break;
+        }
+        await DbContext.SaveChangesAsync();
+
+        (await Named("XETR:ACT")).Should().BeNull(because);
     }
 
     [Fact]
@@ -181,8 +266,7 @@ public class RegisterSuccessionRecorderTests(ParadeDbFixture fixture) : ParadeDb
         (await Write(services, another)).Should().BeTrue();
 
         (await Successions()).Should().HaveCount(2);
-        await using var db = Fixture.CreateDbContext();
-        (await new EquityIssuerRepository(db).ResolveListing("XETR:ACT")).Stock.Should().BeNull();
+        (await Named("XETR:ACT")).Should().BeNull();
     }
 
     [Fact]
@@ -256,6 +340,24 @@ public class RegisterSuccessionRecorderTests(ParadeDbFixture fixture) : ParadeDb
         return (issuer, old, issuer.Presentation.Listing);
     }
 
+    // medondo's two lines, on the market's other register venue.
+    private async Task Medondo()
+    {
+        const string old = "DE0008131350";
+        const string now = "DE000A41YGH1";
+        AddLine(Issuer("medondo holding AG", now, "AMI0", active: true), old, "AMI", active: false);
+        DbContext.Add(Row(old, "ESVUFB", "2021-02-01T06:00:00Z", "2026-10-23T21:59:59Z", MedondoLei, "XETB"));
+        DbContext.Add(Row(now, "ESVUFB", "2026-10-26T06:00:00Z", null, MedondoLei, "XETB"));
+        await DbContext.SaveChangesAsync();
+    }
+
+    // The line a caller of the symbol is told took over.
+    private async Task<string> Named(string symbol)
+    {
+        await using var db = Fixture.CreateDbContext();
+        return (await new EquityIssuerRepository(db).FindReplacedListing(symbol))?.Successor;
+    }
+
     private EquityIssuer Issuer(string name, string isin, string ticker, bool active)
     {
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
@@ -299,13 +401,20 @@ public class RegisterSuccessionRecorderTests(ParadeDbFixture fixture) : ParadeDb
         return listing;
     }
 
-    private static FirdsInstrumentRecord Row(string isin, string cfi, string first, string ended) =>
+    private static FirdsInstrumentRecord Row(
+        string isin,
+        string cfi,
+        string first,
+        string ended,
+        string lei = Lei,
+        string mic = "XETA"
+    ) =>
         new()
         {
             Authority = "ESMA",
             Isin = isin,
-            Mic = "XETA",
-            Lei = Lei,
+            Mic = mic,
+            Lei = lei,
             Cfi = cfi,
             Currency = "EUR",
             FirstTradeDate = Utc(first),

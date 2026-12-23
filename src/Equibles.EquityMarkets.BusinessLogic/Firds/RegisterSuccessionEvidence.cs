@@ -13,7 +13,8 @@ public static class RegisterSuccessionEvidence
     /// <summary>
     /// The first day the register admits the new line, with the venue code both lines are filed under; null when the
     /// rows prove nothing. <paramref name="rows"/> holds every row of both ISINs, in any register on any venue, and
-    /// every equity row the market's register files on its venues for the lines' issuer.
+    /// every equity row the market's register files on its venues for the lines' issuer; rows of other issuers beside
+    /// them say nothing about this pair.
     /// </summary>
     public static (DateOnly EffectiveOn, string Venue)? Prove(
         EquityMarket market,
@@ -26,6 +27,13 @@ public static class RegisterSuccessionEvidence
         var zone = TimeZoneInfo.FindSystemTimeZoneById(market.TimeZoneId);
         var onMarket = rows.Where(row => market.IsFirdsVenue(row.Mic)).ToList();
         var filed = onMarket.Where(row => row.Authority == market.FirdsAuthority).ToList();
+        // The pair's own issuer, as the market's register files either line; another register can file one under a bank.
+        var issuers = filed
+            .Where(row =>
+                row.Lei != null && (row.Isin == replacedIsin || row.Isin == successorIsin)
+            )
+            .Select(row => row.Lei)
+            .ToHashSet(StringComparer.Ordinal);
         foreach (var successor in filed.Where(row => row.Isin == successorIsin))
         {
             var replaced = filed.SingleOrDefault(row =>
@@ -58,6 +66,8 @@ public static class RegisterSuccessionEvidence
         bool StandsBeside(FirdsInstrumentRecord row, DateOnly ended, DateOnly started) =>
             row.Isin != replacedIsin
             && row.Isin != successorIsin
+            && row.Lei != null
+            && issuers.Contains(row.Lei)
             && row.Cfi.StartsWith('E')
             && !(FirstDay(row, zone) > started)
             && !(End(row) < ended);

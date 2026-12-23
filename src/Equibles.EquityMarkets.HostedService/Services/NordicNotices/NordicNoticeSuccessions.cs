@@ -22,22 +22,17 @@ public class NordicNoticeSuccessions(
     {
         var now = clock.GetUtcNow().UtcDateTime;
         var notices = await archive.Read(now - NoticeLead, cancellationToken);
-        var recorded = 0;
-        foreach (
-            var claim in NordicNoticeTimeline.Standing(
-                NordicNoticeApplier.Market(nasdaq),
-                nasdaq,
-                notices,
-                DateTime.MinValue
-            )
-        )
-        {
-            if (
+        var changes = NordicNoticeTimeline
+            .Standing(NordicNoticeApplier.Market(nasdaq), nasdaq, notices, DateTime.MinValue)
+            .Where(claim =>
                 claim.Step == NordicNoticeStep.IsinChange
                 && claim.Held == null
                 && claim.EffectiveAt <= now
-                && await Record(nasdaq, claim, cancellationToken)
-            )
+            );
+        var recorded = 0;
+        foreach (var claim in changes)
+        {
+            if (await Record(nasdaq, claim, cancellationToken))
                 recorded++;
         }
         return recorded;
@@ -51,6 +46,8 @@ public class NordicNoticeSuccessions(
     )
     {
         var stated = claim.Event;
+        if (stated.FirstTradingDay is not { } firstDay)
+            return false;
         await using var scope = scopeFactory.CreateAsyncScope();
         return await scope
             .ServiceProvider.GetRequiredService<EquityListingSuccessionManager>()
@@ -66,7 +63,7 @@ public class NordicNoticeSuccessions(
                             : EquityMarketDirectorySymbol.Normalize(stated.FormerSymbol),
                     Evidence = EquityListingSuccessionEvidence.ExchangeNotice,
                     EvidenceSource = claim.Notice.Address.ToString(),
-                    EffectiveOn = stated.FirstTradingDay.Value,
+                    EffectiveOn = firstDay,
                 },
                 cancellationToken
             );

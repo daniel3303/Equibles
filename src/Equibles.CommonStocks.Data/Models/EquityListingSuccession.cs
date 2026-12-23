@@ -25,6 +25,13 @@ public class EquityListingSuccession
     public Guid EquityListingId { get; set; }
     public virtual EquityListing Listing { get; set; }
 
+    // What the evidence proved the listing to be. A directory can later move a listing to another security, a security to
+    // another ISIN or company; the claim answers only while the listing is still this one. No foreign key: a company
+    // merged into another leaves the claim silent rather than blocked.
+    [Required, MaxLength(12)]
+    public string SuccessorIsin { get; set; }
+    public Guid EquityIssuerId { get; set; }
+
     public EquityListingSuccessionEvidence Evidence { get; set; }
 
     // The notice's address, or the register rows the succession was read from.

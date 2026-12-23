@@ -73,8 +73,77 @@ public class EquityListingSuccessionManager(IServiceScopeFactory scopeFactory)
         return stored;
     }
 
-    // Adds the claim to the caller's unit of work, which holds the directory. A notice governs: it takes the place of what
-    // the register was read to say of either line or of the symbol, and the register never answers beside one.
+    /// <summary>
+    /// Takes back what the register was read to say of the venues' lines, except the claims it still proves, so a claim
+    /// never outlives its proof. A notice's claim is the notice's to withdraw.
+    /// </summary>
+    public virtual async Task RetractRegister(
+        IReadOnlyCollection<string> venues,
+        IReadOnlyCollection<EquityListingSuccessionInput> proven,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var issuers = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+        var claims = await RegisterClaims(issuers, venues).ToListAsync(cancellationToken);
+        var unproven = claims.Where(claim => !StillProven(claim)).ToList();
+        if (unproven.Count == 0)
+            return;
+        // Every claim is stored under its successor's issuer row, so the rows are locked one at a time as a claim is.
+        foreach (var claim in unproven)
+        {
+            await using var write = scopeFactory.CreateAsyncScope();
+            var held = write.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+            await using var transaction = await held.BeginDirectoryIdentityHold(
+                claim.Listing.Security.EquityIssuerId,
+                cancellationToken
+            );
+            var current = await RegisterClaims(held, venues)
+                .SingleOrDefaultAsync(
+                    row =>
+                        row.MarketIdentifierCode == claim.MarketIdentifierCode
+                        && row.ReplacedIsin == claim.ReplacedIsin,
+                    cancellationToken
+                );
+            if (current == null || StillProven(current))
+                continue;
+            held.RemoveListingSuccession(current);
+            await held.SaveChanges();
+            if (transaction != null)
+                await transaction.CommitAsync(cancellationToken);
+        }
+
+        bool StillProven(EquityListingSuccession claim) =>
+            StillNames(claim, claim.Listing)
+            && proven.Any(pair =>
+                pair.MarketIdentifierCode == claim.MarketIdentifierCode
+                && pair.ReplacedIsin == claim.ReplacedIsin
+                && pair.SuccessorIsin == claim.SuccessorIsin
+                && pair.EffectiveOn == claim.EffectiveOn
+            );
+    }
+
+    private static IQueryable<EquityListingSuccession> RegisterClaims(
+        EquityIssuerRepository issuers,
+        IReadOnlyCollection<string> venues
+    ) =>
+        issuers
+            .GetListingSuccessions()
+            .Include(claim => claim.Listing)
+                .ThenInclude(listing => listing.Security)
+            .Where(claim =>
+                claim.Evidence == EquityListingSuccessionEvidence.InstrumentRegister
+                && venues.Contains(claim.MarketIdentifierCode)
+            );
+
+    private static bool StillNames(EquityListingSuccession claim, EquityListing successor) =>
+        claim.EquityListingId == successor.Id
+        && claim.SuccessorIsin == successor.Security.Isin
+        && claim.EquityIssuerId == successor.Security.EquityIssuerId;
+
+    // Adds the claim to the caller's unit of work, which holds the directory. A notice governs what the register was read
+    // to say of the same replaced line or the same successor, and nothing else: another line's claim under the same symbol
+    // stands on its own evidence, and the symbol then names neither.
     internal static async Task<bool> Store(
         EquityIssuerRepository issuers,
         EquityListing replaced,
@@ -94,11 +163,7 @@ public class EquityListingSuccessionManager(IServiceScopeFactory scopeFactory)
             .GetListingSuccessions()
             .Where(row =>
                 row.MarketIdentifierCode == venue
-                && (
-                    row.ReplacedIsin == isin
-                    || row.Ticker == ticker
-                    || row.EquityListingId == successor.Id
-                )
+                && (row.ReplacedIsin == isin || row.EquityListingId == successor.Id)
             )
             .ToListAsync(cancellationToken);
         var recorded = related.SingleOrDefault(row => row.ReplacedIsin == isin);
@@ -113,17 +178,11 @@ public class EquityListingSuccessionManager(IServiceScopeFactory scopeFactory)
                 issuers.RemoveListingSuccession(read);
             if (
                 recorded?.Evidence == EquityListingSuccessionEvidence.ExchangeNotice
-                && recorded.EquityListingId == successor.Id
+                && StillNames(recorded, successor)
             )
                 return false;
         }
-        else if (
-            recorded != null
-            || related.Any(row =>
-                row.Evidence == EquityListingSuccessionEvidence.ExchangeNotice
-                || row.EquityListingId == successor.Id
-            )
-        )
+        else if (related.Count > 0)
             return false;
         // The successor answers its own symbol as a live line does.
         if (ticker == successor.Ticker)
@@ -144,6 +203,8 @@ public class EquityListingSuccessionManager(IServiceScopeFactory scopeFactory)
         recorded.Ticker = ticker;
         recorded.Listing = successor;
         recorded.EquityListingId = successor.Id;
+        recorded.SuccessorIsin = successor.Security.Isin;
+        recorded.EquityIssuerId = successor.Security.EquityIssuerId;
         recorded.Evidence = evidence;
         recorded.EvidenceSource = evidenceSource;
         recorded.EffectiveOn = effectiveOn;
