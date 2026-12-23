@@ -32,13 +32,16 @@ public static class UsEquityDirectory
     public static bool IsMainUsLine(EquityListing listing) =>
         listing?.MarketCountryCode == "US" && MainLine(listing.Security?.Issuer)?.Id == listing.Id;
 
-    // No presentation keeps a US line as the previous one except a home listing that stands in for it.
+    // The previous line counts only behind a listing outside the US: a company that moved from one US line to another also
+    // keeps the line it left as the previous one, and has one main line all the same.
     public static Expression<Func<EquityListing, bool>> IsMainUsLineInQueries { get; } =
         listing =>
             listing.MarketCountryCode == "US"
             && (
                 listing.Presentation != null
                 || listing.Security.Issuer.Presentation.PreviousEquityListingId == listing.Id
+                    && listing.Security.Issuer.Presentation.Listing.MarketCountryCode != null
+                    && listing.Security.Issuer.Presentation.Listing.MarketCountryCode != "US"
             );
 
     /// <summary>

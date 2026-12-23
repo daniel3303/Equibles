@@ -115,6 +115,36 @@ public class UsEquityDirectoryMainLineQueryTests
             .Be(1);
     }
 
+    // A directory rule keeps the healthy line it left as the previous one, also between two US lines.
+    [Fact]
+    public async Task IsMainUsLine_MovedFromOneUsLineToAnother_IsOneLineInMemoryAndInQueries()
+    {
+        await using var context = Context(options =>
+            options.UseInMemoryDatabase(Guid.NewGuid().ToString())
+        );
+        var moved = Company(us: "OLDF", home: null);
+        var old = moved.Presentation.Listing;
+        UsEquityDirectory.SelectPrimary(moved, "NEWF");
+        moved.Presentation.PreviousListing = old;
+        context.Add(moved);
+        await context.SaveChangesAsync();
+        moved.Presentation.PreviousEquityListingId.Should().Be(old.Id);
+
+        var inQuery = await context
+            .Set<EquityListing>()
+            .Where(listing => UsEquityDirectory.IsMainUsLine(listing))
+            .Select(listing => listing.Ticker)
+            .ToListAsync();
+
+        inQuery.Should().Equal("NEWF");
+        moved
+            .Securities.SelectMany(security => security.Listings)
+            .Where(UsEquityDirectory.IsMainUsLine)
+            .Select(listing => listing.Ticker)
+            .Should()
+            .Equal(inQuery);
+    }
+
     [Fact]
     public void MainLine_ReadInsideAQuery_IsAnsweredByTheDatabase()
     {

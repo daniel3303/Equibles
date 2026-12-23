@@ -66,7 +66,9 @@ public static class DocumentTickerQueryExtensions
                 context
                     .Set<EquityIssuerPresentation>()
                     .Where(presentation =>
-                        presentation.PreviousListing.MarketCountryCode == "US"
+                        presentation.Listing.MarketCountryCode != null
+                        && presentation.Listing.MarketCountryCode != "US"
+                        && presentation.PreviousListing.MarketCountryCode == "US"
                         && presentation.PreviousListing.Ticker == symbol
                     )
                     .Select(presentation => new

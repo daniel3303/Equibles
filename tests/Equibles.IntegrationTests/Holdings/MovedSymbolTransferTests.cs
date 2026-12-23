@@ -105,6 +105,47 @@ public class MovedSymbolTransferTests : IAsyncLifetime
         (await read.Set<AumQuarterlySnapshot>().SingleAsync()).DirtyAt.Should().NotBeNull();
     }
 
+    // A line the company left for another US line is no main line, so its positions name it.
+    [Fact]
+    public async Task Transfer_FundsFormerMainSymbol_KeepsTheLabelOnTheMovedPositions()
+    {
+        var etc = await SeedIssuer("Exchange Traded Concepts Trust", "1452937", gone: "BITQ");
+        var bitwise = await SeedIssuer(
+            "Bitwise Funds Trust",
+            "1928561",
+            main: "BITW",
+            lists: "BITQ"
+        );
+        await using (var move = FreshContext())
+        {
+            var former = await move.Set<EquityListing>()
+                .Where(line => line.Security.EquityIssuerId == bitwise && line.Ticker == "BITQ")
+                .Select(line => (Guid?)line.Id)
+                .SingleAsync();
+            await move.Set<EquityIssuerPresentation>()
+                .Where(row => row.EquityIssuerId == bitwise)
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(row => row.PreviousEquityListingId, former)
+                );
+        }
+        await SeedClaim(etc, "BITQ", "09175C103");
+        await SeedSpan("09175C103", "BITQ", new(2025, 10, 28), new(2026, 11, 30));
+        await SeedReport(
+            "BITQ",
+            "S000093581",
+            "1928561",
+            "529900RV5VBFAXYSZE05",
+            new(2025, 12, 31)
+        );
+        var fund = await SeedHolding(etc, "BITQ", "09175C103", new(2025, 12, 31));
+
+        await Transfer();
+
+        var moved = await Reload(fund);
+        moved.EquityIssuerId.Should().Be(bitwise);
+        moved.ListedTicker.Should().Be("BITQ");
+    }
+
     [Fact]
     public async Task Transfer_FundChangedItsSymbolToo_WritesTheLabelTheFundListsUnder()
     {

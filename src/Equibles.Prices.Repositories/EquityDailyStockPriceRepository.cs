@@ -24,7 +24,11 @@ public class EquityDailyStockPriceRepository : BaseRepository<EquityDailyStockPr
         // reaching each bar's issuer made a session's read two thirds slower.
         var stoodIn = DbContext
             .Set<EquityIssuerPresentation>()
-            .Where(row => row.PreviousEquityListingId != null)
+            .Where(row =>
+                row.PreviousEquityListingId != null
+                && row.Listing.MarketCountryCode != null
+                && row.Listing.MarketCountryCode != "US"
+            )
             .Select(row => row.PreviousEquityListingId.Value);
         return GetAllSeries()
             .Where(p =>

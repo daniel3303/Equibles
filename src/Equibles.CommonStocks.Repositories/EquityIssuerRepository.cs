@@ -50,7 +50,8 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                 && (
                     issuer.Presentation.Listing.MarketCountryCode == "US"
                         && issuer.Presentation.Listing.Active
-                    || issuer.Presentation.Listing.MarketCountryCode != "US"
+                    || issuer.Presentation.Listing.MarketCountryCode != null
+                        && issuer.Presentation.Listing.MarketCountryCode != "US"
                         && issuer.Presentation.PreviousListing.MarketCountryCode == "US"
                         && issuer.Presentation.PreviousListing.Active
                 )
@@ -84,6 +85,7 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                     presentations.Any(row => row.EquityListingId == listing.Id)
                     || presentations.Any(row =>
                         row.PreviousEquityListingId == listing.Id
+                        && row.Listing.MarketCountryCode != null
                         && row.Listing.MarketCountryCode != "US"
                     )
                 )
@@ -95,7 +97,8 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
         DbContext
             .Set<EquityIssuerPresentation>()
             .Where(row =>
-                row.Listing.MarketCountryCode != "US"
+                row.Listing.MarketCountryCode != null
+                && row.Listing.MarketCountryCode != "US"
                 && row.PreviousListing.MarketCountryCode == "US"
             )
             .Select(row => row.EquityIssuerId)
@@ -181,7 +184,8 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             .Set<EquityIssuerPresentation>()
             .AsNoTracking()
             .Where(row =>
-                row.Listing.MarketCountryCode != "US"
+                row.Listing.MarketCountryCode != null
+                && row.Listing.MarketCountryCode != "US"
                 && row.Listing.Active
                 && row.PreviousListing.MarketCountryCode == "US"
                 && row.PreviousListing.Active
@@ -1148,8 +1152,7 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             .Where(listing =>
                 listing.MarketCountryCode == "US"
                 && listing.IsDirectoryListed
-                && listing.Presentation == null
-                && listing.Id != listing.Security.Issuer.Presentation.PreviousEquityListingId
+                && !UsEquityDirectory.IsMainUsLine(listing)
             )
             .Select(listing => listing.Ticker);
 

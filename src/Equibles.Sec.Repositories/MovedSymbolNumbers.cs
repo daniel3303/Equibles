@@ -123,6 +123,9 @@ public static class MovedSymbolNumbers
             JOIN "EquitySecurity" AS s ON s."Id" = l."EquitySecurityId"
             LEFT JOIN "EquityIssuerPresentation" AS p
               ON l."Id" IN (p."EquityListingId", p."PreviousEquityListingId")
+             AND (l."Id" = p."EquityListingId"
+                  OR EXISTS (SELECT 1 FROM "EquityListing" AS shown
+                             WHERE shown."Id" = p."EquityListingId" AND shown."MarketCountryCode" <> 'US'))
              AND p."EquityIssuerId" = s."EquityIssuerId"
             WHERE l."MarketCountryCode" = 'US'
               AND ({symbols}::text[] IS NULL

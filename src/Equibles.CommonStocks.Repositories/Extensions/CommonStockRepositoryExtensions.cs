@@ -178,7 +178,8 @@ public static class CommonStockRepositoryExtensions
                     !claim.Listing.Active
                     || !(
                         claim.Presentation.MarketCountryCode == "US" && claim.Presentation.Active
-                        || claim.Presentation.MarketCountryCode != "US"
+                        || claim.Presentation.MarketCountryCode != null
+                            && claim.Presentation.MarketCountryCode != "US"
                             && claim.StoodInFor.MarketCountryCode == "US"
                             && claim.StoodInFor.Active
                     )
@@ -317,10 +318,7 @@ public static class CommonStockRepositoryExtensions
                 .Select(candidate => new
                 {
                     candidate.Name,
-                    Presentation = candidate.Presentation.Listing.MarketCountryCode != "US"
-                    && candidate.Presentation.PreviousListing.MarketCountryCode == "US"
-                        ? candidate.Presentation.PreviousListing
-                        : candidate.Presentation.Listing,
+                    Presentation = UsEquityDirectory.MainLine(candidate),
                     DelistedOn = candidate
                         .Securities.SelectMany(security => security.Listings)
                         .Where(listing =>

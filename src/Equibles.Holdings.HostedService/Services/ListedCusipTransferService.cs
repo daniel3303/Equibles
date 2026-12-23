@@ -172,7 +172,9 @@ public partial class ListedCusipTransferService
     /// nobody states. Holdings keep the CUSIP as filed, so each claimed CUSIP is looked up in
     /// every spelling of its letters' case, which the CUSIP index serves. N-PORT holdings are
     /// read inside a grouped lateral, one index read per CUSIP: joined flat, the planner may
-    /// prefer one scan of the whole holdings table.
+    /// prefer one scan of the whole holdings table. A company's main US line
+    /// is <c>UsEquityDirectory.IsMainUsLine</c> written in full: the previous line counts only while the
+    /// presented one is outside the US.
     /// </remarks>
     internal static IQueryable<ListedCusipTransferCandidate> BuildCandidateQuery(
         EquiblesFinancialDbContext dbContext,
@@ -199,7 +201,10 @@ public partial class ListedCusipTransferService
                                    OR l."DelistedOn" IS NOT NULL
                                    OR EXISTS (
                                        SELECT 1 FROM "EquityIssuerPresentation" AS p
-                                       WHERE l."Id" IN (p."EquityListingId", p."PreviousEquityListingId"))) AS "HeldBack",
+                                       WHERE l."Id" IN (p."EquityListingId", p."PreviousEquityListingId")
+                                         AND (l."Id" = p."EquityListingId"
+                                              OR EXISTS (SELECT 1 FROM "EquityListing" AS shown
+                                                         WHERE shown."Id" = p."EquityListingId" AND shown."MarketCountryCode" <> 'US')))) AS "HeldBack",
                            max(l."DelistedOn") AS "DelistedOn"
                     FROM "EquityListing" AS l
                     JOIN "EquitySecurity" AS s ON s."Id" = l."EquitySecurityId"
@@ -236,7 +241,10 @@ public partial class ListedCusipTransferService
                     SELECT min(s."EquityIssuerId"::text)::uuid AS "ToIssuerId",
                            count(DISTINCT s."EquityIssuerId") AS "Issuers",
                            bool_and(l."IsReferenceListed") AS "Reference",
-                           coalesce(bool_or(l."Id" IN (p."EquityListingId", p."PreviousEquityListingId")), false) AS "Presentation",
+                           coalesce(bool_or(l."Id" IN (p."EquityListingId", p."PreviousEquityListingId")
+                                            AND (l."Id" = p."EquityListingId"
+                                                 OR EXISTS (SELECT 1 FROM "EquityListing" AS shown
+                                                            WHERE shown."Id" = p."EquityListingId" AND shown."MarketCountryCode" <> 'US'))), false) AS "Presentation",
                            bool_or(s."Cusip" IS NOT NULL) AS "OwnCusip",
                            max(start."StartsOn") AS "SymbolStart"
                     FROM "EquityListing" AS l
@@ -261,6 +269,9 @@ public partial class ListedCusipTransferService
                        nullif(ltrim(issuer."Cik", '0'), '') AS "ToCik"
                 FROM "EquityIssuerPresentation" AS p
                 JOIN "EquityListing" AS l ON l."Id" IN (p."EquityListingId", p."PreviousEquityListingId")
+                 AND (l."Id" = p."EquityListingId"
+                      OR EXISTS (SELECT 1 FROM "EquityListing" AS shown
+                                 WHERE shown."Id" = p."EquityListingId" AND shown."MarketCountryCode" <> 'US'))
                 JOIN "EquitySecurity" AS s
                   ON s."Id" = l."EquitySecurityId" AND s."EquityIssuerId" = p."EquityIssuerId"
                 JOIN LATERAL (
@@ -275,6 +286,9 @@ public partial class ListedCusipTransferService
                     JOIN "EquitySecurity" AS ts ON ts."Id" = tl."EquitySecurityId"
                     LEFT JOIN "EquityIssuerPresentation" AS tp ON tp."EquityIssuerId" = ts."EquityIssuerId"
                                                                     AND tl."Id" IN (tp."EquityListingId", tp."PreviousEquityListingId")
+                      AND (tl."Id" = tp."EquityListingId"
+                           OR EXISTS (SELECT 1 FROM "EquityListing" AS shown
+                                      WHERE shown."Id" = tp."EquityListingId" AND shown."MarketCountryCode" <> 'US'))
                     LEFT JOIN "EquityListingSymbolStart" AS start
                       ON start."EquityListingId" = tl."Id" AND start."Ticker" = tl."Ticker"
                     WHERE tl."MarketCountryCode" = 'US' AND tl."Ticker" = l."Ticker"
@@ -310,6 +324,9 @@ public partial class ListedCusipTransferService
                   AND NOT EXISTS (
                       SELECT 1 FROM "EquityIssuerPresentation" AS tp
                       JOIN "EquityListing" AS tl ON tl."Id" IN (tp."EquityListingId", tp."PreviousEquityListingId")
+                       AND (tl."Id" = tp."EquityListingId"
+                            OR EXISTS (SELECT 1 FROM "EquityListing" AS shown
+                                       WHERE shown."Id" = tp."EquityListingId" AND shown."MarketCountryCode" <> 'US'))
                       JOIN "EquitySecurity" AS ts
                         ON ts."Id" = tl."EquitySecurityId"
                        AND ts."EquityIssuerId" = tp."EquityIssuerId"

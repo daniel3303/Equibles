@@ -62,6 +62,32 @@ public class EquityDailyStockPriceRepositoryPrimarySeriesScopeTests
         read.Should().Equal("AAPL");
     }
 
+    [Fact]
+    public async Task GetPrimarySeries_MovedFromOneUsLineToAnother_LeavesOutTheLineItLeft()
+    {
+        await using var db = NewDb();
+        EquityIssuer moved = EquityIssuerSeed.Create(
+            Ticker: "NEWT",
+            Name: "Moved Inc.",
+            SecondaryTickers: ["OLDT"]
+        );
+        var old = moved
+            .Securities.SelectMany(security => security.Listings)
+            .Single(listing => listing.Ticker == "OLDT");
+        moved.Presentation.PreviousListing = old;
+        db.Add(moved);
+        db.AddRange(Row(moved.Presentation.Listing, Date, "NEWT"), Row(old, Date, "OLDT"));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var read = await new EquityDailyStockPriceRepository(db)
+            .GetPrimarySeries()
+            .Select(price => price.SourceTicker)
+            .ToListAsync();
+
+        read.Should().Equal("NEWT");
+    }
+
     // The exact-ticker read names one listing from the loaded graph: the secondary series
     // never falls through to the primary, and a ticker two of the filer's US listings share
     // keeps answering with no series.
