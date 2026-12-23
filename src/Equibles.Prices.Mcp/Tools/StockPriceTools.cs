@@ -68,6 +68,8 @@ public class StockPriceTools
     // Optional closes newer than the stored bars; with none registered the latest-close answer keeps to the bars.
     private readonly INewerCloseSource _newerCloses;
 
+    private readonly ICloseSessionGapSource _closeGaps;
+
     public StockPriceTools(
         EquityDailyStockPriceRepository priceRepository,
         EquityIssuerRepository commonStockRepository,
@@ -78,12 +80,14 @@ public class StockPriceTools
         IEnumerable<ITechnicalIndicatorMarket> markets = null,
         IRetiredTickerSource retiredTickers = null,
         IEnumerable<IDailyRawCloseSource> rawCloses = null,
-        IEnumerable<INewerCloseSource> newerCloses = null
+        IEnumerable<INewerCloseSource> newerCloses = null,
+        IEnumerable<ICloseSessionGapSource> closeGaps = null
     )
     {
         _retiredTickers = retiredTickers;
         _rawCloses = rawCloses?.FirstOrDefault();
         _newerCloses = newerCloses?.FirstOrDefault();
+        _closeGaps = closeGaps?.FirstOrDefault();
         _priceRepository = priceRepository;
         _commonStockRepository = commonStockRepository;
         _stockSplitRepository = stockSplitRepository;
@@ -472,6 +476,8 @@ public class StockPriceTools
                         .ToListAsync();
                 }
 
+                var missingSessions = await MissingSessions(latestByTicker, hold);
+                var reportedGaps = new List<string>();
                 var splitsByIssuer = new IssuerSplitIndex(batchSplits);
                 // Two spellings of one venue listing (SAP.DE and XETR:SAP) answer one row.
                 var answeredVenueListings = new HashSet<Guid>();
@@ -544,7 +550,14 @@ public class StockPriceTools
                                 .GetByListing(listing.Venue.Id)
                                 .AnyAsync(p => p.Date > previous.Date && p.Date < price.Date)
                         );
-                    var previousClose = venueSessionSkipped
+                    var missing = listing.Venue != null
+                        && missingSessions.TryGetValue(listing.Venue.Id, out var gap)
+                        && (hold == null || gap < hold.Session)
+                        ? (DateOnly?)gap
+                        : null;
+                    if (missing is { } missingDate)
+                        reportedGaps.Add($"{rowSymbol} on {McpFormat.Invariant(missingDate, "yyyy-MM-dd")}");
+                    var previousClose = venueSessionSkipped || missing != null
                         ? null
                         : DayChangeBasis(
                             price,
@@ -657,6 +670,12 @@ public class StockPriceTools
                             + "than 12 days older or a stored session in between shows no trades. Every "
                             + "other row is in USD."
                     );
+                }
+
+                if (reportedGaps.Count > 0)
+                {
+                    result.AppendLine();
+                    result.AppendLine($"Sessions with no verified close: {string.Join(", ", reportedGaps)}.");
                 }
 
                 if (gapped)
@@ -856,6 +875,31 @@ public class StockPriceTools
             );
         }
         return newer.Select(row => row.ListingId).ToHashSet();
+    }
+
+    private async Task<IReadOnlyDictionary<Guid, DateOnly>> MissingSessions(
+        Dictionary<string, LatestPriceSelection> latest,
+        DailyBarHold hold
+    )
+    {
+        if (_closeGaps == null)
+            return new Dictionary<Guid, DateOnly>();
+
+        var venues = latest
+            .Values.Where(selection => selection.Listing.Venue is { Active: true })
+            .Select(selection =>
+                new LatestCloseSessions(
+                    selection.Listing.Venue.Id,
+                    selection.Listing.Venue.MarketIdentifierCode,
+                    selection.Price.Date,
+                    selection.Previous?.Date
+                )
+            )
+            .DistinctBy(listing => listing.ListingId)
+            .ToList();
+        return venues.Count == 0
+            ? new Dictionary<Guid, DateOnly>()
+            : await _closeGaps.GetMissingSessions(venues, hold);
     }
 
     public Task<string> GetLatestClosingPrices(string tickers) =>
