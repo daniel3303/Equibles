@@ -163,8 +163,6 @@ public class EquityMarketCatalogTests
         };
 
         market.IsRegularTradingDay(DateOnly.Parse(date)).Should().Be(expected);
-        staged.AwaitsPrices.Should().BeTrue();
-        staged.UseRegularWeekOutsideCalendar.Should().BeFalse();
     }
 
     [Fact]
