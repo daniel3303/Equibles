@@ -10,7 +10,8 @@ namespace Equibles.Holdings.HostedService.Services;
 
 /// <summary>
 /// Compares the holders of each candidate number with those of the numbers after it, once the
-/// archives were read for both. It reads stored filings only.
+/// archives were read for both and hold the reports of every quarter-end compared. It reads stored
+/// filings only.
 /// </summary>
 [Service]
 public class CusipHolderContinuityService(
@@ -79,13 +80,21 @@ public class CusipHolderContinuityService(
                 candidate.QuarterAfter
             );
             var stored = known[candidate.Id].ToDictionary(row => row.ComparedCusip);
+            var isReported = HolderContinuity.IsReported(quarters, newest);
             continuities.Delete(
-                stored.Values.Where(row => !candidate.ComparedCusips.Contains(row.ComparedCusip))
+                stored.Values.Where(row =>
+                    !isReported || !candidate.ComparedCusips.Contains(row.ComparedCusip)
+                )
             );
             var due = new List<(string Cusip, DateOnly Through)>();
             foreach (var compared in candidate.ComparedCusips)
             {
                 var through = BothReadThrough(candidate.Cusip, compared, quarters);
+                if (!HolderContinuity.IsReported(quarters, through))
+                {
+                    waiting++;
+                    continue;
+                }
                 var row = stored.GetValueOrDefault(compared);
                 if (row == null ? through >= newest : IsOutdated(row, candidate, quarters, through))
                     due.Add((compared, through.Value));

@@ -88,15 +88,16 @@ public sealed record HolderContinuityFigures(
     private static bool IsTelling(long quantity) =>
         quantity >= SmallestQuantity && quantity % RoundLot != 0;
 
-    // The most frequent ratio to three decimals, then the fraction near it that most filers match. The
-    // largest positions state it best, as each is rounded to a whole share.
+    // The most frequent ratio in thousandths, half up, then the fraction near it that most filers match.
+    // The largest positions state it best, as each is rounded to a whole share. Whole numbers and the
+    // tie-break make the answer independent of the order of the filers.
     private static (int Filers, string Ratio) MostAtOneRatio(
         IReadOnlyCollection<(long Old, long New)> changed
     )
     {
         var frequent = changed
             .Where(pair => (Int128)pair.New * 1000 >= pair.Old)
-            .GroupBy(pair => Math.Round((double)pair.New / pair.Old, 3))
+            .GroupBy(pair => ((Int128)pair.New * 2000 + pair.Old) / ((Int128)pair.Old * 2))
             .OrderByDescending(group => group.Count())
             .ThenByDescending(group => group.Max())
             .FirstOrDefault();
