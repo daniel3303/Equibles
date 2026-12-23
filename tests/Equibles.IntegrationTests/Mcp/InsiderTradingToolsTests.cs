@@ -1,12 +1,15 @@
+using System.Data.Common;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
+using Equibles.Data;
 using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Mcp.Tools;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -17,13 +20,15 @@ public class InsiderTradingToolsTests : ParadeDbMcpTestBase
     public InsiderTradingToolsTests(ParadeDbFixture fixture)
         : base(fixture) { }
 
-    private InsiderTradingTools Sut() =>
+    private InsiderTradingTools Sut() => Sut(DbContext);
+
+    private InsiderTradingTools Sut(EquiblesFinancialDbContext context) =>
         new(
-            new InsiderTransactionRepository(DbContext),
-            new InsiderOwnerRepository(DbContext),
-            new Form144FilingRepository(DbContext),
-            new EquityIssuerRepository(DbContext),
-            new StockSplitRepository(DbContext),
+            new InsiderTransactionRepository(context),
+            new InsiderOwnerRepository(context),
+            new Form144FilingRepository(context),
+            new EquityIssuerRepository(context),
+            new StockSplitRepository(context),
             ErrorManager,
             NullLogger<InsiderTradingTools>()
         );
@@ -215,6 +220,117 @@ public class InsiderTradingToolsTests : ParadeDbMcpTestBase
 
         dateNew.Should().BeLessThan(dateMid);
         dateMid.Should().BeLessThan(dateOld);
+    }
+
+    [Fact]
+    public async Task GetInsiderTransactions_RepairedPriceOf28Decimals_StatesTheDaysTotal()
+    {
+        // A repaired price is a quotient stored at full precision: Postgres adds such products to
+        // more digits than a .NET decimal holds.
+        EquityIssuer stock = CreateStock("SUM", "Sum Corp.");
+        var owner = CreateOwner();
+        await SeedStock(stock);
+        await SeedOwner(owner);
+        await SeedTransaction(
+            CreateTransaction(
+                stock,
+                owner,
+                shares: 3_000_000,
+                pricePerShare: 10m / 3m,
+                accessionNumber: "0001-24-000001"
+            )
+        );
+        await SeedTransaction(
+            CreateTransaction(
+                stock,
+                owner,
+                shares: 1_000_000,
+                pricePerShare: 6m,
+                accessionNumber: "0001-24-000002"
+            )
+        );
+
+        var result = await Sut().GetInsiderTransactions("SUM");
+
+        result
+            .Should()
+            .Contain(
+                "- 2024-06-14, John Doe, Buy, Common Stock: 2 prints, 4,000,000 shares, $16,000,000, average $4.00; 10b5-1 checked 0, not checked 0, not recorded 2"
+            )
+            .And.Contain("- John Doe, Buy: 2 prints, $16,000,000");
+    }
+
+    [Fact]
+    public async Task GetInsiderTransactions_PriceCorrectedWhileItReads_TotalsAndRowsAgree()
+    {
+        EquityIssuer stock = CreateStock("FIX", "Fix Corp.");
+        var owner = CreateOwner();
+        await SeedStock(stock);
+        await SeedOwner(owner);
+        await SeedTransaction(CreateTransaction(stock, owner, shares: 100, pricePerShare: 1_000m));
+        var correction = new CorrectionAfterTheTotals(async () =>
+        {
+            await using var writer = Fixture.CreateDbContext();
+            await writer
+                .Set<InsiderTransaction>()
+                .ExecuteUpdateAsync(set => set.SetProperty(t => t.PricePerShare, 10m));
+        });
+        await using var reading = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(correction)
+        );
+
+        var result = await Sut(reading).GetInsiderTransactions("FIX");
+
+        correction.Ran.Should().BeTrue();
+        result.Should().Contain("- John Doe, Buy: 1 print, $100,000");
+        result.Should().Contain("| 100 | $1,000.00 | $100,000 |");
+    }
+
+    // Commits a write once the statement that sums the transactions has answered.
+    private sealed class CorrectionAfterTheTotals(Func<Task> correct) : DbCommandInterceptor
+    {
+        public bool Ran { get; private set; }
+
+        public override async ValueTask<DbDataReader> ReaderExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            DbDataReader result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (
+                !Ran
+                && command.CommandText.Contains("InsiderTransaction", StringComparison.Ordinal)
+                && command.CommandText.Contains("GROUP BY", StringComparison.Ordinal)
+            )
+            {
+                Ran = true;
+                await correct();
+            }
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task GetInsiderTransactions_InsiderNameFilter_NarrowsTheTotals()
+    {
+        EquityIssuer stock = CreateStock("NAR", "Narrow Corp.");
+        var ann = CreateOwner("0001111101", "Ann Director");
+        var bob = CreateOwner("0001111102", "Bob Officer");
+        await SeedStock(stock);
+        await SeedOwner(ann);
+        await SeedOwner(bob);
+        await SeedTransaction(
+            CreateTransaction(stock, ann, shares: 100, accessionNumber: "0001-24-000001")
+        );
+        await SeedTransaction(
+            CreateTransaction(stock, bob, shares: 200, accessionNumber: "0001-24-000002")
+        );
+
+        var result = await Sut().GetInsiderTransactions("NAR", insiderName: "ann");
+
+        result.Should().Contain("- Ann Director, Buy: 1 print, $15,000");
+        result.Should().NotContain("Bob Officer");
     }
 
     [Fact]
