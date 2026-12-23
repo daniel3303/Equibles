@@ -22,6 +22,9 @@
     <None Update="Fred/Fixtures/*.html">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Update="Fred/Fixtures/*.pdf">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Update="GovernmentContracts/Fixtures/*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

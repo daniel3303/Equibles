@@ -14,7 +14,7 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261223053944_AddSecondLineMarker")]
+    [Migration("20261223060851_AddSecondLineMarker")]
     partial class AddSecondLineMarker
     {
         /// <inheritdoc />
@@ -2036,6 +2036,16 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<decimal>("Numerator")
                         .HasColumnType("numeric");
+
+                    b.Property<string>("PerShareEvidence")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateOnly?>("PerShareEvidenceAsOf")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime?>("PerShareEvidenceTime")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("PriceAdjustmentAppliedTime")
                         .HasColumnType("timestamp with time zone");
@@ -9324,6 +9334,9 @@ namespace Equibles.Migrations.Migrations
                         .HasColumnType("integer");
 
                     b.Property<int>("MatcherVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("StatedQuarterVersion")
                         .HasColumnType("integer");
 
                     b.HasKey("Id");

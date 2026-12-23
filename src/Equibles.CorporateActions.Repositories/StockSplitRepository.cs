@@ -55,14 +55,7 @@ public class StockSplitRepository : BaseRepository<StockSplit>
         DateTime time,
         CancellationToken cancellationToken
     ) =>
-        base.GetAll()
-            .Where(split =>
-                split.Id == judged.Id
-                && split.EffectiveDate == judged.EffectiveDate
-                && split.Numerator == judged.Numerator
-                && split.Denominator == judged.Denominator
-                && split.Source == judged.Source
-            )
+        StillAsJudged(judged)
             .ExecuteUpdateAsync(
                 setters =>
                     setters
@@ -73,6 +66,39 @@ public class StockSplitRepository : BaseRepository<StockSplit>
                             evidence == null ? null : time
                         ),
                 cancellationToken
+            );
+
+    /// <summary>
+    /// Records per-share evidence under the same guard as <see cref="SetShareCountEvidence"/>.
+    /// </summary>
+    public Task<int> SetPerShareEvidence(
+        StockSplit judged,
+        StockSplitPerShareEvidence? evidence,
+        DateOnly? asOf,
+        DateTime time,
+        CancellationToken cancellationToken
+    ) =>
+        StillAsJudged(judged)
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetProperty(split => split.PerShareEvidence, evidence)
+                        .SetProperty(split => split.PerShareEvidenceAsOf, asOf)
+                        .SetProperty(
+                            split => split.PerShareEvidenceTime,
+                            evidence == null ? null : time
+                        ),
+                cancellationToken
+            );
+
+    private IQueryable<StockSplit> StillAsJudged(StockSplit judged) =>
+        base.GetAll()
+            .Where(split =>
+                split.Id == judged.Id
+                && split.EffectiveDate == judged.EffectiveDate
+                && split.Numerator == judged.Numerator
+                && split.Denominator == judged.Denominator
+                && split.Source == judged.Source
             );
 
     public IQueryable<StockSplit> GetPendingPriceAdjustment()

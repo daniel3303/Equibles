@@ -53,7 +53,7 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         // Added by 20261115153855_AddEquityListingWasReferenceListed.
         builder.Entity<EquityListing>().Ignore(listing => listing.WasReferenceListed);
 
-        // Added by 20261223053944_AddSecondLineMarker.
+        // Added by 20261223060851_AddSecondLineMarker.
         builder.Entity<EquityListing>().Ignore(listing => listing.IsSecondLine);
         builder.Entity<EquityListing>().Ignore(listing => listing.SecondLineIsin);
 
@@ -78,6 +78,11 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Entity<StockSplit>().Ignore(split => split.ShareCountEvidence);
         builder.Entity<StockSplit>().Ignore(split => split.ShareCountEvidenceAsOf);
         builder.Entity<StockSplit>().Ignore(split => split.ShareCountEvidenceTime);
+
+        // Added by 20261222232335_SplitPerShareEvidence.
+        builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidence);
+        builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidenceAsOf);
+        builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidenceTime);
 
         // Added by 20261014214216_DocumentAcceptedAt.
         builder.Entity<Document>().Ignore(document => document.AcceptedAt);

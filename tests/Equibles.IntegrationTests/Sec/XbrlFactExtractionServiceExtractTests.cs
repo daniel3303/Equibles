@@ -288,7 +288,8 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                         DbContext
                             .Set<Document>()
                             .Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
-                        DbContext.Set<FinancialFactsSyncStatus>()
+                        DbContext.Set<FinancialFactsSyncStatus>(),
+                        DbContext.Set<IssuerSecurityRegistration>()
                     )
                     .CountAsync()
             )
@@ -998,14 +999,15 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             .Be(3);
         (await DbContext.Set<Error>().CountAsync()).Should().Be(0);
         await DbContext.Entry(document).ReloadAsync();
-        document.XbrlFactsVersion.Should().Be(XbrlFactExtractionService.PrecisionReplayVersion);
+        document.XbrlFactsVersion.Should().Be(XbrlFactExtractionService.CurrentVersion);
         (
             await XbrlFactsExtractionWorker
                 .SelectDueDocuments(
                     DbContext
                         .Set<Document>()
                         .Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
-                    DbContext.Set<FinancialFactsSyncStatus>()
+                    DbContext.Set<FinancialFactsSyncStatus>(),
+                    DbContext.Set<IssuerSecurityRegistration>()
                 )
                 .CountAsync()
         )
