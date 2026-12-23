@@ -141,10 +141,10 @@ public class CusipArchiveEvidenceService(
                                 row.LastSettledOn,
                                 row.QuarterAfter
                             )
-                            .Select(quarter => (cusip, (DateOnly?)quarter))
+                            .Select<DateOnly, (string, DateOnly?)>(quarter => (cusip, quarter))
                     )
             )
-            .Concat(whole.Select(cusip => (cusip, (DateOnly?)null)))
+            .Concat(whole.Select<string, (string, DateOnly?)>(cusip => (cusip, null)))
             .ToHashSet();
     }
 
