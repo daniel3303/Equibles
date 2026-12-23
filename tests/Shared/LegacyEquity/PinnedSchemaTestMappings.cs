@@ -131,14 +131,15 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
             .Ignore(presentation => presentation.SilentUsMovedOn);
 
         // Added by 20261209220213_AddEquityIssuerPreviousPresentation.
-        if (HasPreviousPresentation)
-            return;
-        builder
-            .Entity<EquityIssuerPresentation>()
-            .Ignore(presentation => presentation.PreviousListing);
-        builder
-            .Entity<EquityIssuerPresentation>()
-            .Ignore(presentation => presentation.PreviousEquityListingId);
+        if (!HasPreviousPresentation)
+        {
+            builder
+                .Entity<EquityIssuerPresentation>()
+                .Ignore(presentation => presentation.PreviousListing);
+            builder
+                .Entity<EquityIssuerPresentation>()
+                .Ignore(presentation => presentation.PreviousEquityListingId);
+        }
 
         // Added by 20261222235339_AddCusipHandoverVerdict.
         builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.Security);
