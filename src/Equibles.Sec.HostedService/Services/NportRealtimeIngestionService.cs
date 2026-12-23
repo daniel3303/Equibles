@@ -23,11 +23,11 @@ namespace Equibles.Sec.HostedService.Services;
 /// issuer-feed crawler never reaches them; without this sweep their funds — the largest holders of
 /// the most widely held stocks — never appear under "held by funds".
 ///
-/// Each swept filing keeps only the positions in stocks we already track (matched by CUSIP, the
-/// authoritative identifier — never name text); the rest of the fund's portfolio is dropped because
-/// the only consumer is the reverse "who holds this stock" lookup. A registrant that is itself a
-/// tracked stock is left to the issuer-feed crawler, which stores its reports at full fidelity, so
-/// the two paths never produce the same series twice.
+/// Each swept filing keeps the positions in stocks we already track (matched by CUSIP, the
+/// authoritative identifier — never name text) and every derivative contract, which states no
+/// identifier of its own to match; the rest of the fund's portfolio is dropped. A registrant that is
+/// itself a tracked stock is left to the issuer-feed crawler, which stores its reports at full
+/// fidelity, so the two paths never produce the same series twice.
 ///
 /// A series named in <see cref="NportFullFidelitySeries"/> is exempt from that narrowing and keeps
 /// its whole schedule — for consumers that need a fund's complete portfolio rather than its overlap
@@ -260,19 +260,21 @@ public class NportRealtimeIngestionService
             return FilingOutcome.Stored;
         }
 
-        var trackedHoldings = filing.Holdings.Where(tracked.IsTracked).ToList();
-
         // Store the report when it holds one of our stocks, or when this series has been stored
         // before — so a later report that exited every tracked position still advances the series'
         // latest report and the exited position stops reading as current. Otherwise the registrant
-        // holds nothing we track and never has: record it and move on.
-        if (trackedHoldings.Count == 0 && !await IsSeriesKnown(filing, cancellationToken))
+        // holds nothing we track and never has: record it and move on. Derivatives alone do not
+        // admit a series, or every bond fund with a Treasury future would enter the directory.
+        if (
+            !filing.Holdings.Any(tracked.IsTracked)
+            && !await IsSeriesKnown(filing, cancellationToken)
+        )
         {
             RecordSkipped(entry.AccessionNumber);
             return FilingOutcome.SkippedRecorded;
         }
 
-        filing.Holdings = trackedHoldings;
+        filing.Holdings = filing.Holdings.Where(tracked.Keeps).ToList();
         _nportFilingRepository.Add(filing);
         return FilingOutcome.Stored;
     }

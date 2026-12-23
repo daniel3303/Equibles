@@ -9,7 +9,8 @@ namespace Equibles.Sec.HostedService.Helpers;
 /// The identifiers a sweep-discovered Form NPORT-P line is kept by: any tracked security's CUSIP,
 /// or, for a line that states no real CUSIP, the ISIN of a security listed in the US. A filer
 /// that has no CUSIP for a foreign-domiciled US listing reports it by ISIN alone, and the
-/// readers match those lines by the security's ISIN.
+/// readers match those lines by the security's ISIN. A derivative rarely states either, so it is
+/// kept for being one (<see cref="Keeps"/>).
 /// </summary>
 internal sealed class TrackedNportIdentifiers
 {
@@ -50,6 +51,11 @@ internal sealed class TrackedNportIdentifiers
             new HashSet<string>(usIsins, StringComparer.OrdinalIgnoreCase)
         );
     }
+
+    /// <summary>
+    /// Whether a narrowed schedule keeps the line: a tracked position or any derivative contract.
+    /// </summary>
+    public bool Keeps(NportHolding holding) => holding.Derivatives.Count > 0 || IsTracked(holding);
 
     /// <summary>
     /// Whether the line carries a tracked CUSIP, or carries a US-listed security's ISIN with no

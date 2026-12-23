@@ -318,13 +318,13 @@ public class NportFilingReprocessManager
                 $"NPORT-P {filing.AccessionNumber} is missing its genInfo section."
             );
 
-        // Sweep-discovered (registrant-only) filings keep only positions in stocks we track — they
-        // exist solely to answer the reverse "who holds this stock" lookup. Re-derive that same
-        // filtered schedule so reprocess doesn't re-inflate the filing with the fund's full
-        // portfolio of bonds, derivatives and untracked equities. A series opted into full fidelity
-        // is the exception and keeps everything — re-narrowing it here would silently undo the
-        // opt-in on the next parser-version bump. The freshly parsed id wins over the stored one so
-        // a filing whose series id was never captured can still be recognised.
+        // Sweep-discovered (registrant-only) filings keep only positions in stocks we track, plus
+        // every derivative contract. Re-derive that same filtered schedule so reprocess doesn't
+        // re-inflate the filing with the fund's full portfolio of bonds and untracked equities. A
+        // series opted into full fidelity is the exception and keeps everything — re-narrowing it
+        // here would silently undo the opt-in on the next parser-version bump. The freshly parsed
+        // id wins over the stored one so a filing whose series id was never captured can still be
+        // recognised.
         var seriesId = string.IsNullOrEmpty(parsed.SeriesId) ? filing.SeriesId : parsed.SeriesId;
         var fullFidelity =
             !string.IsNullOrEmpty(seriesId) && fullFidelitySeriesIds.Contains(seriesId);
@@ -333,7 +333,7 @@ public class NportFilingReprocessManager
         if (filing.EquityIssuerId == null && !fullFidelity)
         {
             var tracked = await GetTrackedIdentifiers(cancellationToken);
-            reparsedHoldings = parsed.Holdings.Where(tracked.IsTracked).ToList();
+            reparsedHoldings = parsed.Holdings.Where(tracked.Keeps).ToList();
         }
 
         foreach (var holding in reparsedHoldings)
@@ -361,9 +361,10 @@ public class NportFilingReprocessManager
     }
 
     // Replaces the stored schedule without ever materializing the old rows: the set-based delete
-    // and the insert save commit together, so a failure rolls the filing back whole. The in-memory
-    // provider (tests) supports neither ExecuteDelete nor transactions; its fallback removes the
-    // tiny seeded schedule through the change tracker instead.
+    // and the insert save commit together, so a failure rolls the filing back whole. The database
+    // cascades the delete to each holding's derivative rows. The in-memory provider (tests) supports
+    // neither ExecuteDelete nor transactions; its fallback removes the tiny seeded schedule through
+    // the change tracker instead.
     private async Task ReplaceSchedule(
         NportFiling filing,
         List<NportHolding> reparsedHoldings,
@@ -390,6 +391,7 @@ public class NportFilingReprocessManager
             var oldHoldings = await _dbContext
                 .Set<NportHolding>()
                 .Where(h => h.NportFilingId == filing.Id)
+                .Include(h => h.Derivatives)
                 .ToListAsync(cancellationToken);
             _dbContext.Set<NportHolding>().RemoveRange(oldHoldings);
             _dbContext.Set<NportHolding>().AddRange(reparsedHoldings);

@@ -24,8 +24,8 @@ namespace Equibles.Sec.Data.Models;
 /// series discovered by the daily-index sweep is scoped by <see cref="RegistrantCik"/> plus
 /// <see cref="SeriesId"/>. If a series has filings in both populations, the newest filing decides
 /// which identity is materialised. For the sweep-discovered trusts only the holdings carrying a
-/// tracked stock's CUSIP are stored, so <see cref="PositionCount"/> counts the fund's positions in
-/// tracked stocks, not its whole portfolio; <see cref="NetAssets"/> and
+/// tracked stock's CUSIP and the derivative contracts are stored, so <see cref="PositionCount"/>
+/// counts those, not the fund's whole portfolio; <see cref="NetAssets"/> and
 /// <see cref="TotalAssets"/> are the fund's real totals from the report header regardless.
 /// </summary>
 [Index(nameof(IdentityKey), IsUnique = true)]
@@ -108,7 +108,7 @@ public class FundSeries
     /// <summary>Total assets in USD, from the latest report header.</summary>
     public decimal TotalAssets { get; set; }
 
-    /// <summary>Stored holding rows on the latest report (tracked-stock positions only for trusts).</summary>
+    /// <summary>Stored holding rows on the latest report (tracked stocks and derivatives only for trusts).</summary>
     public int PositionCount { get; set; }
 
     /// <summary>

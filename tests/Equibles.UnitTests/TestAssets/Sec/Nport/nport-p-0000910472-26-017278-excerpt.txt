@@ -1,0 +1,199 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<edgarSubmission xmlns="http://www.sec.gov/edgar/nport" xmlns:com="http://www.sec.gov/edgar/common" xmlns:ncom="http://www.sec.gov/edgar/nportcommon" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.sec.gov/edgar/nport eis_NPORT_Filer.xsd">
+  <headerData>
+    <submissionType>NPORT-P</submissionType>
+  </headerData>
+  <formData>
+    <genInfo>
+      <regName>Exchange Listed Funds Trust</regName>
+      <regFileNumber>811-22700</regFileNumber>
+      <regCik>0001547950</regCik>
+      <regLei>549300NACQI9T12KM079</regLei>
+      <regStreet1>10900 Hefner Pointe Drive</regStreet1>
+      <regStreet2>Suite 400</regStreet2>
+      <regCity>Oklahoma City</regCity>
+      <regStateConditional regCountry="US" regState="US-OK"/>
+      <regZipOrPostalCode>73120</regZipOrPostalCode>
+      <regPhone>405-778-8377 </regPhone>
+      <seriesName>xETFs NVDA Daily Income ETF</seriesName>
+      <seriesId>S000102091</seriesId>
+      <seriesLei>5299009AYTH5VMP9F718</seriesLei>
+      <repPdEnd>2026-12-31</repPdEnd>
+      <repPdDate>2026-09-30</repPdDate>
+      <isFinalFiling>N</isFinalFiling>
+    </genInfo>
+    <fundInfo>
+      <totAssets>1364397.79</totAssets>
+      <totLiabs>9838.95</totLiabs>
+      <netAssets>1354558.84</netAssets>
+    </fundInfo>
+    <invstOrSecs>
+      <invstOrSec>
+        <name>N/A</name>
+        <lei>N/A</lei>
+        <title>NVDA 16OCT26 P196.50 FLEX</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="Internal ID" value="NVDAP196* 10/16/2026"/>
+        </identifiers>
+        <balance>-60.00000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>-2267.03000000</valUSD>
+        <pctVal>-0.16736297701</pctVal>
+        <payoffProfile>Short</payoffProfile>
+        <assetCat>DO</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>N/A</invCountry>
+
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <derivativeInfo>
+          <optionSwaptionWarrantDeriv derivCat="OPT">
+            <counterparties>
+              <counterpartyName>STONEX FINANCIAL INC</counterpartyName>
+              <counterpartyLei>549300LNKU6K5TJCRG93</counterpartyLei>
+            </counterparties>
+            <putOrCall>Put</putOrCall>
+            <writtenOrPur>Written</writtenOrPur>
+            <descRefInstrmnt>
+              <otherRefInst>
+                <issuerName>NVIDIA CORP</issuerName>
+                <issueTitle>NVIDIA CORP COM</issueTitle>
+                <identifiers>
+                  <cusip value="67066G104"/>
+                </identifiers>
+              </otherRefInst>
+            </descRefInstrmnt>
+            <shareNo>-60.00000000</shareNo>
+            <exercisePrice>196.50000000</exercisePrice>
+            <exercisePriceCurCd>USD</exercisePriceCurCd>
+            <expDt>2026-10-16</expDt>
+            <delta>XXXX</delta>
+            <unrealizedAppr>45696.00000000</unrealizedAppr>
+          </optionSwaptionWarrantDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>UNITED STATES OF AMERICA - BUREAU OF THE PUBLIC DEBT</name>
+        <lei>254900HROIFWPRGM1V77</lei>
+        <title>B 10/08/26</title>
+        <cusip>912797UJ4</cusip>
+        <identifiers>
+          <isin value="US912797UJ40"/>
+        </identifiers>
+        <balance>1100000.00000000</balance>
+        <units>PA</units>
+        <curCd>USD</curCd>
+        <valUSD>1099189.50000000</valUSD>
+        <pctVal>81.14741623184</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>DBT</assetCat>
+        <issuerCat>UST</issuerCat>
+        <invCountry>US</invCountry>
+
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <debtSec>
+          <maturityDt>2026-10-08</maturityDt>
+          <couponKind>Fixed</couponKind>
+          <annualizedRt>0.00000000</annualizedRt>
+          <isDefault>N</isDefault>
+          <areIntrstPmntsInArrs>N</areIntrstPmntsInArrs>
+          <isPaidKind>N</isPaidKind>
+        </debtSec>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>N/A</name>
+        <lei>N/A</lei>
+        <title>NVDA 16OCT26 C196.50 FLEX</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="Internal ID" value="NVDAC196* 10/16/2026"/>
+        </identifiers>
+        <balance>60.00000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>196677.71000000</valUSD>
+        <pctVal>14.51968745779</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>DO</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>N/A</invCountry>
+
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <derivativeInfo>
+          <optionSwaptionWarrantDeriv derivCat="OPT">
+            <counterparties>
+              <counterpartyName>STONEX FINANCIAL INC</counterpartyName>
+              <counterpartyLei>549300LNKU6K5TJCRG93</counterpartyLei>
+            </counterparties>
+            <putOrCall>Call</putOrCall>
+            <writtenOrPur>Purchased</writtenOrPur>
+            <descRefInstrmnt>
+              <otherRefInst>
+                <issuerName>NVIDIA CORP</issuerName>
+                <issueTitle>NVIDIA CORP COM</issueTitle>
+                <identifiers>
+                  <cusip value="67066G104"/>
+                </identifiers>
+              </otherRefInst>
+            </descRefInstrmnt>
+            <shareNo>60.00000000</shareNo>
+            <exercisePrice>196.50000000</exercisePrice>
+            <exercisePriceCurCd>USD</exercisePriceCurCd>
+            <expDt>2026-10-16</expDt>
+            <delta>XXXX</delta>
+            <unrealizedAppr>41866.75000000</unrealizedAppr>
+          </optionSwaptionWarrantDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>FIRST AMERICAN FUNDS INC</name>
+        <lei>549300J5J5SJCZ9IA369</lei>
+        <title>FRST AM-GV OB-X</title>
+        <cusip>31846V336</cusip>
+        <identifiers>
+          <isin value="US31846V3362"/>
+        </identifiers>
+        <balance>63842.10000000</balance>
+        <units>PA</units>
+        <curCd>USD</curCd>
+        <valUSD>63842.10000000</valUSD>
+        <pctVal>4.713128593217</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>STIV</assetCat>
+        <issuerCat>RF</issuerCat>
+        <invCountry>US</invCountry>
+
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+    </invstOrSecs>
+  </formData>
+</edgarSubmission>

@@ -405,7 +405,90 @@ public class NportRealtimeIngestionServiceTests
             .BeEquivalentTo(["LINDE MASKED", "LINDE EMPTY"]);
     }
 
+    // A contract states no identifier of its own to match, so the narrowing dropped every one.
+    [Fact]
+    public async Task IngestRecentFilings_DerivativesBesideATrackedStock_AreKept()
+    {
+        var (service, dbContext, secClient) = CreateServiceWithDeps();
+        SeedStock(dbContext, "AAPL", cik: "0000320193", cusip: AppleCusip);
+
+        var entry = Entry("0000036405-26-000001", cik: "36405");
+        StubDailyIndex(secClient, entry);
+        StubContent(
+            secClient,
+            entry,
+            WithSwap(
+                NportXml(
+                    "VANGUARD INDEX FUNDS",
+                    "S000002277",
+                    (AppleCusip, "APPLE INC", 1m),
+                    (BondCusip, "US TREASURY NOTE", 2m)
+                )
+            )
+        );
+
+        await service.IngestRecentFilings(
+            new DateOnly(2026, 3, 1),
+            lookbackDays: 1,
+            maxFetchesPerCycle: 100,
+            NportFullFidelitySeries.None,
+            CancellationToken.None
+        );
+
+        var stored = await dbContext
+            .Set<NportFiling>()
+            .Include(f => f.Holdings)
+                .ThenInclude(h => h.Derivatives)
+            .SingleAsync();
+        stored.Holdings.Should().HaveCount(2, "the bond is still dropped");
+        stored.ReportedHoldingCount.Should().Be(3, "a narrowed report still says it is partial");
+        var swap = stored.Holdings.Single(h => h.Derivatives.Count > 0);
+        swap.Cusip.Should().BeNull("a swap on a stock is not a position in it");
+        swap.Derivatives.Single().ReferenceCusip.Should().Be(AppleCusip);
+        swap.Derivatives.Single().NotionalAmount.Should().Be(900m);
+    }
+
+    [Fact]
+    public async Task IngestRecentFilings_DerivativesAlone_DoNotAdmitAnUnseenSeries()
+    {
+        var (service, dbContext, secClient) = CreateServiceWithDeps();
+        SeedStock(dbContext, "AAPL", cik: "0000320193", cusip: AppleCusip);
+
+        var entry = Entry("0000036405-26-000001", cik: "36405");
+        StubDailyIndex(secClient, entry);
+        StubContent(
+            secClient,
+            entry,
+            WithSwap(NportXml("BOND TRUST", "S000002278", (BondCusip, "US TREASURY NOTE", 2m)))
+        );
+
+        var result = await service.IngestRecentFilings(
+            new DateOnly(2026, 3, 1),
+            lookbackDays: 1,
+            maxFetchesPerCycle: 100,
+            NportFullFidelitySeries.None,
+            CancellationToken.None
+        );
+
+        result.Stored.Should().Be(0);
+        (await dbContext.Set<ProcessedNportFiling>().CountAsync()).Should().Be(1);
+    }
+
     // ── Helpers ──
+
+    private static string WithSwap(string submission) =>
+        submission.Replace(
+            "</invstOrSecs>",
+            $"""
+            <invstOrSec><name>N/A</name><cusip>N/A</cusip><valUSD>3</valUSD><assetCat>DE</assetCat><derivativeInfo>
+              <swapDeriv derivCat="SWP">
+                <counterparties><counterpartyName>First Bank</counterpartyName><counterpartyLei>N/A</counterpartyLei></counterparties>
+                <descRefInstrmnt><otherRefInst><issuerName>APPLE INC</issuerName><issueTitle>APPLE INC COM</issueTitle><identifiers><cusip value="{AppleCusip}"/></identifiers></otherRefInst></descRefInstrmnt>
+                <notionalAmt>900</notionalAmt><curCd>USD</curCd><unrealizedAppr>3</unrealizedAppr>
+              </swapDeriv>
+            </derivativeInfo></invstOrSec></invstOrSecs>
+            """
+        );
 
     private const string LinCusip = "G54950103";
     private const string LinIsin = "IE000S9YS762";
