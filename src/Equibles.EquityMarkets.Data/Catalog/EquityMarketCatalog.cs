@@ -771,7 +771,7 @@ public static class EquityMarketCatalog
             .SelectMany(market => market.MarketIdentifierCodes),
     ];
 
-    // The venue codes of the markets whose lines stay unverified and out of every reader until a price source is proven.
+    // The venue codes hidden from customer directories and price readers while their price source is being proven.
     public static readonly IReadOnlyList<string> CodesAwaitingPrices =
     [
         .. All.Where(market => market.AwaitsPrices)
