@@ -1,3 +1,4 @@
+using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 
@@ -57,6 +58,38 @@ internal static class CashDividendRefusals
         (refusal.Kinds, refusal.ReturnOfCapitalPerShare, refusal.InKindPerShare) = parts;
         (refusal.PreviousCloseDate, refusal.PreviousClose) = previousClose;
         return true;
+    }
+
+    /// <summary>Keeps what a stored payment states as it leaves its row. A refusal its source already has that day is the
+    /// later statement, so it stays.</summary>
+    public static bool KeepStored(
+        CashDividendRepository repository,
+        List<CashDividendRefusal> held,
+        Guid issuerId,
+        Guid listingId,
+        CashDividend row,
+        (DateOnly Date, decimal Close) previousClose
+    ) =>
+        !held.Any(refusal => refusal.ExDate == row.ExDate && refusal.Source == row.Source)
+        && Keep(repository, held, issuerId, listingId, AsCaptured(row), previousClose);
+
+    /// <summary>What the other judged source stated of the row's payment: only the price feed and an external reference
+    /// are judged, so the second amount of a row from one is the other's.</summary>
+    public static CapturedDividend SecondStatement(CashDividend row, decimal second)
+    {
+        var stated = new CapturedDividend
+        {
+            ExDate = row.ExDate,
+            AmountPerShare = second,
+            Currency = row.Currency,
+            Source =
+                row.Source == CashDividendSource.ChartFeed
+                    ? CashDividendSource.External
+                    : CashDividendSource.ChartFeed,
+        };
+        if (DividendEvents.IsSameAmount(second, row.AmountPerShare))
+            CashDividendCaptureManager.CompleteFrom(stated, AsCaptured(row));
+        return stated;
     }
 
     public static CapturedDividend AsCaptured(CashDividend row) =>

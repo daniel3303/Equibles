@@ -6,7 +6,7 @@ namespace Equibles.CorporateActions.Data.Models;
 /// <summary>
 /// A payment one source states and the listing's own prices contradict, kept as evidence apart from
 /// <see cref="CashDividend"/> so no reader of dividends sees it. Unique per listing, ex-date and source; it leaves once
-/// the payment is accepted, or replaced by a corrected amount from the same source.
+/// a stored payment holds it, or the same source states another amount the prices allow.
 /// </summary>
 public class CashDividendRefusal
 {

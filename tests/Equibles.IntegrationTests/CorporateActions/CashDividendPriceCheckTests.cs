@@ -71,7 +71,8 @@ public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpT
         CashDividendSource source,
         string recordDate = null,
         decimal? capital = null,
-        decimal? inShares = null
+        decimal? inShares = null,
+        CashDividendConversion conversion = null
     ) =>
         Manager()
             .CaptureForListing(
@@ -92,9 +93,31 @@ public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpT
                             : CashDividendKinds.None,
                         ReturnOfCapitalPerShare = capital ?? (inShares > 0m ? 0m : null),
                         InKindPerShare = inShares,
+                        Conversion = conversion,
                     },
                 ]
             );
+
+    // The closes contradict $15 and allow $1.
+    private Task SeedTenDollarLine() =>
+        Seed("LINE", "USD", 1m, ("2026-11-05", 10m, 2900), ("2026-11-06", 10.1m, 19600));
+
+    private Task<int> CaptureConverted(string exDate, decimal amount) =>
+        Capture(
+            exDate,
+            amount,
+            CashDividendSource.External,
+            conversion: new CashDividendConversion
+            {
+                FromCurrency = "JPY",
+                FromAmountPerShare = amount * 150m,
+                Rate = 0.00666667m,
+                RateDate = DateOnly.Parse(exDate),
+            }
+        );
+
+    private Task<int> RefuseStoredOfTheYear() =>
+        Review().RefuseStored(new(2026, 1, 1), new(2026, 12, 31));
 
     private async Task Store(string exDate, decimal amount, string recordDate = null)
     {
@@ -502,5 +525,241 @@ public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpT
         var stored = (await Stored()).Should().ContainSingle().Subject;
         (stored.Currency, stored.AmountPerShare).Should().Be(("JPY", 3000m));
         (await Refused()).Should().BeEmpty();
+    }
+
+    // One source is refused, the other stores an amount the closes allow and then corrects it to the refused one. The
+    // agreement holds the payment until either source corrects itself, and again once that source comes back to it.
+    [Theory]
+    [InlineData(CashDividendSource.External, CashDividendSource.ChartFeed, true)]
+    [InlineData(CashDividendSource.External, CashDividendSource.ChartFeed, false)]
+    [InlineData(CashDividendSource.ChartFeed, CashDividendSource.External, true)]
+    [InlineData(CashDividendSource.ChartFeed, CashDividendSource.External, false)]
+    public async Task Capture_StoredAmountCorrectedToTheRefusedOne_StandsWhileBothSourcesStateIt(
+        CashDividendSource refused,
+        CashDividendSource stored,
+        bool storedSourceLeaves
+    )
+    {
+        await SeedTenDollarLine();
+        (await Capture("2026-11-06", 15m, refused)).Should().Be(0);
+        (await Capture("2026-11-06", 1m, stored)).Should().Be(1);
+        (await Refused()).Should().ContainSingle().Which.AmountPerShare.Should().Be(15m);
+
+        (await Capture("2026-11-06", 15m, stored)).Should().Be(1);
+
+        (await RefuseStoredOfTheYear()).Should().Be(0);
+        var row = (await Stored()).Should().ContainSingle().Subject;
+        (row.AmountPerShare, row.SecondSourceAmountPerShare).Should().Be((15m, 15m));
+        (await Refused()).Should().BeEmpty();
+
+        var leaving = storedSourceLeaves ? stored : refused;
+        var staying = storedSourceLeaves ? refused : stored;
+        await Capture("2026-11-06", 45m, leaving);
+        (await RefuseStoredOfTheYear()).Should().Be(1);
+        (await Stored()).Should().BeEmpty();
+        (await Refused())
+            .Select(refusal => (refusal.Source, refusal.AmountPerShare))
+            .Should()
+            .BeEquivalentTo([(leaving, 45m), (staying, 15m)]);
+
+        (await Capture("2026-11-06", 15m, leaving)).Should().Be(1);
+        (await RefuseStoredOfTheYear()).Should().Be(0);
+        (await Stored()).Should().ContainSingle().Which.AmountPerShare.Should().Be(15m);
+    }
+
+    // Once the agreement is on the row, no refusal is left to prove the amount when the row's source returns to it.
+    [Fact]
+    public async Task Capture_RowSourceReturnsToTheAgreedAmount_IsProvenByTheSecondAmount()
+    {
+        await SeedTenDollarLine();
+        await Capture("2026-11-06", 15m, CashDividendSource.External);
+        await Capture("2026-11-06", 15m, CashDividendSource.ChartFeed);
+        await Capture("2026-11-06", 1m, CashDividendSource.ChartFeed);
+        (await Refused()).Should().BeEmpty();
+
+        (await Capture("2026-11-06", 15m, CashDividendSource.ChartFeed)).Should().Be(1);
+
+        (await RefuseStoredOfTheYear()).Should().Be(0);
+        (await Refused()).Should().BeEmpty();
+        // The other source leaves for an amount the closes allow, so $15 yields to it and proves nothing any more.
+        await Capture("2026-11-06", 2m, CashDividendSource.External);
+        (await Capture("2026-11-06", 15m, CashDividendSource.ChartFeed)).Should().Be(0);
+        (await Stored()).Should().ContainSingle().Which.AmountPerShare.Should().Be(2m);
+        (await Refused()).Should().ContainSingle().Which.AmountPerShare.Should().Be(15m);
+    }
+
+    // The reference's earlier $1 is in the row and its later $15 is refused: the chart that takes the row over agrees
+    // with the later one.
+    [Fact]
+    public async Task Capture_ChartTakesOverARowWhoseSourceWasRefusedLater_KeepsTheLaterAmount()
+    {
+        await SeedTenDollarLine();
+        await Capture("2026-11-06", 1m, CashDividendSource.External);
+        (await Capture("2026-11-06", 15m, CashDividendSource.External)).Should().Be(0);
+
+        (await Capture("2026-11-06", 15m, CashDividendSource.ChartFeed)).Should().Be(1);
+
+        (await RefuseStoredOfTheYear()).Should().Be(0);
+        var row = (await Stored()).Should().ContainSingle().Subject;
+        (row.Source, row.AmountPerShare, row.SecondSourceAmountPerShare)
+            .Should()
+            .Be((CashDividendSource.ChartFeed, 15m, 15m));
+        (await Refused()).Should().BeEmpty();
+    }
+
+    // The same with an amount that disagrees: the later one is kept, and it proves nothing.
+    [Fact]
+    public async Task Capture_ChartTakesOverWithAnAmountTheReferenceDoesNotState_KeepsTheRefusal()
+    {
+        await SeedTenDollarLine();
+        await Capture("2026-11-06", 1m, CashDividendSource.External);
+        await Capture("2026-11-06", 15m, CashDividendSource.External);
+
+        (await Capture("2026-11-06", 2m, CashDividendSource.ChartFeed)).Should().Be(1);
+        (await Capture("2026-11-06", 20m, CashDividendSource.ChartFeed)).Should().Be(0);
+
+        var row = (await Stored()).Should().ContainSingle().Subject;
+        (row.AmountPerShare, row.SecondSourceAmountPerShare).Should().Be((2m, 15m));
+        (await Refused())
+            .Select(refusal => (refusal.Source, refusal.AmountPerShare))
+            .Should()
+            .BeEquivalentTo([
+                (CashDividendSource.External, 15m),
+                (CashDividendSource.ChartFeed, 20m),
+            ]);
+    }
+
+    // The reference may not restate the chart's row, but it proves the correction the chart was refused.
+    [Fact]
+    public async Task Capture_LowerSourceStatesTheRefusedCorrection_StoresItForTheRowsOwnSource()
+    {
+        await SeedTenDollarLine();
+        await Capture("2026-11-06", 1m, CashDividendSource.ChartFeed);
+        (await Capture("2026-11-06", 15m, CashDividendSource.ChartFeed)).Should().Be(0);
+
+        (await Capture("2026-11-06", 15m, CashDividendSource.External, "2026-11-09", 4m))
+            .Should()
+            .Be(1);
+
+        (await RefuseStoredOfTheYear()).Should().Be(0);
+        var row = (await Stored()).Should().ContainSingle().Subject;
+        (row.Source, row.AmountPerShare, row.SecondSourceAmountPerShare)
+            .Should()
+            .Be((CashDividendSource.ChartFeed, 15m, 15m));
+        row.RecordDate.Should().Be(new DateOnly(2026, 11, 9));
+        (row.Kinds, row.ReturnOfCapitalPerShare)
+            .Should()
+            .Be((CashDividendKinds.CapitalReduction, 4m));
+        (await Refused()).Should().BeEmpty();
+    }
+
+    // A converted amount is no statement: it leaves the chart's refusal, whether equal or not, on its day or near it.
+    [Theory]
+    [InlineData("2026-11-06", 15)]
+    [InlineData("2026-11-06", 1)]
+    [InlineData("2026-11-04", 15)]
+    [InlineData("2026-11-04", 1)]
+    public async Task Capture_StatedAmountReplacesAConvertedRow_KeepsTheAgreement(
+        string convertedExDate,
+        decimal converted
+    )
+    {
+        await SeedTenDollarLine();
+        await Capture("2026-11-06", 15m, CashDividendSource.ChartFeed);
+        (await CaptureConverted(convertedExDate, converted)).Should().Be(1);
+        (await Refused()).Should().ContainSingle();
+
+        (await Capture("2026-11-06", 15m, CashDividendSource.External)).Should().Be(1);
+
+        (await RefuseStoredOfTheYear()).Should().Be(0);
+        var row = (await Stored()).Should().ContainSingle().Subject;
+        (row.ExDate, row.AmountPerShare, row.SecondSourceAmountPerShare)
+            .Should()
+            .Be((new DateOnly(2026, 11, 6), 15m, 15m));
+        row.ConvertedFromCurrency.Should().BeNull();
+        (await Refused()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Capture_ConvertedRowOfTheSameAmount_ProvesNothing()
+    {
+        await SeedTenDollarLine();
+        await CaptureConverted("2026-11-06", 15m);
+
+        (await Capture("2026-11-06", 15m, CashDividendSource.ChartFeed)).Should().Be(0);
+
+        (await RefuseStoredOfTheYear()).Should().Be(0);
+        (await Stored()).Should().ContainSingle().Which.ConvertedFromCurrency.Should().Be("JPY");
+        (await Refused())
+            .Should()
+            .ContainSingle()
+            .Which.Source.Should()
+            .Be(CashDividendSource.ChartFeed);
+    }
+
+    // The chart's payment is a known copy of the declared one three days earlier, and the converted one sits beside a
+    // stated payment: both are skipped, so neither takes the reference's refusal with it.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("2026-11-09")]
+    public async Task Capture_AcceptedPaymentThatIsThenSkipped_LeavesTheRefusal(string recordDate)
+    {
+        await SeedTenDollarLine();
+        await Store("2026-11-03", 15m, recordDate: "2026-11-04");
+        await DbContext
+            .Set<CashDividend>()
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(row => row.SupersededPriceExDate, new DateOnly(2026, 11, 6))
+            );
+        DbContext.ChangeTracker.Clear();
+        await Capture("2026-11-06", 15m, CashDividendSource.External, recordDate);
+
+        (await Capture("2026-11-06", 15m, CashDividendSource.ChartFeed)).Should().Be(0);
+        (await CaptureConverted("2026-11-06", 15m)).Should().Be(0);
+        (await CaptureConverted("2026-11-06", 1m)).Should().Be(0);
+
+        (await Stored())
+            .Should()
+            .ContainSingle()
+            .Which.ExDate.Should()
+            .Be(new DateOnly(2026, 11, 3));
+        var refusal = (await Refused()).Should().ContainSingle().Subject;
+        (refusal.Source, refusal.AmountPerShare).Should().Be((CashDividendSource.External, 15m));
+    }
+
+    // The reference's $20 was stored before the closes came, and its correction to $45 is refused after: the row that
+    // yields to the chart does not put $20 back over it.
+    [Fact]
+    public async Task Capture_ContradictedRowYields_LeavesTheLaterStatementOfItsSource()
+    {
+        await Seed("LINE", "USD", 1m);
+        await Capture("2026-11-06", 20m, CashDividendSource.External);
+        await AddCloses(("2026-11-05", 10m, 2900), ("2026-11-06", 10.1m, 19600));
+        await Capture("2026-11-06", 45m, CashDividendSource.External);
+
+        (await Capture("2026-11-06", 1m, CashDividendSource.ChartFeed)).Should().Be(1);
+
+        var row = (await Stored()).Should().ContainSingle().Subject;
+        (row.AmountPerShare, row.SecondSourceAmountPerShare).Should().Be((1m, 45m));
+        (await Refused()).Should().ContainSingle().Which.AmountPerShare.Should().Be(45m);
+    }
+
+    // The reference states $15 paid in shares and the chart agrees. When the chart leaves, the reference's statement keeps
+    // the form, and the chart, which states none, finds it there when it comes back.
+    [Fact]
+    public async Task RefuseStored_AgreementEnds_KeepsTheFormOfPaymentWithTheOtherStatement()
+    {
+        await SeedTenDollarLine();
+        await Capture("2026-11-06", 1m, CashDividendSource.External);
+        await Capture("2026-11-06", 15m, CashDividendSource.External, inShares: 15m);
+        await Capture("2026-11-06", 15m, CashDividendSource.ChartFeed);
+        (await Stored()).Should().ContainSingle().Which.InKindPerShare.Should().Be(15m);
+
+        await Capture("2026-11-06", 45m, CashDividendSource.ChartFeed);
+        (await RefuseStoredOfTheYear()).Should().Be(1);
+        (await Capture("2026-11-06", 15m, CashDividendSource.ChartFeed)).Should().Be(1);
+
+        var row = (await Stored()).Should().ContainSingle().Subject;
+        (row.Kinds, row.InKindPerShare).Should().Be((CashDividendKinds.DistributionInShares, 15m));
     }
 }
