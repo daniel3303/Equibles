@@ -529,8 +529,7 @@ public partial class EquitySecondLineImportTests(ParadeDbFixture fixture)
             );
     }
 
-    private sealed class XetraRows(EquityMarketDirectoryRow[] rows)
-        : IEquityMarketDirectorySource
+    private sealed class XetraRows(EquityMarketDirectoryRow[] rows) : IEquityMarketDirectorySource
     {
         private readonly XetraEquityMarketDirectorySource _source = new(null);
 
