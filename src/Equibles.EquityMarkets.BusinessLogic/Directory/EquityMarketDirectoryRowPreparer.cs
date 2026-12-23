@@ -58,7 +58,19 @@ public class EquityMarketDirectoryRowPreparer(
                         cancellationToken
                     )
             );
-        return requested ? new EquityMarketDirectoryAdmission(firds, lines, Requested: true) : null;
+        if (requested)
+            return new EquityMarketDirectoryAdmission(firds, lines, Requested: true);
+        if (!market.SecondLineCodes.Contains(row.MarketIdentifierCode, StringComparer.Ordinal))
+            return null;
+        var anchors = await EquityMarketDirectoryImporter.SecondLineAnchors(
+            services,
+            market,
+            row.Isin,
+            cancellationToken
+        );
+        return EquityMarketDirectoryGate.IsHeldSecondLine(market, row, firds, anchors)
+            ? new EquityMarketDirectoryAdmission(firds, lines, SecondLineOf: anchors.Single())
+            : null;
     }
 
     // The admitted row as the identity writer takes it. Throws where the sources disagree on the security or its issuer.
@@ -85,8 +97,10 @@ public class EquityMarketDirectoryRowPreparer(
                 "A disputed register issuer needs an exact GLEIF statement for this ISIN."
             );
         DisputedIssuerEvidence disputed = null;
+        // A second line joins its share only under the issuer its own register names, so no other register decides for it.
         if (
-            !registerLed
+            admission.SecondLineOf == null
+            && !registerLed
             && issuer.LegalEntityIdentifier == null
             && InternationalSecurityIdentifiers.IsValidLei(firds.Lei)
         )
@@ -173,7 +187,8 @@ public class EquityMarketDirectoryRowPreparer(
             receiptIssuer,
             registrar,
             admission.Requested,
-            disputed
+            disputed,
+            admission.SecondLineOf
         );
     }
 }
