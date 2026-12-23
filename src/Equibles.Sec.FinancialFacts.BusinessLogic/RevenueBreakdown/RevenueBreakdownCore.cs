@@ -671,7 +671,19 @@ public static partial class RevenueBreakdownCore
 
         var incomeByMember = income
             .Members.GroupBy(m => XbrlMemberNames.Fold(m.Member), StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+            .ToDictionary(
+                g => g.Key,
+                g =>
+                    g.Count() == 1
+                        ? g.Single()
+                        : g.OrderBy(member => member.Member, StringComparer.Ordinal)
+                            .ThenBy(
+                                member => System.Text.Json.JsonSerializer.Serialize(member),
+                                StringComparer.Ordinal
+                            )
+                            .First(),
+                StringComparer.Ordinal
+            );
         var incomePeriodIndex = income
             .PeriodEnds.Select((periodEnd, index) => (periodEnd, index))
             .ToDictionary(p => p.periodEnd, p => p.index);

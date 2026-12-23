@@ -9,7 +9,8 @@ public static partial class RevenueBreakdownCore
         IReadOnlyDictionary<(DateOnly PeriodEnd, string Unit), IReadOnlyList<decimal>> totals,
         RevenueBreakdownTotals exactTotals = null,
         bool selectBasis = true,
-        IReadOnlyCollection<DateOnly> pinForPeriods = null
+        IReadOnlyCollection<DateOnly> pinForPeriods = null,
+        bool unifyRenames = true
     )
     {
         var axisRows = rows.Where(row => axes.Contains(row.Axis)).ToList();
@@ -24,6 +25,31 @@ public static partial class RevenueBreakdownCore
 
         var unit = PinUnit(pinRows, exactTotals);
         var inUnit = axisRows.Where(row => row.Unit == unit).ToList();
+        var unified = unifyRenames ? UnifyAxisRows(inUnit) : inUnit;
+        var selected = SelectColumns(unified, unit, totals, exactTotals, selectBasis);
+
+        // The existing series has one slot per period end. If several exact spans end together, retain
+        // the latest-filed span for the whole column so no two cells in that slot describe different durations.
+        return (
+            unit,
+            selected
+                .GroupBy(row => row.PeriodEnd)
+                .SelectMany(period =>
+                    period
+                        .GroupBy(row => row.PeriodStart)
+                        .OrderByDescending(span => span.Max(row => row.FiledDate))
+                        .ThenByDescending(span => span.Count())
+                        .ThenByDescending(span => span.Key)
+                        .First()
+                )
+                .ToList()
+        );
+    }
+
+    private static IEnumerable<DimensionalRevenueRow> UnifyAxisRows(
+        List<DimensionalRevenueRow> inUnit
+    )
+    {
         // Rank is meaningful within a basis; the rename proof still sees conflicting assertions
         // across the two bases and cannot treat an ambiguous amount as a match.
         var proofRows = inUnit
@@ -52,31 +78,13 @@ public static partial class RevenueBreakdownCore
                 group => group.Select(pair => pair.Second.Member).Distinct().Single(),
                 StringComparer.Ordinal
             );
-        var unified = inUnit.Select(row =>
+        return inUnit.Select(row =>
             aliases.TryGetValue(XbrlMemberNames.Fold(row.Member), out var member)
                 ? row with
                 {
                     Member = member,
                 }
                 : row
-        );
-        var selected = SelectColumns(unified, unit, totals, exactTotals, selectBasis);
-
-        // The existing series has one slot per period end. If several exact spans end together, retain
-        // the latest-filed span for the whole column so no two cells in that slot describe different durations.
-        return (
-            unit,
-            selected
-                .GroupBy(row => row.PeriodEnd)
-                .SelectMany(period =>
-                    period
-                        .GroupBy(row => row.PeriodStart)
-                        .OrderByDescending(span => span.Max(row => row.FiledDate))
-                        .ThenByDescending(span => span.Count())
-                        .ThenByDescending(span => span.Key)
-                        .First()
-                )
-                .ToList()
         );
     }
 
