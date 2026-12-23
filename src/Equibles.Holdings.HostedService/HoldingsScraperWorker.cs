@@ -201,6 +201,7 @@ public class HoldingsScraperWorker : BaseScraperWorker
         await RefreshHolderProfiles(stoppingToken);
 
         await SyncForm13FNotices(fileNames, stoppingToken);
+        await SyncForm13FSubmissions(stoppingToken);
         // After the notice sync, whose newest read data set bounds the days left to fill.
         await FillConfidentialFilingGap(stoppingToken);
         // After the notices, which name the managers that report for a filer that stopped.
@@ -870,6 +871,29 @@ public class HoldingsScraperWorker : BaseScraperWorker
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
             Logger.LogError(exception, "13F notice sync failed; retrying next cycle");
+        }
+    }
+
+    // The whole history is under 60 archives, so three cycles read it.
+    internal const int Form13FSubmissionDataSetsPerCycle = 20;
+    private static readonly TimeSpan Form13FSubmissionDataSetPause = TimeSpan.FromSeconds(10);
+
+    private async Task SyncForm13FSubmissions(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            await scope
+                .ServiceProvider.GetRequiredService<Form13FSubmissionSyncService>()
+                .SyncMissing(
+                    Form13FSubmissionDataSetsPerCycle,
+                    Form13FSubmissionDataSetPause,
+                    cancellationToken
+                );
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            Logger.LogError(exception, "13F submission sync failed; retrying next cycle");
         }
     }
 
