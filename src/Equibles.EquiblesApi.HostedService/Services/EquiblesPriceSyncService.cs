@@ -1281,6 +1281,12 @@ public class EquiblesPriceSyncService : IImporter
                     != dividend.InKindPerShare > 0
                 )
                     kinds = CashDividendKinds.None;
+                // An account can establish a payment as all cash before it knows the kinds.
+                var isAllCash =
+                    dividend.InKindPerShare == 0m
+                    && !CashDividendKindNames
+                        .Parse(dividend.Kinds)
+                        .HasFlag(CashDividendKinds.DistributionInShares);
                 return new CapturedDividend
                 {
                     ExDate = dividend.ExDate,
@@ -1293,7 +1299,9 @@ public class EquiblesPriceSyncService : IImporter
                     ReturnOfCapitalPerShare =
                         kinds == CashDividendKinds.None ? null : dividend.ReturnOfCapitalPerShare,
                     InKindPerShare =
-                        kinds == CashDividendKinds.None ? null : dividend.InKindPerShare,
+                        kinds != CashDividendKinds.None ? dividend.InKindPerShare
+                        : isAllCash ? 0m
+                        : null,
                     // Kept as served: the capture drops a payment whose conversion it cannot read, so a converted
                     // amount is never stored as a stated one.
                     Conversion = dividend.ConvertedFrom is { } converted

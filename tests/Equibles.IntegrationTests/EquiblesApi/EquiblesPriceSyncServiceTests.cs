@@ -538,6 +538,13 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
                 Kinds = ["DistributionInShares"],
                 ReturnOfCapitalPerShare = 0m,
             },
+            new EquiblesDividend
+            {
+                ExDate = Today.AddDays(-170),
+                AmountPerShare = 3m,
+                Currency = "BRL",
+                InKindPerShare = 0m,
+            },
         ];
 
         await Import("bvmf:hglg11");
@@ -563,6 +570,9 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         (stored[4].Kinds, stored[4].InKindPerShare, stored[4].IncomePerShare)
             .Should()
             .Be((CashDividendKinds.None, null, 4m));
+        (stored[5].Kinds, stored[5].InKindPerShare, stored[5].IncomePerShare)
+            .Should()
+            .Be((CashDividendKinds.None, 0m, 3m));
     }
 
     // A payment the account converted keeps its mark, so the install never stores it as a stated amount, and stays out

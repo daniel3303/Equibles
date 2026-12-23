@@ -1966,9 +1966,6 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateOnly>("ExDate")
                         .HasColumnType("date");
 
-                    b.Property<decimal?>("InKindPerShare")
-                        .HasColumnType("numeric");
-
                     b.Property<int>("Kinds")
                         .HasColumnType("integer");
 
@@ -2010,73 +2007,6 @@ namespace Equibles.Migrations.Migrations
                         .HasFilter("\"EquityListingId\" IS NOT NULL");
 
                     b.ToTable("CashDividend");
-                });
-
-            modelBuilder.Entity("Equibles.CorporateActions.Data.Models.CashDividendRefusal", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<decimal>("AmountPerShare")
-                        .HasColumnType("numeric");
-
-                    b.Property<DateTime>("CreationTime")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("Currency")
-                        .IsRequired()
-                        .HasMaxLength(3)
-                        .HasColumnType("character varying(3)");
-
-                    b.Property<Guid>("EquityIssuerId")
-                        .HasColumnType("uuid");
-
-                    b.Property<Guid>("EquityListingId")
-                        .HasColumnType("uuid");
-
-                    b.Property<DateOnly>("ExDate")
-                        .HasColumnType("date");
-
-                    b.Property<decimal?>("InKindPerShare")
-                        .HasColumnType("numeric");
-
-                    b.Property<int>("Kinds")
-                        .HasColumnType("integer");
-
-                    b.Property<DateOnly?>("PaymentDate")
-                        .HasColumnType("date");
-
-                    b.Property<decimal>("PreviousClose")
-                        .HasColumnType("numeric");
-
-                    b.Property<DateOnly>("PreviousCloseDate")
-                        .HasColumnType("date");
-
-                    b.Property<string>("Reason")
-                        .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<DateOnly?>("RecordDate")
-                        .HasColumnType("date");
-
-                    b.Property<decimal?>("ReturnOfCapitalPerShare")
-                        .HasColumnType("numeric");
-
-                    b.Property<string>("Source")
-                        .IsRequired()
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("EquityIssuerId");
-
-                    b.HasIndex("EquityListingId", "ExDate", "Source")
-                        .IsUnique();
-
-                    b.ToTable("CashDividendRefusal");
                 });
 
             modelBuilder.Entity("Equibles.CorporateActions.Data.Models.CorporateActionPriceReconciliationCursor", b =>
@@ -10168,25 +10098,6 @@ namespace Equibles.Migrations.Migrations
                         .WithMany()
                         .HasForeignKey("EquityListingId")
                         .OnDelete(DeleteBehavior.Restrict);
-
-                    b.Navigation("Issuer");
-
-                    b.Navigation("Listing");
-                });
-
-            modelBuilder.Entity("Equibles.CorporateActions.Data.Models.CashDividendRefusal", b =>
-                {
-                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", "Issuer")
-                        .WithMany()
-                        .HasForeignKey("EquityIssuerId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "Listing")
-                        .WithMany()
-                        .HasForeignKey("EquityListingId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
 
                     b.Navigation("Issuer");
 

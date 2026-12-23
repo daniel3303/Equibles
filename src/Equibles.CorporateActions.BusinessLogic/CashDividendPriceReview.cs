@@ -11,7 +11,7 @@ namespace Equibles.CorporateActions.BusinessLogic;
 /// <summary>
 /// Judges stored payments and refused ones against the closes as they stand now. Prices arrive after a payment does, and
 /// a split restates them, so what <see cref="CashDividendCaptureManager"/> decided at capture is asked again here; the
-/// host runs it on a schedule.
+/// host runs it on a schedule. Each listing starts from an empty change tracker, so a caller saves its own work first.
 /// </summary>
 [Service]
 public class CashDividendPriceReview
@@ -32,9 +32,8 @@ public class CashDividendPriceReview
     }
 
     /// <summary>
-    /// Moves the stored payments of the span that the prices contradict to the refusals and returns how many moved. A
-    /// chart payment with a stated record or payment date stays: a chart states none, so another source declared a
-    /// payment that day, and the capture compares the two amounts when that source states it again.
+    /// Moves the stored payments of the span that the prices contradict to the refusals and returns how many moved. One
+    /// a second source states with the same amount stays, whatever dates either gave.
     /// </summary>
     public async Task<int> RefuseStored(
         DateOnly startDate,
@@ -48,7 +47,7 @@ public class CashDividendPriceReview
             {
                 dividend.Id,
                 dividend.EquityIssuerId,
-                ListingId = dividend.EquityListingId.Value,
+                ListingId = dividend.Listing.Id,
             })
             .ToListAsync(cancellationToken);
         var moved = 0;
@@ -68,44 +67,32 @@ public class CashDividendPriceReview
     /// returns how many changes the captures made.</summary>
     public async Task<int> RestoreAllowed(CancellationToken cancellationToken = default)
     {
-        var listings = await _dividendRepository
+        var refusedListings = await _dividendRepository
             .GetRefusals()
             .Select(refusal => new
             {
                 refusal.EquityIssuerId,
                 refusal.EquityListingId,
+                refusal.Source,
                 refusal.Listing.Ticker,
                 refusal.Listing.Active,
             })
             .Distinct()
             .ToListAsync(cancellationToken);
         var changes = 0;
-        foreach (var listing in listings)
+        // One capture takes one source per ex-date. It reads that source's refusals itself, under its lock, so what this
+        // loop read earlier, or an earlier capture left tracked, never decides a payment.
+        foreach (var refused in refusedListings)
         {
-            var refusals = await _dividendRepository
-                .GetRefusalsByListing(listing.EquityListingId)
-                .AsNoTracking()
-                .ToListAsync(cancellationToken);
-            // One capture takes one source per ex-date, and judges each payment as it judged it first.
-            foreach (var source in refusals.GroupBy(refusal => refusal.Source))
-            {
-                var payments = source.Select(CashDividendRefusals.AsCaptured).ToList();
-                changes += listing.Active
-                    ? await _captureManager.CaptureForListing(
-                        listing.EquityIssuerId,
-                        listing.EquityListingId,
-                        listing.Ticker,
-                        payments,
-                        cancellationToken
-                    )
-                    : await _captureManager.CaptureForRetiredListing(
-                        listing.EquityIssuerId,
-                        listing.EquityListingId,
-                        listing.Ticker,
-                        payments,
-                        cancellationToken
-                    );
-            }
+            _dividendRepository.ClearChangeTracker();
+            changes += await _captureManager.CaptureRefused(
+                refused.EquityIssuerId,
+                refused.EquityListingId,
+                refused.Ticker,
+                retired: !refused.Active,
+                refused.Source,
+                cancellationToken
+            );
         }
         return changes;
     }
@@ -117,6 +104,7 @@ public class CashDividendPriceReview
         CancellationToken cancellationToken
     )
     {
+        _dividendRepository.ClearChangeTracker();
         await using var transaction = await _dividendRepository.CreateTransaction(
             IsolationLevel.ReadCommitted,
             cancellationToken
@@ -141,10 +129,7 @@ public class CashDividendPriceReview
                 row.EquityListingId == listingId
                 && row.ConvertedFromCurrency == null
                 && CashDividendPriceWitness.IsJudged(row.Source)
-                && !(
-                    row.Source == CashDividendSource.ChartFeed
-                    && (row.RecordDate != null || row.PaymentDate != null)
-                )
+                && !IsConfirmed(row)
                 && !refusals.Any(refusal =>
                     refusal.ExDate == row.ExDate
                     && refusal.Source != row.Source
@@ -178,4 +163,12 @@ public class CashDividendPriceReview
         await transaction.CommitAsync(cancellationToken);
         return refused.Count;
     }
+
+    // A chart states no dates, so on a row stored before second amounts were kept a date shows that another source
+    // declared a payment that day, of an amount nobody recorded. That row waits until a source states its amount again.
+    private static bool IsConfirmed(CashDividend row) =>
+        row.SecondSourceAmountPerShare is { } second
+            ? DividendEvents.IsSameAmount(second, row.AmountPerShare)
+            : row.Source == CashDividendSource.ChartFeed
+                && (row.RecordDate != null || row.PaymentDate != null);
 }

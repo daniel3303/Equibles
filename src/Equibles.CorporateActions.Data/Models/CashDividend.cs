@@ -75,6 +75,13 @@ public class CashDividend
     public CashDividendSource Source { get; set; }
 
     /// <summary>
+    /// The amount another source last stated for this ex-date, whether or not it agrees with
+    /// <see cref="AmountPerShare"/>. Null where no other source stated one since the column exists; a date another
+    /// source filled in says nothing of its amount.
+    /// </summary>
+    public decimal? SecondSourceAmountPerShare { get; set; }
+
+    /// <summary>
     /// Set only where no source states the payment in <see cref="Currency"/>: the declared currency and amount, and the
     /// official rate that converted it into <see cref="AmountPerShare"/>. A source that states the amount replaces a
     /// converted one, and a converted amount never replaces a stated one.

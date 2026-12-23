@@ -337,6 +337,29 @@ public class CashDividendCaptureManagerTests
         stored.IncomePerShare.Should().Be(0.25m);
     }
 
+    // One payment of open form leaves the day's form open; the day is all cash only when both payments are.
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(0.0, 0.0)]
+    public async Task Capture_TwoPaymentsOnADay_AreAllCashOnlyWhenBothAre(
+        double? second,
+        double? expected
+    )
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db);
+        var exDate = new DateOnly(2026, 8, 7);
+        var cash = Classified(exDate, 0.25m, CashDividendKinds.Dividend);
+        cash.InKindPerShare = 0m;
+        var other = Classified(exDate, 5m, CashDividendKinds.Dividend);
+        other.InKindPerShare = (decimal?)second;
+
+        await NewManager(db).Capture(stock.Id, stock.Presentation.Listing.Ticker, [cash, other]);
+
+        var stored = await db.Set<CashDividend>().SingleAsync();
+        (stored.AmountPerShare, stored.InKindPerShare).Should().Be((5.25m, (decimal?)expected));
+    }
+
     // CENT, 6 February 2007: the price feed states two shares of a new class as $22.87 of cash. What was established
     // about the form of a payment outlives the feed's next statement of the same amount, and a new amount reopens it.
     [Theory]
