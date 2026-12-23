@@ -1,5 +1,6 @@
 using Equibles.Core.AutoWiring;
 using Equibles.CorporateActions.Data;
+using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Statements;
@@ -10,7 +11,8 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 
 /// <summary>
 /// Recurring reconciliation: judges every captured split against the issuer's cover-page share
-/// counts (<see cref="SplitShareCountEvidence"/>), so a late filing or a revised ratio converges on the next pass.
+/// counts (<see cref="SplitShareCountEvidence"/>) and its restated per-share figures
+/// (<see cref="SplitPerShareEvidence"/>), so a late filing or a revised ratio converges on the next pass.
 /// </summary>
 [Service]
 public class SplitShareCountEvidenceReconciler
@@ -21,22 +23,26 @@ public class SplitShareCountEvidenceReconciler
     private readonly StockSplitRepository _splitRepository;
     private readonly FinancialFactRepository _factRepository;
     private readonly FinancialConceptRepository _conceptRepository;
+    private readonly PerShareComparativeReader _perShareReader;
 
     public SplitShareCountEvidenceReconciler(
         StockSplitRepository splitRepository,
         FinancialFactRepository factRepository,
-        FinancialConceptRepository conceptRepository
+        FinancialConceptRepository conceptRepository,
+        PerShareComparativeReader perShareReader
     )
     {
         _splitRepository = splitRepository;
         _factRepository = factRepository;
         _conceptRepository = conceptRepository;
+        _perShareReader = perShareReader;
     }
 
     /// <summary>Judges every issuer in id order; an issuer the database refuses is reported, not fatal.</summary>
     public async Task<SplitShareCountEvidencePass> Reconcile(CancellationToken cancellationToken)
     {
         var conceptIds = await CoverPageConceptIds(cancellationToken);
+        var perShareConceptIds = await _perShareReader.ConceptIds(cancellationToken);
         var issuerIds = await _splitRepository
             .GetAll()
             .Select(split => split.EquityIssuerId)
@@ -53,6 +59,11 @@ public class SplitShareCountEvidenceReconciler
                 .Where(split => batch.Contains(split.EquityIssuerId))
                 .ToListAsync(cancellationToken);
             var counts = await CoverPageCounts(batch, conceptIds, cancellationToken);
+            var perShareFigures = await _perShareReader.Read(
+                batch,
+                perShareConceptIds,
+                cancellationToken
+            );
             var now = DateTime.UtcNow;
             foreach (
                 var issuerSplits in splits
@@ -63,10 +74,9 @@ public class SplitShareCountEvidenceReconciler
                 try
                 {
                     changed += await Record(
-                        SplitShareCountEvidence.Evaluate(
-                            issuerSplits.ToList(),
-                            counts[issuerSplits.Key].ToList()
-                        ),
+                        issuerSplits.ToList(),
+                        counts[issuerSplits.Key].ToList(),
+                        perShareFigures[issuerSplits.Key].ToList(),
                         now,
                         cancellationToken
                     );
@@ -181,29 +191,53 @@ public class SplitShareCountEvidenceReconciler
             .ToLookup(entry => entry.EquityIssuerId, entry => entry.Count);
     }
 
+    // The rows whose evidence of either kind changed.
     private async Task<int> Record(
-        IEnumerable<SplitShareCountVerdict> verdicts,
+        List<StockSplit> splits,
+        List<ShareCountObservation> counts,
+        List<PerShareComparative> perShareFigures,
         DateTime now,
         CancellationToken cancellationToken
     )
     {
-        var changed = 0;
-        foreach (var verdict in verdicts)
+        var changed = new HashSet<Guid>();
+        var newCounts = SplitShareCountEvidence
+            .Evaluate(splits, counts)
+            .Where(verdict =>
+                verdict.Evidence != verdict.Split.ShareCountEvidence
+                || verdict.AsOf != verdict.Split.ShareCountEvidenceAsOf
+            );
+        foreach (var verdict in newCounts)
         {
-            if (
-                verdict.Evidence == verdict.Split.ShareCountEvidence
-                && verdict.AsOf == verdict.Split.ShareCountEvidenceAsOf
-            )
-                continue;
-            changed += await _splitRepository.SetShareCountEvidence(
+            var written = await _splitRepository.SetShareCountEvidence(
                 verdict.Split,
                 verdict.Evidence,
                 verdict.AsOf,
                 now,
                 cancellationToken
             );
+            if (written > 0)
+                changed.Add(verdict.Split.Id);
         }
-        return changed;
+        var newPerShare = SplitPerShareEvidence
+            .Evaluate(splits, perShareFigures)
+            .Where(verdict =>
+                verdict.Evidence != verdict.Split.PerShareEvidence
+                || verdict.AsOf != verdict.Split.PerShareEvidenceAsOf
+            );
+        foreach (var verdict in newPerShare)
+        {
+            var written = await _splitRepository.SetPerShareEvidence(
+                verdict.Split,
+                verdict.Evidence,
+                verdict.AsOf,
+                now,
+                cancellationToken
+            );
+            if (written > 0)
+                changed.Add(verdict.Split.Id);
+        }
+        return changed.Count;
     }
 
     // The dei cover-page count: a literal count on its as-of date, never restated by the filer.

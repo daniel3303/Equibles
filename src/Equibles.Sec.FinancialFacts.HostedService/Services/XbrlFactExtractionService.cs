@@ -102,16 +102,21 @@ public class XbrlFactExtractionService
     // Version 17: stored facts take the reported precision (FinancialFact.Decimals), and a covered 10-Q/10-K's
     // stored consolidated totals take the filing's precision where the value is the same. The replay is every
     // captured periodic financial report, ESEF reports annual or not included (PrecisionReplayVersion).
-    // Version 18: a consolidated fact a report states at several precisions is stored at the most precise one
+    // Version 18: a right registered under a share's own symbol no longer names that share's line (AttachedRight).
+    // The replay is every filing a stored 12(b) row naming a right was read from (RightTitleReplayVersion).
+    // Version 19: a consolidated fact a report states at several precisions is stored at the most precise one
     // instead of being dropped (XbrlDuplicateFacts). The replay is every captured periodic financial report
     // again: which of them Company Facts leaves to this lane is not known without a probe per document.
-    public const int CurrentVersion = 18;
+    public const int CurrentVersion = 19;
+
+    /// <summary>The version the filings behind stored 12(b) rows naming a right were last re-read at.</summary>
+    public const int RightTitleReplayVersion = 18;
 
     /// <summary>
     /// The version every captured periodic financial report was last re-read at, for its facts' reported
     /// precision and for the facts it states at several precisions.
     /// </summary>
-    public const int PrecisionReplayVersion = 18;
+    public const int PrecisionReplayVersion = 19;
 
     /// <summary>
     /// Starts one reading of a document: a company calendar that changed makes it unread, and the
@@ -1088,11 +1093,8 @@ public class XbrlFactExtractionService
         );
         var carriesFinancialStatements = FinancialStatementForms.Contains(document.DocumentType);
 
-        // One candidate per normalized symbol; the first rendering in the
-        // filing wins when a symbol repeats.
-        var incoming = new Dictionary<string, ParsedSecurityListing>(StringComparer.Ordinal);
-        foreach (
-            var listing in titled.Where(listing =>
+        var incoming = RowsBySymbol(
+            titled.Where(listing =>
                 CoverRowOwnership.IsIssuersRow(
                     listing,
                     issuer,
@@ -1103,8 +1105,7 @@ public class XbrlFactExtractionService
                     carriesFinancialStatements
                 )
             )
-        )
-            incoming.TryAdd(NormalizeTradingSymbol(listing.TradingSymbol), listing);
+        );
 
         var ownSymbols = incoming.Keys.ToList();
         evidenceRepository.Delete(
@@ -1203,6 +1204,27 @@ public class XbrlFactExtractionService
         }
 
         await listedRepository.SaveChanges();
+    }
+
+    /// <summary>
+    /// One row per normalized symbol. The first rendering in the filing wins when a symbol repeats, except
+    /// that a right gives way to the share it is attached to (<see cref="AttachedRight"/>).
+    /// </summary>
+    internal static Dictionary<string, ParsedSecurityListing> RowsBySymbol(
+        IEnumerable<ParsedSecurityListing> listings
+    )
+    {
+        var rows = new Dictionary<string, ParsedSecurityListing>(StringComparer.Ordinal);
+        foreach (var listing in listings)
+        {
+            var symbol = NormalizeTradingSymbol(listing.TradingSymbol);
+            if (
+                !rows.TryAdd(symbol, listing)
+                && AttachedRight.YieldsTo(rows[symbol].Title, listing.Title)
+            )
+                rows[symbol] = listing;
+        }
+        return rows;
     }
 
     // A co-registrant the cover names by file number only is the one issuer that stores its own copy

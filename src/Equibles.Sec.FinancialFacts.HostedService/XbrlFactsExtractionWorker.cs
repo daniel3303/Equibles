@@ -139,7 +139,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             // rows soonest while the historical drain catches up behind them.
             var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
             var checkpoints = db.Set<FinancialFactsSyncStatus>();
-            var batch = await SelectDueDocuments(documentRepository, checkpoints)
+            var registrations = db.Set<IssuerSecurityRegistration>();
+            var batch = await SelectDueDocuments(documentRepository, checkpoints, registrations)
                 .OrderByDescending(d => d.ReportingDate)
                 .Take(batchSize)
                 .ToListAsync(stoppingToken);
@@ -234,16 +235,19 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     // captured periodic financial report below PrecisionReplayVersion reruns too, once.
     internal static IQueryable<Document> SelectDueDocuments(
         DocumentRepository documents,
-        IQueryable<FinancialFactsSyncStatus> checkpoints
+        IQueryable<FinancialFactsSyncStatus> checkpoints,
+        IQueryable<IssuerSecurityRegistration> registrations
     ) =>
         SelectDueDocuments(
             documents.GetLiveDocuments().Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
-            checkpoints
+            checkpoints,
+            registrations
         );
 
     internal static IQueryable<Document> SelectDueDocuments(
         IQueryable<Document> documents,
-        IQueryable<FinancialFactsSyncStatus> checkpoints
+        IQueryable<FinancialFactsSyncStatus> checkpoints,
+        IQueryable<IssuerSecurityRegistration> registrations
     )
     {
         var filedSince = XbrlFactExtractionService.TargetedReplayFiledSince;
@@ -324,6 +328,19 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     || d.DocumentType == DocumentType.SixKa
                     || d.DocumentType == DocumentType.EsefAnnualReport
                     || d.DocumentType == DocumentType.EsefReport
+                )
+            )
+            // The filing behind a stored 12(b) row naming a right re-reads once, whatever its form or age: the row
+            // may be the right's own line or the line of the share it is attached to, and only the cover tells.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.RightTitleReplayVersion
+                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && d.AccessionNumber != null
+                && registrations.Any(r =>
+                    r.AccessionNumber != null
+                    && r.AccessionNumber == d.AccessionNumber
+                    && r.EquityIssuerId == d.EquityIssuerId
+                    && r.Title.ToLower().Contains("right")
                 )
             )
             || checkpoints.Any(s =>
