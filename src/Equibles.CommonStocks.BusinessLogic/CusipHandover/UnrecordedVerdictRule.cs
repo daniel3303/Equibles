@@ -194,7 +194,7 @@ public sealed class UnrecordedVerdictRule
     // A number nothing follows has no holders to compare, so nothing holds its proof back either.
     private static bool AreHoldersRead(UnrecordedVerdictCase judged, UnrecordedVerdict verdict) =>
         judged.Holders != null
-        || (verdict.NextCusip == null && verdict.WaitsFor == CusipHolderCondition.None);
+        || (!judged.IsFollowed && verdict.WaitsFor == CusipHolderCondition.None);
 
     // Why the holders that were read hold the proof back; null when they do not.
     private static CusipHandoverReason? Failure(
@@ -204,7 +204,7 @@ public sealed class UnrecordedVerdictRule
     {
         if (judged.Holders is not { } holders)
             return null;
-        var figures = verdict.NextCusip == null ? null : holders.Figures;
+        var figures = holders.Figures;
         if (figures != null)
         {
             if (figures.Contradicted)
@@ -364,16 +364,9 @@ public sealed class UnrecordedVerdictRule
                     CusipHandoverReason.BankruptcyUnread
                 )
                 : Refused(verdict, reason);
-        // One filing can state another company's symbol by mistake; two do not.
-        if (!succeeds && others.Any(other => other.Times >= 2))
-            return Rival(CusipHandoverReason.OtherRegistrant);
-
-        if (!_evidence.SearchedCusips.Contains(cusip))
-            return Undecided(verdict, CusipHandoverReason.SubjectUnread) with
-            {
-                Unread = CusipUnreadEvidence.Search,
-            };
-        var filings = _evidence.OwnershipFilings[cusip].ToList();
+        // What part of the hits says is not reported either.
+        var isSearched = _evidence.SearchedCusips.Contains(cusip);
+        var filings = isSearched ? _evidence.OwnershipFilings[cusip].ToList() : [];
         var witnesses = OwnershipWitness
             .AtTheEnd(filings, last)
             .Where(witness => witness.Company != null)
@@ -392,6 +385,15 @@ public sealed class UnrecordedVerdictRule
             OwnWitnesses = forOwn,
             OtherWitnesses = forOther,
         };
+        // One filing can state another company's symbol by mistake; two do not.
+        if (!succeeds && others.Any(other => other.Times >= 2))
+            return Rival(CusipHandoverReason.OtherRegistrant);
+
+        if (!isSearched)
+            return Undecided(verdict, CusipHandoverReason.SubjectUnread) with
+            {
+                Unread = CusipUnreadEvidence.Search,
+            };
         var namesOther = forOther >= 2 && forOther > forOwn;
         if (!succeeds && namesOther)
             return Rival(CusipHandoverReason.OwnershipFilersNameOther);

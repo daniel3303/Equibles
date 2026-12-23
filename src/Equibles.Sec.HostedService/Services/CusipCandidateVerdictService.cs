@@ -84,6 +84,7 @@ public class CusipCandidateVerdictService(
                 row.Cusip,
                 row.Symbol,
                 classes[(row.EquityIssuerId, row.Cusip)],
+                row.NextCusipAtQuarterAfter != null,
                 holders.GetValueOrDefault(row.Id).Holders
             ))
             .ToList();

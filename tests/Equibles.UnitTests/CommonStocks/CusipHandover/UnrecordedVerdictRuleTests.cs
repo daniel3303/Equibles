@@ -45,6 +45,8 @@ public class UnrecordedVerdictRuleTests
         (Issuer, Old, new(Continue)),
     ];
     private readonly HashSet<(Guid, string)> _withdrawn = [];
+    private bool _isFollowed = true;
+    private string _symbol = "CO";
     private readonly List<(Guid IssuerId, string Cusip)> _leaving = [];
 
     [Fact]
@@ -207,6 +209,42 @@ public class UnrecordedVerdictRuleTests
         verdict.ReasonIfShown.Should().Be(CusipHandoverReason.CoverPages);
         verdict.ReasonIfNotShown.Should().BeNull();
         verdict.Unread.Should().Be(CusipUnreadEvidence.Holders);
+    }
+
+    [Theory]
+    [InlineData(true, CusipHandoverReason.ContinuityUnread)]
+    [InlineData(false, CusipHandoverReason.CoverPages)]
+    public void Judge_ProofByDatesAlone_WaitsOnlyWhenANumberFollows(
+        bool isFollowed,
+        CusipHandoverReason reason
+    )
+    {
+        // The company was renamed, and its new symbol has no fails near the change.
+        _spans[1] = new(Old, "OTH", First, Last);
+        _spans[0] = new(Main, "CO", Last.AddDays(90), new(2026, 11, 30));
+        _statements.Clear();
+        _statements.Add(("OTH", Issuer, new(2024, 3, 1)));
+        _statements.Add(("CO", Issuer, Last.AddDays(10)));
+        _symbol = "OTH";
+        _isFollowed = isFollowed;
+        Holders(null);
+
+        var verdict = Judge();
+
+        (verdict.Path, verdict.NextCusip).Should().Be(("cover dates", null));
+        verdict.Reason.Should().Be(reason);
+    }
+
+    [Fact]
+    public void Judge_AnotherCompanyStatesTheSymbol_IsRefusedWithItsWitnesses()
+    {
+        _statements.Add(("CO", Other, new(2020, 3, 1)));
+        _statements.Add(("CO", Other, new(2021, 3, 1)));
+        Names(OtherCik, "71", new(2023, 1, 1));
+
+        Should(CusipHandoverOutcome.Refused, CusipHandoverReason.OtherRegistrant)
+            .OtherWitnesses.Should()
+            .Be(1);
     }
 
     [Fact]
@@ -390,7 +428,7 @@ public class UnrecordedVerdictRuleTests
 
         Holders(new(new(400, 400, 100, 1, 0, null)));
 
-        Should(CusipHandoverOutcome.Undecided, CusipHandoverReason.NoHandover, Older);
+        Should(CusipHandoverOutcome.Undecided, CusipHandoverReason.FollowerUnclaimed, Older);
     }
 
     [Fact]
@@ -628,8 +666,9 @@ public class UnrecordedVerdictRuleTests
             _cases.Select(row => new UnrecordedVerdictCase(
                 row.IssuerId,
                 row.Cusip,
-                row.IssuerId == Issuer ? "CO" : "OTH",
+                row.IssuerId == Issuer ? _symbol : "OTH",
                 common,
+                IsFollowed: _isFollowed,
                 row.Holders
             ))
         );
