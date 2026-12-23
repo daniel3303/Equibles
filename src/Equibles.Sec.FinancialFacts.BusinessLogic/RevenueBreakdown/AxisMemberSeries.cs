@@ -23,6 +23,8 @@ public sealed record AxisMemberSeries(
     /// <summary>The selected fact's qualifier status for each period column.</summary>
     public bool?[] QualifiedByPeriod { get; init; }
 
+    internal DateOnly?[] FiledDatesByPeriod { get; init; }
+
     public DateOnly? PeriodStartAt(int index) =>
         PeriodStarts != null && index < PeriodStarts.Count ? PeriodStarts[index] : null;
 }

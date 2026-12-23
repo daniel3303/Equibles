@@ -100,6 +100,35 @@ public class RevenueBreakdownToolsSegmentOperatingIncomeTests : ParadeDbMcpTestB
     }
 
     [Fact]
+    public async Task GetRevenueBreakdown_ConflictingRevenueWithholdsOnlyTheMargin()
+    {
+        var stock = AddStock("BWAMARGIN");
+        var revenue = AddConcept("Revenues");
+        var income = AddConcept("OperatingIncomeLoss");
+        const decimal million = 1_000_000m;
+        var qualifier = ("srt:ConsolidationItemsAxis", "us-gaap:OperatingSegmentsMember");
+        var drivetrain = (SegmentAxis, "bwa:DrivetrainMorseSystemsMember");
+        var battery = (SegmentAxis, "bwa:BatteryChargingSystemsMember");
+        AddFact(stock, revenue, 2025, 5635m * million, drivetrain);
+        AddFact(stock, revenue, 2025, 5654m * million, drivetrain, qualifier);
+        AddFact(stock, income, 2025, 1041m * million, drivetrain, qualifier);
+        AddFact(stock, revenue, 2025, 590m * million, battery);
+        AddFact(stock, revenue, 2025, 590m * million, battery, qualifier);
+        AddFact(stock, income, 2025, -39m * million, battery, qualifier);
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetRevenueBreakdown("BWAMARGIN");
+
+        result.Should().Contain("| Drivetrain Morse Systems | $5,635,000,000 |");
+        result.Should().Contain("| Drivetrain Morse Systems | $1,041,000,000 |");
+        var margins = result[
+            result.IndexOf("**Segment operating margin**", StringComparison.Ordinal)..
+        ];
+        margins.Should().Contain("| Battery Charging Systems | -6.6 |");
+        margins.Should().NotContain("Drivetrain Morse Systems");
+    }
+
+    [Fact]
     public async Task GetRevenueBreakdown_IncomeWithoutDimensionalRevenue_StillRendersIncome()
     {
         EquityIssuer stock = AddStock("SOLO");

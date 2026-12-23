@@ -632,6 +632,9 @@ public static partial class RevenueBreakdownCore
                 QualifiedByPeriod = periodEnds
                     .Select(p => m.ByPeriod.GetValueOrDefault(p)?.IsOperatingSegmentsQualified)
                     .ToArray(),
+                FiledDatesByPeriod = periodEnds
+                    .Select(p => m.ByPeriod.GetValueOrDefault(p)?.FiledDate)
+                    .ToArray(),
                 PeriodStarts = periodEnds
                     .Select(p =>
                         m.ByPeriod.TryGetValue(p, out var row) ? row.PeriodStart : (DateOnly?)null
@@ -645,6 +648,7 @@ public static partial class RevenueBreakdownCore
             {
                 DocumentIdsByPeriod = m.DocumentIdsByPeriod,
                 QualifiedByPeriod = m.QualifiedByPeriod,
+                FiledDatesByPeriod = m.FiledDatesByPeriod,
             })
             .ToList();
 
@@ -658,7 +662,19 @@ public static partial class RevenueBreakdownCore
     /// revenue denominator yields no cell, and members/periods with no computable cell
     /// drop out entirely.
     /// </summary>
-    public static AxisSeries BuildSegmentMarginSeries(AxisSeries revenue, AxisSeries income)
+    public static AxisSeries BuildSegmentMarginSeries(AxisSeries revenue, AxisSeries income) =>
+        BuildSegmentMarginSeries(revenue, income, [], []);
+
+    /// <summary>
+    /// Uses reported single-axis facts to omit margins whose latest alternative amounts conflict
+    /// with the displayed pair. The displayed amounts and their source filings are preserved.
+    /// </summary>
+    public static AxisSeries BuildSegmentMarginSeries(
+        AxisSeries revenue,
+        AxisSeries income,
+        IEnumerable<DimensionalRevenueRow> reportedRevenue,
+        IEnumerable<DimensionalRevenueRow> reportedIncome
+    )
     {
         if (
             revenue.Members.Count == 0
@@ -669,6 +685,8 @@ public static partial class RevenueBreakdownCore
             return new AxisSeries("%", [], []);
         }
 
+        var revenueByTag = LatestReportedSegmentFacts(reportedRevenue, revenue.Unit);
+        var incomeByTag = LatestReportedSegmentFacts(reportedIncome, income.Unit);
         var incomeByMember = income
             .Members.GroupBy(m => XbrlMemberNames.Fold(m.Member), StringComparer.Ordinal)
             .ToDictionary(
@@ -692,12 +710,8 @@ public static partial class RevenueBreakdownCore
         var usedPeriods = new bool[revenue.PeriodEnds.Count];
         foreach (var revenueMember in revenue.Members)
         {
-            if (
-                !incomeByMember.TryGetValue(
-                    XbrlMemberNames.Fold(revenueMember.Member),
-                    out var incomeMember
-                )
-            )
+            var member = XbrlMemberNames.Fold(revenueMember.Member);
+            if (!incomeByMember.TryGetValue(member, out var incomeMember))
             {
                 continue;
             }
@@ -716,6 +730,14 @@ public static partial class RevenueBreakdownCore
                     && revenueMember.Values[i] is { } revenueValue
                     && revenueValue > 0m
                     && incomeMember.Values[incomeIndex] is { } incomeValue
+                    && !HasCurrentConflict(
+                        member,
+                        revenue.PeriodEnds[i],
+                        revenueMember,
+                        i,
+                        incomeMember,
+                        incomeIndex
+                    )
                 )
                 {
                     margin = incomeValue / revenueValue * 100m;
@@ -755,6 +777,48 @@ public static partial class RevenueBreakdownCore
             return new AxisSeries("%", [], []);
         }
 
+        bool HasCurrentConflict(
+            string member,
+            DateOnly end,
+            AxisMemberSeries revenueMember,
+            int revenueIndex,
+            AxisMemberSeries incomeMember,
+            int incomeIndex
+        )
+        {
+            if (
+                revenueMember.QualifiedByPeriod?[revenueIndex] is not bool revenueTag
+                || incomeMember.QualifiedByPeriod?[incomeIndex] is not bool incomeTag
+                || revenueTag == incomeTag
+                || revenueMember.PeriodStartAt(revenueIndex) is not DateOnly start
+            )
+            {
+                return false;
+            }
+
+            var revenueAlternative = revenueByTag.GetValueOrDefault(
+                (member, start, end, incomeTag)
+            );
+            var incomeAlternative = incomeByTag.GetValueOrDefault((member, start, end, revenueTag));
+            var currentRevenue =
+                revenueAlternative != null
+                && revenueAlternative.FiledDate >= revenueMember.FiledDatesByPeriod?[revenueIndex];
+            var currentIncome =
+                incomeAlternative != null
+                && incomeAlternative.FiledDate >= incomeMember.FiledDatesByPeriod?[incomeIndex];
+
+            // Either equally recent, equal amount gives the displayed pair a common qualifier.
+            // Compare the latest fact per tag so a superseded equality cannot mask a conflict.
+            if (
+                (currentRevenue && revenueAlternative.Value == revenueMember.Values[revenueIndex])
+                || (currentIncome && incomeAlternative.Value == incomeMember.Values[incomeIndex])
+            )
+            {
+                return false;
+            }
+            return currentRevenue || currentIncome;
+        }
+
         var keptIndexes = Enumerable
             .Range(0, revenue.PeriodEnds.Count)
             .Where(i => usedPeriods[i])
@@ -778,6 +842,23 @@ public static partial class RevenueBreakdownCore
                 .ToList()
         );
     }
+
+    private static Dictionary<
+        (string Member, DateOnly? Start, DateOnly End, bool? Qualified),
+        DimensionalRevenueRow
+    > LatestReportedSegmentFacts(IEnumerable<DimensionalRevenueRow> rows, string unit) =>
+        XbrlMemberRenames
+            .Unify(rows.Where(row => row.Unit == unit && SegmentAxes.Contains(row.Axis)).ToList())
+            .Where(row => row.IsOperatingSegmentsQualified.HasValue)
+            .GroupBy(row =>
+                (
+                    XbrlMemberNames.Fold(row.Member),
+                    row.PeriodStart,
+                    row.PeriodEnd,
+                    row.IsOperatingSegmentsQualified
+                )
+            )
+            .ToDictionary(group => group.Key, group => OrderRows(group).First());
 
     /// <summary>
     /// Display label from the XBRL member QName: ISO country members get their English

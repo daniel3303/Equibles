@@ -141,6 +141,8 @@ public class RevenueBreakdownTools
                     priorityById
                 );
 
+                var reportedRevenueCount = rows.Count;
+
                 // Consolidated (no-dimension) total revenue — the figure each axis's members
                 // must add up to, used to detect a complete re-disaggregation so a member a
                 // later filing drops doesn't linger (see RevenueBreakdownCore.ReconcileToTotal).
@@ -262,7 +264,12 @@ public class RevenueBreakdownTools
                 {
                     AppendSegmentOperatingIncome(
                         result,
-                        segments,
+                        RevenueBreakdownCore.BuildSegmentMarginSeries(
+                            segments,
+                            income.Series,
+                            rows.Take(reportedRevenueCount),
+                            income.Rows
+                        ),
                         income.Series,
                         income.Rows,
                         income.DisplayTotals,
@@ -612,7 +619,7 @@ public class RevenueBreakdownTools
 
     private static void AppendSegmentOperatingIncome(
         StringBuilder result,
-        AxisSeries revenueSeries,
+        AxisSeries marginSeries,
         AxisSeries incomeSeries,
         List<DimensionalRevenueRow> rows,
         DisplayTotals displayTotals,
@@ -636,10 +643,6 @@ public class RevenueBreakdownTools
                 + "consolidated operating income._"
         );
 
-        var marginSeries = RevenueBreakdownCore.BuildSegmentMarginSeries(
-            revenueSeries,
-            incomeSeries
-        );
         if (marginSeries.Members.Count > 0)
         {
             AppendSeriesTable(result, "Segment operating margin", marginSeries, readable);
