@@ -407,11 +407,14 @@ public class SecEdgarClientArchiveSliceTests
         storage.Saved.Cursor.Should().BeNull();
         storage.Saved.Resolutions.Should().BeEmpty();
 
-        storage.OnStore = null;
+        // The document itself had landed, so the restart accounts for it without another download.
         await BuildClient(handler)
             .EnumerateArchiveSlice(Selection, Wide, storage.Restart(), storage);
         storage.Saved.Cursor.Accession.Should().Be(First);
-        storage.Saved.Resolutions.Should().ContainSingle(r => r.Reason == ResolutionReason.Stored);
+        storage
+            .Saved.Resolutions.Should()
+            .ContainSingle(r => r.Reason == ResolutionReason.AlreadyHeld);
+        handler.Requests.Should().ContainSingle(request => request.Filename == First + ".txt");
     }
 
     [Fact]
