@@ -98,6 +98,25 @@ public sealed class EquityReferenceRekeyer
             _report.Change(table, column).Moved += moved;
     }
 
+    /// <summary>Takes from the survivor's own rows what was judged before the retired rows joined them.</summary>
+    public async Task ResetSurvivor(
+        EquityColumnReference reference,
+        Guid to,
+        CancellationToken cancellationToken
+    )
+    {
+        var (table, column) = reference;
+        var resets = _policy.Rule(table)?.SurvivorResets ?? [];
+        if (resets.Count == 0)
+            return;
+        var defaults = string.Join(", ", resets.Select(name => $"{Quote(name)} = DEFAULT"));
+        await Execute(
+            $"UPDATE {Quote(table)} SET {defaults} WHERE {Quote(column)} = @to",
+            cancellationToken,
+            ("to", to)
+        );
+    }
+
     /// <summary>Re-inserts rows lifted out for insert-time identity triggers, now owned by the survivor.</summary>
     public async Task Reattach(Guid to, CancellationToken cancellationToken)
     {

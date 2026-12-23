@@ -78,6 +78,13 @@ public static class CommonEquityReferenceRules
                 "PriceHistoryEvidenceTo",
                 "PriceHistoryEvidenceTime",
             ],
+            SurvivorResets =
+            [
+                "PriceHistoryEvidence",
+                "PriceHistoryEvidenceFrom",
+                "PriceHistoryEvidenceTo",
+                "PriceHistoryEvidenceTime",
+            ],
         },
         // A reconciliation cursor names its last listing without a foreign key.
         new("CorporateActionPriceReconciliationCursor"),
