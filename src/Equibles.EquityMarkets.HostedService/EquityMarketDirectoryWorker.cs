@@ -68,10 +68,16 @@ public class EquityMarketDirectoryWorker(
                 Math.Max(1, options.Value.DirectoryRetryIntervalMinutes)
             );
             var now = DateTime.UtcNow;
+            var importer =
+                scope.ServiceProvider.GetRequiredService<EquityMarketDirectoryImporter>();
             due = [];
             foreach (var market in EquityMarketCatalog.All)
             {
-                if (market.DirectorySource == null)
+                if (
+                    market.DirectorySource == null
+                    || market.DirectorySource == EquityMarketCatalog.RegisterDirectorySource
+                        && !importer.HasDirectorySource(market)
+                )
                     continue;
                 var row = await registrations.GetByCode(market.Code, stoppingToken);
                 if (
