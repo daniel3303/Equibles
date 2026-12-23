@@ -399,7 +399,7 @@ public class ShortInterestImportService
             if (
                 foreignLines.Count > 0
                 && usRows.Count == 0
-                && !(_workerOptions.TickersToSync?.Count > 0)
+                && (_workerOptions.TickersToSync?.Count ?? 0) == 0
                 && !existingListings.Overlaps(trackedListings)
             )
             {
