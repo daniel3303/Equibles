@@ -41,6 +41,33 @@ public sealed record EquityMarket(
     // The first pass after opening verifies the lines.
     public bool AwaitsPrices { get; init; }
 
+    // The usual week can guide dated close reads outside calendar coverage. It never proves a market is open.
+    public bool UseRegularWeekOutsideCalendar { get; init; }
+
+    public EquityTradingWeek RegularTradingWeek { private get; init; }
+
+    public EquityTradingWeek WeekOn(DateOnly date) => RegularTradingWeek;
+
+    // Dated closures and special sessions are applied by the calendar reader.
+    public bool IsRegularTradingDay(DateOnly date) => WeekOn(date).Includes(date.DayOfWeek);
+
+    // A staged market has no settlement window until its regular session has been established.
+    public bool HasSessionTimes => SessionOpen < SessionClose && SessionClose <= ClosingAuctionEnd;
+
+    // An assumed week without established hours can settle only a completed local day.
+    public bool CanSettleDailyPrices => HasSessionTimes || UseRegularWeekOutsideCalendar;
+
+    // The local time a dated close can be used. A market with no established hours must finish the entire local day.
+    // The caller can allow time for delivery after a stated close. It adds no wait after the end of an assumed day.
+    public DateTime? LocalDailySettlement(DateOnly date, TimeSpan deliveryDelay = default)
+    {
+        if (HasSessionTimes)
+            return date.ToDateTime(CloseOn(date).ClosingAuctionEnd).Add(deliveryDelay);
+        return UseRegularWeekOutsideCalendar && date < DateOnly.MaxValue
+            ? date.AddDays(1).ToDateTime(TimeOnly.MinValue)
+            : null;
+    }
+
     // Set where a line of the market is never a company's main one, whatever happens to its other lines: a receipt trades
     // a different unit from the share it stands for, so its price and counts never speak for the company.
     public bool NeverPresents { get; init; }
