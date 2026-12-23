@@ -2,6 +2,7 @@ using System.Data;
 using Equibles.Integrations.Sec;
 using Equibles.Integrations.Sec.Models;
 using Equibles.Messaging.Contracts.Sec;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Models;
 using Equibles.Sec.Repositories;
 using MassTransit;
@@ -26,35 +27,10 @@ public sealed class SecArchiveMessageSender(
         CancellationToken token = default
     )
     {
-        ArgumentNullException.ThrowIfNull(selection);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         token.ThrowIfCancellationRequested();
-        var ciks = selection.Ciks.Select(SecArchiveStorage.RequireFilerCik).Distinct().ToArray();
-        var forms = selection.Forms.Distinct(StringComparer.Ordinal).ToArray();
-        if (
-            ciks.Length == 0
-            || forms.Length == 0
-            || forms.Any(string.IsNullOrWhiteSpace)
-            || selection.FiledFrom > selection.FiledThrough
-        )
-            throw new ArgumentException("Invalid SEC archive selection", nameof(selection));
-
         await using var scope = scopes.CreateAsyncScope();
-        var archive = scope.ServiceProvider.GetRequiredService<SecArchiveDocumentRepository>();
-        var pending = archive
-            .GetAll()
-            .Where(a =>
-                a.SentAt == null
-                && ciks.Contains(a.FilerCik)
-                && forms.Contains(a.Form)
-                && a.FilingDate >= selection.FiledFrom
-                && a.FilingDate <= selection.FiledThrough
-            );
-        if (accessions != null)
-        {
-            var keys = accessions.Select(RequireAccession).Distinct().ToArray();
-            pending = pending.Where(a => keys.Contains(a.AccessionNumber));
-        }
+        var pending = GetPending(scope, selection, accessions);
         if (afterAccession != null)
         {
             var after = RequireAccession(afterAccession);
@@ -83,6 +59,51 @@ public sealed class SecArchiveMessageSender(
         }
 
         return new(batch.Count, sent, failed, batch.LastOrDefault()?.AccessionNumber);
+    }
+
+    internal async Task<bool> HasPending(
+        SecArchiveSelection selection,
+        IReadOnlyCollection<string> accessions,
+        CancellationToken token
+    )
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        return await GetPending(scope, selection, accessions).AnyAsync(token);
+    }
+
+    private static IQueryable<SecArchiveDocument> GetPending(
+        AsyncServiceScope scope,
+        SecArchiveSelection selection,
+        IReadOnlyCollection<string> accessions
+    )
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+        var ciks = selection.Ciks.Select(SecArchiveStorage.RequireFilerCik).Distinct().ToArray();
+        var forms = selection.Forms.Distinct(StringComparer.Ordinal).ToArray();
+        if (
+            ciks.Length == 0
+            || forms.Length == 0
+            || forms.Any(string.IsNullOrWhiteSpace)
+            || selection.FiledFrom > selection.FiledThrough
+        )
+            throw new ArgumentException("Invalid SEC archive selection", nameof(selection));
+
+        var archive = scope.ServiceProvider.GetRequiredService<SecArchiveDocumentRepository>();
+        var pending = archive
+            .GetAll()
+            .Where(a =>
+                a.SentAt == null
+                && ciks.Contains(a.FilerCik)
+                && forms.Contains(a.Form)
+                && a.FilingDate >= selection.FiledFrom
+                && a.FilingDate <= selection.FiledThrough
+            );
+        if (accessions != null)
+        {
+            var keys = accessions.Select(RequireAccession).Distinct().ToArray();
+            pending = pending.Where(a => keys.Contains(a.AccessionNumber));
+        }
+        return pending;
     }
 
     internal async Task<SendOutcome> TrySend(Guid documentId, CancellationToken token)
