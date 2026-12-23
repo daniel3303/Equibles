@@ -26,6 +26,17 @@ namespace Equibles.Holdings.HostedService.Services;
 /// </remarks>
 internal static class HoldingsRollupRefresher
 {
+    /// <summary>A removed position, with the metadata that places it in a filing's rollup.</summary>
+    internal sealed record WithdrawnPosition(
+        string AccessionNumber,
+        Guid InstitutionalHolderId,
+        DateOnly FilingDate,
+        DateOnly ReportDate,
+        bool IsAmendment,
+        FilingType FilingType,
+        long Value
+    );
+
     // Each accession's re-sum scans every position of that filing (hundreds to thousands of
     // rows), so a caller handing over a whole repair cycle's accessions in one statement turns
     // the GROUP BY into a multi-million-row aggregate. Batching keeps each statement inside
@@ -101,6 +112,75 @@ internal static class HoldingsRollupRefresher
         }
 
         return realigned;
+    }
+
+    /// <summary>
+    /// Takes removed positions out of their filings' rollups, and removes a rollup whose filing has
+    /// no position left, as an import does. Subtracted in place rather than re-summed: the caller
+    /// holds issuer locks, and re-reading thousands of whole filings would hold them for minutes.
+    /// </summary>
+    /// <remarks>
+    /// A filing whose positions disagree on their metadata is rolled up from its largest variant
+    /// alone (<c>SummarizeFilings</c>), so only a position of the variant the rollup carries is
+    /// subtracted. When a removal makes another variant the largest, the rollup keeps the old one
+    /// until the book's next import.
+    /// </remarks>
+    internal static async Task WithdrawFromFilings(
+        EquiblesFinancialDbContext dbContext,
+        IReadOnlyCollection<WithdrawnPosition> removed,
+        CancellationToken cancellationToken
+    )
+    {
+        var variants = removed
+            .Where(position => position.AccessionNumber != null)
+            .GroupBy(position => position with { Value = 0 })
+            .ToList();
+        if (variants.Count == 0)
+            return;
+        var accessions = variants.Select(variant => variant.Key.AccessionNumber).ToArray();
+        var holders = variants.Select(variant => variant.Key.InstitutionalHolderId).ToArray();
+        var filed = variants.Select(variant => variant.Key.FilingDate).ToArray();
+        var reported = variants.Select(variant => variant.Key.ReportDate).ToArray();
+        var amendments = variants.Select(variant => variant.Key.IsAmendment).ToArray();
+        var types = variants.Select(variant => (int)variant.Key.FilingType).ToArray();
+        var positions = variants.Select(variant => variant.Count()).ToArray();
+        var values = variants.Select(variant => variant.Sum(position => position.Value)).ToArray();
+        // In accession order, the order an import's flush locks the same rows in.
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            SELECT "Id" FROM "InstitutionalFiling" WHERE "AccessionNumber" = ANY ({accessions})
+            ORDER BY "AccessionNumber" COLLATE "C" FOR UPDATE
+            """,
+            cancellationToken
+        );
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "InstitutionalFiling" AS f
+            SET "PositionCount" = greatest(f."PositionCount" - gone.positions, 0),
+                "TotalValue" = greatest(f."TotalValue" - gone.value, 0)
+            FROM unnest({accessions}::text[], {holders}::uuid[], {filed}::date[],
+                        {reported}::date[], {amendments}::boolean[], {types}::int[],
+                        {positions}::int[], {values}::bigint[])
+                 AS gone(accession, holder, filed, reported, amendment, type, positions, value)
+            WHERE f."AccessionNumber" = gone.accession
+              AND f."InstitutionalHolderId" = gone.holder
+              AND f."FilingDate" = gone.filed
+              AND f."ReportDate" = gone.reported
+              AND f."IsAmendment" = gone.amendment
+              AND f."FilingType" = gone.type
+            """,
+            cancellationToken
+        );
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            DELETE FROM "InstitutionalFiling" AS f
+            WHERE f."AccessionNumber" = ANY ({accessions})
+              AND NOT EXISTS (
+                  SELECT 1 FROM "InstitutionalHolding" AS h
+                  WHERE h."AccessionNumber" = f."AccessionNumber")
+            """,
+            cancellationToken
+        );
     }
 
     // The dates among the given ones that are Form 13F quarters: a quarter has 13F positions
