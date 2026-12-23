@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Net;
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
@@ -5,6 +7,7 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data;
 using Equibles.Errors.Repositories;
 using Equibles.Integrations.Sec.Contracts;
+using Equibles.Integrations.Sec.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Services;
@@ -25,7 +28,11 @@ public class NportFilingReprocessManagerTests
         // A filing imported before holdings were parsed correctly: version 0, zero holdings.
         var filing = SeedFiling(dbContext, stock, parserVersion: 0);
         secClient
-            .GetDocumentContent(filing.AccessionNumber, Arg.Any<string>())
+            .GetDocumentContentForReplay(
+                filing.AccessionNumber,
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(ValidNportSubmission);
 
         var result = await manager.Run();
@@ -34,7 +41,13 @@ public class NportFilingReprocessManagerTests
         result.Processed.Should().Be(1);
         result.HoldingsAdded.Should().Be(2);
         result.Failed.Should().Be(0);
-        await secClient.Received().GetDocumentContent(filing.AccessionNumber, Arg.Any<string>());
+        await secClient
+            .Received()
+            .GetDocumentContentForReplay(
+                filing.AccessionNumber,
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            );
 
         var reprocessed = await dbContext.Set<NportFiling>().Include(f => f.Holdings).SingleAsync();
         reprocessed.ParserVersion.Should().Be(NportFiling.CurrentParserVersion);
@@ -66,7 +79,11 @@ public class NportFilingReprocessManagerTests
         dbContext.SaveChanges();
         dbContext.ChangeTracker.Clear();
         secClient
-            .GetDocumentContent(filing.AccessionNumber, Arg.Any<string>())
+            .GetDocumentContentForReplay(
+                filing.AccessionNumber,
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(ValidNportSubmission);
 
         var result = await manager.Run();
@@ -92,7 +109,11 @@ public class NportFilingReprocessManagerTests
         // own token stays live — it must burn an attempt like any other fetch failure, not escape
         // and abort the run (which would re-select the same slow filing first, forever).
         secClient
-            .GetDocumentContent(Arg.Any<string>(), Arg.Any<string>())
+            .GetDocumentContentForReplay(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(
                 Task.FromException<string>(
                     new TaskCanceledException("HttpClient.Timeout of 120 seconds elapsed")
@@ -120,7 +141,13 @@ public class NportFilingReprocessManagerTests
         result.Total.Should().Be(0);
         result.Processed.Should().Be(0);
         // A current-version filing is never re-fetched.
-        await secClient.DidNotReceive().GetDocumentContent(Arg.Any<string>(), Arg.Any<string>());
+        await secClient
+            .DidNotReceive()
+            .GetDocumentContentForReplay(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
@@ -130,7 +157,11 @@ public class NportFilingReprocessManagerTests
         var stock = SeedStock(dbContext);
         SeedFiling(dbContext, stock, parserVersion: 0);
         secClient
-            .GetDocumentContent(Arg.Any<string>(), Arg.Any<string>())
+            .GetDocumentContentForReplay(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(EmptyHoldingsSubmission);
 
         var result = await manager.Run();
@@ -145,32 +176,149 @@ public class NportFilingReprocessManagerTests
         reprocessed.Holdings.Should().BeEmpty();
     }
 
+    // The stored schedule is still the older reading, so no number of failures may mark it as read.
     [Fact]
-    public async Task Run_FetchKeepsFailing_GivesUpAfterCeilingAndStopsReselecting()
+    public async Task Run_FetchKeepsFailing_KeepsItsVersionAndIsReadWhenEdgarAnswers()
     {
         var (manager, dbContext, secClient) = CreateManagerWithDeps();
         var stock = SeedStock(dbContext);
         SeedFiling(dbContext, stock, parserVersion: 0);
-        // EDGAR returns empty content every time, so every reprocess attempt fails.
-        secClient.GetDocumentContent(Arg.Any<string>(), Arg.Any<string>()).Returns("");
+        AnswerWith(secClient, "");
 
-        // One failed attempt per run until the ceiling is reached.
-        for (var attempt = 0; attempt < NportFilingReprocessManager.MaxReprocessAttempts; attempt++)
+        for (
+            var attempt = 1;
+            attempt <= NportFilingReprocessManager.MaxReprocessAttempts + 2;
+            attempt++
+        )
         {
-            var failing = await manager.Run();
-            failing.Failed.Should().Be(1);
+            (await manager.Run()).Failed.Should().Be(1);
+            var failing = await dbContext.Set<NportFiling>().AsNoTracking().SingleAsync();
+            failing.ReprocessAttempts.Should().Be(attempt);
+            failing.ParserVersion.Should().Be(0);
         }
 
-        var givenUp = await dbContext.Set<NportFiling>().Include(f => f.Holdings).SingleAsync();
-        givenUp.ReprocessAttempts.Should().Be(NportFilingReprocessManager.MaxReprocessAttempts);
-        givenUp.ParserVersion.Should().Be(NportFiling.CurrentParserVersion);
-        givenUp.Holdings.Should().BeEmpty();
+        AnswerWith(secClient, ValidNportSubmission);
+        (await manager.Run()).Processed.Should().Be(1);
+        var read = await dbContext.Set<NportFiling>().Include(f => f.Holdings).SingleAsync();
+        read.ParserVersion.Should().Be(NportFiling.CurrentParserVersion);
+        read.ReprocessAttempts.Should().Be(0);
+        read.Holdings.Should().HaveCount(2);
+    }
 
-        // Once stamped it leaves the work-set and is never re-fetched again.
+    [Fact]
+    public async Task Run_SeveralFilings_ReadsTheNewestFirstAndFailedOnesLast()
+    {
+        var (manager, dbContext, secClient) = CreateManagerWithDeps();
+        var stock = SeedStock(dbContext);
+        SeedFiling(dbContext, stock, 0, "0001104659-24-000001", new DateOnly(2024, 1, 30));
+        SeedFiling(dbContext, stock, 0, "0001104659-26-000002", new DateOnly(2026, 11, 30));
+        SeedFiling(dbContext, stock, 0, "0001104659-25-000003", new DateOnly(2025, 6, 30));
+        SeedFiling(dbContext, stock, 0, "0001104659-26-000004", new DateOnly(2026, 12, 1), 1);
+        AnswerWith(secClient, ValidNportSubmission);
+
+        await manager.Run();
+
+        Requested(secClient)
+            .Should()
+            .Equal(
+                "0001104659-26-000002",
+                "0001104659-25-000003",
+                "0001104659-24-000001",
+                "0001104659-26-000004"
+            );
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    public async Task Run_SecRefuses_SendsNoFurtherRequestAndSaysWhy(HttpStatusCode status)
+    {
+        var (manager, dbContext, secClient) = CreateManagerWithDeps();
+        var stock = SeedStock(dbContext);
+        for (var i = 1; i <= 3; i++)
+            SeedFiling(dbContext, stock, 0, $"0001104659-26-00000{i}", new DateOnly(2026, i, 1));
+        secClient
+            .GetDocumentContentForReplay("0001104659-26-000003", "0001771146", default)
+            .Returns(ValidNportSubmission);
+        secClient
+            .GetDocumentContentForReplay("0001104659-26-000002", "0001771146", default)
+            .Returns<string>(_ => throw new SecRefusedException(status, "Too many", "url"));
+
+        var result = await manager.Run();
+
+        result.Processed.Should().Be(1);
+        result.StoppedBecause.Should().Be($"SEC answered {(int)status}: Too many");
+        Requested(secClient).Should().Equal("0001104659-26-000003", "0001104659-26-000002");
+        // The next run starts with the filing never tried, so one refused filing cannot stop them all.
         secClient.ClearReceivedCalls();
-        var afterGiveUp = await manager.Run();
-        afterGiveUp.Total.Should().Be(0);
-        await secClient.DidNotReceive().GetDocumentContent(Arg.Any<string>(), Arg.Any<string>());
+        await manager.Run();
+        Requested(secClient).Should().Equal("0001104659-26-000001", "0001104659-26-000002");
+    }
+
+    [Fact]
+    public async Task Run_EveryDownloadFails_StopsAfterAFewInARow()
+    {
+        var (manager, dbContext, secClient) = CreateManagerWithDeps();
+        var stock = SeedStock(dbContext);
+        var limit = NportFilingReprocessManager.MaxFailuresInARow;
+        for (var i = 0; i < limit + 5; i++)
+            SeedFiling(dbContext, stock, 0, $"0001104659-26-0001{i:00}");
+        AnswerWith(secClient, "");
+
+        var result = await manager.Run();
+
+        result.Failed.Should().Be(limit);
+        result.StoppedBecause.Should().Contain("in a row");
+        Requested(secClient).Should().HaveCount(limit);
+    }
+
+    [Fact]
+    public async Task Run_ManyUnreadableFilings_TriesABoundedNumberLeastTriedFirst()
+    {
+        var (manager, dbContext, secClient) = CreateManagerWithDeps();
+        var stock = SeedStock(dbContext);
+        var limit = NportFilingReprocessManager.MaxUnreadablePerRun;
+        for (var i = 0; i < limit + 10; i++)
+            SeedFiling(dbContext, stock, 0, $"0001104659-26-0001{i:00}", attempts: 3 + i);
+        AnswerWith(secClient, ValidNportSubmission);
+
+        var result = await manager.Run();
+
+        result.Processed.Should().Be(limit);
+        Requested(secClient)
+            .Should()
+            .Equal(Enumerable.Range(0, limit).Select(i => $"0001104659-26-0001{i:00}"));
+    }
+
+    [Fact]
+    public async Task Run_SeveralFilings_PausesBetweenDownloads()
+    {
+        var (manager, dbContext, secClient) = CreateManagerWithDeps();
+        manager.RequestInterval.Should().Be(TimeSpan.Zero);
+        manager.RequestInterval = TimeSpan.FromMilliseconds(200);
+        var stock = SeedStock(dbContext);
+        var starts = new List<long>();
+        for (var i = 1; i <= 3; i++)
+            SeedFiling(dbContext, stock, 0, $"0001104659-26-00000{i}");
+        secClient
+            .GetDocumentContentForReplay(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ =>
+            {
+                starts.Add(Stopwatch.GetTimestamp());
+                return ValidNportSubmission;
+            });
+
+        await manager.Run();
+
+        starts.Should().HaveCount(3);
+        starts
+            .Zip(starts.Skip(1), (a, b) => Stopwatch.GetElapsedTime(a, b))
+            .Should()
+            .OnlyContain(gap => gap >= TimeSpan.FromMilliseconds(190));
     }
 
     [Fact]
@@ -181,7 +329,11 @@ public class NportFilingReprocessManagerTests
         // discovered filing normally gets would leave the schedule empty.
         var filing = SeedSweepFiling(dbContext, parserVersion: 0);
         secClient
-            .GetDocumentContent(filing.AccessionNumber, Arg.Any<string>())
+            .GetDocumentContentForReplay(
+                filing.AccessionNumber,
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(ValidNportSubmission);
 
         var result = await manager.Run(SeriesSet("S000087771"));
@@ -198,7 +350,11 @@ public class NportFilingReprocessManagerTests
         var (manager, dbContext, secClient) = CreateManagerWithDeps();
         var filing = SeedSweepFiling(dbContext, parserVersion: 0);
         secClient
-            .GetDocumentContent(filing.AccessionNumber, Arg.Any<string>())
+            .GetDocumentContentForReplay(
+                filing.AccessionNumber,
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(ValidNportSubmission);
 
         // An opt-in for some other series must not widen this one.
@@ -234,7 +390,11 @@ public class NportFilingReprocessManagerTests
         dbContext.ChangeTracker.Clear();
         var filing = SeedSweepFiling(dbContext, parserVersion: 0);
         secClient
-            .GetDocumentContent(filing.AccessionNumber, Arg.Any<string>())
+            .GetDocumentContentForReplay(
+                filing.AccessionNumber,
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(IsinOnlySubmission);
 
         var result = await manager.Run(SeriesSet());
@@ -261,7 +421,11 @@ public class NportFilingReprocessManagerTests
         );
         SeedHolding(dbContext, filing, "AT&T Inc", "00206R102");
         secClient
-            .GetDocumentContent(filing.AccessionNumber, Arg.Any<string>())
+            .GetDocumentContentForReplay(
+                filing.AccessionNumber,
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(ValidNportSubmission);
 
         var result = await manager.Run(SeriesSet("S000087771"));
@@ -277,29 +441,13 @@ public class NportFilingReprocessManagerTests
         var second = await manager.Run(SeriesSet("S000087771"));
 
         second.Total.Should().Be(0);
-        await secClient.DidNotReceive().GetDocumentContent(Arg.Any<string>(), Arg.Any<string>());
-    }
-
-    [Fact]
-    public async Task Run_OptedInFilingAtTheAttemptCeiling_IsNotReenrolled()
-    {
-        var (manager, dbContext, secClient) = CreateManagerWithDeps();
-        // EDGAR will never return this submission; the ceiling already stamped it current. Re-
-        // enrolling it would undo that and retry forever, one cycle at a time.
-        var filing = SeedSweepFiling(
-            dbContext,
-            parserVersion: NportFiling.CurrentParserVersion,
-            reportedHoldingCount: 2,
-            reprocessAttempts: NportFilingReprocessManager.MaxReprocessAttempts
-        );
-        SeedHolding(dbContext, filing, "AT&T Inc", "00206R102");
-
-        var result = await manager.Run(SeriesSet("S000087771"));
-
-        result.Total.Should().Be(0);
-        await secClient.DidNotReceive().GetDocumentContent(Arg.Any<string>(), Arg.Any<string>());
-        var untouched = await dbContext.Set<NportFiling>().SingleAsync();
-        untouched.ParserVersion.Should().Be(NportFiling.CurrentParserVersion);
+        await secClient
+            .DidNotReceive()
+            .GetDocumentContentForReplay(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
@@ -316,7 +464,13 @@ public class NportFilingReprocessManagerTests
         var result = await manager.Run(SeriesSet("S000030003"));
 
         result.Total.Should().Be(0);
-        await secClient.DidNotReceive().GetDocumentContent(Arg.Any<string>(), Arg.Any<string>());
+        await secClient
+            .DidNotReceive()
+            .GetDocumentContentForReplay(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     // A version that only adds a fact shown for a fund's newest report re-reads that report and
@@ -346,7 +500,11 @@ public class NportFilingReprocessManagerTests
         dbContext.SaveChanges();
         dbContext.ChangeTracker.Clear();
         secClient
-            .GetDocumentContent(Arg.Any<string>(), Arg.Any<string>())
+            .GetDocumentContentForReplay(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(ValidNportSubmission);
 
         var result = await manager.Run();
@@ -355,7 +513,11 @@ public class NportFilingReprocessManagerTests
         result.Processed.Should().Be(1);
         await secClient
             .DidNotReceive()
-            .GetDocumentContent(older.AccessionNumber, Arg.Any<string>());
+            .GetDocumentContentForReplay(
+                older.AccessionNumber,
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            );
         var versions = await dbContext
             .Set<NportFiling>()
             .ToDictionaryAsync(f => f.AccessionNumber, f => f.ParserVersion);
@@ -364,6 +526,24 @@ public class NportFilingReprocessManagerTests
     }
 
     // ── Helpers ──
+
+    private static void AnswerWith(ISecEdgarClient secClient, string content) =>
+        secClient
+            .GetDocumentContentForReplay(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(content);
+
+    private static List<string> Requested(ISecEdgarClient secClient) =>
+        secClient
+            .ReceivedCalls()
+            .Where(call =>
+                call.GetMethodInfo().Name == nameof(ISecEdgarClient.GetDocumentContentForReplay)
+            )
+            .Select(call => (string)call.GetArguments()[0])
+            .ToList();
 
     private static IReadOnlySet<string> SeriesSet(params string[] seriesIds) =>
         new HashSet<string>(seriesIds, StringComparer.OrdinalIgnoreCase);
@@ -400,7 +580,10 @@ public class NportFilingReprocessManagerTests
             dbContext,
             errorReporter,
             Substitute.For<ILogger<NportFilingReprocessManager>>()
-        );
+        )
+        {
+            RequestInterval = TimeSpan.Zero,
+        };
 
         return (manager, dbContext, secClient);
     }
@@ -423,7 +606,9 @@ public class NportFilingReprocessManagerTests
         Equibles.Data.EquiblesFinancialDbContext dbContext,
         EquityIssuer stock,
         int parserVersion,
-        string accessionNumber = "0001104659-26-000099"
+        string accessionNumber = "0001104659-26-000099",
+        DateOnly? filed = null,
+        int attempts = 0
     )
     {
         var filing = new NportFiling
@@ -431,7 +616,8 @@ public class NportFilingReprocessManagerTests
             Id = Guid.NewGuid(),
             EquityIssuerId = stock.Id,
             AccessionNumber = accessionNumber,
-            FilingDate = new DateOnly(2026, 3, 30),
+            ReprocessAttempts = attempts,
+            FilingDate = filed ?? new DateOnly(2026, 3, 30),
             ReportPeriodDate = new DateOnly(2026, 2, 28),
             ReportPeriodEnd = new DateOnly(2026, 2, 28),
             ParserVersion = parserVersion,
@@ -447,8 +633,7 @@ public class NportFilingReprocessManagerTests
     private static NportFiling SeedSweepFiling(
         Equibles.Data.EquiblesFinancialDbContext dbContext,
         int parserVersion,
-        int? reportedHoldingCount = null,
-        int reprocessAttempts = 0
+        int? reportedHoldingCount = null
     )
     {
         var filing = new NportFiling
@@ -463,7 +648,6 @@ public class NportFilingReprocessManagerTests
             ReportPeriodEnd = new DateOnly(2026, 2, 28),
             ParserVersion = parserVersion,
             ReportedHoldingCount = reportedHoldingCount,
-            ReprocessAttempts = reprocessAttempts,
         };
         dbContext.Add(filing);
         dbContext.SaveChanges();

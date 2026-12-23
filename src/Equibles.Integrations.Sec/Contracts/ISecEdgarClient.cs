@@ -50,6 +50,18 @@ public interface ISecEdgarClient
     Task<string> GetDocumentContent(FilingData filing);
 
     /// <summary>
+    /// <see cref="GetDocumentContent(string, string, CancellationToken)"/> for a replay of stored
+    /// filings: sent only while no other SEC request of this process is waiting for its turn, and a
+    /// passing failure is tried once more, at most 30 seconds later. A 403 or 429 is never tried
+    /// again; it pauses every SEC request as usual and throws <see cref="SecRefusedException"/>.
+    /// </summary>
+    Task<string> GetDocumentContentForReplay(
+        string accessionNumber,
+        string cik,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Fetches SEC's pre-parsed, standardized XBRL facts for a company
     /// (Company Facts API). Returns null when the company has no XBRL facts
     /// (404) or the payload cannot be parsed.

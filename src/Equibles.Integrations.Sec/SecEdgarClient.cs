@@ -1209,9 +1209,11 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         Action<HttpRequestMessage> configureRequest = null,
         Func<HttpResponseMessage, CancellationToken, Task<string>> readForbiddenBody = null,
         Func<bool> canRetryForbidden = null,
-        bool behindOthers = false
+        bool behindOthers = false,
+        bool replay = false
     )
     {
+        var maxRetries = replay ? 1 : MaxRetries;
         // Many callers pass no token, so without the host's stop a backoff (up to five minutes)
         // or a rate-limit pause would hold the whole host's shutdown open until it is killed.
         using var stopOrCaller = CancellationTokenSource.CreateLinkedTokenSource(
@@ -1226,7 +1228,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         Task Pause(TimeSpan delay) =>
             archive?.Pause(delay, cancellationToken) ?? Task.Delay(delay, cancellationToken);
 
-        for (var attempt = 0; attempt <= MaxRetries; attempt++)
+        for (var attempt = 0; attempt <= maxRetries; attempt++)
         {
             await (
                 archive?.Admit(cancellationToken)
@@ -1247,19 +1249,19 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 );
             }
             catch (HttpRequestException ex)
-                when (IsTransientNetworkError(ex) && attempt < MaxRetries)
+                when (IsTransientNetworkError(ex) && attempt < maxRetries)
             {
                 // DNS / socket / TLS failures (e.g. transient connectivity to www.sec.gov) are
                 // retryable just like a 5xx — retry with backoff instead of surfacing them as
                 // dashboard errors. Only a sustained outage exhausts retries and throws once.
-                var delay = TransientBackoff(attempt);
+                var delay = RetryPause(TransientBackoff(attempt), replay);
                 _logger.LogWarning(
                     ex,
                     "Transient network error reaching SEC EDGAR for {Url}, retrying in {Delay}s (attempt {Attempt}/{Max})",
                     url,
                     delay.TotalSeconds,
                     attempt + 1,
-                    MaxRetries
+                    maxRetries
                 );
                 await Pause(delay);
                 continue;
@@ -1292,7 +1294,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                     url,
                     delay.TotalSeconds,
                     attempt + 1,
-                    MaxRetries
+                    maxRetries
                 );
 
                 // Pause first so the limiter (the source of truth) reflects the
@@ -1301,7 +1303,10 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 RateLimiter.PauseFor(delay);
                 await _rateLimitNotifier.RateLimited(delay, url);
 
-                if (attempt < MaxRetries)
+                if (replay)
+                    throw await Refusal(response, url, cancellationToken);
+
+                if (attempt < maxRetries)
                 {
                     response.Dispose();
                     await Pause(delay);
@@ -1318,7 +1323,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             // for the caller to classify.
             if (
                 response.StatusCode == HttpStatusCode.Forbidden
-                && (attempt < MaxRetries || readForbiddenBody != null)
+                && (attempt < maxRetries || readForbiddenBody != null || replay)
             )
             {
                 string body;
@@ -1341,12 +1346,14 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                         url,
                         delay.TotalSeconds,
                         attempt + 1,
-                        MaxRetries
+                        maxRetries
                     );
 
                     RateLimiter.PauseFor(delay);
                     await _rateLimitNotifier.RateLimited(delay, url);
-                    if (attempt == MaxRetries || canRetryForbidden?.Invoke() == false)
+                    if (replay)
+                        throw await Refusal(response, url, cancellationToken);
+                    if (attempt == maxRetries || canRetryForbidden?.Invoke() == false)
                         return response;
                     response.Dispose();
                     await Pause(delay);
@@ -1354,9 +1361,12 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 }
             }
 
-            if ((int)response.StatusCode >= 500 && attempt < MaxRetries)
+            if (replay && response.StatusCode == HttpStatusCode.Forbidden)
+                throw await Refusal(response, url, cancellationToken);
+
+            if ((int)response.StatusCode >= 500 && attempt < maxRetries)
             {
-                var delay = GetRetryDelay(response, attempt);
+                var delay = RetryPause(GetRetryDelay(response, attempt), replay);
 
                 _logger.LogWarning(
                     "SEC EDGAR server error ({StatusCode}) for {Url}, retrying in {Delay}s (attempt {Attempt}/{Max})",
@@ -1364,7 +1374,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                     url,
                     delay.TotalSeconds,
                     attempt + 1,
-                    MaxRetries
+                    maxRetries
                 );
 
                 response.Dispose();
@@ -1376,7 +1386,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         }
 
         throw new HttpRequestException(
-            $"Max retries ({MaxRetries}) exceeded for SEC EDGAR request: {url}"
+            $"Max retries ({maxRetries}) exceeded for SEC EDGAR request: {url}"
         );
     }
 

@@ -36,15 +36,15 @@ public class NportFiling
     /// the reprocess worker re-derives every filing's <see cref="Holdings"/> from EDGAR. Version 1
     /// is the first that reads the portfolio schedule from the correct <c>formData</c> element;
     /// version 2 also preserves the pre-filter <see cref="ReportedHoldingCount"/>; version 3 also
-    /// reads each holding's securities-lending cash collateral.
+    /// reads each holding's securities-lending cash collateral; version 4 also reads each
+    /// derivative contract into <see cref="NportHolding.Derivatives"/>.
     /// </summary>
-    public const int CurrentParserVersion = 3;
+    public const int CurrentParserVersion = 4;
 
     /// <summary>
     /// The version every stored filing must reach, whatever its place in a series' history. A
     /// filing at or above it but below <see cref="CurrentParserVersion"/> is re-read only while it
-    /// is the report its series serves and holds a whole schedule: what version 3 adds is shown
-    /// for a fund's newest report alone, and a narrowed schedule never stored the rows it marks.
+    /// is the report its series serves, whether its schedule is stored whole or narrowed.
     /// </summary>
     public const int WholeHistoryParserVersion = 2;
 
@@ -129,10 +129,9 @@ public class NportFiling
     public int ParserVersion { get; set; }
 
     /// <summary>
-    /// Number of times the reprocess pass has failed to fetch or re-parse this filing. Once it
-    /// reaches the reprocess ceiling the filing is advanced to <see cref="CurrentParserVersion"/>
-    /// regardless, so a permanently-unfetchable filing (e.g. a delisted issuer's pulled submission)
-    /// can't keep the backlog from draining.
+    /// Number of times the reprocess pass has failed to fetch or re-parse this filing since it was
+    /// last read. A failing filing keeps its older <see cref="ParserVersion"/>, since its schedule is
+    /// still the older reading, and is tried again behind the filings that have not failed.
     /// </summary>
     public int ReprocessAttempts { get; set; }
 

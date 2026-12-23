@@ -20,6 +20,9 @@ public class NportFilingReprocessResult
     /// <summary>Filings that could not be fetched or parsed this run.</summary>
     public int Failed { get; set; }
 
+    /// <summary>Why the run ended before its work did; null when it did not.</summary>
+    public string StoppedBecause { get; set; }
+
     public string Summary =>
         FormattableString.Invariant(
             $"Reprocessed {Processed:N0}/{Total:N0} NPORT-P filings ({HoldingsAdded:N0} holdings added, {Failed:N0} failed)."
