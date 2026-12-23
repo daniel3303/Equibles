@@ -170,6 +170,44 @@ public class ChunkingStrategyTableCutTests
         Split(text).Should().HaveCountGreaterThan(2);
     }
 
+    [Theory]
+    [InlineData("<table><tr><td>Open</td></tr>")]
+    [InlineData("<table><tr><td>Open<table><tr><td>Closed</td></tr></table></td></tr>")]
+    public void SplitIntoChunks_TablesAfterOneNeverClosed_KeepTheirRowsWhole(string neverClosed)
+    {
+        var text =
+            $"{neverClosed}\n| Item | 2031 |\n| --- | --- |\n"
+            + string.Concat(
+                Enumerable.Range(1, 300).Select(row => $"| Line {row} of the plan | {row}.25 |\n")
+            )
+            + "\n<table>"
+            + string.Concat(
+                Enumerable
+                    .Range(1, 300)
+                    .Select(row => $"<tr><td>Note {row}</td><td>{row}.75</td></tr>")
+            )
+            + "</table>\n\nSignatures follow.";
+
+        var chunks = Split(text);
+
+        for (var row = 1; row <= 300; row++)
+        {
+            chunks
+                .Should()
+                .Contain(chunk => chunk.Content.Contains($"| Line {row} of the plan | {row}.25 |"));
+            chunks
+                .Should()
+                .Contain(chunk => Regex.IsMatch(chunk.Content, $@"\bNote {row} {row}\.75\b"));
+        }
+        chunks
+            .Skip(1)
+            .Should()
+            .OnlyContain(chunk =>
+                text[chunk.StartPosition - 1] == '\n'
+                || text.Substring(chunk.StartPosition, 3) == "<tr"
+            );
+    }
+
     // What holds for every text: no stretch is lost, each piece is later than the one before it and
     // no longer than a window, and its line is where it starts.
     private List<ChunkInfo> Split(string text)
