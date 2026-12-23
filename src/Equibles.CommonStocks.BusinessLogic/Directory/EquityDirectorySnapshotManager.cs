@@ -167,6 +167,7 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
             || string.IsNullOrWhiteSpace(input.MarketCountryCode)
             || string.IsNullOrWhiteSpace(input.MarketIdentifierCode)
             || string.IsNullOrWhiteSpace(input.Ticker)
+            || input.EffectiveEnd.HasValue != !string.IsNullOrWhiteSpace(input.ListingIdentifier)
             || !InternationalSecurityIdentifiers.IsValidIsin(input.Isin)
         )
             throw new InvalidDataException("A withdrawal must name one line and its evidence.");
@@ -195,6 +196,23 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
             );
         if (listing == null)
             return false;
+        if (input.ListingIdentifier != null)
+        {
+            var claim = listing.SourceIdentifiers.SingleOrDefault(row =>
+                row.Source == input.Source && row.Identifier == input.ListingIdentifier
+            );
+            if (claim is not { IsDirectoryListed: true })
+                return false;
+            claim.IsDirectoryListed = false;
+            if (listing.SourceIdentifiers.Any(row => row.IsDirectoryListed))
+            {
+                await evidence.Append(input.Source, input.SourceRecordKey, input.PayloadJson, token);
+                await issuers.SaveChanges();
+                await transaction.CommitAsync(token);
+                return true;
+            }
+            listing.DelistedOn = input.EffectiveEnd;
+        }
         await evidence.Append(input.Source, input.SourceRecordKey, input.PayloadJson, token);
         listing.Active = false;
         listing.IsDirectoryListed = false;

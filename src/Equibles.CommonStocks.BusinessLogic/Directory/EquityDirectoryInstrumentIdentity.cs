@@ -87,6 +87,14 @@ internal sealed class EquityDirectoryInstrumentIdentity(
                 );
             security.SecurityType = input.SecurityType.Value;
         }
+        if (
+            input.ExpectedSupersededIsin != null
+            && (
+                securityIdentifier?.Security != security
+                || security.Isin != input.Isin && !Reissued(security)
+            )
+        )
+            throw new InvalidDataException("The register claim no longer holds the share it replaces.");
         if (Reissued(security))
             security.Isin = input.Isin;
         else
@@ -183,8 +191,14 @@ internal sealed class EquityDirectoryInstrumentIdentity(
     private bool Reissued(EquitySecurity security) =>
         securityIdentifier?.Security == security
         && (
-            EquityDirectoryIsinReissue.Proves(security.Isin, input.Isin)
-            || input.IsinSupersedesRecorded
+            input.ExpectedSupersededIsin != null
+                ? security.Isin == input.ExpectedSupersededIsin
+                    && listingIdentifier?.Listing.Security == security
+                    && !security.Listings.Any(row =>
+                        row.Active && row.Id != listingIdentifier.Listing.Id
+                    )
+                : EquityDirectoryIsinReissue.Proves(security.Isin, input.Isin)
+                    || input.IsinSupersedesRecorded
                 && security.Isin != null
                 && input.Isin != null
                 && security.Isin != input.Isin

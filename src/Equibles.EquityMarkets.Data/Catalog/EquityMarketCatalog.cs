@@ -14,6 +14,8 @@ public static class EquityMarketCatalog
     // Declared before All, which reads it while the markets are built.
     private static readonly string[] OnlyLineEquityClasses = ["EC", "ED", "EM"];
 
+    public const string RegisterDirectorySource = "register-led";
+
     public static readonly IReadOnlyList<EquityMarket> All =
     [
         Euronext(
@@ -605,6 +607,20 @@ public static class EquityMarketCatalog
             AnswersBareTickers = true,
             AllowsRequestedLinesElsewhere = true,
         },
+        RegisterMarket("vienna", "Vienna Stock Exchange", "AT", ["WBAH", "WBDM"], "EUR", ".VI", "Europe/Vienna", "XWBO"),
+        RegisterMarket("athens", "Athens Exchange", "GR", ["XATH", "ENAX"], "EUR", ".AT", "Europe/Athens"),
+        RegisterMarket("bucharest", "Bucharest Stock Exchange", "RO", ["XBSE"], "RON", ".RO", "Europe/Bucharest"),
+        RegisterMarket("prague", "Prague Stock Exchange", "CZ", ["XPRA", "XPRM"], "CZK", ".PR", "Europe/Prague"),
+        RegisterMarket("vilnius", "Nasdaq Vilnius", "LT", ["XLIT", "FNLT"], "EUR", ".VS", "Europe/Vilnius"),
+        RegisterMarket("tallinn", "Nasdaq Tallinn", "EE", ["XTAL", "FNEE"], "EUR", ".TL", "Europe/Tallinn"),
+        RegisterMarket("riga", "Nasdaq Riga", "LV", ["XRIS", "FNLV"], "EUR", ".RG", "Europe/Riga"),
+        RegisterMarket("reykjavik", "Nasdaq Iceland", "IS", ["XICE", "FNIS"], "ISK", ".IC", "Atlantic/Reykjavik")
+            with
+            {
+                FirdsVenueCodes = ["XICE", "FNIS", "DICE", "MICE"],
+                HomeVenueCodes = ["XICE", "FNIS", "DICE", "MICE"],
+            },
+        RegisterMarket("budapest", "Budapest Stock Exchange", "HU", ["XBUD"], "HUF", ".BD", "Europe/Budapest"),
         // Last on purpose: the FCA register homes the EEA issuers' London lines too, so their EEA directories
         // run first and hold the presentation before a London listing of the same share arrives. AIM is its own
         // venue code, so the growth market is a market identifier here rather than a segment of XLON. Trading runs
@@ -627,6 +643,39 @@ public static class EquityMarketCatalog
             FirdsAuthority: "FCA"
         ),
     ];
+
+    // Session times are filled from recorded prints in each opening. While the market is awaiting prices,
+    // none of these defaults can be used to admit or display a daily bar.
+    private static EquityMarket RegisterMarket(
+        string code,
+        string name,
+        string country,
+        IReadOnlyList<string> venues,
+        string currency,
+        string suffix,
+        string timeZone,
+        string operatingCode = null
+    ) =>
+        new(
+            code,
+            name,
+            country,
+            venues,
+            currency,
+            suffix,
+            timeZone,
+            SessionOpen: default,
+            SessionClose: default,
+            ClosingAuctionEnd: default,
+            DirectorySource: RegisterDirectorySource,
+            DelayedTradeSource: null,
+            DelayedTradeLocationCode: null
+        )
+        {
+            AwaitsPrices = true,
+            OperatingCode = operatingCode,
+            AllowsRequestedLinesElsewhere = true,
+        };
 
     private static readonly IReadOnlyDictionary<string, EquityMarket> ByCode = All.ToDictionary(
         market => market.Code,

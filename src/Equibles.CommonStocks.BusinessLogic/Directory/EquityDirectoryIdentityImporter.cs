@@ -102,6 +102,19 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         issuer.NameAliases = NameAliases(issuer, input);
         var security = instruments.Security(issuer);
         var listing = instruments.Listing(security);
+        var registerLed = input.Source == EquityMarketCatalog.RegisterDirectorySource;
+        if (
+            registerLed
+            && (
+                listing == null && security.Listings.Any(row =>
+                    row.Active && row.MarketIdentifierCode == input.MarketIdentifierCode
+                )
+                || listing != null && listing.Ticker != input.Ticker && listing.SourceIdentifiers.Any(
+                    claim => claim.IsDirectoryListed && claim.Source != input.Source
+                )
+            )
+        )
+            throw new InvalidDataException("A register claim cannot displace another directory's line.");
         var retired = input.DelistedOn.HasValue;
         // The register's terminated record and a live line of the share on the venue disagree: a suspension, a return
         // or a reused code, never a delisting to record.
@@ -176,9 +189,10 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 "Directory quotation units conflict with the existing listing."
             );
         // A register's admission date for a retired line may count from another event than a directory's, so it only fills
-        // a gap.
+        // a gap. A register claim also keeps its first date across a proven share continuation.
         if (
             !retired
+            && !registerLed
             && input.ListedOn.HasValue
             && listing.ListedOn.HasValue
             && input.ListedOn != listing.ListedOn
@@ -194,6 +208,23 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             Withdraw(listing, input, created);
         else
         {
+            // A correction to a register-opened line preserves its route and its listing-scoped history.
+            if (
+                listing.Ticker is { } previousTicker
+                && previousTicker != input.Ticker
+                && (registerLed || listing.SourceIdentifiers.Any(
+                    claim => claim.Source == EquityMarketCatalog.RegisterDirectorySource
+                ))
+                && !listing.TickerAliases.Any(alias => alias.Ticker == previousTicker)
+            )
+                listing.TickerAliases.Add(
+                    new EquityListingTickerAlias
+                    {
+                        Listing = listing,
+                        Ticker = previousTicker,
+                        EvidenceSource = input.Source,
+                    }
+                );
             listing.Ticker = input.Ticker;
             listing.Active = true;
             listing.IsDirectoryListed = true;

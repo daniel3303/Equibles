@@ -34,6 +34,9 @@ public class EquityDirectoryListingInput
     // The source proved Isin now numbers the security SourceSecurityIdentifier is bound to, as when a numbering agency
     // renumbers a share on its company's rename; the bound security takes it in place of the one it recorded.
     public bool IsinSupersedesRecorded { get; set; }
+
+    // Where a register source follows an ended share, a stale pass must never renumber a different instrument.
+    public string ExpectedSupersededIsin { get; set; }
     public EquitySecurityKind? SecurityType { get; set; }
     public DateOnly? ListedOn { get; set; }
 
