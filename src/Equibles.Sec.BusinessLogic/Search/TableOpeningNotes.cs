@@ -69,7 +69,9 @@ public sealed class TableOpeningNotes(IReadOnlyList<string> lines)
             );
         if (unprinted.Count > 0)
             note.Append(
-                " Its opening rows and the nearest headings above this text (one may cover only the rows right below it):"
+                rows.Count == unprinted.Count
+                    ? " Its opening rows and the nearest headings above this text (one may cover only the rows right below it):"
+                    : " Its opening rows are printed above; the nearest headings above this text (one may cover only the rows right below it):"
             );
         else if (rows.Count > 0)
             note.Append(" Its opening rows are printed above.");

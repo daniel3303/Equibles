@@ -158,6 +158,29 @@ public class TableOpeningNotesTests
     }
 
     [Fact]
+    public void Above_SecondExcerptUnderANewHeading_ShowsOnlyThatHeading()
+    {
+        string[] lines =
+        [
+            "| | 2031 | 2030 |",
+            "| --- | --- | --- |",
+            "| Revenue | 100 | 90 |",
+            "| Costs | 60 | 55 |",
+            "| Operating expenses: | | |",
+            "| Research | 20 | 10 |",
+        ];
+        var notes = new TableOpeningNotes(lines);
+        notes.Above(4);
+
+        notes
+            .Above(6)
+            .Should()
+            .Contain("Its opening rows are printed above; the nearest headings")
+            .And.Contain("     5 │ | Operating expenses: | | |")
+            .And.NotContain("2031");
+    }
+
+    [Fact]
     public void Above_ColumnRowSetAgainForASecondSection_ShowsThatSection()
     {
         string[] lines =

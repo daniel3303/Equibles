@@ -229,6 +229,7 @@ public class RagManager : IRagManager
             c.Document.ReportingDate,
         });
 
+        var canReadTexts = _documentRepository != null && _fileManager != null;
         var textsRead = 0;
         foreach (var group in groupedChunks)
         {
@@ -263,7 +264,7 @@ public class RagManager : IRagManager
                             ? $"**Excerpt {chunk.Index + 1} (line ~{(chunk.StartLineNumber + excerpt.LinesAbove).ToString("N0", CultureInfo.InvariantCulture)}):**"
                             : $"**Excerpt {chunk.Index + 1}:**"
                     );
-                    if (_fileManager != null && MayStartInTable(excerpt.Text))
+                    if (canReadTexts && MayStartInTable(excerpt.Text))
                     {
                         if (!textAsked && textsRead < MaxDocumentTextsPerAnswer)
                         {
