@@ -1,6 +1,7 @@
 namespace Equibles.EquityMarkets.BusinessLogic.Directory;
 
-// A complete directory capture; the adapter refuses anything partial before this is constructed.
+// A complete directory capture, or the individually corroborated rows of a register-led pass.
+// The latter are never reconciled by absence.
 public sealed class EquityMarketDirectorySnapshot
 {
     public string EvidenceSource { get; set; }

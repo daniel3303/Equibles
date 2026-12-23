@@ -208,7 +208,9 @@ public class FirdsInstrumentRecordRepository(EquiblesFinancialDbContext dbContex
         // Correlated by ISIN, so only the few candidates probe the ISIN index instead of hashing every home set.
         foreach (
             var homedThere in EquityMarketCatalog
-                .All.Where(other => other.Code != market.Code && other.FirdsAuthority != null)
+                .All.Where(other =>
+                    other.Code != market.Code && !other.AwaitsPrices && other.FirdsAuthority != null
+                )
                 .Select(other => HomeLinesByRelevantVenue(other, asOf))
         )
             requested = requested.Where(row => !homedThere.Any(line => line.Isin == row.Isin));

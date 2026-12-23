@@ -16,6 +16,8 @@ public static class EquityQuotationUnits
         ["PLN"] = ("PLN", 1m),
         ["CZK"] = ("CZK", 1m),
         ["HUF"] = ("HUF", 1m),
+        ["RON"] = ("RON", 1m),
+        ["ISK"] = ("ISK", 1m),
         ["CHF"] = ("CHF", 1m),
         ["CAD"] = ("CAD", 1m),
         ["USD"] = ("USD", 1m),
