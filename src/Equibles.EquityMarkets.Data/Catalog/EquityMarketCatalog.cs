@@ -684,7 +684,13 @@ public static class EquityMarketCatalog
             "HUF",
             ".BD",
             "Europe/Budapest"
-        ),
+        ) with
+        {
+            AwaitsPrices = false,
+            SessionOpen = new(9, 0),
+            SessionClose = new(17, 0),
+            ClosingAuctionEnd = new(17, 15),
+        },
         // Last on purpose: the FCA register homes the EEA issuers' London lines too, so their EEA directories
         // run first and hold the presentation before a London listing of the same share arrives. AIM is its own
         // venue code, so the growth market is a market identifier here rather than a segment of XLON. Trading runs
