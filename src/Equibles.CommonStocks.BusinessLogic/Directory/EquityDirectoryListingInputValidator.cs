@@ -43,15 +43,6 @@ internal static class EquityDirectoryListingInputValidator
         )
             return false;
         if (
-            input.ExpectedSupersededIsin != null
-            && (
-                !input.IsinSupersedesRecorded
-                || input.ExpectedSupersededIsin == input.Isin
-                || !InternationalSecurityIdentifiers.IsValidIsin(input.ExpectedSupersededIsin)
-            )
-        )
-            return false;
-        if (
             input.ReplacesIsin != null
             && (
                 input.Isin == null

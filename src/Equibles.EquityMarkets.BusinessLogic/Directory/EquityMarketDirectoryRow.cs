@@ -27,7 +27,9 @@ public sealed class EquityMarketDirectoryRow
     public string SourceSecurityIdentifier { get; set; }
     public string SourceListingIdentifier { get; set; }
 
-    // A continuation keeps the register claim and replaces exactly this former ISIN.
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string RegisterSupersededIsin { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RequiresExactIssuerMatch { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TakeSuspendedRegisterTicker { get; set; }
 }

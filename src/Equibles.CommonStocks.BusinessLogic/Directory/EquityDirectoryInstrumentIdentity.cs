@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.EquityMarkets.Data.Catalog;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.CommonStocks.BusinessLogic.Directory;
@@ -87,16 +88,6 @@ internal sealed class EquityDirectoryInstrumentIdentity(
                 );
             security.SecurityType = input.SecurityType.Value;
         }
-        if (
-            input.ExpectedSupersededIsin != null
-            && (
-                securityIdentifier?.Security != security
-                || security.Isin != input.Isin && !Reissued(security)
-            )
-        )
-            throw new InvalidDataException(
-                "The register claim no longer holds the share it replaces."
-            );
         if (Reissued(security))
             security.Isin = input.Isin;
         else
@@ -123,8 +114,11 @@ internal sealed class EquityDirectoryInstrumentIdentity(
             var bound = listingIdentifier.Listing;
             if (
                 bound.EquitySecurityId != security.Id
-                || bound.MarketIdentifierCode != input.MarketIdentifierCode
-                || bound.DelistedOn != null
+                || (
+                    bound.MarketIdentifierCode != input.MarketIdentifierCode
+                    && !MayMoveRegisterListing(bound)
+                )
+                || bound.DelistedOn != null && !RegisterLed
             )
                 throw new InvalidDataException(
                     "Directory listing identifier conflicts with its security or venue history."
@@ -190,25 +184,28 @@ internal sealed class EquityDirectoryInstrumentIdentity(
 
     // Only a security bound to this venue code may take the code's reissued ISIN: one under the same issuer number, or
     // one the source itself proved replaced the recorded number.
-    private bool Reissued(EquitySecurity security)
-    {
-        if (securityIdentifier?.Security != security)
-            return false;
-        if (input.ExpectedSupersededIsin != null)
-            return security.Isin == input.ExpectedSupersededIsin
-                && listingIdentifier?.Listing.Security == security
-                && !listingIdentifier.Listing.SourceIdentifiers.Any(claim =>
-                    claim.IsDirectoryListed && claim.Source != input.Source
-                )
-                && !security.Listings.Any(row =>
-                    row.Active && row.Id != listingIdentifier.Listing.Id
-                );
-        return EquityDirectoryIsinReissue.Proves(security.Isin, input.Isin)
+    private bool Reissued(EquitySecurity security) =>
+        !RegisterLed
+        && securityIdentifier?.Security == security
+        && (
+            EquityDirectoryIsinReissue.Proves(security.Isin, input.Isin)
             || input.IsinSupersedesRecorded
                 && security.Isin != null
                 && input.Isin != null
-                && security.Isin != input.Isin;
-    }
+                && security.Isin != input.Isin
+        );
+
+    private bool RegisterLed => input.Source == EquityMarketCatalog.RegisterDirectorySource;
+
+    private bool MayMoveRegisterListing(EquityListing bound) =>
+        RegisterLed
+        && bound.Ticker == input.Ticker
+        && EquityMarketCatalog.ByMarketIdentifierCode(bound.MarketIdentifierCode)
+            is { } market
+        && market.Contains(input.MarketIdentifierCode)
+        && !bound.SourceIdentifiers.Any(claim =>
+            claim.IsDirectoryListed && claim.Source != input.Source
+        );
 
     public void Bind(EquityIssuerRepository repository, EquityListing listing, Guid recordId)
     {

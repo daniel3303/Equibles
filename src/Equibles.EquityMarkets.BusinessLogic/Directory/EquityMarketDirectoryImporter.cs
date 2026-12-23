@@ -637,8 +637,9 @@ public class EquityMarketDirectoryImporter(
             ProvenIssuerId = disputed?.IssuerId,
             SourceSecurityIdentifier = row.SourceSecurityIdentifier,
             SourceListingIdentifier = row.SourceListingIdentifier,
-            IsinSupersedesRecorded = row.RegisterSupersededIsin != null,
-            ExpectedSupersededIsin = row.RegisterSupersededIsin,
+            TakeSuspendedRegisterTicker =
+                sourceKey == EquityMarketCatalog.RegisterDirectorySource
+                && row.TakeSuspendedRegisterTicker,
             IssuerName = confirmedIssuer.LegalName ?? product.Name ?? row.Name,
             IssuerNameAliases = new[] { row.Name, product.Name }
                 .Concat(product.NameAliases)

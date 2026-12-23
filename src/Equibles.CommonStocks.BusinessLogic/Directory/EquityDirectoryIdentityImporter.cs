@@ -103,12 +103,16 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         var security = instruments.Security(issuer);
         var listing = instruments.Listing(security);
         var registerLed = input.Source == EquityMarketCatalog.RegisterDirectorySource;
+        var market = registerLed
+            ? EquityMarketCatalog.ByMarketIdentifierCode(input.MarketIdentifierCode)
+            : null;
+        IReadOnlyList<string> symbolVenues = market?.MarketIdentifierCodes ?? [input.MarketIdentifierCode];
         if (
             registerLed
             && (
                 listing == null
                     && security.Listings.Any(row =>
-                        row.Active && row.MarketIdentifierCode == input.MarketIdentifierCode
+                        row.Active && symbolVenues.Contains(row.MarketIdentifierCode)
                     )
                 || listing != null
                     && listing.Ticker != input.Ticker
@@ -145,7 +149,7 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 .GetAll()
                 .Where(row =>
                     row.Active
-                    && row.MarketIdentifierCode == input.MarketIdentifierCode
+                    && symbolVenues.Contains(row.MarketIdentifierCode)
                     && row.Ticker == input.Ticker
                     && row.Id != existingListingId
                 )
@@ -160,6 +164,23 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 && EquityDirectoryInstrumentIdentity.QuotedInAnotherUnit(row, input)
             )
             .ToList();
+        if (
+            registerLed
+            && input.TakeSuspendedRegisterTicker
+            && owners is [var prior]
+            && prior.IdentityState != EquityIdentityState.Verified
+            && prior.SourceIdentifiers.Any(claim => claim.IsDirectoryListed)
+            && prior.SourceIdentifiers.All(claim =>
+                !claim.IsDirectoryListed || claim.Source == input.Source
+            )
+        )
+        {
+            // Release the venue's unique symbol before writing its new owner, under the same directory lock.
+            prior.Active = false;
+            prior.IsDirectoryListed = false;
+            await issuers.SaveChanges();
+            owners.Clear();
+        }
         if (owners.Count != requoted.Count)
             throw new InvalidDataException(
                 "Directory symbol is already owned by another listing on this venue."
@@ -213,6 +234,11 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             Withdraw(listing, input, created);
         else
         {
+            if (registerLed)
+            {
+                listing.MarketIdentifierCode = input.MarketIdentifierCode;
+                listing.DelistedOn = null;
+            }
             listing.Ticker = input.Ticker;
             listing.Active = true;
             listing.IsDirectoryListed = true;
@@ -247,7 +273,8 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 EquityPresentationRule.PresentHomeLine(
                     issuer,
                     listing,
-                    input.ExtendedSessionMarketIdentifierCodes
+                    input.ExtendedSessionMarketIdentifierCodes,
+                    registerLed
                 );
             EquityPresentationRule.Apply(
                 [issuer],

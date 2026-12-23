@@ -35,8 +35,8 @@ public class EquityDirectoryListingInput
     // renumbers a share on its company's rename; the bound security takes it in place of the one it recorded.
     public bool IsinSupersedesRecorded { get; set; }
 
-    // Where a register source follows an ended share, a stale pass must never renumber a different instrument.
-    public string ExpectedSupersededIsin { get; set; }
+    // Two dated register-directory readings corroborated this ticker for a new share after the old owner was suspended.
+    public bool TakeSuspendedRegisterTicker { get; set; }
     public EquitySecurityKind? SecurityType { get; set; }
     public DateOnly? ListedOn { get; set; }
 

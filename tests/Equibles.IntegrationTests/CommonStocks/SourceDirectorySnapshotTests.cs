@@ -120,7 +120,72 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         };
 
     [Fact]
-    public async Task RegisterCorrectionAndRenumbering_KeepListingAndFormerTicker()
+    public async Task ANewRegisterIsin_TakesTheCompanyPageWithoutRenumberingTheOldSecurity()
+    {
+        await using var services = Services();
+        var factory = services.GetRequiredService<IServiceScopeFactory>();
+        var importer = new EquityDirectoryIdentityImporter(factory);
+        var original = RegisterLine();
+        var originalId = await importer.ImportListing(original);
+        var foreign = Listing(original.Isin, original.Ticker);
+        var foreignId = await importer.ImportListing(foreign);
+        var end = RegisterEnd(original);
+        var snapshots = new EquityDirectorySnapshotManager(factory);
+        (await snapshots.WithdrawRegisterClaim(end, (_, _) => Task.FromResult(end.EffectiveEnd)))
+            .Should()
+            .BeTrue();
+
+        var successor = RegisterLine("DE0007236101", "NEW");
+        var successorId = await importer.ImportListing(successor);
+
+        successorId.Should().NotBe(originalId);
+        (await Active(originalId)).Should().BeFalse();
+        (await Active(foreignId)).Should().BeTrue();
+        (await CurrentPresentation(successorId)).Should().Be(successorId);
+        var old = await DbContext
+            .Set<EquityListing>()
+            .Include(row => row.Security)
+            .SingleAsync(row => row.Id == originalId);
+        old.Security.Isin.Should().Be(original.Isin);
+    }
+
+    [Fact]
+    public async Task RegisterLine_ReusesTheClaimAcrossSegmentsAndReturnsAfterAnEffectiveEnd()
+    {
+        await using var services = Services();
+        var factory = services.GetRequiredService<IServiceScopeFactory>();
+        var importer = new EquityDirectoryIdentityImporter(factory);
+        var original = RegisterLine("AT0000652011", "EBS");
+        original.MarketCountryCode = "AT";
+        original.MarketIdentifierCode = "WBAH";
+        var id = await importer.ImportListing(original);
+        original.MarketIdentifierCode = "WBDM";
+
+        (await importer.ImportListing(original)).Should().Be(id);
+
+        var end = RegisterEnd(original);
+        var snapshots = new EquityDirectorySnapshotManager(factory);
+        (await snapshots.WithdrawRegisterClaim(end, (_, _) => Task.FromResult<DateOnly?>(null)))
+            .Should()
+            .BeFalse();
+        (await Active(id)).Should().BeTrue();
+        (await snapshots.WithdrawRegisterClaim(end, (_, _) => Task.FromResult(end.EffectiveEnd)))
+            .Should()
+            .BeTrue();
+        (await Active(id)).Should().BeFalse();
+
+        (await importer.ImportListing(original)).Should().Be(id);
+        var listed = await DbContext
+            .Set<EquityListing>()
+            .AsNoTracking()
+            .SingleAsync(row => row.Id == id);
+        listed.Active.Should().BeTrue();
+        listed.DelistedOn.Should().BeNull();
+        listed.MarketIdentifierCode.Should().Be("WBDM");
+    }
+
+    [Fact]
+    public async Task RegisterTickerCanPassToAnotherIsinOnlyAfterTheOldLineIsSuspended()
     {
         await using var services = Services();
         var importer = new EquityDirectoryIdentityImporter(
@@ -128,22 +193,21 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         );
         var original = RegisterLine();
         var id = await importer.ImportListing(original);
-        var successor = RegisterLine("DE0007236101", "NEW");
-        successor.IsinSupersedesRecorded = true;
-        successor.ExpectedSupersededIsin = original.Isin;
+        var proposed = RegisterLine("DE0007236101");
+        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(proposed));
 
-        (await importer.ImportListing(successor)).Should().Be(id);
-        (await importer.ImportListing(successor)).Should().Be(id);
-
-        var listing = await DbContext
+        await DbContext
             .Set<EquityListing>()
-            .Include(row => row.Security)
-            .Include(row => row.TickerAliases)
-            .SingleAsync(row => row.Id == id);
-        listing.Security.Isin.Should().Be(successor.Isin);
-        listing.Ticker.Should().Be("NEW");
-        listing.TickerAliases.Should().ContainSingle().Which.Ticker.Should().Be("OLD");
-        listing.ListedOn.Should().Be(original.ListedOn);
+            .Where(row => row.Id == id)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(row => row.IdentityState, EquityIdentityState.Legacy)
+            );
+        proposed.TakeSuspendedRegisterTicker = true;
+        var replacement = await importer.ImportListing(proposed);
+
+        replacement.Should().NotBe(id);
+        (await Active(id)).Should().BeFalse();
+        (await Active(replacement)).Should().BeTrue();
     }
 
     [Fact]
@@ -160,21 +224,14 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         official.SourceSecurityIdentifier = "official-share";
         (await importer.ImportListing(official)).Should().Be(id);
 
-        var withdrawal = new EquityDirectoryWithdrawalInput
-        {
-            Source = register.Source,
-            SourceRecordKey = register.SourceUrl,
-            PayloadJson = JsonSerializer.Serialize(new { ended = register.Isin }),
-            MarketCountryCode = register.MarketCountryCode,
-            MarketIdentifierCode = register.MarketIdentifierCode,
-            Isin = register.Isin,
-            Ticker = register.Ticker,
-            ListingIdentifier = register.SourceListingIdentifier,
-            EffectiveEnd = new DateOnly(2026, 12, 21),
-        };
+        var withdrawal = RegisterEnd(register);
         var snapshots = new EquityDirectorySnapshotManager(factory);
-        (await snapshots.Withdraw(withdrawal)).Should().BeTrue();
-        (await snapshots.Withdraw(withdrawal)).Should().BeFalse();
+        var end = () => snapshots.WithdrawRegisterClaim(
+            withdrawal,
+            (_, _) => Task.FromResult(withdrawal.EffectiveEnd)
+        );
+        (await end()).Should().BeTrue();
+        (await end()).Should().BeFalse();
 
         var listing = await DbContext
             .Set<EquityListing>()
@@ -189,6 +246,20 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
             .Be(official.Source);
     }
 
+    private static EquityDirectoryWithdrawalInput RegisterEnd(EquityDirectoryListingInput line) =>
+        new()
+        {
+            Source = line.Source,
+            SourceRecordKey = line.SourceUrl,
+            PayloadJson = JsonSerializer.Serialize(new { ended = line.Isin }),
+            MarketCountryCode = line.MarketCountryCode,
+            MarketIdentifierCode = line.MarketIdentifierCode,
+            Isin = line.Isin,
+            Ticker = line.Ticker,
+            ListingIdentifier = line.SourceListingIdentifier,
+            EffectiveEnd = new DateOnly(2026, 12, 19),
+        };
+
     private static EquityDirectoryListingInput RegisterLine(
         string isin = "DE0007164600",
         string ticker = "OLD"
@@ -197,9 +268,10 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         var line = XetraLine(isin, ticker);
         line.Source = EquityMarketCatalog.RegisterDirectorySource;
         line.SourceIssuerIdentifier = "register-issuer";
-        line.SourceListingIdentifier = "register-line";
-        line.SourceSecurityIdentifier = "register-share";
+        line.SourceListingIdentifier = $"register:{isin}";
+        line.SourceSecurityIdentifier = $"register:{isin}";
         line.ListedOn = new DateOnly(2026, 1, 7);
+        line.HomeListing = true;
         return line;
     }
 

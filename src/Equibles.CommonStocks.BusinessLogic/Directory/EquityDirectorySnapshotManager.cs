@@ -154,9 +154,21 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
     /// captured. The line ends as an absence from a capture ends it, undated, so the next capture that states it finds
     /// the same line and its history. Returns false, storing nothing, when no such line is listed.
     /// </summary>
-    public virtual async Task<bool> Withdraw(
+    public virtual Task<bool> Withdraw(
         EquityDirectoryWithdrawalInput input,
         CancellationToken token = default
+    ) => Withdraw(input, null, token);
+
+    public Task<bool> WithdrawRegisterClaim(
+        EquityDirectoryWithdrawalInput input,
+        Func<IServiceProvider, CancellationToken, Task<DateOnly?>> rereadEnd,
+        CancellationToken token = default
+    ) => Withdraw(input, rereadEnd ?? throw new ArgumentNullException(nameof(rereadEnd)), token);
+
+    private async Task<bool> Withdraw(
+        EquityDirectoryWithdrawalInput input,
+        Func<IServiceProvider, CancellationToken, Task<DateOnly?>> rereadEnd,
+        CancellationToken token
     )
     {
         ArgumentNullException.ThrowIfNull(input);
@@ -167,6 +179,7 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
             || string.IsNullOrWhiteSpace(input.MarketCountryCode)
             || string.IsNullOrWhiteSpace(input.MarketIdentifierCode)
             || string.IsNullOrWhiteSpace(input.Ticker)
+            || (rereadEnd != null) != input.EffectiveEnd.HasValue
             || input.EffectiveEnd.HasValue != !string.IsNullOrWhiteSpace(input.ListingIdentifier)
             || !InternationalSecurityIdentifiers.IsValidIsin(input.Isin)
         )
@@ -196,8 +209,10 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
             );
         if (listing == null)
             return false;
-        if (input.ListingIdentifier != null)
+        if (rereadEnd != null)
         {
+            if (await rereadEnd(scope.ServiceProvider, token) != input.EffectiveEnd)
+                return false;
             var claim = listing.SourceIdentifiers.SingleOrDefault(row =>
                 row.Source == input.Source && row.Identifier == input.ListingIdentifier
             );
