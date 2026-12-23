@@ -180,7 +180,12 @@ public partial class ListedCusipTransferService
                 else
                     proven.Add((number, verdict));
             }
-            else if (MovedSymbolRule.ConcernsAnotherIssuer(facts, verdict, number.EquityIssuerId))
+            // A number of a fund that changed trust names the old trust in its reports for good, so
+            // one already with its owner would read as refused.
+            else if (
+                MovedSymbolRule.ConcernsAnotherIssuer(facts, verdict, number.EquityIssuerId)
+                && MovedSymbolRule.OwnerOf(facts, number.Cusip) != number.EquityIssuerId
+            )
                 refused.Add((number, verdict.Symbol, verdict.Refusal.ToString()));
         }
         LogRefused(refused);

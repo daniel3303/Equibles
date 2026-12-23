@@ -51,7 +51,10 @@ public enum MovedSymbolRefusal
 /// The issuer the number belongs to when <paramref name="Proof"/> is set. Beside a refusal, the
 /// issuer the facts point to without proving it, or null.
 /// </param>
-/// <param name="UntrackedCik">The CIK beside a refusal when the facts point to no tracked issuer.</param>
+/// <param name="UntrackedCik">
+/// The CIK of the registrant that reports the symbol, beside
+/// <see cref="MovedSymbolRefusal.StillListedHere"/> when it is no tracked issuer.
+/// </param>
 public sealed record MovedSymbolVerdict(
     string Symbol,
     DateOnly FirstSettledOn,
@@ -247,15 +250,15 @@ public static class MovedSymbolRule
 
     /// <summary>
     /// The closes the rule may ask for: the lister's, around the day an old number gave way to the
-    /// next. With <paramref name="whoeverHolds"/>, also those <see cref="OwnerOf"/> asks for when
-    /// the number already sits on the lister.
+    /// next. Those <see cref="OwnerOf"/> asks for when the number already sits on the lister are
+    /// among them.
     /// </summary>
     public static List<(
         Guid EquityListingId,
         string Cusip,
         DateOnly From,
         DateOnly To
-    )> ClosesNeeded(MovedSymbolFacts facts, bool whoeverHolds)
+    )> ClosesNeeded(MovedSymbolFacts facts)
     {
         var needed = new HashSet<(Guid, string, DateOnly, DateOnly)>();
         foreach (var number in facts.Numbers)
@@ -263,8 +266,6 @@ public static class MovedSymbolRule
             if (facts.LastStretch(number.Cusip) is not { } span)
                 continue;
             var listed = ListsLive(facts, span.Symbol, number.EquityIssuerId);
-            if (listed && !whoeverHolds)
-                continue;
             var lister = LiveLister(facts, span.Symbol, listed ? null : number.EquityIssuerId);
             var next = Next(facts.Under(span.Symbol), span);
             if (lister == null || next == null || !WithinChange(span, next))

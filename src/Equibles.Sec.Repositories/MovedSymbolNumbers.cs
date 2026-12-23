@@ -12,8 +12,8 @@ public static class MovedSymbolNumbers
 {
     /// <summary>
     /// The facts for every recorded number, or for the given CUSIPs alone. The narrowed read holds
-    /// every record the rule can ask of those numbers, so both give a number the same verdict, and
-    /// it also answers <see cref="MovedSymbolRule.OwnerOf"/>.
+    /// every record the rule can ask of those numbers, so both give a number the same verdict.
+    /// Both also answer <see cref="MovedSymbolRule.OwnerOf"/>.
     /// </summary>
     public static async Task<MovedSymbolFacts> Load(
         DbContext dbContext,
@@ -62,7 +62,7 @@ public static class MovedSymbolNumbers
             ciks
         );
         var traded = MovedSymbolRule.LastTradesNeeded(facts);
-        var changes = MovedSymbolRule.ClosesNeeded(facts, whoeverHolds: wanted != null);
+        var changes = MovedSymbolRule.ClosesNeeded(facts);
         facts.AddPrices(
             traded.Count == 0
                 ? []

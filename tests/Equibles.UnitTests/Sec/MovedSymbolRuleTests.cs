@@ -177,7 +177,7 @@ public class MovedSymbolRuleTests
         );
 
     [Fact]
-    public void Decide_ReportingRegistrantIsNotTracked_RefusesAndNamesItsCik()
+    public void Decide_ReportingRegistrantIsNotTracked_Refuses()
     {
         var verdict = new Records()
             .Span("75605A108", "DIVY", "2017-06-15", "2020-09-24")
@@ -203,7 +203,19 @@ public class MovedSymbolRuleTests
             .Decide("75605A108", Edgar);
 
         ShouldBeRefused(verdict, MovedSymbolRefusal.RegistrantNotTracked);
-        verdict.UntrackedCik.Should().Be("1573496");
+    }
+
+    [Fact]
+    public void Decide_StillListedHereAndAnUntrackedRegistrantReportsTheSymbol_NamesItsCik()
+    {
+        var verdict = new Records()
+            .Span("67066G104", "NVDA", "2017-06-16", "2026-11-30")
+            .Live("Nvidia Corp", "NVDA", cusip: "67066G104")
+            .ReportOfUntracked("NVDA", "S000076107", "1587982", null, "2023-03-31")
+            .Decide("67066G104", "Nvidia Corp");
+
+        ShouldBeRefused(verdict, MovedSymbolRefusal.StillListedHere);
+        verdict.UntrackedCik.Should().Be("1587982");
     }
 
     [Fact]

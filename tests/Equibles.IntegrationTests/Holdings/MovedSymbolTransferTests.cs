@@ -313,6 +313,8 @@ public class MovedSymbolTransferTests : IAsyncLifetime
         summed.Shares.Should().Be(1_000);
         (await Transfer()).Should().Be(new Result(0, 0, 0, 0));
         (await PositionsOfTheHolder()).Should().ContainSingle().Which.Shares.Should().Be(1_000);
+        // The old trust's reports still name the symbol, which must not read as a refusal.
+        Warnings().Should().NotContain(warning => warning.Contains("stay where they are"));
     }
 
     [Fact]
