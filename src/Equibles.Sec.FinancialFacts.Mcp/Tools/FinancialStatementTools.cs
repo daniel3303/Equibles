@@ -1272,7 +1272,7 @@ public class FinancialStatementTools
                 )
                     return row;
                 var stated = anchor is { } periodEnd
-                    ? annual.For(issuerId, metric, selectedYear, periodEnd)
+                    ? annual.InOwnReport(annual.For(issuerId, metric, selectedYear, periodEnd))
                     : null;
                 return (row.Line, Concept: null, Fact: stated);
             })

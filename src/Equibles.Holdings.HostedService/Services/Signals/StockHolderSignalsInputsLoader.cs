@@ -6,6 +6,7 @@ using Equibles.Data;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.BusinessLogic.Intelligence.Models;
 using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.Repositories;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Microsoft.EntityFrameworkCore;
 
@@ -105,22 +106,17 @@ internal static class StockHolderSignalsInputsLoader
         ).ToHashSet();
 
     /// <summary>
-    /// The top fifth of managers with a current-version three-year score against the default
-    /// benchmark, by alpha; empty when none is scored.
+    /// The top fifth of managers with a current three-year score against the default benchmark, by
+    /// alpha; empty when none is scored.
     /// </summary>
     public static async Task<HashSet<Guid>> TopScored(
-        EquiblesFinancialDbContext dbContext,
+        FundScoreRepository fundScores,
         CancellationToken cancellationToken
     )
     {
-        var scores = await dbContext
-            .Set<FundScore>()
+        var scores = await fundScores
+            .GetCurrent(FundScoringManager.DefaultWindowYears, FundScoringManager.DefaultBenchmark)
             .AsNoTracking()
-            .Where(score =>
-                score.WindowYears == FundScoringManager.DefaultWindowYears
-                && score.BenchmarkTicker == FundScoringManager.DefaultBenchmark
-                && score.CalculationVersion == FundScore.CurrentCalculationVersion
-            )
             .OrderByDescending(score => score.AlphaPercent)
             .ThenBy(score => score.InstitutionalHolderId)
             .Select(score => score.InstitutionalHolderId)

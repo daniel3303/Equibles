@@ -205,9 +205,9 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         var factory = services.GetRequiredService<IServiceScopeFactory>();
         var importer = new EquityDirectoryIdentityImporter(factory);
         var line = SourceLine("share", "AAA", EquitySecurityKind.OrdinaryShare);
-        line.MarketCountryCode = "VN";
-        line.MarketIdentifierCode = "XSTC";
-        line.TradingCurrency = "VND";
+        line.MarketCountryCode = "ID";
+        line.MarketIdentifierCode = "XIDX";
+        line.TradingCurrency = "IDR";
 
         var id = await importer.ImportListing(line);
 
@@ -217,7 +217,7 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
             .SingleAsync(row => row.Id == id);
         stored.Active.Should().BeTrue();
         stored.IdentityState.Should().Be(EquityIdentityState.Legacy);
-        (stored.TradingCurrency, stored.QuoteUnitMultiplier).Should().Be(("VND", 1m));
+        (stored.TradingCurrency, stored.QuoteUnitMultiplier).Should().Be(("IDR", 1m));
         (await importer.ReadUnchanged([line])).Should().ContainKey(line);
     }
 

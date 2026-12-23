@@ -11,6 +11,12 @@
       Link="CHANGELOG.md"
       CopyToOutputDirectory="PreserveNewest"
     />
+    <Content
+      Include="..\..\changelog\*.md"
+      Exclude="..\..\changelog\README.md"
+      Link="changelog\%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
   </ItemGroup>
 
   <ItemGroup>
