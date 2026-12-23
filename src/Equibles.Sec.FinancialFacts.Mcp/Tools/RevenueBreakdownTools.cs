@@ -530,7 +530,7 @@ public class RevenueBreakdownTools
                 f.Id
             ))
             .ToList();
-        var accessionById = consolidated.ToDictionary(f => f.Id, f => f.AccessionNumber);
+        var consolidatedById = consolidated.ToDictionary(f => f.Id);
         // Revenue prefers the primary alias, then filing date. Income uses filing date alone.
         var displayTotals = rows.GroupBy(f => (f.PeriodEnd, f.Unit))
             .ToDictionary(
@@ -538,11 +538,13 @@ public class RevenueBreakdownTools
                 g =>
                 {
                     var winner = RevenueBreakdownTotals.Order(g).First();
+                    // The proof key needs the accession and exact duration of the winning stored fact.
+                    var source = consolidatedById[winner.FactId];
                     var filing = new RevenueFiling(
                         stock.Id,
-                        accessionById[winner.FactId],
+                        source.AccessionNumber,
                         winner.Unit,
-                        winner.PeriodStart.Value,
+                        source.PeriodStart,
                         winner.PeriodEnd
                     );
                     return (
