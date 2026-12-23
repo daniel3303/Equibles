@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Text.RegularExpressions;
 
 namespace Equibles.Sec.BusinessLogic.FundSections;
 
@@ -14,13 +13,13 @@ internal sealed class FundTitleReader
     // Two series under one name cannot be told apart by it.
     private readonly (string Key, int Fund)[] _names;
     private readonly SearchValues<string> _anyName;
-    private readonly Regex[] _words;
+    private readonly string[][] _ownWords;
     private readonly IReadOnlyList<DeclaredFundSeries> _funds;
 
     public FundTitleReader(IReadOnlyList<DeclaredFundSeries> funds)
     {
         _funds = funds;
-        _words = new Regex[funds.Count];
+        _ownWords = new string[funds.Count][];
         _names = funds
             .Select((fund, index) => (Key: FundTitleKey.Of(fund.Name), Fund: index))
             .Where(name => name.Key.Length > 0)
@@ -70,12 +69,12 @@ internal sealed class FundTitleReader
     /// </summary>
     public bool IsPieceOf(int fund, string key) =>
         FundTitleKey.Of(_funds[fund].Name).Contains(key, StringComparison.Ordinal)
-        || WordsOf(fund).IsMatch(key);
+        || HasOnlyWordsOf(fund, key);
 
     public bool IsName(string key) => _names.Any(name => name.Key == key);
 
     private bool IsTitleWords(string rest, List<int> funds) =>
-        FundReportWords.Only(rest) || funds.Any(fund => WordsOf(fund).IsMatch(rest));
+        FundReportWords.Only(rest) || funds.Any(fund => HasOnlyWordsOf(fund, rest));
 
     // The names in the key and what stands between them; null when a name could be one of two.
     private (List<int> Funds, List<string> Between)? Split(string key)
@@ -119,15 +118,18 @@ internal sealed class FundTitleReader
             );
     }
 
-    private Regex WordsOf(int fund)
-    {
-        if (_words[fund] is { } known)
-            return known;
-        var own = _funds[fund]
+    // Report words and the fund's own classes and tickers. The longest goes first, as one class's name can begin another's.
+    private bool HasOnlyWordsOf(int fund, string key) =>
+        FundReportWords.Only(key)
+        || key.Split(OwnWords(fund), StringSplitOptions.RemoveEmptyEntries)
+            .All(FundReportWords.Only);
+
+    private string[] OwnWords(int fund) =>
+        _ownWords[fund] ??= _funds[fund]
             .Classes.SelectMany(declared => new[] { declared.Name, declared.Ticker })
             .Select(FundTitleKey.Of)
             .Where(word => word.Length > 1)
-            .Distinct();
-        return _words[fund] = FundReportWords.With(own);
-    }
+            .Distinct()
+            .OrderByDescending(word => word.Length)
+            .ToArray();
 }

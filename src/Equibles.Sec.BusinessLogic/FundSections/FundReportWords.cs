@@ -37,7 +37,7 @@ internal static class FundReportWords
     );
 
     private static readonly Regex Parts = new(
-        $"^(?:{Neutral})*(?:{Part})(?:{Part}|{Neutral})*$",
+        Part,
         RegexOptions.NonBacktracking | RegexOptions.CultureInvariant
     );
 
@@ -52,16 +52,17 @@ internal static class FundReportWords
         RegexOptions.NonBacktracking | RegexOptions.CultureInvariant
     );
 
-    /// <summary>The same words and a fund's own: its classes and tickers.</summary>
-    public static Regex With(IEnumerable<string> own) =>
-        new(
-            $"^(?:{string.Join('|', own.Select(Regex.Escape).Append(Part).Append(Neutral))})*$",
-            RegexOptions.NonBacktracking | RegexOptions.CultureInvariant
-        );
-
     public static bool Only(string key) => Words.IsMatch(key);
 
-    public static bool OpensPart(string key) => Parts.IsMatch(key) || Reviews.IsMatch(key);
+    /// <summary>Whether the key is a part's title, alone or among other report words.</summary>
+    public static bool OpensPart(string key) =>
+        Reviews.IsMatch(key)
+        || (
+            Words.IsMatch(key)
+            && Parts
+                .Matches(key)
+                .Any(part => Only(key[..part.Index]) && Only(key[(part.Index + part.Length)..]))
+        );
 
     /// <summary>An item of Form N-CSR. Each covers the whole filing until a fund is named again.</summary>
     public static bool IsFormItem(string key) => Items.IsMatch(key);
