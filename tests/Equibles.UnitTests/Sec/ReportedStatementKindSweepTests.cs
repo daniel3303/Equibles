@@ -167,6 +167,22 @@ public class ReportedStatementKindSweepTests
             .BeEquivalentTo(whole.RoleShortName, profit.RoleShortName, alone.RoleShortName);
     }
 
+    // The in-memory provider also runs shapes PostgreSQL has no translation for.
+    [Fact]
+    public void GetPrimaryByPeriodEnd_TranslatesForPostgres()
+    {
+        using var db = NewDb(options =>
+            options.UseNpgsql("Host=localhost;Database=translation-only")
+        );
+        var date = new DateOnly(2026, 6, 30);
+
+        new ReportedFinancialStatementRepository(db)
+            .GetPrimaryByPeriodEnd(Issuer, ReportedStatementKind.BalanceSheet, date, date)
+            .ToQueryString()
+            .Should()
+            .Contain("IsLimitedScope");
+    }
+
     private static readonly Guid Issuer = Guid.NewGuid();
 
     private static ReportedFinancialStatement Whole(string title, ReportedStatementKind kind)
@@ -191,10 +207,16 @@ public class ReportedStatementKindSweepTests
     }
 
     private static EquiblesFinancialDbContext NewDb() =>
-        new(
-            new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
-                .UseInMemoryDatabase(Guid.NewGuid().ToString())
-                .Options,
+        NewDb(options => options.UseInMemoryDatabase(Guid.NewGuid().ToString()));
+
+    private static EquiblesFinancialDbContext NewDb(
+        Action<DbContextOptionsBuilder<EquiblesFinancialDbContext>> provider
+    )
+    {
+        var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>();
+        provider(options);
+        return new(
+            options.Options,
             new IModuleConfiguration[]
             {
                 new CommonStocksModuleConfiguration(),
@@ -204,6 +226,7 @@ public class ReportedStatementKindSweepTests
                 new IgnoreVectors(),
             }
         );
+    }
 
     private static ReportedFinancialStatement Stored(
         string title,
