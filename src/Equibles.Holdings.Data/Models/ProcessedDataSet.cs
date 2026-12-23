@@ -26,6 +26,12 @@ public class ProcessedDataSet
     // leaves every issuer but its own complete, while a bulk import can leave any of them partial.
     public const string RescanRealtimeReplayPendingFileName = "__rescan-realtime-replay-pending__";
 
+    // Its CreationTime is when the oldest scan whose realtime catch-up is unfinished completed;
+    // only a scan writes it. Every rewind sends the sweep back over days that earlier requests
+    // had seen read, and without this row they would all wait again. A rewind by a bulk import
+    // does make the requests since then wait again, since it re-reads every issuer's newer filings.
+    public const string RescanCatchUpFileName = "__rescan-catch-up-since__";
+
     /// <summary>Either marker: both owe the same replay of the filings newer than the last archive.</summary>
     public static readonly string[] RealtimeReplayMarkers =
     [

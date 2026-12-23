@@ -22,6 +22,23 @@ public class HoldingsImportCoverage(
 
     private static readonly string[] RecentFilingWorkers = [SweepWorkerName, DiscoveryWorkerName];
 
+    private static readonly string[] PageWideMarkers =
+    [
+        ProcessedDataSet.RescanPendingFileName,
+        ProcessedDataSet.CoverageAuditPendingFileName,
+        .. ProcessedDataSet.RealtimeReplayMarkers,
+    ];
+
+    // What the answer for one issuer reads of the ledger, in one query.
+    private static readonly string[] ScopedMarkers =
+    [
+        ProcessedDataSet.RescanPendingFileName,
+        ProcessedDataSet.CoverageAuditPendingFileName,
+        ProcessedDataSet.RealtimeReplayPendingFileName,
+        ProcessedDataSet.RescanRealtimeReplayPendingFileName,
+        ProcessedDataSet.RescanCatchUpFileName,
+    ];
+
     private const string Reconciling =
         "Institutional holdings are being reconciled with SEC filings. Holder totals and changes may be incomplete until reconciliation finishes.";
 
@@ -35,14 +52,9 @@ public class HoldingsImportCoverage(
     )
     {
         if (
-            await IsMarked(
-                [
-                    ProcessedDataSet.RescanPendingFileName,
-                    ProcessedDataSet.CoverageAuditPendingFileName,
-                    .. ProcessedDataSet.RealtimeReplayMarkers,
-                ],
-                cancellationToken
-            )
+            await dataSets
+                .GetAll()
+                .AnyAsync(row => PageWideMarkers.Contains(row.FileName), cancellationToken)
             || await cusipRescans
                 .GetAll()
                 .AnyAsync(row => row.CompletedAt == null, cancellationToken)
@@ -84,30 +96,37 @@ public class HoldingsImportCoverage(
             .ToListAsync(cancellationToken);
         if (requests.Any(row => row.CompletedAt == null))
             return Reconciling;
-        var bulkPending = await IsMarked(
-            [
-                ProcessedDataSet.RescanPendingFileName,
-                ProcessedDataSet.CoverageAuditPendingFileName,
-                ProcessedDataSet.RealtimeReplayPendingFileName,
-            ],
-            cancellationToken
-        );
+        var markers = await dataSets
+            .GetAll()
+            .Where(row => ScopedMarkers.Contains(row.FileName))
+            .ToDictionaryAsync(row => row.FileName, row => row.CreationTime, cancellationToken);
         if (
-            bulkPending
-            || requests.Count != 0
-                && await IsMarked(
-                    [ProcessedDataSet.RescanRealtimeReplayPendingFileName],
-                    cancellationToken
-                )
+            markers.ContainsKey(ProcessedDataSet.RescanPendingFileName)
+            || markers.ContainsKey(ProcessedDataSet.CoverageAuditPendingFileName)
+            || markers.ContainsKey(ProcessedDataSet.RealtimeReplayPendingFileName)
         )
             return Reconciling;
         var cursors = await LoadCursors(cancellationToken);
         if (requests.Count != 0)
         {
+            // A request older than the catch-up row had its newer filings read again already.
+            var catchUpSince = markers.TryGetValue(
+                ProcessedDataSet.RescanCatchUpFileName,
+                out var since
+            )
+                ? since
+                : DateTime.MinValue;
+            var lastScan = requests.Max(row => row.CompletedAt.Value);
             // The sweep's own cursor: discovery runs ahead of it and imports nothing. A day equal
             // to the cursor is read, so the sweep is behind only before the day of the scan.
-            var lastScan = DateOnly.FromDateTime(requests.Max(row => row.CompletedAt.Value));
-            if (!cursors.TryGetValue(SweepWorkerName, out var swept) || swept < lastScan)
+            if (
+                lastScan >= catchUpSince
+                && (
+                    markers.ContainsKey(ProcessedDataSet.RescanRealtimeReplayPendingFileName)
+                    || !cursors.TryGetValue(SweepWorkerName, out var swept)
+                    || swept < DateOnly.FromDateTime(lastScan)
+                )
+            )
                 return Reconciling;
             // By request, which keeps the rest of a large batch out of the query.
             var ids = requests.Select(row => row.Id).ToList();
@@ -125,9 +144,6 @@ public class HoldingsImportCoverage(
             cancellationToken
         );
     }
-
-    private Task<bool> IsMarked(string[] fileNames, CancellationToken cancellationToken) =>
-        dataSets.GetAll().AnyAsync(row => fileNames.Contains(row.FileName), cancellationToken);
 
     private Task<Dictionary<string, DateOnly>> LoadCursors(CancellationToken cancellationToken) =>
         states

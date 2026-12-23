@@ -12,6 +12,7 @@ namespace Equibles.Holdings.HostedService.Services;
 public class HoldingsCusipRescanService(
     HoldingsCusipRescanRepository requests,
     ProcessedDataSetRepository processed,
+    RealtimeSweepStateRepository sweepStates,
     HoldingsDataSetClient dataSets,
     HoldingsImportFailureRepository failures,
     InstitutionalHoldingRepository holdings,
@@ -169,9 +170,14 @@ public class HoldingsCusipRescanService(
             )
         )
         {
-            await processed.QueueRescanRealtimeReplay(cancellationToken);
+            // One instant for the batch and its catch-up row, whose readers compare the two.
+            var now = DateTime.UtcNow;
+            var replayWasWaiting =
+                await processed.QueueRescanRealtimeReplay(cancellationToken) == 0;
+            if (!replayWasWaiting && !await IsCatchingUp(cancellationToken))
+                await processed.StartRescanCatchUp(now, cancellationToken);
             foreach (var request in pending)
-                request.CompletedAt = DateTime.UtcNow;
+                request.CompletedAt = now;
             await requests.SaveChanges();
             await transaction.CommitAsync(cancellationToken);
         }
@@ -184,6 +190,25 @@ public class HoldingsCusipRescanService(
                 )
         )
             signal.RequestRescan();
+    }
+
+    // Whether the sweep still has to reach the day of an earlier batch. Valid only when no replay
+    // was waiting: a batch still owed its rewind looks caught up, as the sweep is past its day.
+    private async Task<bool> IsCatchingUp(CancellationToken cancellationToken)
+    {
+        if (await processed.GetRescanCatchUpSince(cancellationToken) is not { } since)
+            return false;
+        var lastScan = await requests
+            .GetAll()
+            .Where(row => row.CompletedAt >= since)
+            .MaxAsync(row => row.CompletedAt, cancellationToken);
+        if (lastScan is not { } completed)
+            return false;
+        var swept = await sweepStates
+            .GetByWorker(Holdings13FRealtimeWorker.WorkerStateName)
+            .Select(row => (DateOnly?)row.SweptThrough)
+            .SingleOrDefaultAsync(cancellationToken);
+        return swept == null || swept < DateOnly.FromDateTime(completed);
     }
 
     // A request naming the CUSIPs whose security changed, with those of the listings they left or

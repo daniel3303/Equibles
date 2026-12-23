@@ -12,8 +12,25 @@ public class ProcessedDataSetRepository : BaseRepository<ProcessedDataSet>
     public virtual Task QueueRealtimeReplay(CancellationToken cancellationToken) =>
         QueueMarker(ProcessedDataSet.RealtimeReplayPendingFileName, cancellationToken);
 
-    public Task QueueRescanRealtimeReplay(CancellationToken cancellationToken) =>
+    // Returns 0 when an earlier rescan's replay was still waiting.
+    public Task<int> QueueRescanRealtimeReplay(CancellationToken cancellationToken) =>
         QueueMarker(ProcessedDataSet.RescanRealtimeReplayPendingFileName, cancellationToken);
+
+    /// <summary>When the oldest rescan the realtime sweep still owes completed; null when unknown.</summary>
+    public Task<DateTime?> GetRescanCatchUpSince(CancellationToken cancellationToken) =>
+        GetByFileName(ProcessedDataSet.RescanCatchUpFileName)
+            .Select(row => (DateTime?)row.CreationTime)
+            .FirstOrDefaultAsync(cancellationToken);
+
+    public Task StartRescanCatchUp(DateTime completedAt, CancellationToken cancellationToken) =>
+        DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            INSERT INTO "ProcessedDataSet" ("Id", "FileName", "SubmissionCount", "ParserVersion", "CreationTime")
+            VALUES ({Guid.NewGuid()}, {ProcessedDataSet.RescanCatchUpFileName}, 0, 0, {completedAt})
+            ON CONFLICT ("FileName") DO UPDATE SET "CreationTime" = EXCLUDED."CreationTime"
+            """,
+            cancellationToken
+        );
 
     // When the pending replay was first queued, by a bulk import or a rescan; null while none is.
     public Task<DateTime?> GetRealtimeReplayQueuedAt(CancellationToken cancellationToken) =>
@@ -42,7 +59,7 @@ public class ProcessedDataSetRepository : BaseRepository<ProcessedDataSet>
         GetByFileName(ProcessedDataSet.CoverageAuditedFileName)
             .ExecuteDeleteAsync(cancellationToken);
 
-    private Task QueueMarker(string fileName, CancellationToken cancellationToken) =>
+    private Task<int> QueueMarker(string fileName, CancellationToken cancellationToken) =>
         DbContext.Database.ExecuteSqlInterpolatedAsync(
             $"""
             INSERT INTO "ProcessedDataSet" ("Id", "FileName", "SubmissionCount", "ParserVersion", "CreationTime")

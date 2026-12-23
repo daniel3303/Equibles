@@ -37,6 +37,7 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
         new(
             requests ?? new HoldingsCusipRescanRepository(db),
             new ProcessedDataSetRepository(db),
+            new RealtimeSweepStateRepository(db),
             new HoldingsDataSetClient(edgar, Substitute.For<ILogger<HoldingsDataSetClient>>()),
             new HoldingsImportFailureRepository(db),
             new InstitutionalHoldingRepository(db),
@@ -136,7 +137,8 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
                 .BeEquivalentTo(
                     First,
                     Second,
-                    ProcessedDataSet.RescanRealtimeReplayPendingFileName
+                    ProcessedDataSet.RescanRealtimeReplayPendingFileName,
+                    ProcessedDataSet.RescanCatchUpFileName
                 );
             (await db.Set<HoldingsImportFailure>().Select(row => row.AccessionNumber).ToListAsync())
                 .Should()

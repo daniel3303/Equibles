@@ -140,17 +140,75 @@ public class HoldingsScopedNoticeTests(ParadeDbFixture fixture) : IAsyncLifetime
         await RealtimeReplay();
         await ShouldShowOnlyOnTheNumbersIssuers();
 
-        DateOnly scanned;
-        await using (var db = fixture.CreateDbContext())
-            scanned = DateOnly.FromDateTime(
-                (await db.Set<HoldingsCusipRescan>().SingleAsync()).CompletedAt.Value
-            );
+        var scanned = await LastScanDay();
         await SweepThrough(scanned.AddDays(-1));
         await ShouldShowOnlyOnTheNumbersIssuers();
 
         await SweepThrough(scanned);
         (await Reason(_changed)).Should().BeNull();
         (await Reason(_owner)).Should().BeNull();
+    }
+
+    // Every rescan rewinds the sweep over days that earlier requests had already seen read again.
+    [Fact]
+    public async Task LaterRescan_DoesNotBringBackARequestTheSweepHadCaughtUpWith()
+    {
+        await Request(_owner, ChangedNumber);
+        await ScanAndImport("original", "later");
+        await CatchUp();
+
+        await Request(_unrelated, OtherNumber);
+        await ScanAndImport("other");
+        (await Reason(_owner)).Should().BeNull();
+        (await Reason(_unrelated)).Should().Match(Reconciling);
+
+        await RealtimeReplay();
+        (await Reason(_owner)).Should().BeNull();
+        (await Reason(_unrelated)).Should().Match(Reconciling);
+
+        await SweepThrough(await LastScanDay());
+        (await Reason(_unrelated)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task LaterRescan_KeepsTheNoticeOfARequestTheSweepHadNotCaughtUpWith()
+    {
+        await Request(_owner, ChangedNumber);
+        await ScanAndImport("original", "later");
+        await RealtimeReplay();
+
+        await Request(_unrelated, OtherNumber);
+        await ScanAndImport("other");
+        await ShouldShowOnTheIssuersOfBothRequests();
+
+        await RealtimeReplay();
+        await ShouldShowOnTheIssuersOfBothRequests();
+
+        await SweepThrough(await LastScanDay());
+        (await Reason(_owner)).Should().BeNull();
+        (await Reason(_unrelated)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task TwoScansBeforeOneReplay_BothWait_FromTheFirst()
+    {
+        await Request(_owner, ChangedNumber);
+        await ScanAndImport("original", "later");
+        DateTime first;
+        await using (var db = fixture.CreateDbContext())
+            first = (await db.Set<HoldingsCusipRescan>().SingleAsync()).CompletedAt.Value;
+
+        // The sweep still stands at today: it has read nothing again for the first batch.
+        await Request(_unrelated, OtherNumber);
+        await ScanAndImport("other");
+        await ShouldShowOnTheIssuersOfBothRequests();
+        await using (var db = fixture.CreateDbContext())
+            (await new ProcessedDataSetRepository(db).GetRescanCatchUpSince(CancellationToken.None))
+                .Should()
+                .Be(first);
+
+        await RealtimeReplay();
+        await ShouldShowOnTheIssuersOfBothRequests();
     }
 
     [Fact]
@@ -331,6 +389,7 @@ public class HoldingsScopedNoticeTests(ParadeDbFixture fixture) : IAsyncLifetime
         await new HoldingsCusipRescanService(
             new HoldingsCusipRescanRepository(db),
             new ProcessedDataSetRepository(db),
+            new RealtimeSweepStateRepository(db),
             new HoldingsDataSetClient(edgar, Substitute.For<ILogger<HoldingsDataSetClient>>()),
             new HoldingsImportFailureRepository(db),
             new InstitutionalHoldingRepository(db),
@@ -339,6 +398,27 @@ public class HoldingsScopedNoticeTests(ParadeDbFixture fixture) : IAsyncLifetime
             new HoldingsRealtimeReplaySignal(),
             Substitute.For<ILogger<HoldingsCusipRescanService>>()
         ).Scan(new DateOnly(2020, 1, 1), CancellationToken.None);
+    }
+
+    private async Task ScanAndImport(params string[] queued)
+    {
+        await Scan();
+        foreach (var accession in queued)
+            await Resolve(accession);
+    }
+
+    private async Task<DateOnly> LastScanDay()
+    {
+        await using var db = fixture.CreateDbContext();
+        return DateOnly.FromDateTime(
+            (await db.Set<HoldingsCusipRescan>().MaxAsync(row => row.CompletedAt)).Value
+        );
+    }
+
+    private async Task ShouldShowOnTheIssuersOfBothRequests()
+    {
+        (await Reason(_owner)).Should().Match(Reconciling);
+        (await Reason(_unrelated)).Should().Match(Reconciling);
     }
 
     private async Task ShouldShowOnlyOnTheNumbersIssuers()
