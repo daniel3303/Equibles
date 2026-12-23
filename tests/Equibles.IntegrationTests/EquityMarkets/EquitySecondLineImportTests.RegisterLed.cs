@@ -34,7 +34,9 @@ public partial class EquitySecondLineImportTests
 
         (open.SecondLines, open.Imported, open.Failed).Should().Be((Admitted.Length + 1, 1, 0));
         var second = (await XetraLines()).Single(line => line.Ticker == "0B2");
-        (second.Active, second.IsSecondLine, second.SecondLineIsin).Should().Be((true, true, Bawag));
+        (second.Active, second.IsSecondLine, second.SecondLineIsin)
+            .Should()
+            .Be((true, true, Bawag));
         (await Companies()).Should().Be(before);
 
         (await EndClaim(services, Bawag, "BG", "WBAH")).Should().BeTrue();
