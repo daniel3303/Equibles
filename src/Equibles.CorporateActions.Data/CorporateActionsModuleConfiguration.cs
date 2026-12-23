@@ -50,6 +50,7 @@ public class CorporateActionsModuleConfiguration : Equibles.Data.IFinancialModul
         stockSplit.HasIndex(s => s.EquityIssuerId);
         stockSplit.Property(s => s.Source).HasConversion<string>();
         stockSplit.Property(s => s.ShareCountEvidence).HasConversion<string>().HasMaxLength(32);
+        stockSplit.Property(s => s.PerShareEvidence).HasConversion<string>().HasMaxLength(32);
         stockSplit
             .HasIndex(s => new
             {

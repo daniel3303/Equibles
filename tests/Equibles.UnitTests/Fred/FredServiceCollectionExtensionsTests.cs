@@ -1,6 +1,7 @@
 using Equibles.Fred.HostedService;
 using Equibles.Fred.HostedService.Extensions;
 using Equibles.Fred.HostedService.Services;
+using Equibles.Fred.HostedService.UsSchedules;
 using Equibles.Integrations.Fred.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -67,6 +68,26 @@ public class FredServiceCollectionExtensionsTests
         services.AddFredWorker();
 
         services.Should().Contain(d => d.ServiceType == typeof(FredImportService));
+    }
+
+    // The importer takes the agencies as a list: one missing registration would only lose its dates.
+    [Fact]
+    public void AddFredWorker_RegistersEveryAgencySchedule()
+    {
+        var services = new ServiceCollection();
+
+        services.AddFredWorker();
+
+        services
+            .Where(d => d.ServiceType == typeof(IUsReleaseSchedule))
+            .Select(d => d.ImplementationType)
+            .Should()
+            .BeEquivalentTo([
+                typeof(BeaReleaseSchedule),
+                typeof(CensusReleaseSchedule),
+                typeof(FederalReserveReleaseSchedule),
+            ]);
+        services.Should().Contain(d => d.ServiceType == typeof(UsReleaseScheduleReader));
     }
 
     [Fact]

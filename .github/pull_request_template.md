@@ -17,7 +17,7 @@
 - [ ] `dotnet build Equibles.sln -c Release` is clean locally
 - [ ] `dotnet test Equibles.sln --filter "Category!=Functional"` passes locally
 - [ ] `dotnet csharpier check .` is clean (or run `dotnet csharpier format .`)
-- [ ] CHANGELOG.md updated under `## [Unreleased]` (if user-visible)
+- [ ] An entry file added in `changelog/` (if user-visible)
 - [ ] Docs / README updated (if behavior changed)
 
 ## Notes for reviewers

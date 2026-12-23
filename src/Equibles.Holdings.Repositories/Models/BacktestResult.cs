@@ -17,6 +17,19 @@ public class BacktestResult
     public bool HasUncertifiedSplitPrices { get; set; }
 
     /// <summary>
+    /// Every split behind <see cref="HasUncertifiedSplitPrices"/>, of all portfolios the window
+    /// would hold and of the benchmark, oldest first.
+    /// </summary>
+    public List<BacktestBlockingSplit> BlockingSplits { get; set; } = [];
+
+    /// <summary>
+    /// Set when this is a partial result, which only a caller that asked for one receives. A
+    /// surface shows <see cref="BacktestLeftOut.Note"/> with every figure of it, and nothing that
+    /// ranks or compares filers reads it.
+    /// </summary>
+    public BacktestLeftOut LeftOut { get; set; }
+
+    /// <summary>
     /// How much of the filer's reported book the simulation actually tracked. Null when nothing was
     /// simulated. A surface that shows the return must show this too — see
     /// <see cref="BacktestCoverage"/>.

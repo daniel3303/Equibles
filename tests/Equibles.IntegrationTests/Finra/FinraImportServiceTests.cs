@@ -820,7 +820,8 @@ public class ShortInterestImportServiceTests : IDisposable
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(ShortInterestRepository), _interestRepo),
             (typeof(EquityIssuerRepository), _stockRepo),
-            (typeof(EquityListingRepository), new EquityListingRepository(_dbContext))
+            (typeof(EquityListingRepository), new EquityListingRepository(_dbContext)),
+            OverTheCounterLineSeed.Registration(_dbContext)
         );
 
         var tickerMapService = new TickerMapService(scopeFactory);
@@ -831,7 +832,8 @@ public class ShortInterestImportServiceTests : IDisposable
             _finraClient,
             tickerMapService,
             _errorReporter,
-            Options.Create(_workerOptions)
+            Options.Create(_workerOptions),
+            new OverTheCounterUnlistedLines()
         );
     }
 

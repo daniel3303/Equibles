@@ -304,13 +304,14 @@ public class FredToolsGetEconomicCalendarTests : ParadeDbMcpTestBase
     [Fact]
     public async Task GetEconomicCalendar_EmptyRange_ReturnsNoDataMessage()
     {
-        var result = await Sut().GetEconomicCalendar("2026-07-01", "2026-07-31");
+        var result = await Sut().GetEconomicCalendar("2026-06-02", "2026-06-04");
 
-        result.Should().Contain("No economic releases between 2026-07-01 and 2026-07-31.");
+        result.Should().Contain("No economic releases between 2026-06-02 and 2026-06-04.");
         result.Should().NotContain("Stored schedule runs to");
     }
 
-    // One publisher of a market schedules further ahead than another, so each has its own end.
+    // One release scheduled further ahead must not hide that another's dates end, and a Low one is
+    // not worth a line.
     [Fact]
     public async Task GetEconomicCalendar_WindowPastTheStoredSchedule_NamesWhereEachScheduleEnds()
     {
@@ -341,12 +342,13 @@ public class FredToolsGetEconomicCalendarTests : ParadeDbMcpTestBase
             .Should()
             .Contain("No economic releases are stored between 2026-10-01 and 2026-10-31.")
             .And.Contain(
-                "Stored schedule runs to: CA (Statistics Canada) 2026-09-04; US (FRED) 2026-08-12. Later dates are not yet scheduled"
+                "Stored schedule runs to: CA Labour Force Survey 2026-09-04; US Employment Situation 2026-06-05; US Consumer Price Index 2026-08-12. Later dates of these releases are not stored"
             );
         partial
             .Should()
             .Contain("| 2026-08-12 | US | Consumer Price Index |")
-            .And.Contain("Stored schedule runs to: US (FRED) 2026-08-12.")
-            .And.NotContain("CA (");
+            .And.Contain("US Consumer Price Index 2026-08-12")
+            .And.NotContain("CA ")
+            .And.NotContain("US Secured Overnight Financing Rate Data 2026-06-11");
     }
 }

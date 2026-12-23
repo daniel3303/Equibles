@@ -79,6 +79,31 @@ public class FundScoreRepositoryTests : IDisposable
         (await _repository.GetByHolderForUpdate(holder, 3, "SPY")).Should().BeSameAs(legacy);
     }
 
+    // Scores expire by the clock: scoring that stands still deletes none, and its old figures must
+    // still leave every page. Only the last ranking, shown with its dates, reads them.
+    [Theory]
+    [InlineData(FundScoreRepository.MaxAgeDays, true)]
+    [InlineData(FundScoreRepository.MaxAgeDays + 2, false)]
+    public async Task CustomerQueries_ScoreOfAWindowEndedDaysAgo_AreReadUpToTheAgeLimit(
+        int daysAgo,
+        bool isRead
+    )
+    {
+        var holder = new InstitutionalHolder { Cik = "0001234567", Name = "Test Capital" };
+        var score = MakeScore(alpha: 9m);
+        score.InstitutionalHolderId = holder.Id;
+        score.WindowEnd = score.WindowEnd.AddDays(-daysAgo);
+        _repository.Add(score);
+        await _repository.SaveChanges();
+
+        ((await _repository.GetByHolder(holder, 3, "SPY")) != null).Should().Be(isRead);
+        _repository.GetByHolder(holder).Any().Should().Be(isRead);
+        _repository.GetCurrent(3, "SPY").Any().Should().Be(isRead);
+        _repository.GetRankedByAlpha(3, "SPY").Any().Should().Be(isRead);
+        _repository.GetLatestRankedByAlpha(3, "SPY").Should().ContainSingle();
+        (await _repository.GetByHolderForUpdate(holder, 3, "SPY")).Should().BeSameAs(score);
+    }
+
     private static FundScore MakeScore(
         decimal alpha,
         int windowYears = 3,
@@ -89,8 +114,8 @@ public class FundScoreRepositoryTests : IDisposable
             InstitutionalHolderId = Guid.NewGuid(),
             BenchmarkTicker = benchmark,
             WindowYears = windowYears,
-            WindowStart = new DateOnly(2023, 1, 1),
-            WindowEnd = new DateOnly(2026, 1, 1),
+            WindowStart = DateOnly.FromDateTime(DateTime.UtcNow).AddYears(-windowYears),
+            WindowEnd = DateOnly.FromDateTime(DateTime.UtcNow),
             PortfolioCagrPercent = alpha + 8m,
             BenchmarkCagrPercent = 8m,
             AlphaPercent = alpha,
