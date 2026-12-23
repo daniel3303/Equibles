@@ -194,6 +194,39 @@ public class ListedSecurityClassifierTests
     }
 
     [Theory]
+    // Provident Financial Services (PFS) and NEXT-ChemX (CHMX) register their shares under this one word.
+    [InlineData("Common", ListedSecurityType.CommonShares)]
+    [InlineData("COMMON", ListedSecurityType.CommonShares)]
+    [InlineData("common", ListedSecurityType.CommonShares)]
+    [InlineData("  Common\u00a0", ListedSecurityType.CommonShares)]
+    [InlineData("\r\n\tCommon\r\n", ListedSecurityType.CommonShares)]
+    // Any other word beside it decides as before.
+    [InlineData("Common Units", ListedSecurityType.Units)]
+    [InlineData("Common Warrants", ListedSecurityType.Warrants)]
+    [InlineData("Common Purchase Warrants", ListedSecurityType.Warrants)]
+    [InlineData("Common Rights", ListedSecurityType.Rights)]
+    [InlineData("Common Preferred", ListedSecurityType.PreferredShares)]
+    [InlineData("Common Notes", ListedSecurityType.DebtSecurities)]
+    // The word is not the whole title before a rider or a parenthetical is stripped, so it places nothing.
+    [InlineData(
+        "Common (and associated Preferred Share Purchase Rights)",
+        ListedSecurityType.Other
+    )]
+    [InlineData("Common, together with the associated Rights", ListedSecurityType.Other)]
+    [InlineData("Common (Units)", ListedSecurityType.Other)]
+    [InlineData("(Common)", ListedSecurityType.Other)]
+    [InlineData("Class A Common", ListedSecurityType.Other)]
+    [InlineData("Common.", ListedSecurityType.Other)]
+    [InlineData("Commons", ListedSecurityType.Other)]
+    public void Classify_TheWordCommon_IsCommonSharesOnlyAsTheWholeTitle(
+        string title,
+        ListedSecurityType expected
+    )
+    {
+        ListedSecurityClassifier.Classify(title).Should().Be(expected);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]

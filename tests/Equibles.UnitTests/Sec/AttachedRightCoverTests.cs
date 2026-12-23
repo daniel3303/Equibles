@@ -54,6 +54,7 @@ public class AttachedRightCoverTests
     }
 
     [Theory]
+    [InlineData("Common", ListedSecurityType.CommonShares)]
     [InlineData("6.50% Series A Preferred Stock", ListedSecurityType.PreferredShares)]
     [InlineData("Units, each consisting of one share and one warrant", ListedSecurityType.Units)]
     public void RowsBySymbol_ARightUnderAnotherSecuritysSymbol_ThatSecurityNamesTheLine(

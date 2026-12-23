@@ -236,12 +236,16 @@ public class DividendToolsTests : ParadeDbMcpTestBase
     // A company whose statements are on record but report no dividend on its common shares pays none:
     // its empty answer is correct, including one that pays only preferred dividends.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task GetDividendHistory_NoCommonDividendFiled_IsNotMarked(bool preferredOnly)
+    [InlineData(false, "Common Stock, par value $0.01 per share")]
+    [InlineData(true, "Common Stock, par value $0.01 per share")]
+    [InlineData(false, "Common")]
+    public async Task GetDividendHistory_NoCommonDividendFiled_IsNotMarked(
+        bool preferredOnly,
+        string title
+    )
     {
         var stock = await SeedStock("BHF", "Brighthouse Financial, Inc.");
-        await SeedRegistration(stock, "BHF");
+        await SeedRegistration(stock, "BHF", title);
         await SeedFact(stock, "Revenues", 8_000_000_000m);
         if (preferredOnly)
         {

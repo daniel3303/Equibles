@@ -12,7 +12,8 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 /// heuristic, which the data-accuracy rules forbid.
 ///
 /// <para>
-/// Three ordered rules, matching whole words except "preferred", which filers run
+/// A title that is only the word "Common" is common stock. Every other title follows
+/// three ordered rules, matching whole words except "preferred", which filers run
 /// into the word beside it:
 /// <list type="number">
 /// <item>Rider clauses are stripped first — parenthetical segments, trailing
@@ -191,6 +192,11 @@ public static class ListedSecurityClassifier
     {
         if (string.IsNullOrWhiteSpace(securityTitle))
             return ListedSecurityType.Unknown;
+
+        // Some companies file their common stock under this one word. The whole title must be it: "Class A Common" or
+        // "Common (…)" leaves open what the listed security is, so those stay with the rules below.
+        if (securityTitle.Trim().Equals("Common", StringComparison.OrdinalIgnoreCase))
+            return ListedSecurityType.CommonShares;
 
         var title = WithoutRiderTails(Parenthetical.Replace(securityTitle, " "));
         if (string.IsNullOrWhiteSpace(title))
