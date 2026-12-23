@@ -200,8 +200,7 @@ internal sealed class EquityDirectoryInstrumentIdentity(
     private bool MayMoveRegisterListing(EquityListing bound) =>
         RegisterLed
         && bound.Ticker == input.Ticker
-        && EquityMarketCatalog.ByMarketIdentifierCode(bound.MarketIdentifierCode)
-            is { } market
+        && EquityMarketCatalog.ByMarketIdentifierCode(bound.MarketIdentifierCode) is { } market
         && market.Contains(input.MarketIdentifierCode)
         && !bound.SourceIdentifiers.Any(claim =>
             claim.IsDirectoryListed && claim.Source != input.Source

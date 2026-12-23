@@ -106,7 +106,8 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         var market = registerLed
             ? EquityMarketCatalog.ByMarketIdentifierCode(input.MarketIdentifierCode)
             : null;
-        IReadOnlyList<string> symbolVenues = market?.MarketIdentifierCodes ?? [input.MarketIdentifierCode];
+        IReadOnlyList<string> symbolVenues =
+            market?.MarketIdentifierCodes ?? [input.MarketIdentifierCode];
         if (
             registerLed
             && (

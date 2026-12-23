@@ -194,19 +194,27 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
             throw new InvalidOperationException(
                 "A directory withdrawal requires an independent relational transaction."
             );
-        // The venue and symbol of an active line are unique, so at most one line answers.
-        var listing = await listings
+        var candidates = listings
             .GetAll()
-            .SingleOrDefaultAsync(
-                row =>
-                    row.Active
-                    && row.IsDirectoryListed
-                    && row.MarketCountryCode == input.MarketCountryCode
-                    && row.MarketIdentifierCode == input.MarketIdentifierCode
-                    && row.Ticker == input.Ticker
-                    && row.Security.Isin == input.Isin,
-                token
+            .Where(row =>
+                row.MarketCountryCode == input.MarketCountryCode
+                && row.MarketIdentifierCode == input.MarketIdentifierCode
+                && row.Ticker == input.Ticker
+                && row.Security.Isin == input.Isin
             );
+        // A suspended ticker can already have a new owner. Its old line still carries the register claim.
+        candidates =
+            rereadEnd == null
+                ? candidates.Where(row => row.Active && row.IsDirectoryListed)
+                : candidates.Where(row =>
+                    row.DelistedOn == null
+                    && row.SourceIdentifiers.Any(claim =>
+                        claim.IsDirectoryListed
+                        && claim.Source == input.Source
+                        && claim.Identifier == input.ListingIdentifier
+                    )
+                );
+        var listing = await candidates.SingleOrDefaultAsync(token);
         if (listing == null)
             return false;
         if (rereadEnd != null)

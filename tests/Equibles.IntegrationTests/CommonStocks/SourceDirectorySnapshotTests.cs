@@ -188,9 +188,8 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
     public async Task RegisterTickerCanPassToAnotherIsinOnlyAfterTheOldLineIsSuspended()
     {
         await using var services = Services();
-        var importer = new EquityDirectoryIdentityImporter(
-            services.GetRequiredService<IServiceScopeFactory>()
-        );
+        var factory = services.GetRequiredService<IServiceScopeFactory>();
+        var importer = new EquityDirectoryIdentityImporter(factory);
         var original = RegisterLine();
         var id = await importer.ImportListing(original);
         var proposed = RegisterLine("DE0007236101");
@@ -207,6 +206,17 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
 
         replacement.Should().NotBe(id);
         (await Active(id)).Should().BeFalse();
+        (await Active(replacement)).Should().BeTrue();
+        var end = RegisterEnd(original);
+        var snapshots = new EquityDirectorySnapshotManager(factory);
+        (await snapshots.WithdrawRegisterClaim(end, (_, _) => Task.FromResult(end.EffectiveEnd)))
+            .Should()
+            .BeTrue();
+        var ended = await DbContext
+            .Set<EquityListing>()
+            .AsNoTracking()
+            .SingleAsync(row => row.Id == id);
+        ended.DelistedOn.Should().Be(end.EffectiveEnd);
         (await Active(replacement)).Should().BeTrue();
     }
 
@@ -226,10 +236,11 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
 
         var withdrawal = RegisterEnd(register);
         var snapshots = new EquityDirectorySnapshotManager(factory);
-        var end = () => snapshots.WithdrawRegisterClaim(
-            withdrawal,
-            (_, _) => Task.FromResult(withdrawal.EffectiveEnd)
-        );
+        var end = () =>
+            snapshots.WithdrawRegisterClaim(
+                withdrawal,
+                (_, _) => Task.FromResult(withdrawal.EffectiveEnd)
+            );
         (await end()).Should().BeTrue();
         (await end()).Should().BeFalse();
 
