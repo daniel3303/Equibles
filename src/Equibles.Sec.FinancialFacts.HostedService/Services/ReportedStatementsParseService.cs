@@ -107,20 +107,31 @@ public class ReportedStatementsParseService
         document.ReportedStatementsParseAttemptVersion = Document.ReportedStatementsParserVersion;
     }
 
-    private static ReportedFinancialStatement Build(
+    internal static ReportedFinancialStatement Build(
         Document document,
         FilingSummaryReport report,
         RFileStatement statement,
         int fiscalYear,
         Equibles.Sec.FinancialFacts.Data.Enums.SecFiscalPeriod fiscalPeriod
-    ) =>
-        new()
+    )
+    {
+        var titleKind = ReportedStatementKindClassifier.ClassifyTitle(
+            report.ShortName,
+            report.LongName
+        );
+        return new ReportedFinancialStatement
         {
             EquityIssuerId = document.EquityIssuerId,
             DocumentId = document.Id,
             AccessionNumber = document.AccessionNumber,
-            Kind = ReportedStatementKindClassifier.Classify(report.ShortName, statement.Payload),
+            Kind = ReportedStatementKindClassifier.Classify(
+                titleKind,
+                report.ShortName,
+                statement.Payload
+            ),
+            TitleKind = titleKind,
             KindVersion = ReportedStatementKindClassifier.CurrentVersion,
+            IsLimitedScope = ReportedStatementKindClassifier.IsLimitedScope(report.ShortName),
             RoleUri = report.Role ?? report.HtmlFileName,
             RoleShortName = report.ShortName,
             ReportFileName = report.HtmlFileName,
@@ -135,6 +146,7 @@ public class ReportedStatementsParseService
             Scale = statement.Scale,
             Payload = JsonConvert.SerializeObject(statement.Payload),
         };
+    }
 
     // The filing's fiscal year/period is the same for all its statements. Resolve it once from a
     // duration statement (income / cash flow), whose primary period has a shape the resolver can

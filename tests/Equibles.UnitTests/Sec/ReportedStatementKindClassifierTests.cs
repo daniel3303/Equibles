@@ -34,7 +34,7 @@ public class ReportedStatementKindClassifierTests
         ReportedStatementKind expected
     )
     {
-        ReportedStatementKindClassifier.Classify(shortName, null).Should().Be(expected);
+        Classify(shortName, null).Should().Be(expected);
     }
 
     [Theory]
@@ -54,6 +54,12 @@ public class ReportedStatementKindClassifierTests
     [InlineData(
         "Consolidated assets and capitalization",
         "ifrs-full:Assets ifrs-full:Liabilities ifrs-full:EquityAndLiabilities",
+        ReportedStatementKind.BalanceSheet
+    )]
+    // Nothing in this title says it is a statement.
+    [InlineData(
+        "Assets and Liabilities",
+        "#StatementOfFinancialPositionAbstract Assets LiabilitiesAndStockholdersEquity",
         ReportedStatementKind.BalanceSheet
     )]
     [InlineData(
@@ -87,7 +93,7 @@ public class ReportedStatementKindClassifierTests
         ReportedStatementKind expected
     )
     {
-        ReportedStatementKindClassifier.Classify(title, Statement(lines)).Should().Be(expected);
+        Classify(title, Statement(lines)).Should().Be(expected);
     }
 
     [Theory]
@@ -112,7 +118,7 @@ public class ReportedStatementKindClassifierTests
         ReportedStatementKind expected
     )
     {
-        ReportedStatementKindClassifier.Classify(title, Statement(lines)).Should().Be(expected);
+        Classify(title, Statement(lines)).Should().Be(expected);
     }
 
     // Filers copy a template's root element, name lines of their own, break totals down by section
@@ -165,7 +171,53 @@ public class ReportedStatementKindClassifierTests
         ReportedStatementKind expected
     )
     {
-        ReportedStatementKindClassifier.Classify(title, Statement(lines)).Should().Be(expected);
+        Classify(title, Statement(lines)).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("#IncomeStatementAbstract InterestExpense", ReportedStatementKind.Income)]
+    [InlineData(
+        "#StatementOfStockholdersEquityAbstract StockholdersEquity",
+        ReportedStatementKind.Equity
+    )]
+    [InlineData(
+        "#StatementOfCashFlowsAbstract CashAndCashEquivalentsAtCarryingValue",
+        ReportedStatementKind.Other
+    )]
+    [InlineData("#own:IncomeStatementAbstract InterestExpense", ReportedStatementKind.Other)]
+    public void Classify_WhenNeitherLinesNorTitleDecide_FollowsARootItsLinesSupport(
+        string lines,
+        ReportedStatementKind expected
+    )
+    {
+        Classify("Consolidated Results", Statement(lines)).Should().Be(expected);
+    }
+
+    [Fact]
+    public void ClassifyTitle_ReadsTheLongTitleToo()
+    {
+        ReportedStatementKindClassifier
+            .ClassifyTitle(
+                "Consolidated Results",
+                "0000004 - Statement - Consolidated Statements of Operations"
+            )
+            .Should()
+            .Be(ReportedStatementKind.Income);
+    }
+
+    [Theory]
+    [InlineData("Supplemental Parent Company Statements of Condition", true)]
+    [InlineData("Condensed Financial Information of the Registrant - Balance Sheets", true)]
+    [InlineData("CONSOLIDATED BALANCE SHEETS (Consolidated VIEs)", true)]
+    [InlineData("Combined Guarantor Subsidiaries - Balance Sheets", true)]
+    [InlineData("Unaudited Pro Forma Condensed Combined Balance Sheet", true)]
+    [InlineData("Condensed Consolidated Balance Sheets", false)]
+    [InlineData("Condensed Balance Sheets", false)]
+    [InlineData("Consolidated Balance Sheets (Parent Company)", false)]
+    [InlineData("Statements of Reviewed Results", false)]
+    public void IsLimitedScope_IsAStatementOfPartOfTheCompany(string title, bool expected)
+    {
+        ReportedStatementKindClassifier.IsLimitedScope(title).Should().Be(expected);
     }
 
     [Theory]
@@ -180,8 +232,15 @@ public class ReportedStatementKindClassifierTests
             "#StatementOfFinancialPositionAbstract CommonStockSharesAuthorized"
         );
 
-        ReportedStatementKindClassifier.Classify(title, statement).Should().Be(expected);
+        Classify(title, statement).Should().Be(expected);
     }
+
+    private static ReportedStatementKind Classify(string title, ReportedStatementPayload payload) =>
+        ReportedStatementKindClassifier.Classify(
+            ReportedStatementKindClassifier.ClassifyTitle(title, null),
+            title,
+            payload
+        );
 
     // One row per word, us-gaap unless it names another taxonomy: "#" marks a heading and a
     // trailing "@" a row broken down by a section.

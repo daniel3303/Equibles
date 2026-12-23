@@ -9309,6 +9309,9 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<bool>("IsLimitedScope")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("IsParenthetical")
                         .HasColumnType("boolean");
 
@@ -9343,6 +9346,9 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<long>("Scale")
                         .HasColumnType("bigint");
+
+                    b.Property<int?>("TitleKind")
+                        .HasColumnType("integer");
 
                     b.HasKey("Id");
 

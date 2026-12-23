@@ -57,6 +57,19 @@ public class ReportedFinancialStatement
     public int KindVersion { get; set; }
 
     /// <summary>
+    /// The kind the filing's titles name, long title included, which is not stored; null until a
+    /// classifier version read the row, when <see cref="Kind"/> still is that kind.
+    /// </summary>
+    public ReportedStatementKind? TitleKind { get; set; }
+
+    /// <summary>
+    /// A statement of part of the company (its parent alone, guarantors, a variable interest
+    /// entity) or a supplement to one. Readers take it only where no statement of the whole company
+    /// has its kind and date (<c>ReportedStatementQueries.OfTheCompany</c>).
+    /// </summary>
+    public bool IsLimitedScope { get; set; }
+
+    /// <summary>
     /// The issuer's role URI for the statement (FilingSummary <c>Role</c>), e.g.
     /// <c>http://www.acme.com/role/ConsolidatedStatementsOfOperations</c>. Stable within a
     /// filing, so it forms the upsert natural key together with <see cref="DocumentId"/>.

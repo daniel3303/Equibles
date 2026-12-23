@@ -69,11 +69,154 @@ public class ReportedStatementKindSweepTests
         kinds[current.Id].Should().Be(ReportedStatementKind.Other);
     }
 
+    // The long title that named this statement is not stored, only the kind it gave.
+    [Fact]
+    public async Task ClassifyNext_KeepsTheKindOnlyTheLongTitleNamed()
+    {
+        await using var db = NewDb();
+        var results = Stored(
+            "Consolidated Results",
+            ["Revenues", "NetIncomeLoss"],
+            ReportedStatementKind.Income
+        );
+        db.Add(results);
+        await db.SaveChangesAsync();
+
+        await Sweep(db);
+
+        (await db.Set<ReportedFinancialStatement>().SingleAsync())
+            .Kind.Should()
+            .Be(ReportedStatementKind.Income);
+    }
+
+    [Fact]
+    public async Task ClassifyNext_FindsABalanceSheetWhoseTitleNamesNoStatement()
+    {
+        await using var db = NewDb();
+        db.Add(Stored("Assets and Liabilities", ["Assets", "LiabilitiesAndStockholdersEquity"]));
+        await db.SaveChangesAsync();
+
+        await Sweep(db);
+
+        (await db.Set<ReportedFinancialStatement>().SingleAsync())
+            .Kind.Should()
+            .Be(ReportedStatementKind.BalanceSheet);
+    }
+
+    [Theory]
+    [InlineData("Supplemental Parent Company Statements of Condition")]
+    [InlineData("Parent Company Only Balance Sheets")]
+    [InlineData("Consolidated Balance Sheets - Variable Interest Entities")]
+    public async Task ReadersOfTheCompanysStatement_NeverTakeOneOfPartOfTheCompany(string title)
+    {
+        await using var db = NewDb();
+        var part = Stored(title, BalanceSheetLines);
+        part.Position = 2;
+        var whole = Stored(
+            "Consolidated Balance Sheets",
+            BalanceSheetLines,
+            ReportedStatementKind.BalanceSheet
+        );
+        whole.Position = 4;
+        whole.EquityIssuerId = part.EquityIssuerId;
+        whole.DocumentId = part.DocumentId;
+        db.AddRange(part, whole);
+        await db.SaveChangesAsync();
+        var statements = new ReportedFinancialStatementRepository(db);
+
+        await Sweep(db);
+
+        (
+            await statements
+                .GetPrimaryByPeriodEnd(
+                    part.EquityIssuerId,
+                    ReportedStatementKind.BalanceSheet,
+                    part.PrimaryPeriodEnd
+                )
+                .Select(statement => statement.RoleShortName)
+                .ToListAsync()
+        )
+            .Should()
+            .Equal(whole.RoleShortName);
+    }
+
+    // A pro forma filed after the annual report, and a parent's income statement beside a group
+    // that states its profit and comprehensive income in one statement.
+    [Fact]
+    public async Task OfTheCompany_PrefersTheWholeCompanyAcrossFilingsAndProfitStatements()
+    {
+        await using var db = NewDb();
+        var whole = Whole("Balance Sheets", ReportedStatementKind.BalanceSheet);
+        var proForma = Part("Pro Forma Balance Sheet", ReportedStatementKind.BalanceSheet);
+        var profit = Whole(
+            "Statements of Comprehensive Income",
+            ReportedStatementKind.ComprehensiveIncome
+        );
+        var parentProfit = Part("Parent Company Income", ReportedStatementKind.Income);
+        var alone = Part("Supplemental Cash Flows", ReportedStatementKind.CashFlow);
+        db.AddRange(whole, proForma, profit, parentProfit, alone);
+        await db.SaveChangesAsync();
+
+        (
+            await new ReportedFinancialStatementRepository(db)
+                .GetOfTheCompany()
+                .Select(statement => statement.RoleShortName)
+                .ToListAsync()
+        )
+            .Should()
+            .BeEquivalentTo(whole.RoleShortName, profit.RoleShortName, alone.RoleShortName);
+    }
+
+    // The in-memory provider also runs shapes PostgreSQL has no translation for.
+    [Fact]
+    public void GetPrimaryByPeriodEnd_TranslatesForPostgres()
+    {
+        using var db = NewDb(options =>
+            options.UseNpgsql("Host=localhost;Database=translation-only")
+        );
+        var date = new DateOnly(2026, 6, 30);
+
+        new ReportedFinancialStatementRepository(db)
+            .GetPrimaryByPeriodEnd(Issuer, ReportedStatementKind.BalanceSheet, date, date)
+            .ToQueryString()
+            .Should()
+            .Contain("IsLimitedScope");
+    }
+
+    private static readonly Guid Issuer = Guid.NewGuid();
+
+    private static ReportedFinancialStatement Whole(string title, ReportedStatementKind kind)
+    {
+        var statement = Stored(title, ["Assets"], kind);
+        statement.EquityIssuerId = Issuer;
+        return statement;
+    }
+
+    private static ReportedFinancialStatement Part(string title, ReportedStatementKind kind)
+    {
+        var statement = Whole(title, kind);
+        statement.IsLimitedScope = true;
+        return statement;
+    }
+
+    private static async Task Sweep(EquiblesFinancialDbContext db)
+    {
+        var sweep = new ReportedStatementKindSweep(new ReportedFinancialStatementRepository(db));
+        await sweep.ClassifyNext(Guid.Empty, 10, CancellationToken.None);
+        db.ChangeTracker.Clear();
+    }
+
     private static EquiblesFinancialDbContext NewDb() =>
-        new(
-            new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
-                .UseInMemoryDatabase(Guid.NewGuid().ToString())
-                .Options,
+        NewDb(options => options.UseInMemoryDatabase(Guid.NewGuid().ToString()));
+
+    private static EquiblesFinancialDbContext NewDb(
+        Action<DbContextOptionsBuilder<EquiblesFinancialDbContext>> provider
+    )
+    {
+        var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>();
+        provider(options);
+        return new(
+            options.Options,
             new IModuleConfiguration[]
             {
                 new CommonStocksModuleConfiguration(),
@@ -83,6 +226,7 @@ public class ReportedStatementKindSweepTests
                 new IgnoreVectors(),
             }
         );
+    }
 
     private static ReportedFinancialStatement Stored(
         string title,

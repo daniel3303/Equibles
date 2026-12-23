@@ -56,13 +56,27 @@ public class ReportedStatementKindSweep
         var changed = 0;
         foreach (var statement in batch)
         {
+            // Version 0 stored the kind both titles name, which the short one alone can miss.
+            var named =
+                statement.KindVersion == 0
+                    ? statement.Kind
+                    : statement.TitleKind
+                        ?? ReportedStatementKindClassifier.ClassifyTitle(
+                            statement.RoleShortName,
+                            null
+                        );
             var kind = ReportedStatementKindClassifier.Classify(
+                named,
                 statement.RoleShortName,
                 JsonConvert.DeserializeObject<ReportedStatementPayload>(statement.Payload)
             );
             if (kind != statement.Kind)
                 changed++;
             statement.Kind = kind;
+            statement.TitleKind = named;
+            statement.IsLimitedScope = ReportedStatementKindClassifier.IsLimitedScope(
+                statement.RoleShortName
+            );
             statement.KindVersion = ReportedStatementKindClassifier.CurrentVersion;
         }
         await _statementRepository.SaveChanges();
