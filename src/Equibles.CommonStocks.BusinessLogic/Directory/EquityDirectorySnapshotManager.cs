@@ -81,9 +81,13 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
                 && row.IsDirectoryListed
                 && row.MarketCountryCode == input.MarketCountryCode
                 && input.MarketIdentifierCodes.Contains(row.MarketIdentifierCode)
+                // Only the share half admits second lines, so it ends one whose security is later classified as a product.
                 && (
-                    row.Security.SecurityType == EquitySecurityKind.ExchangeTradedFund
-                    || row.Security.SecurityType == EquitySecurityKind.ExchangeTradedNote
+                    !row.IsSecondLine
+                    && (
+                        row.Security.SecurityType == EquitySecurityKind.ExchangeTradedFund
+                        || row.Security.SecurityType == EquitySecurityKind.ExchangeTradedNote
+                    )
                 ) == input.ExchangeTradedProducts
             )
             .Include(row => row.Security)
@@ -108,17 +112,22 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
                         .ToListAsync(token)
                 ).ToHashSet()
                 : [];
+        var unanchored = await UnanchoredSecondLines(issuers, existing, input, token);
         var withdrawn = new List<Guid>();
         foreach (var listing in existing)
         {
-            if (listedElsewhere.Contains(listing.Id))
+            var stands = !unanchored.Contains(listing.Id);
+            if (stands && listedElsewhere.Contains(listing.Id))
                 continue;
             if (
-                retained != null
-                    ? retained.Contains(listing.Id)
-                    : current.Contains(
-                        (listing.Security.Isin, listing.MarketIdentifierCode, listing.Ticker)
-                    )
+                stands
+                && (
+                    retained != null
+                        ? retained.Contains(listing.Id)
+                        : current.Contains(
+                            (listing.Security.Isin, listing.MarketIdentifierCode, listing.Ticker)
+                        )
+                )
             )
                 continue;
             // Absence withdraws current capture eligibility; it supplies no effective delisting date.
@@ -147,6 +156,44 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
         await issuers.SaveChanges();
         await transaction.CommitAsync(token);
         return recordId;
+    }
+
+    // The market's second lines that lost what admitted them: the ISIN they were admitted under, a code on the market's
+    // list, or the line of another market that holds their share. A line the company requested later still ends with its ISIN.
+    private static async Task<HashSet<Guid>> UnanchoredSecondLines(
+        EquityIssuerRepository issuers,
+        IEnumerable<EquityListing> existing,
+        EquityDirectorySnapshotInput input,
+        CancellationToken token
+    )
+    {
+        var seconds = existing
+            .Where(listing => listing.IsSecondLine || listing.SecondLineIsin != null)
+            .ToList();
+        if (seconds.Count == 0)
+            return [];
+        var securityIds = seconds.Select(listing => listing.EquitySecurityId).Distinct().ToList();
+        var anchored = (
+            await issuers
+                .GetSecondLineAnchors(input.MarketIdentifierCodes)
+                .Where(security => securityIds.Contains(security.Id))
+                .Select(security => security.Id)
+                .ToListAsync(token)
+        ).ToHashSet();
+        return seconds
+            .Where(listing =>
+                listing.SecondLineIsin == null
+                || listing.SecondLineIsin != listing.Security.Isin
+                || listing.IsSecondLine
+                    && (
+                        !input.SecondLineMarketIdentifierCodes.Contains(
+                            listing.MarketIdentifierCode,
+                            StringComparer.Ordinal
+                        ) || !anchored.Contains(listing.EquitySecurityId)
+                    )
+            )
+            .Select(listing => listing.Id)
+            .ToHashSet();
     }
 
     /// <summary>
@@ -208,6 +255,7 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
                 ? candidates.Where(row => row.Active && row.IsDirectoryListed)
                 : candidates.Where(row =>
                     row.DelistedOn == null
+                    && !row.IsSecondLine
                     && row.SourceIdentifiers.Any(claim =>
                         claim.IsDirectoryListed
                         && claim.Source == input.Source

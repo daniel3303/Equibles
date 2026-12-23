@@ -139,7 +139,7 @@ public partial class SecEdgarClient
         return response;
     }
 
-    private static string ValidateSubmissionsCik(string cik) =>
+    internal static string ValidateSubmissionsCik(string cik) =>
         IsNumericSubmissionsCik(cik)
             ? FormatCik(cik)
             : throw new ArgumentException("A numeric SEC CIK is required", nameof(cik));

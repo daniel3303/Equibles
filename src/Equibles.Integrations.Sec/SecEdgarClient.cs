@@ -100,6 +100,8 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             int.TryParse(pauseSeconds, out var seconds) && seconds >= 0
                 ? TimeSpan.FromSeconds(seconds)
                 : DefaultRateLimitPause;
+        _archiveRequestsPerSecond = ReadArchiveRate(configuration);
+        _archiveMaxOutstanding = ReadArchiveMaxOutstanding(configuration);
     }
 
     public async Task<List<CompanyInfo>> GetActiveCompanies()
@@ -448,6 +450,15 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         {
             _submissionsCache = new();
             _submissionsCacheMainUrl = url;
+        }
+    }
+
+    private void ForgetCachedSubmissions()
+    {
+        lock (_submissionsCacheLock)
+        {
+            _submissionsCache = new();
+            _submissionsCacheMainUrl = null;
         }
     }
 
@@ -1209,9 +1220,18 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         );
         cancellationToken = stopOrCaller.Token;
 
+        // Inside an archive slice every request, retries included, waits behind all others and
+        // under the background ceiling, whatever the caller asked for.
+        using var archive = ArchiveLane.Value?.Start(url, completionOption);
+        Task Pause(TimeSpan delay) =>
+            archive?.Pause(delay, cancellationToken) ?? Task.Delay(delay, cancellationToken);
+
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
         {
-            await RateLimiter.WaitAsync(urgent: !behindOthers, cancellationToken);
+            await (
+                archive?.Admit(cancellationToken)
+                ?? RateLimiter.WaitAsync(urgent: !behindOthers, cancellationToken)
+            );
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
             HttpResponseMessage response;
@@ -1241,7 +1261,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                     attempt + 1,
                     MaxRetries
                 );
-                await Task.Delay(delay, cancellationToken);
+                await Pause(delay);
                 continue;
             }
             sw.Stop();
@@ -1284,7 +1304,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 if (attempt < MaxRetries)
                 {
                     response.Dispose();
-                    await Task.Delay(delay, cancellationToken);
+                    await Pause(delay);
                     continue;
                 }
             }
@@ -1329,7 +1349,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                     if (attempt == MaxRetries || canRetryForbidden?.Invoke() == false)
                         return response;
                     response.Dispose();
-                    await Task.Delay(delay, cancellationToken);
+                    await Pause(delay);
                     continue;
                 }
             }
@@ -1348,7 +1368,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 );
 
                 response.Dispose();
-                await Task.Delay(delay, cancellationToken);
+                await Pause(delay);
                 continue;
             }
 

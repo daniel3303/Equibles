@@ -91,6 +91,8 @@ internal static class EquityDirectoryIssuerDisagreement
             .GetAll()
             .Include(row => row.Security)
             .SingleAsync(row => row.Id == admission.ListingId, token);
+        // A current second line still holds this security. Only its own directory can end the line;
+        // a later register agreement cannot withdraw it or release its share number underneath it.
         var stillClaimed = await listings
             .GetAll()
             .AnyAsync(

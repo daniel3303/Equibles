@@ -78,7 +78,8 @@ public static class EquityHomeMarket
 
     /// <summary>
     /// <see cref="IsHome"/> as a query predicate over a listing, with the Canadian rule for a line whose security states no
-    /// ISIN: the same answer in memory and in SQL.
+    /// ISIN: the same answer in memory and in SQL. A second line (<see cref="EquityListing.IsSecondLine"/>) is home nowhere,
+    /// whatever country issued the ISIN: a German open-market quote of an Irish company listed in New York is not its home.
     /// </summary>
     public static Expression<Func<EquityListing, bool>> HomeListing()
     {
@@ -86,17 +87,20 @@ public static class EquityHomeMarket
         var offshore = OffshoreJurisdictions;
         var canada = EdgarStateCodes.CanadaCodes.ToArray();
         return listing =>
-            listing.Security.Isin != null
-                ? listing.MarketCountryCode != null
-                    && (
-                        listing.Security.Isin.Substring(0, 2) == listing.MarketCountryCode
-                        || (
-                            eea.Contains(listing.Security.Isin.Substring(0, 2))
-                            && eea.Contains(listing.MarketCountryCode)
+            !listing.IsSecondLine
+            && (
+                listing.Security.Isin != null
+                    ? listing.MarketCountryCode != null
+                        && (
+                            listing.Security.Isin.Substring(0, 2) == listing.MarketCountryCode
+                            || (
+                                eea.Contains(listing.Security.Isin.Substring(0, 2))
+                                && eea.Contains(listing.MarketCountryCode)
+                            )
+                            || offshore.Contains(listing.Security.Isin.Substring(0, 2))
                         )
-                        || offshore.Contains(listing.Security.Isin.Substring(0, 2))
-                    )
-                : listing.MarketCountryCode == "CA"
-                    && canada.Contains(listing.Security.Issuer.StateOfIncorporation);
+                    : listing.MarketCountryCode == "CA"
+                        && canada.Contains(listing.Security.Issuer.StateOfIncorporation)
+            );
     }
 }

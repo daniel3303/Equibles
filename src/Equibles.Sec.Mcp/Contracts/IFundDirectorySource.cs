@@ -20,10 +20,12 @@ public interface IFundDirectorySource
 
     /// <summary>
     /// One fund outside the US and its largest stored holdings, in Markdown, naming its regime; or <c>null</c> when the
-    /// identifier names no fund the source holds.
+    /// identifier names no fund the source holds. <paramref name="month"/> is the first day of the month whose report to
+    /// read, or <c>null</c> for the source's default one; a fund with no report that month answers the months it has.
     /// </summary>
     Task<string> Profile(
         string fund,
+        DateOnly? month,
         int maxResults,
         int offset,
         CancellationToken cancellationToken = default

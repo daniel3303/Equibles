@@ -265,6 +265,96 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
     }
 
     [Fact]
+    public async Task RegisterDisproofLeavesTheSecondLineAndItsSecurityWithTheirDirectory()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var home = Listing();
+        home.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        home.SecurityType = EquitySecurityKind.OrdinaryShare;
+        home.ProvisionalIssuer = true;
+        var homeId = await importer.ImportListing(home);
+        var securityId = await DbContext
+            .Set<EquityListing>()
+            .Where(row => row.Id == homeId)
+            .Select(row => row.EquitySecurityId)
+            .SingleAsync();
+        var second = XetraLine(home.Isin, "SECOND");
+        second.SecondLine = true;
+        second.ProvenSecurityId = securityId;
+        second.LegalEntityIdentifier = home.LegalEntityIdentifier;
+        second.SourceSecurityIdentifier = "xetra-share";
+        second.SourceListingIdentifier = "xetra-line";
+        var secondId = await importer.ImportListing(second);
+        var price = new EquityDailyStockPrice
+        {
+            EquityListingId = secondId,
+            Date = new DateOnly(2026, 12, 21),
+            Open = 4m,
+            High = 5m,
+            Low = 4m,
+            Close = 5m,
+            Volume = 123,
+        };
+        DbContext.Add(price);
+        await DbContext.SaveChangesAsync();
+
+        var register = Listing();
+        register.Source = EquityMarketCatalog.RegisterDirectorySource;
+        register.SourceIssuerIdentifier = "213800U7SBKWW79CBG88";
+        register.LegalEntityIdentifier = register.SourceIssuerIdentifier;
+        register.ConfirmedIssuerByBothSources = true;
+        register.SourceSecurityIdentifier = "register-share";
+        register.SourceListingIdentifier = "register-home";
+        var disproof = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            importer.ImportListing(register)
+        );
+        Assert.Equal(
+            "A contradicting agreement withdrew the provisional issuer claim.",
+            disproof.Message
+        );
+        var retry = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            importer.ImportListing(register)
+        );
+        Assert.Equal("The withdrawn share still has an independent security claim.", retry.Message);
+
+        var lines = await DbContext
+            .Set<EquityListing>()
+            .AsNoTracking()
+            .Include(row => row.Security)
+                .ThenInclude(row => row.Issuer)
+            .ToDictionaryAsync(row => row.Id);
+        Assert.Equal(2, lines.Count);
+        Assert.False(lines[homeId].Active);
+        Assert.True(lines[secondId].Active);
+        Assert.True(lines[secondId].IsDirectoryListed);
+        Assert.True(lines[secondId].IsSecondLine);
+        Assert.Equal("XETR", lines[secondId].MarketIdentifierCode);
+        Assert.Equal(second.Ticker, lines[secondId].Ticker);
+        Assert.Equal(home.Isin, lines[secondId].SecondLineIsin);
+        Assert.Equal(securityId, lines[secondId].EquitySecurityId);
+        Assert.Equal(home.Isin, lines[secondId].Security.Isin);
+        Assert.Equal(
+            home.LegalEntityIdentifier,
+            lines[secondId].Security.Issuer.LegalEntityIdentifier
+        );
+        var claim = await DbContext.Set<EquityListingSourceIdentifier>().SingleAsync();
+        Assert.Equal(second.Source, claim.Source);
+        Assert.True(claim.IsDirectoryListed);
+        Assert.Equal(secondId, claim.EquityListingId);
+        Assert.Equal(
+            secondId,
+            await DbContext
+                .Set<EquityDailyStockPrice>()
+                .Where(row => row.Id == price.Id)
+                .Select(row => row.EquityListingId)
+                .SingleAsync()
+        );
+    }
+
+    [Fact]
     public async Task DisproofRevokesTheProvisionalClaimButKeepsAnIndependentlyBoundListing()
     {
         await using var services = Services();

@@ -69,6 +69,7 @@ public class EquityMarketDirectoryImporterTests
         services.AddScoped(_ => NewContext(options));
         services.AddScoped<FirdsImportRunRepository>();
         services.AddScoped<FirdsInstrumentRecordRepository>();
+        services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<EquityListingRepository>();
         services.AddScoped<EquityDirectorySourceRecordRepository>();
         services.AddScoped<IsinLegalEntityLookupRepository>();
@@ -1528,17 +1529,119 @@ public class EquityMarketDirectoryImporterTests
     }
 
     [Fact]
-    public async Task ALineTheCompanyNeverRequestedOfAShareHeldOnAnotherMarket_StaysRefused()
+    public async Task ALineTheCompanyNeverRequestedOfAShareHeldOnAnotherMarket_StaysRefusedOffTheSecondLineList()
     {
         var options = NewDbOptions();
         await SeedAustrianLines(options, requestedOnXetra: false);
         await SeedListing(options, AustrianIsin, "XWBO", "AT");
         var harness = Build(options, "xetra", "xetra", [AustrianRow()]);
 
-        var result = await harness.Importer.Import(Xetra, CancellationToken.None);
+        var result = await harness.Importer.Import(
+            Xetra with
+            {
+                SecondLineCodes = [],
+            },
+            CancellationToken.None
+        );
 
         (result.Imported, result.Requested, result.Skipped).Should().Be((0, 0, 1));
         harness.Source.Resolved.Should().BeEmpty();
+    }
+
+    // The write names the security it may join, so it never opens another, and the line never arrives as the home.
+    [Fact]
+    public async Task ALineTheCompanyNeverRequestedOfAShareHeldOnAnotherMarket_JoinsItAsASecondLine()
+    {
+        var options = NewDbOptions();
+        await SeedAustrianLines(options, requestedOnXetra: false);
+        await SeedListing(options, AustrianIsin, "XWBO", "AT");
+        Guid held;
+        using (var context = NewContext(options))
+            held = (await context.Set<EquitySecurity>().SingleAsync()).Id;
+        var harness = Build(options, "xetra", "xetra", [AustrianRow()]);
+
+        var result = await harness.Importer.Import(Xetra, CancellationToken.None);
+
+        (result.Imported, result.SecondLines, result.Requested, result.Skipped)
+            .Should()
+            .Be((1, 1, 0, 0));
+        await harness
+            .Identity.Received(1)
+            .ImportListing(
+                Arg.Is<EquityDirectoryListingInput>(input =>
+                    input.SecondLine
+                    && input.ProvenSecurityId == held
+                    && !input.HomeListing
+                    && input.SecurityType == null
+                    && input.MarketIdentifierCode == "XETR"
+                ),
+                Arg.Any<CancellationToken>()
+            );
+        await harness
+            .Snapshots.Received(1)
+            .Reconcile(
+                Arg.Is<EquityDirectorySnapshotInput>(input =>
+                    input.SecondLineMarketIdentifierCodes.SequenceEqual(new[] { "XETR" })
+                ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    private const string OtherLei = "HWUPKR0MPOU8FGXBT394";
+
+    // The company's LEI is never a second line's to write: a different one in the register or in GLEIF refuses the row.
+    [Fact]
+    public async Task ASecondLineWhoseIssuerIsNotTheCompanyHoldingTheShare_IsRefused()
+    {
+        var byRegister = NewDbOptions();
+        await SeedAustrianLines(byRegister, requestedOnXetra: false);
+        await SeedListing(byRegister, AustrianIsin, "XWBO", "AT", lei: OtherLei);
+        var register = Build(byRegister, "xetra", "xetra", [AustrianRow()]);
+
+        var refused = await register.Importer.Import(Xetra, CancellationToken.None);
+
+        (refused.Imported, refused.SecondLines, refused.Skipped).Should().Be((0, 0, 1));
+        register.Source.Resolved.Should().BeEmpty();
+
+        var byGleif = NewDbOptions();
+        await SeedAustrianLines(byGleif, requestedOnXetra: false);
+        await SeedListing(byGleif, AustrianIsin, "XWBO", "AT");
+        var gleif = Build(byGleif, "xetra", "xetra", [AustrianRow()]);
+        gleif
+            .Gleif.GetIssuerForIsin(AustrianIsin, Arg.Any<CancellationToken>())
+            .Returns(Issuer(AustrianIsin, OtherLei));
+
+        (await gleif.Importer.Import(Xetra, CancellationToken.None)).Failed.Should().Be(1);
+        await gleif
+            .Identity.DidNotReceive()
+            .ImportListing(Arg.Any<EquityDirectoryListingInput>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task NewSecondLines_BeyondThePassLimit_WaitForTheNextPass()
+    {
+        var options = NewDbOptions();
+        await SeedFullImport(options);
+        string[] isins = [AustrianIsin, "AT0000A18XM4", "AT0000A3EPA4"];
+        foreach (var isin in isins)
+        {
+            await SeedFirds(options, isin, "XETB", "WBAH", authority: "AT", issuerRequested: false);
+            await SeedListing(options, isin, "XWBO", "AT");
+        }
+        var harness = Build(
+            options,
+            "xetra",
+            "xetra",
+            [.. isins.Select((isin, index) => Row(isin, "AT" + index, "XETR", "XWBO"))]
+        );
+        harness.Importer.MaxNewSecondLinesPerPass = 2;
+
+        var result = await harness.Importer.Import(Xetra, CancellationToken.None);
+
+        (result.Imported, result.SecondLines, result.Deferred, result.Skipped)
+            .Should()
+            .Be((2, 2, 1, 1));
+        harness.Source.Resolved.Should().Equal(isins.Take(2));
     }
 
     [Fact]
