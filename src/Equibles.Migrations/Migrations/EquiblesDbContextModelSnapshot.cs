@@ -4705,6 +4705,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<Guid>("Id")
                         .HasColumnType("uuid");
 
+                    b.PrimitiveCollection<List<Guid>>("AffectedIssuerIds")
+                        .HasColumnType("uuid[]");
+
                     b.PrimitiveCollection<List<string>>("ChangedCusips")
                         .HasColumnType("text[]");
 
@@ -4821,6 +4824,22 @@ namespace Equibles.Migrations.Migrations
                     b.HasIndex("InstitutionalHolderId");
 
                     b.ToTable("HoldingsReconciliationLog");
+                });
+
+            modelBuilder.Entity("Equibles.Holdings.Data.Models.HoldingsRescanFiling", b =>
+                {
+                    b.Property<Guid>("RescanId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AccessionNumber")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("RescanId", "AccessionNumber");
+
+                    b.HasIndex("AccessionNumber");
+
+                    b.ToTable("HoldingsRescanFiling");
                 });
 
             modelBuilder.Entity("Equibles.Holdings.Data.Models.InstitutionalFiling", b =>

@@ -37,6 +37,7 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
         new(
             requests ?? new HoldingsCusipRescanRepository(db),
             new ProcessedDataSetRepository(db),
+            new RealtimeSweepStateRepository(db),
             new HoldingsDataSetClient(edgar, Substitute.For<ILogger<HoldingsDataSetClient>>()),
             new HoldingsImportFailureRepository(db),
             new InstitutionalHoldingRepository(db),
@@ -133,7 +134,12 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
                 .Be(2);
             (await db.Set<ProcessedDataSet>().Select(row => row.FileName).ToListAsync())
                 .Should()
-                .BeEquivalentTo(First, Second, ProcessedDataSet.RealtimeReplayPendingFileName);
+                .BeEquivalentTo(
+                    First,
+                    Second,
+                    ProcessedDataSet.RescanRealtimeReplayPendingFileName,
+                    ProcessedDataSet.RescanCatchUpFileName
+                );
             (await db.Set<HoldingsImportFailure>().Select(row => row.AccessionNumber).ToListAsync())
                 .Should()
                 .BeEquivalentTo("original", "later", "unrelated");
@@ -241,6 +247,7 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
         context.Message.Returns(new StockCusipChanged(Guid.NewGuid(), "TEST", "OLD", "NEW"));
         var consumer = new StockCusipChangedConsumer(
             new HoldingsCusipRescanRepository(db),
+            new EquityIssuerRepository(db),
             new HoldingsRescanSignal(),
             Substitute.For<ILogger<StockCusipChangedConsumer>>()
         );
