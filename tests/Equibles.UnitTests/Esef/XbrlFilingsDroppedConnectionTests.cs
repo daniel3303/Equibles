@@ -46,6 +46,30 @@ public class XbrlFilingsDroppedConnectionTests
         host.Requests.Should().Equal(IndexUrl(7), IndexUrl(7));
     }
 
+    // HttpClient's timeout ends with the headers, so nothing else ends a read the host leaves open without sending.
+    [Fact]
+    public async Task GetFilings_BodyGoesSilent_ReadsTheWholePageAgain()
+    {
+        var host = new Host(
+            (n, _) =>
+                Task.FromResult(
+                    n == 0
+                        ? new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new StreamContent(new SilentStream()),
+                        }
+                        : Page()
+                )
+        );
+
+        var page = await Client(host, TimeSpan.FromMilliseconds(200))
+            .GetFilings(7, 100)
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        page.Filings.Should().HaveCount(3);
+        host.Requests.Should().Equal(IndexUrl(7), IndexUrl(7));
+    }
+
     // The timeout is HttpClient's own, so the exception is the one it raises rather than one written here.
     [Fact]
     public async Task GetFilings_HttpClientTimeout_AsksForTheSamePageAgain()
@@ -249,6 +273,21 @@ public class XbrlFilingsDroppedConnectionTests
             var response = await answer(Requests.Count - 1, cancellationToken);
             response.RequestMessage = request;
             return response;
+        }
+    }
+
+    // The start of a page, then a connection that stays open and sends nothing more.
+    private sealed class SilentStream() : MemoryStream("{\"data\":["u8.ToArray())
+    {
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default
+        )
+        {
+            var read = await base.ReadAsync(buffer, cancellationToken);
+            if (read == 0)
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return read;
         }
     }
 
