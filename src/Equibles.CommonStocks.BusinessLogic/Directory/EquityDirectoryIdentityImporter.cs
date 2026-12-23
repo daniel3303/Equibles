@@ -112,6 +112,29 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         issuer.NameAliases = NameAliases(issuer, input);
         var security = instruments.Security(issuer);
         var listing = instruments.Listing(security);
+        var registerLed = input.Source == EquityMarketCatalog.RegisterDirectorySource;
+        var market = registerLed
+            ? EquityMarketCatalog.ByMarketIdentifierCode(input.MarketIdentifierCode)
+            : null;
+        IReadOnlyList<string> symbolVenues =
+            market?.MarketIdentifierCodes ?? [input.MarketIdentifierCode];
+        if (
+            registerLed
+            && (
+                listing == null
+                    && security.Listings.Any(row =>
+                        row.Active && symbolVenues.Contains(row.MarketIdentifierCode)
+                    )
+                || listing != null
+                    && listing.Ticker != input.Ticker
+                    && listing.SourceIdentifiers.Any(claim =>
+                        claim.IsDirectoryListed && claim.Source != input.Source
+                    )
+            )
+        )
+            throw new InvalidDataException(
+                "A register claim cannot displace another directory's line."
+            );
         var retired = input.DelistedOn.HasValue;
         // The register's terminated record and a live line of the share on the venue disagree: a suspension, a return
         // or a reused code, never a delisting to record.
@@ -139,7 +162,7 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 .GetAll()
                 .Where(row =>
                     row.Active
-                    && row.MarketIdentifierCode == input.MarketIdentifierCode
+                    && symbolVenues.Contains(row.MarketIdentifierCode)
                     && row.Ticker == input.Ticker
                     && row.Id != existingListingId
                 )
@@ -155,6 +178,23 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 && EquityDirectoryInstrumentIdentity.QuotedInAnotherUnit(row, input)
             )
             .ToList();
+        if (
+            registerLed
+            && input.TakeSuspendedRegisterTicker
+            && owners is [var prior]
+            && prior.IdentityState != EquityIdentityState.Verified
+            && prior.SourceIdentifiers.Any(claim => claim.IsDirectoryListed)
+            && prior.SourceIdentifiers.All(claim =>
+                !claim.IsDirectoryListed || claim.Source == input.Source
+            )
+        )
+        {
+            // Release the venue's unique symbol before writing its new owner, under the same directory lock.
+            prior.Active = false;
+            prior.IsDirectoryListed = false;
+            await issuers.SaveChanges();
+            owners.Clear();
+        }
         if (owners.Count != requoted.Count)
             throw new InvalidDataException(
                 "Directory symbol is already owned by another listing on this venue."
@@ -189,9 +229,10 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 "Directory quotation units conflict with the existing listing."
             );
         // A register's admission date for a retired line may count from another event than a directory's, so it only fills
-        // a gap.
+        // a gap. A register claim also keeps its first date across a proven share continuation.
         if (
             !retired
+            && !registerLed
             && input.ListedOn.HasValue
             && listing.ListedOn.HasValue
             && input.ListedOn != listing.ListedOn
@@ -207,6 +248,11 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             Withdraw(listing, input, created);
         else
         {
+            if (registerLed)
+            {
+                listing.MarketIdentifierCode = input.MarketIdentifierCode;
+                listing.DelistedOn = null;
+            }
             listing.Ticker = input.Ticker;
             listing.Active = true;
             listing.IsDirectoryListed = true;
@@ -241,7 +287,8 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 EquityPresentationRule.PresentHomeLine(
                     issuer,
                     listing,
-                    input.ExtendedSessionMarketIdentifierCodes
+                    input.ExtendedSessionMarketIdentifierCodes,
+                    registerLed
                 );
             EquityPresentationRule.Apply(
                 [issuer],

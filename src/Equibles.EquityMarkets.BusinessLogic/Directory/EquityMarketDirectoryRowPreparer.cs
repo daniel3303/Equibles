@@ -76,9 +76,19 @@ public class EquityMarketDirectoryRowPreparer(
     {
         var firds = admission.Firds;
         var issuer = await gleifClient.GetIssuerForIsin(row.Isin, cancellationToken);
+        var registerLed = sourceKey == EquityMarketCatalog.RegisterDirectorySource;
+        if (
+            registerLed
+            && row.RequiresExactIssuerMatch
+            && issuer.LegalEntityIdentifier != firds.Lei
+        )
+            throw new InvalidDataException(
+                "A disputed register issuer needs an exact GLEIF statement for this ISIN."
+            );
         DisputedIssuerEvidence disputed = null;
         if (
-            issuer.LegalEntityIdentifier == null
+            !registerLed
+            && issuer.LegalEntityIdentifier == null
             && InternationalSecurityIdentifiers.IsValidLei(firds.Lei)
         )
         {
