@@ -12,8 +12,8 @@ public class HoldingsCusipRescanRepository(EquiblesFinancialDbContext dbContext)
             """
             INSERT INTO "HoldingsCusipRescan"
                 ("Id", "EquityIssuerId", "Ticker", "PreviousCusip", "Cusip", "ChangedCusips",
-                    "RequestedAt")
-            VALUES ({0}, {1}, {2}, {3}, {4}, {5}, {6})
+                    "AffectedIssuerIds", "RequestedAt")
+            VALUES ({0}, {1}, {2}, {3}, {4}, {5}, {6}, {7})
             ON CONFLICT ("Id") DO NOTHING
             """,
             [
@@ -23,7 +23,53 @@ public class HoldingsCusipRescanRepository(EquiblesFinancialDbContext dbContext)
                 request.PreviousCusip,
                 request.Cusip,
                 request.ChangedCusips?.ToArray(),
+                request.AffectedIssuerIds?.ToArray(),
                 request.RequestedAt,
+            ],
+            cancellationToken
+        );
+
+    /// <summary>
+    /// The requests naming an issuer. The request's own issuer is read beside the stored list,
+    /// which a request made by an older release lacks.
+    /// </summary>
+    public IQueryable<HoldingsCusipRescan> GetNaming(Guid equityIssuerId) =>
+        GetAll()
+            .Where(row =>
+                row.EquityIssuerId == equityIssuerId
+                || row.AffectedIssuerIds.Contains(equityIssuerId)
+            );
+
+    /// <summary>
+    /// The queued filings of a request that are not imported yet. Read against the unresolved
+    /// failure rows, so a filing resolved by any writer stops counting even if its row stayed.
+    /// </summary>
+    public IQueryable<HoldingsRescanFiling> GetOwedFilings() =>
+        DbContext
+            .Set<HoldingsRescanFiling>()
+            .Where(link =>
+                DbContext
+                    .Set<HoldingsImportFailure>()
+                    .Any(row =>
+                        row.AccessionNumber == link.AccessionNumber && row.ResolvedAt == null
+                    )
+            );
+
+    // Call after the filings are queued, in the same transaction: a recovery resolving one of them
+    // holds its failure row, so the insert waits for that delete instead of being lost to it.
+    public Task<int> RecordFilings(
+        IReadOnlyCollection<HoldingsRescanFiling> filings,
+        CancellationToken cancellationToken
+    ) =>
+        DbContext.Database.ExecuteSqlRawAsync(
+            """
+            INSERT INTO "HoldingsRescanFiling" ("RescanId", "AccessionNumber")
+            SELECT * FROM unnest({0}, {1})
+            ON CONFLICT DO NOTHING
+            """,
+            [
+                filings.Select(row => row.RescanId).ToArray(),
+                filings.Select(row => row.AccessionNumber).ToArray(),
             ],
             cancellationToken
         );

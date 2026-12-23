@@ -26,6 +26,7 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
     private const string SuccessorCik = "0002152623";
     private const string OldCusip = "63938C108";
     private const string NewCusip = "63938D106";
+    private const string ShellRetiredCusip = "63938C900";
     private const string NewIsin = "US63938D1063";
     private static readonly DateOnly Day1 = new(2026, 10, 27);
     private static readonly DateOnly Day2 = new(2026, 10, 28);
@@ -165,7 +166,21 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
                 SourceRecordId = evidence.Id,
             },
             // A filing already cited the new CUSIP, which import resolution aliased to the predecessor.
-            new EquityIssuerCusipAlias { EquityIssuerId = predecessor.Id, Cusip = NewCusip }
+            new EquityIssuerCusipAlias { EquityIssuerId = predecessor.Id, Cusip = NewCusip },
+            // An older number of the shell's own share.
+            new EquityIssuerCusipAlias
+            {
+                EquityIssuerId = shell.Id,
+                Cusip = ShellRetiredCusip,
+                EquitySecurityId = shellSecurity,
+            },
+            new FailToDeliverCusipSpan
+            {
+                Cusip = OldCusip,
+                Symbol = Ticker,
+                FirstSettledOn = Day1,
+                LastSettledOn = Day2,
+            }
         );
 
         var concept = new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = "Revenues" };
@@ -298,15 +313,23 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
         (await DbContext.Set<EquitySecuritySourceIdentifier>().SingleAsync())
             .EquitySecurityId.Should()
             .Be(pair.PredecessorSecurity);
-        (
-            await DbContext
-                .Set<EquityIssuerCusipAlias>()
-                .Where(row => row.EquityIssuerId == issuer.Id)
-                .Select(row => row.Cusip)
-                .ToListAsync()
-        )
+        var aliases = await DbContext
+            .Set<EquityIssuerCusipAlias>()
+            .Where(row => row.EquityIssuerId == issuer.Id)
+            .ToDictionaryAsync(row => row.Cusip);
+        aliases
+            .Keys.Should()
+            .BeEquivalentTo(
+                [OldCusip, ShellRetiredCusip],
+                "filings keep citing the old CUSIPs, and the new one is no alias"
+            );
+        aliases
+            .Values.Should()
+            .OnlyContain(row => row.EquitySecurityId == pair.PredecessorSecurity);
+        (aliases[OldCusip].FirstSettledOn, aliases[OldCusip].LastSettledOn)
             .Should()
-            .Equal([OldCusip], "filings keep citing the old CUSIP, and the new one is no alias");
+            .Be((Day1, Day2));
+        aliases[OldCusip].RuleVersion.Should().BeNull("the merge does not judge the number");
 
         var prices = await DbContext
             .Set<EquityDailyStockPrice>()
@@ -408,15 +431,12 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
         (await DbContext.Set<EquitySecuritySourceIdentifier>().SingleAsync())
             .EquitySecurityId.Should()
             .Be(pair.PredecessorSecurity);
-        (
-            await DbContext
-                .Set<EquityIssuerCusipAlias>()
-                .Where(row => row.EquityIssuerId == pair.Predecessor)
-                .Select(row => row.Cusip)
-                .ToListAsync()
-        )
-            .Should()
-            .Equal(OldCusip);
+        var aliases = await DbContext
+            .Set<EquityIssuerCusipAlias>()
+            .Where(row => row.EquityIssuerId == pair.Predecessor)
+            .ToListAsync();
+        aliases.Select(row => row.Cusip).Should().BeEquivalentTo([OldCusip, ShellRetiredCusip]);
+        aliases.Should().OnlyContain(row => row.EquitySecurityId == pair.PredecessorSecurity);
         var line = await DbContext.Set<EquityListing>().SingleAsync(row => row.Id == second.Id);
         (line.EquitySecurityId, line.Ticker, line.Active, line.IsSecondLine)
             .Should()

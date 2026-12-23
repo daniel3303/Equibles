@@ -54,8 +54,8 @@ public static class HoldingsBacktestCalculator
         );
 
     /// <summary>
-    /// Listing-aware simulation used by production loaders. A sibling share class is priced from
-    /// its own exact series; null <see cref="BacktestPosition.ListedTicker"/> means the primary.
+    /// Listing-aware simulation over price functions. A sibling share class is priced from its
+    /// own exact series; null <see cref="BacktestPosition.ListedTicker"/> means the primary.
     /// </summary>
     public static BacktestResult CalculateByListing(
         IReadOnlyList<BacktestQuarterSnapshot> snapshots,
@@ -65,6 +65,33 @@ public static class HoldingsBacktestCalculator
         Func<DateOnly, decimal?> benchmarkPriceOf,
         Func<Guid, string, DateOnly, DateOnly, bool> pricesComparable = null,
         Func<DateOnly, DateOnly, bool> benchmarkPricesComparable = null
+    ) =>
+        CalculateBySeries(
+            snapshots,
+            from,
+            to,
+            (stockId, listedTicker) =>
+                new DelegateBacktestPriceSeries(
+                    date => priceOf(stockId, listedTicker, date),
+                    pricesComparable == null
+                        ? null
+                        : (earlier, later) =>
+                            pricesComparable(stockId, listedTicker, earlier, later)
+                ),
+            new DelegateBacktestPriceSeries(benchmarkPriceOf, benchmarkPricesComparable)
+        );
+
+    /// <summary>
+    /// The simulation behind every overload, and the one production loaders call.
+    /// <paramref name="seriesOf"/> is asked once per security of a portfolio, when it is bought;
+    /// null means the security has no series and is not bought.
+    /// </summary>
+    public static BacktestResult CalculateBySeries(
+        IReadOnlyList<BacktestQuarterSnapshot> snapshots,
+        DateOnly from,
+        DateOnly to,
+        Func<Guid, string, IBacktestPriceSeries> seriesOf,
+        IBacktestPriceSeries benchmark
     )
     {
         var result = new BacktestResult { StartDate = from, EndDate = to };
@@ -124,24 +151,24 @@ public static class HoldingsBacktestCalculator
         }
         result.StartDate = startDate;
 
-        var benchStart = benchmarkPriceOf(startDate);
+        var benchStart = benchmark.PriceOn(startDate);
         if (benchStart is null || benchStart.Value <= 0)
         {
             result.Reason = $"no benchmark price at {startDate:yyyy-MM-dd}";
             return result;
         }
 
-        var holdings = new Dictionary<BacktestSecurityKey, decimal>();
+        var holdings = new List<(IBacktestPriceSeries Series, decimal Shares)>();
         var portfolioValue = InitialValue;
 
-        Rebalance(holdings, ordered[snapshotIdx].Snapshot, startDate, portfolioValue, priceOf);
+        Rebalance(holdings, ordered[snapshotIdx].Snapshot, startDate, portfolioValue, seriesOf);
 
         for (var day = startDate; ; day = day.AddDays(1))
         {
             var previousDay = day == startDate ? startDate : day.AddDays(-1);
             if (
-                !Comparable(holdings, previousDay, day, pricesComparable)
-                || benchmarkPricesComparable?.Invoke(previousDay, day) == false
+                !Comparable(holdings, previousDay, day)
+                || !benchmark.AreComparable(previousDay, day)
             )
                 return UnavailableSplitWindow(result);
 
@@ -150,15 +177,15 @@ public static class HoldingsBacktestCalculator
             while (snapshotIdx + 1 < ordered.Count && ordered[snapshotIdx + 1].RebalanceDate <= day)
             {
                 snapshotIdx++;
-                portfolioValue = MarkToMarket(holdings, day, priceOf, portfolioValue);
-                Rebalance(holdings, ordered[snapshotIdx].Snapshot, day, portfolioValue, priceOf);
-                if (!Comparable(holdings, day, day, pricesComparable))
+                portfolioValue = MarkToMarket(holdings, day, portfolioValue);
+                Rebalance(holdings, ordered[snapshotIdx].Snapshot, day, portfolioValue, seriesOf);
+                if (!Comparable(holdings, day, day))
                     return UnavailableSplitWindow(result);
             }
 
-            portfolioValue = MarkToMarket(holdings, day, priceOf, portfolioValue);
+            portfolioValue = MarkToMarket(holdings, day, portfolioValue);
 
-            var benchPriceToday = benchmarkPriceOf(day) ?? benchStart.Value;
+            var benchPriceToday = benchmark.PriceOn(day) ?? benchStart.Value;
             var benchValue = InitialValue * (benchPriceToday / benchStart.Value);
 
             result.Points.Add(
@@ -194,15 +221,18 @@ public static class HoldingsBacktestCalculator
     }
 
     private static bool Comparable(
-        IReadOnlyDictionary<BacktestSecurityKey, decimal> holdings,
+        List<(IBacktestPriceSeries Series, decimal Shares)> holdings,
         DateOnly earlier,
-        DateOnly later,
-        Func<Guid, string, DateOnly, DateOnly, bool> pricesComparable
-    ) =>
-        pricesComparable == null
-        || holdings.Keys.All(key =>
-            pricesComparable(key.CommonStockId, key.ListedTicker, earlier, later)
-        );
+        DateOnly later
+    )
+    {
+        foreach (var (series, _) in holdings)
+        {
+            if (!series.AreComparable(earlier, later))
+                return false;
+        }
+        return true;
+    }
 
     // Discard the partial path as well as its summaries: publishing a shortened alpha would
     // replace the requested experiment with a different one.
@@ -218,11 +248,11 @@ public static class HoldingsBacktestCalculator
         };
 
     private static void Rebalance(
-        Dictionary<BacktestSecurityKey, decimal> holdings,
+        List<(IBacktestPriceSeries Series, decimal Shares)> holdings,
         BacktestQuarterSnapshot snapshot,
         DateOnly date,
         decimal currentValue,
-        Func<Guid, string, DateOnly, decimal?> priceOf
+        Func<Guid, string, IBacktestPriceSeries> seriesOf
     )
     {
         holdings.Clear();
@@ -242,28 +272,28 @@ public static class HoldingsBacktestCalculator
 
         foreach (var (security, value) in positions)
         {
-            var price = priceOf(security.CommonStockId, security.ListedTicker, date);
+            var series = seriesOf(security.CommonStockId, security.ListedTicker);
+            var price = series?.PriceOn(date);
             if (price is null || price.Value <= 0)
                 continue;
             var weight = (decimal)value / totalValue;
             var allocation = currentValue * weight;
-            holdings[security] = allocation / price.Value;
+            holdings.Add((series, allocation / price.Value));
         }
     }
 
     private static decimal MarkToMarket(
-        Dictionary<BacktestSecurityKey, decimal> holdings,
+        List<(IBacktestPriceSeries Series, decimal Shares)> holdings,
         DateOnly date,
-        Func<Guid, string, DateOnly, decimal?> priceOf,
         decimal fallback
     )
     {
         if (holdings.Count == 0)
             return fallback;
         decimal sum = 0;
-        foreach (var (security, shares) in holdings)
+        foreach (var (series, shares) in holdings)
         {
-            var price = priceOf(security.CommonStockId, security.ListedTicker, date);
+            var price = series.PriceOn(date);
             if (price is null || price.Value <= 0)
                 continue;
             sum += shares * price.Value;

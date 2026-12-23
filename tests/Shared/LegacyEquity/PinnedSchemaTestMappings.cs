@@ -53,7 +53,7 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         // Added by 20261115153855_AddEquityListingWasReferenceListed.
         builder.Entity<EquityListing>().Ignore(listing => listing.WasReferenceListed);
 
-        // Added by 20261223060851_AddSecondLineMarker.
+        // Added by 20261223071530_AddSecondLineMarker.
         builder.Entity<EquityListing>().Ignore(listing => listing.IsSecondLine);
         builder.Entity<EquityListing>().Ignore(listing => listing.SecondLineIsin);
 
@@ -134,5 +134,14 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         builder
             .Entity<EquityIssuerPresentation>()
             .Ignore(presentation => presentation.PreviousEquityListingId);
+
+        // Added by 20261222235339_AddCusipHandoverVerdict.
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.Security);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.EquitySecurityId);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.FirstSettledOn);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.LastSettledOn);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.ProofKind);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.ProofSource);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.RuleVersion);
     }
 }

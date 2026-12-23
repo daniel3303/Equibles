@@ -123,12 +123,13 @@ public class HoldingsScraperWorker : BaseScraperWorker
         CoverageAuditDueAt = null;
         await ApplyPendingCusipRescan(stoppingToken);
 
-        // Before the transfer, so a claim that was never the fund's is not moved with its own.
-        await WithdrawReusedSymbolClaims(stoppingToken);
-
         // Before label convergence and the walk, so both find a fund's positions under the
         // issuer that lists it today.
         await TransferListedCusips(stoppingToken);
+
+        // After the transfer: a number of another issuer's fund moves there with its positions,
+        // and only what belongs to no tracked issuer is withdrawn.
+        await WithdrawReusedSymbolClaims(stoppingToken);
 
         // Before the walk, so a replay finds each stored position under its current label.
         await ConvergeHoldingLabels(stoppingToken);
@@ -290,7 +291,8 @@ public class HoldingsScraperWorker : BaseScraperWorker
         var realRows = rows.Where(r =>
                 r.FileName != Holdings.Data.Models.ProcessedDataSet.BackfillGuardFileName
                 && r.FileName != Holdings.Data.Models.ProcessedDataSet.RescanPendingFileName
-                && r.FileName != Holdings.Data.Models.ProcessedDataSet.RealtimeReplayPendingFileName
+                && r.FileName != Holdings.Data.Models.ProcessedDataSet.RescanCatchUpFileName
+                && !Holdings.Data.Models.ProcessedDataSet.RealtimeReplayMarkers.Contains(r.FileName)
             )
             .ToList();
 
@@ -358,10 +360,11 @@ public class HoldingsScraperWorker : BaseScraperWorker
             cancellationToken
         );
         var rows = await dataSets.GetAll().ToListAsync(cancellationToken);
-        var pending = rows.FirstOrDefault(r =>
-            r.FileName == Holdings.Data.Models.ProcessedDataSet.RealtimeReplayPendingFileName
-        );
-        if (pending == null)
+        var pending = rows.Where(r =>
+                Holdings.Data.Models.ProcessedDataSet.RealtimeReplayMarkers.Contains(r.FileName)
+            )
+            .ToList();
+        if (pending.Count == 0)
             return;
 
         var latestBulkEnd = rows.Where(r =>
@@ -385,7 +388,8 @@ public class HoldingsScraperWorker : BaseScraperWorker
             .GetAll()
             .Where(f => f.CreationTime >= since)
             .ExecuteDeleteAsync(cancellationToken);
-        dataSets.Delete(pending);
+        foreach (var marker in pending)
+            dataSets.Delete(marker);
         await dataSets.SaveChanges();
         await transaction.CommitAsync(cancellationToken);
 
@@ -538,7 +542,15 @@ public class HoldingsScraperWorker : BaseScraperWorker
         await using var scope = ScopeFactory.CreateAsyncScope();
         var repo = scope.ServiceProvider.GetRequiredService<ProcessedDataSetRepository>();
 
-        if (await repo.GetAll().AnyAsync(cancellationToken))
+        // The catch-up row says nothing of whether history was ever seeded or imported.
+        if (
+            await repo.GetAll()
+                .AnyAsync(
+                    row =>
+                        row.FileName != Holdings.Data.Models.ProcessedDataSet.RescanCatchUpFileName,
+                    cancellationToken
+                )
+        )
             return;
         if (fileNames.Count <= 1)
             return;
