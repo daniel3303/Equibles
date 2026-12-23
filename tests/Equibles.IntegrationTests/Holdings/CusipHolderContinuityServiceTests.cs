@@ -47,6 +47,13 @@ public class CusipHolderContinuityServiceTests(ParadeDbFixture fixture) : IAsync
         {
             context.Add(Filing(Old, Before, $"{filer}", 1003 + filer));
             context.Add(Filing(Next, After, $"{filer}", 1003 + filer));
+            context.Add(Filing(Old, new(2021, 6, 30), $"{filer}", 700));
+        }
+        // Five filers name the next number before the change, and the old one at the end of the window.
+        for (var filer = 0; filer < 5; filer++)
+        {
+            context.Add(Filing(Next, new(2021, 6, 30), $"{filer}", 700));
+            context.Add(Filing(Old, new(2022, 9, 30), $"{filer}", 700));
         }
         // Neither an amendment, nor options alone, nor a filing without plain quantities is a holder.
         context.AddRange(
@@ -73,6 +80,10 @@ public class CusipHolderContinuityServiceTests(ParadeDbFixture fixture) : IAsync
         row.Shown.Should().BeTrue();
         row.MovedOn.Should().Be(After);
         row.MovedSameCount.Should().Be(6);
+        row.ReadsMoved.Should().BeFalse();
+        row.MostFilersBefore.Should().Be(6);
+        (row.QuartersInUseBefore, row.AreHeldTogether).Should().Be((1, true));
+        (row.MostFilersAtEnd, row.IsUsedLate).Should().Be((5, true));
         row.ArchivesReadThrough.Should().Be(FirstEnd);
     }
 
