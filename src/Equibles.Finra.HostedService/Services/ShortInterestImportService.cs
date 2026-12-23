@@ -79,8 +79,7 @@ public class ShortInterestImportService
             .Claims.Where(line =>
                 line.Active
                 && (
-                    requested is not { Count: > 0 }
-                    || requested.Contains(line.Listing.ListedTicker)
+                    requested is not { Count: > 0 } || requested.Contains(line.Listing.ListedTicker)
                 )
             )
             .ToList();
