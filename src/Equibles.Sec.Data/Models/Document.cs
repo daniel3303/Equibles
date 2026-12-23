@@ -49,6 +49,12 @@ public class Document
     /// </summary>
     public virtual List<SecFilingArtifact> Artifacts { get; set; } = [];
 
+    /// <summary>The funds the filing's SEC header declares; empty for a filing that is not about fund series.</summary>
+    public virtual List<DocumentFundSeries> FundSeries { get; set; } = [];
+
+    /// <summary>Which parts of the stored text belong to which of those funds.</summary>
+    public virtual List<DocumentFundSection> FundSections { get; set; } = [];
+
     /// <summary>
     /// The file containing the document content.
     /// </summary>

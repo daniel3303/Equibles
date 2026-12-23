@@ -1,0 +1,130 @@
+using System.Buffers;
+using System.Text.RegularExpressions;
+
+namespace Equibles.Sec.BusinessLogic.FundSections;
+
+/// <summary>
+/// Tells which declared funds a line titles. A title is one or more declared names and nothing else but report words
+/// and the named fund's own classes and tickers; a sentence that mentions a fund is not one.
+/// </summary>
+internal sealed class FundTitleReader
+{
+    public const int MaxTitleKeyLength = 400;
+
+    // Two series under one name cannot be told apart by it.
+    private readonly (string Key, int Fund)[] _names;
+    private readonly SearchValues<string> _anyName;
+    private readonly Regex[] _words;
+    private readonly IReadOnlyList<DeclaredFundSeries> _funds;
+
+    public FundTitleReader(IReadOnlyList<DeclaredFundSeries> funds)
+    {
+        _funds = funds;
+        _words = new Regex[funds.Count];
+        _names = funds
+            .Select((fund, index) => (Key: FundTitleKey.Of(fund.Name), Fund: index))
+            .Where(name => name.Key.Length > 0)
+            .GroupBy(name => name.Key)
+            .Where(group => group.Count() == 1)
+            .Select(group => group.Single())
+            .OrderByDescending(name => name.Key.Length)
+            .ToArray();
+        _anyName = SearchValues.Create(
+            _names.Select(name => name.Key).ToArray(),
+            StringComparison.Ordinal
+        );
+    }
+
+    /// <summary>The funds the key titles, in order and each once; null when the key is no title.</summary>
+    public IReadOnlyList<int> Read(string key)
+    {
+        if (key.Length is 0 or > MaxTitleKeyLength || Split(key) is not { } parts)
+            return null;
+        if (parts.Funds.Count == 0)
+            return FundReportWords.Only(key) ? [] : null;
+        return parts.Rest.All(rest => IsTitleWords(rest, parts.Funds)) ? parts.Funds : null;
+    }
+
+    /// <summary>As <see cref="Read"/>, for a title that also carries the name of the registrant.</summary>
+    public IReadOnlyList<int> ReadUnderFamily(string key)
+    {
+        if (key.Length is 0 or > MaxTitleKeyLength || Split(key) is not { Funds.Count: > 0 } parts)
+            return null;
+        return parts.Rest.All(rest => IsTitleWords(rest, parts.Funds) || UndeclaredTitle.IsFamily(rest))
+            ? parts.Funds
+            : null;
+    }
+
+    /// <summary>The fund whose name the key has at this position, or null.</summary>
+    public int? NamedAt(string key, int position)
+    {
+        var name = LongestAt(key, position);
+        return name.Key == null ? null : name.Fund;
+    }
+
+    /// <summary>
+    /// Whether the key is a piece of the fund's title: part of its name set over two lines, or its ticker and exchange.
+    /// </summary>
+    public bool IsPieceOf(int fund, string key) =>
+        FundTitleKey.Of(_funds[fund].Name).Contains(key, StringComparison.Ordinal)
+        || WordsOf(fund).IsMatch(key);
+
+    public bool IsName(string key) => _names.Any(name => name.Key == key);
+
+    private bool IsTitleWords(string rest, List<int> funds) =>
+        FundReportWords.Only(rest) || funds.Any(fund => WordsOf(fund).IsMatch(rest));
+
+    // The names in the key and what stands between them; null when a name could be one of two.
+    private (List<int> Funds, List<string> Rest)? Split(string key)
+    {
+        var funds = new List<int>();
+        var rest = new List<string>();
+        var position = 0;
+        while (position < key.Length)
+        {
+            var next = key.AsSpan(position).IndexOfAny(_anyName);
+            if (next < 0)
+                break;
+            next += position;
+            var name = LongestAt(key, next);
+            if (IsAmbiguous(key, next, name.Key))
+                return null;
+            rest.Add(key[position..next]);
+            if (!funds.Contains(name.Fund))
+                funds.Add(name.Fund);
+            position = next + name.Key.Length;
+        }
+        rest.Add(key[position..]);
+        return (funds, rest);
+    }
+
+    private (string Key, int Fund) LongestAt(string key, int position) =>
+        _names.FirstOrDefault(name =>
+            key.AsSpan(position).StartsWith(name.Key, StringComparison.Ordinal)
+        );
+
+    // "Buffer ETF - January" beside its sibling "Buffer ETF", over a page dated January 31: either could be meant.
+    private bool IsAmbiguous(string key, int position, string longest)
+    {
+        var after = position + longest.Length;
+        return after < key.Length
+            && char.IsAsciiDigit(key[after])
+            && _names.Any(shorter =>
+                shorter.Key.Length < longest.Length
+                && longest.StartsWith(shorter.Key, StringComparison.Ordinal)
+                && FundReportWords.Only(longest[shorter.Key.Length..])
+            );
+    }
+
+    private Regex WordsOf(int fund)
+    {
+        if (_words[fund] is { } known)
+            return known;
+        var own = _funds[fund]
+            .Classes.SelectMany(declared => new[] { declared.Name, declared.Ticker })
+            .Select(FundTitleKey.Of)
+            .Where(word => word.Length > 1)
+            .Distinct();
+        return _words[fund] = FundReportWords.With(own);
+    }
+}

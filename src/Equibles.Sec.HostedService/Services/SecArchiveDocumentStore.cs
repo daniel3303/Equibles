@@ -114,6 +114,7 @@ internal sealed class SecArchiveDocumentStore(
             XbrlCaptureStatus.NotChecked,
             acceptedAt,
             asFiledPdf: null,
+            submission,
             token
         );
 
