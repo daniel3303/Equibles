@@ -64,12 +64,12 @@ public class EquityMarketCatalogTests
     public void OpenCatalogMarkets_RemainEligibleForDailySettlement()
     {
         var markets = EquityMarketCatalog.All.Where(market => !market.AwaitsPrices);
-        markets.Should().AllSatisfy(market =>
+        foreach (var market in markets)
         {
             if (!market.UseRegularWeekOutsideCalendar)
                 market.HasSessionTimes.Should().BeTrue(market.Code);
             market.CanSettleDailyPrices.Should().BeTrue(market.Code);
-        });
+        }
     }
 
     [Theory]
