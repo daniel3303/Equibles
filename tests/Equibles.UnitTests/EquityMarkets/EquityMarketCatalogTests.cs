@@ -60,6 +60,32 @@ public class EquityMarketCatalogTests
         }
     }
 
+    [Theory]
+    [InlineData("XJSE")]
+    [InlineData("XKLS")]
+    [InlineData("XBKK")]
+    [InlineData("XMEX")]
+    [InlineData("XNZE")]
+    [InlineData("XSAU")]
+    [InlineData("DSMD")]
+    [InlineData("XKUW")]
+    [InlineData("XIST")]
+    [InlineData("XSGO")]
+    [InlineData("XDFM")]
+    public void StagedMarket_StaysOutOfPriceAndRegisterReaders(string mic)
+    {
+        var market = EquityMarketCatalog.ByMarketIdentifierCode(mic);
+        market.Should().NotBeNull();
+        EquityMarketCatalog.CodesAwaitingPrices.Should().Contain(mic);
+        var issuingCountriesHomedOutsideFirds = EquityMarketCatalog.IssuingCountriesHomedOutsideFirds;
+        issuingCountriesHomedOutsideFirds.Should().NotContain(market.CountryCode);
+        market.DirectorySource.Should().BeNull();
+        market.DelayedTradeSource.Should().BeNull();
+        market.SymbolSuffix.Should().BeNull();
+        market.FirdsAuthority.Should().BeNull();
+        market.FirdsVenueCodes.Should().BeEmpty();
+    }
+
     [Fact]
     public void VenueCodes_PlaceEveryHomeVenueInExactlyOneMarketAndFileXetraBySegment()
     {

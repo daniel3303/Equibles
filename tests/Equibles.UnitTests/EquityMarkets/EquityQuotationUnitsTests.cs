@@ -20,6 +20,8 @@ public class EquityQuotationUnitsTests
     [InlineData("VND", "VND", 1)]
     [InlineData("CZK", "CZK", 1)]
     [InlineData("HUF", "HUF", 1)]
+    [InlineData("ZAc", "ZAR", 0.01)]
+    [InlineData("KWF", "KWD", 0.001)]
     [InlineData("GBp", "GBP", 0.01)]
     [InlineData("GBX", "GBP", 0.01)]
     public void KnownTokens_ResolveToIsoCurrencyAndMajorUnitMultiplier(
@@ -36,8 +38,8 @@ public class EquityQuotationUnitsTests
 
     [Theory]
     [InlineData("gbp")]
-    [InlineData("ZAc")]
-    [InlineData("ZAR")]
+    [InlineData("ZAC")]
+    [InlineData("kwf")]
     [InlineData("")]
     [InlineData(null)]
     public void UnknownTokens_NeverGuessAScale(string token)
@@ -54,5 +56,7 @@ public class EquityQuotationUnitsTests
         EquityQuotationUnits.Matches("GBP", "GBP", 0.01m).Should().BeFalse();
         EquityQuotationUnits.Matches("EUR", "USD", 1m).Should().BeFalse();
         EquityQuotationUnits.Matches("EUR", "EUR", null).Should().BeFalse();
+        EquityQuotationUnits.Matches("ZAc", "ZAR", 1m).Should().BeFalse();
+        EquityQuotationUnits.Matches("KWF", "KWD", 1m).Should().BeFalse();
     }
 }
