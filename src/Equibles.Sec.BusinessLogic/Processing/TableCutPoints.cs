@@ -22,9 +22,13 @@ internal sealed class TableCutPoints
     // The number of HTML tables open from each position on.
     private readonly List<(int Position, int Depth)> _depths = [];
 
+    // Where a table opens that the text never closes.
+    private readonly HashSet<int> _neverClosed;
+
     public TableCutPoints(string text)
     {
         _text = text;
+        _neverClosed = FindNeverClosed(text);
         var tag = TableTag.Match(text);
         var line = 0;
         while (line < text.Length)
@@ -48,7 +52,9 @@ internal sealed class TableCutPoints
 
             var end = ReadHtmlTable(ref tag);
             // Text that follows a table on its line belongs to no Markdown row.
-            line = tag.Success && tag.Index < LineAfter(end) ? end : LineAfter(end);
+            var endsMidLine = text[end - 1] != '\n';
+            line =
+                endsMidLine && !(tag.Success && tag.Index < LineAfter(end)) ? LineAfter(end) : end;
         }
     }
 
@@ -117,16 +123,24 @@ internal sealed class TableCutPoints
         return row;
     }
 
+    // A table the text never closes ends with the line it opens on, where the stored tables end too.
+    // Read to the end of the text, it would take every later table's rows for its own.
     private int ReadHtmlTable(ref Match tag)
     {
         var start = tag.Index;
-        var end = _text.Length;
+        var end = _neverClosed.Contains(start) ? LineAfter(start) : _text.Length;
+        var neverClosed = 0;
         // Per open table: whether it has a row yet, and whether that row has a cell yet.
         var open = new Stack<(bool HasRow, bool HasCell)>();
         for (; tag.Success; tag = tag.NextMatch())
         {
+            // A table inside it that does close is read to its own end.
+            if (tag.Index >= end && open.Count == neverClosed)
+                break;
             if (Opens(tag, "table"))
             {
+                if (_neverClosed.Contains(tag.Index))
+                    neverClosed++;
                 AddCut(open.Count * 2, tag.Index);
                 open.Push((false, false));
                 _depths.Add((tag.Index + tag.Length, open.Count));
@@ -149,16 +163,37 @@ internal sealed class TableCutPoints
                 open.Pop();
                 AddCut(open.Count * 2, tag.Index + tag.Length);
                 _depths.Add((tag.Index + tag.Length, open.Count));
+                end =
+                    open.Count == 0
+                        ? tag.Index + tag.Length
+                        : Math.Max(end, tag.Index + tag.Length);
                 if (open.Count == 0)
                 {
-                    end = tag.Index + tag.Length;
                     tag = tag.NextMatch();
                     break;
                 }
             }
         }
+        if (open.Count > 0)
+        {
+            AddCut(0, end);
+            _depths.Add((end, 0));
+        }
         _tables.Add((start, end));
         return end;
+    }
+
+    private static HashSet<int> FindNeverClosed(string text)
+    {
+        var open = new Stack<int>();
+        for (var tag = TableTag.Match(text); tag.Success; tag = tag.NextMatch())
+        {
+            if (Opens(tag, "table"))
+                open.Push(tag.Index);
+            else if (Closes(tag, "table"))
+                open.TryPop(out _);
+        }
+        return [.. open];
     }
 
     private void AddCut(int rank, int position)
