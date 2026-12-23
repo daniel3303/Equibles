@@ -26,10 +26,10 @@ public class StockSplit
     public virtual EquityListing Listing { get; set; }
 
     /// <summary>
-    /// The exact listed ticker whose Yahoo series produced this issuer-level action. The price
+    /// The exact listed ticker whose price series produced this issuer-level action. The price
     /// reconciliation lane uses it instead of whichever symbol is primary later. Null preserves
     /// rows captured before exact series attribution existed, including by the old worker during a
-    /// rolling upgrade; those rows stay pending until a new exact Yahoo observation labels them.
+    /// rolling upgrade; those rows stay pending until a new exact series observation labels them.
     /// </summary>
     [MaxLength(32)]
     public string PriceSeriesTicker { get; set; }
@@ -55,8 +55,20 @@ public class StockSplit
     public DateTime? ShareCountEvidenceTime { get; set; }
 
     /// <summary>
+    /// Whether the issuer's own comparatives restated per-share figures by this ratio; null when they
+    /// cannot tell. Only financial facts follow it: a depositary ratio change leaves earnings per
+    /// ordinary share alone and still halves a holder's units.
+    /// </summary>
+    public StockSplitPerShareEvidence? PerShareEvidence { get; set; }
+
+    /// <summary>The filing date of the last comparative that decided the per-share evidence.</summary>
+    public DateOnly? PerShareEvidenceAsOf { get; set; }
+
+    public DateTime? PerShareEvidenceTime { get; set; }
+
+    /// <summary>
     /// Mirrors the revision trigger: a changed event definition needs another price reconciliation
-    /// and another share-count verdict.
+    /// and both evidence verdicts.
     /// </summary>
     public void InvalidateRevisedDefinition()
     {
@@ -64,6 +76,9 @@ public class StockSplit
         ShareCountEvidence = null;
         ShareCountEvidenceAsOf = null;
         ShareCountEvidenceTime = null;
+        PerShareEvidence = null;
+        PerShareEvidenceAsOf = null;
+        PerShareEvidenceTime = null;
     }
 
     /// <summary>

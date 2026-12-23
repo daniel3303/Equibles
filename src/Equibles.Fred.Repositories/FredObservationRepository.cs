@@ -29,25 +29,46 @@ public class FredObservationRepository : BaseRepository<FredObservation>
         return GetAll().Where(o => o.FredSeriesId == series.Id).LatestValue(o => o.Date);
     }
 
-    public IQueryable<FredObservation> GetLatestPerSeries()
+    public IQueryable<DateOnly> GetEarliestDate(FredSeries series)
     {
         return GetAll()
-            .Where(o => o.Value != null)
-            .GroupBy(o => o.FredSeriesId)
-            .Select(g => g.OrderByDescending(o => o.Date).First());
+            .Where(o => o.FredSeriesId == series.Id)
+            .Select(o => o.Date)
+            .OrderBy(date => date)
+            .Take(1);
     }
 
-    // The observation immediately before the latest one, per series — the "previous"
-    // column of the latest-data snapshot. The Count() > 1 guard is load-bearing:
-    // without it EF materializes a NULL element for every single-observation series
-    // (LEFT JOIN LATERAL with an empty OFFSET 1 subquery), which would NRE any
-    // ToDictionary over the results.
-    public IQueryable<FredObservation> GetPreviousPerSeries()
+    /// <summary>The newest observation of each series.</summary>
+    public IQueryable<FredObservation> GetLatestPerSeries() => GetPerSeries(newerObservations: 0);
+
+    /// <summary>
+    /// The observation immediately before the latest one of each series, the "previous" column of the
+    /// latest-data snapshot. A series with a single observation has none.
+    /// </summary>
+    public IQueryable<FredObservation> GetPreviousPerSeries() => GetPerSeries(newerObservations: 1);
+
+    // Observed means a stated value dated today or earlier: a projection series (GDPPOT carries CBO
+    // estimates to 2036) never offers a future quarter as its current value. The date is looked up
+    // series by series, so each one costs a few entries of the unique (series, date) index; grouping
+    // the observations instead sorts the whole table. A series without enough observations compares
+    // its dates with NULL and returns no row.
+    private IQueryable<FredObservation> GetPerSeries(int newerObservations)
     {
-        return GetAll()
-            .Where(o => o.Value != null)
-            .GroupBy(o => o.FredSeriesId)
-            .Where(g => g.Count() > 1)
-            .Select(g => g.OrderByDescending(o => o.Date).Skip(1).First());
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var observations = GetAll();
+        return from series in DbContext.Set<FredSeries>()
+            from observation in observations
+            where
+                observation.FredSeriesId == series.Id
+                && observation.Date
+                    == observations
+                        .Where(o =>
+                            o.FredSeriesId == series.Id && o.Value != null && o.Date <= today
+                        )
+                        .OrderByDescending(o => o.Date)
+                        .Select(o => (DateOnly?)o.Date)
+                        .Skip(newerObservations)
+                        .FirstOrDefault()
+            select observation;
     }
 }

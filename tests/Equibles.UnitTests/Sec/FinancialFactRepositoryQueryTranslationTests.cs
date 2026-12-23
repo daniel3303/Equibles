@@ -86,7 +86,7 @@ public class FinancialFactRepositoryQueryTranslationTests
         );
 
         where.Should().Contain("\"PeriodEnd\" >= f.\"PeriodStart\" + 1 ");
-        where.Should().Contain("\"PeriodEnd\" <= f.\"PeriodStart\" + 100");
+        where.Should().Contain("\"PeriodEnd\" <= f.\"PeriodStart\" + 119");
         where.Should().NotContain("350", "a quarter bucket is never gated by the annual bounds");
     }
 
@@ -161,6 +161,29 @@ public class FinancialFactRepositoryQueryTranslationTests
                 }
             )
                 where.Should().Contain($"'{tag}'");
+        }
+    }
+
+    [Fact]
+    public void GetConsolidated_AsksTheOperatingIncomeVerdictOnlyOfAnOperatingIncomeRow()
+    {
+        using var ctx = CreateContext();
+        var repository = new FinancialFactRepository(ctx);
+
+        foreach (
+            var sql in new[]
+            {
+                repository.GetConsolidatedByIssuerId(Stock.Id).ToQueryString(),
+                repository.GetConsolidatedByIssuerIds([Stock.Id]).ToQueryString(),
+            }
+        )
+        {
+            var where = WhereClause(sql);
+            // An unconditional verdict was built for every read: a 500-issuer P/E batch took 3.1 s
+            // on prod against 44 ms. Behind the CASE it is built only once an operating income
+            // reaches it.
+            where.Should().Contain("CASE WHEN f.\"FinancialConceptId\" IN (");
+            where.Should().Contain(" THEN f.\"Id\" NOT IN (");
         }
     }
 

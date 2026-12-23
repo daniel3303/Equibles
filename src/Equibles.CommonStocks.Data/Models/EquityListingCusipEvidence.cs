@@ -45,5 +45,16 @@ public class EquityListingCusipEvidence
     [MaxLength(9)]
     public string Cusip { get; set; }
 
+    /// <summary>
+    /// The first settlement date on which the fails archive pairs this CUSIP with
+    /// <see cref="ListedTicker"/>. With <see cref="LastSettledOn"/> it dates the stretch the
+    /// security traded under the symbol, so a recycled symbol's claims can be told apart by when
+    /// each security used it. Null until the archive has been read for the claim. Only widens.
+    /// </summary>
+    public DateOnly? FirstSettledOn { get; set; }
+
+    /// <summary>The last settlement date the fails archive pairs this CUSIP with the symbol.</summary>
+    public DateOnly? LastSettledOn { get; set; }
+
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 }

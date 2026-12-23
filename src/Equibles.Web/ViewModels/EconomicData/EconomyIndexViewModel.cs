@@ -22,4 +22,7 @@ public class EconomySeriesItem
     public string Frequency { get; set; }
     public decimal? LatestValue { get; set; }
     public DateOnly? LatestDate { get; set; }
+
+    // The publisher stopped updating the series, so its latest value is history, not a current reading.
+    public bool Discontinued { get; set; }
 }

@@ -31,8 +31,24 @@ public static class StockOwnershipServiceCollectionExtensions
         services.TryAddScoped<ISharesOutstandingProvider, SharesOutstandingProvider>();
         services.TryAddScoped<IHolderRollupReader, HolderRollupReader>();
         services.TryAddScoped<StockOwnershipReader>();
+        services.TryAddSingleton<HolderSourceRowsMemo>();
+        services.TryAddSingleton(_ => new HolderListReadSlots(HolderListReadSlots.DefaultCapacity));
         services.TryAddScoped<StockBeneficialOwnershipReader>();
+        services.TryAddScoped<HolderBeneficialOwnershipReader>();
         services.AddMemoryCache();
+        return services;
+    }
+
+    /// <summary>
+    /// Adds the unified holder list and its read at host start (<see cref="HolderListStartupRead"/>),
+    /// for a host that serves the list to users. Resolve <see cref="HolderListStartupRead"/> to
+    /// gate readiness on its <see cref="HolderListStartupRead.Completion"/>.
+    /// </summary>
+    public static IServiceCollection AddHolderListStartupRead(this IServiceCollection services)
+    {
+        services.AddStockOwnership();
+        services.TryAddSingleton<HolderListStartupRead>();
+        services.AddHostedService(provider => provider.GetRequiredService<HolderListStartupRead>());
         return services;
     }
 }

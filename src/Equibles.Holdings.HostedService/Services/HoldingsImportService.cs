@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
@@ -21,6 +22,7 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Extensions;
 using Equibles.Holdings.HostedService.Models;
 using Equibles.Holdings.Repositories;
+using Equibles.Holdings.Repositories.Extensions;
 using Equibles.Messaging.Contracts.Holdings;
 using FlexLabs.EntityFrameworkCore.Upsert;
 using MassTransit;
@@ -187,9 +189,9 @@ public class HoldingsImportService
         if (holdingsResult.SkippedStaleParent)
         {
             // CompanySync replaced at least one mapped CommonStock after the CUSIP lookup. Keep
-            // the valid positions already written, but leave this data set eligible for retry so
-            // the replacement stock is resolved on the next pass. Publishing summaries here
-            // would advertise a knowingly partial portfolio before that retry completes.
+            // the valid filings already written, each with its own rollup, but leave this data
+            // set eligible for retry so the replacement stock is resolved on the next pass. The
+            // refused filing wrote nothing, and its quarters are published only once it lands.
             return new ImportResult(
                 submissionCount,
                 IsComplete: false,
@@ -375,19 +377,13 @@ public class HoldingsImportService
         if (submissionEntry == null)
             return null;
 
-        var submissions = new Dictionary<string, SubmissionRow>(StringComparer.OrdinalIgnoreCase);
         var offQuarter = new List<string>();
-        await foreach (var row in context.TsvParser.ParseEntry(submissionEntry))
-        {
-            if (TryParseSubmissionRow(row, context.MinReportDate, out var submission))
-                submissions[submission.AccessionNumber] = submission;
-            else if (
-                IsForm13FOutsideQuarterEnd(row)
-                && TryParseDateOnly(GetValue(row, "PERIODOFREPORT"), out var period)
-                && period >= context.MinReportDate
-            )
-                offQuarter.Add(GetValue(row, AccessionNumberColumn));
-        }
+        var submissions = await ReadSubmissions(
+            context.TsvParser,
+            submissionEntry,
+            context.MinReportDate,
+            offQuarter
+        );
         if (offQuarter.Count > 0)
             _logger.LogWarning(
                 "Refused {Count} 13F submission(s) whose period of report is not a calendar quarter end, e.g. {Accession}",
@@ -405,6 +401,36 @@ public class HoldingsImportService
         context.Submissions = submissions;
         return true;
     }
+
+    // The submissions an import keeps, by accession: the last accepted row stands for its accession.
+    private static async Task<Dictionary<string, SubmissionRow>> ReadSubmissions(
+        TsvParser parser,
+        ZipArchiveEntry entry,
+        DateOnly minReportDate,
+        List<string> offQuarter
+    )
+    {
+        var submissions = new Dictionary<string, SubmissionRow>(StringComparer.OrdinalIgnoreCase);
+        await foreach (var row in parser.ParseEntry(entry))
+        {
+            if (TryParseSubmissionRow(row, minReportDate, out var submission))
+                submissions[submission.AccessionNumber] = submission;
+            else if (
+                IsForm13FOutsideQuarterEnd(row)
+                && TryParseDateOnly(GetValue(row, "PERIODOFREPORT"), out var period)
+                && period >= minReportDate
+            )
+                offQuarter.Add(GetValue(row, AccessionNumberColumn));
+        }
+        return submissions;
+    }
+
+    // Whether the import keeps this row as its accession's submission; the CUSIP rescan selects the
+    // same row.
+    internal static bool AcceptsSubmissionRow(
+        Dictionary<string, string> row,
+        DateOnly minReportDate
+    ) => TryParseSubmissionRow(row, minReportDate, out _);
 
     private static bool TryParseSubmissionRow(
         Dictionary<string, string> row,
@@ -452,18 +478,16 @@ public class HoldingsImportService
         && TryParseDateOnly(GetValue(row, "PERIODOFREPORT"), out var period)
         && !HoldingsCorpusCoverage.IsCalendarQuarterEnd(period);
 
-    internal static void DeduplicateSubmissions(ImportContext context)
-    {
-        var superseded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var byCikAndPeriod = context
+    // A filer's submissions for one period of report, oldest first, where it filed more than one.
+    private static IEnumerable<List<SubmissionRow>> SubmissionsByFilerAndPeriod(
+        ImportContext context
+    ) =>
+        context
             .Submissions.Values.Where(s =>
                 !string.IsNullOrWhiteSpace(s.Cik) && !string.IsNullOrWhiteSpace(s.PeriodOfReport)
             )
             .GroupBy(s => $"{s.Cik}|{s.PeriodOfReport}")
-            .Where(g => g.Count() > 1);
-
-        foreach (var group in byCikAndPeriod)
-        {
+            .Where(g => g.Count() > 1)
             // FilingDate must be compared as a parsed date, not as a string: the
             // bulk datasets carry SEC `dd-MMM-yyyy` values ("14-FEB-2025"), so an
             // ordinal string sort compares the day-of-month first and orders
@@ -473,15 +497,22 @@ public class HoldingsImportService
             // can still tie on the parsed date; break those ties by accession
             // number — SEC assigns these monotonically per filer agent, so the
             // lexicographically greatest accession is the later submission.
-            var ordered = group
-                .OrderBy(s =>
-                    TryParseDateOnly(s.FilingDate, out var filingDate)
-                        ? filingDate
-                        : DateOnly.MinValue
-                )
-                .ThenBy(s => s.AccessionNumber, StringComparer.Ordinal)
-                .ToList();
+            .Select(group =>
+                group
+                    .OrderBy(s =>
+                        TryParseDateOnly(s.FilingDate, out var filingDate)
+                            ? filingDate
+                            : DateOnly.MinValue
+                    )
+                    .ThenBy(s => s.AccessionNumber, StringComparer.Ordinal)
+                    .ToList()
+            );
 
+    internal static void DeduplicateSubmissions(ImportContext context)
+    {
+        var superseded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var ordered in SubmissionsByFilerAndPeriod(context))
+        {
             // A submission is superseded only by a later filing that REPLACES the
             // whole book: the newest original or RESTATEMENT amendment is the base,
             // and everything before it is dropped. A "NEW HOLDINGS" amendment only
@@ -509,6 +540,73 @@ public class HoldingsImportService
             context.Submissions.Remove(accession);
         }
     }
+
+    // The 13F filings of this archive that the import drops because a RESTATEMENT is the base of
+    // their filer's book for the period: the newest filing that is not an addition, as
+    // DeduplicateSubmissions picks it. The restatement alone speaks for that quarter, and a replay
+    // of a dropped filing ends on its delete of the whole quarter, or leaves behind rows the import
+    // never stores where the restatement resolves to nothing. The CUSIP rescan leaves them out.
+    // A later original as the base deletes nothing on a replay and an untyped cover page proves
+    // nothing, so neither counts; nor does an archive whose cover pages are missing or unreadable.
+    internal static async Task<HashSet<string>> ReadRestatedSubmissions(
+        ZipArchive archive,
+        DateOnly minReportDate
+    )
+    {
+        var submissionEntry = FindEntry(archive, "SUBMISSION.tsv");
+        var coverPageEntry = FindEntry(archive, "COVERPAGE.tsv");
+        if (submissionEntry == null || coverPageEntry == null)
+            return [];
+        var parser = new TsvParser();
+        var context = new ImportContext
+        {
+            TsvParser = parser,
+            Archive = archive,
+            MinReportDate = minReportDate,
+        };
+        try
+        {
+            context.Submissions = await ReadSubmissions(parser, submissionEntry, minReportDate, []);
+            context.CoverPages = await ReadCoverPages(parser, coverPageEntry, context.Submissions);
+        }
+        catch (Exception exception) when (exception is InvalidDataException or IOException)
+        {
+            return [];
+        }
+        var restated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // A filing whose date cannot be read sorts first here, wherever it really falls, and a
+        // replay orders it by the date EDGAR gives: its filer's quarter marks nothing.
+        foreach (
+            var ordered in SubmissionsByFilerAndPeriod(context)
+                .Where(book => book.All(s => TryParseDateOnly(s.FilingDate, out _)))
+        )
+        {
+            var baseIndex = ordered.FindLastIndex(s =>
+                !IsNewHoldingsAmendment(s.AccessionNumber, context)
+            );
+            if (baseIndex <= 0 || !IsForm13FRestatement(ordered[baseIndex], context))
+                continue;
+            foreach (
+                var s in ordered
+                    .Take(baseIndex)
+                    .Where(s => s.FormType.ToHoldingsFilingType() == FilingType.Form13F)
+            )
+            {
+                restated.Add(s.AccessionNumber);
+            }
+        }
+        return restated;
+    }
+
+    private static bool IsForm13FRestatement(SubmissionRow submission, ImportContext context) =>
+        submission.FormType.ToHoldingsFilingType() == FilingType.Form13F
+        && context.CoverPages.TryGetValue(submission.AccessionNumber, out var coverPage)
+        && string.Equals(coverPage.IsAmendment, "Y", StringComparison.OrdinalIgnoreCase)
+        && string.Equals(
+            coverPage.AmendmentType,
+            "RESTATEMENT",
+            StringComparison.OrdinalIgnoreCase
+        );
 
     /// <summary>
     /// Parses SUMMARYPAGE.tsv — the filer's own declared totals (<c>tableEntryTotal</c> /
@@ -576,16 +674,30 @@ public class HoldingsImportService
         if (coverPageEntry == null)
             return false;
 
-        var coverPages = new Dictionary<string, CoverPageRow>(StringComparer.OrdinalIgnoreCase);
-        await foreach (var row in context.TsvParser.ParseEntry(coverPageEntry))
-        {
-            if (TryParseCoverPageRow(row, context.Submissions, out var coverPage))
-                coverPages[coverPage.AccessionNumber] = coverPage;
-        }
+        var coverPages = await ReadCoverPages(
+            context.TsvParser,
+            coverPageEntry,
+            context.Submissions
+        );
 
         _logger.LogInformation("Parsed {Count} cover pages", coverPages.Count);
         context.CoverPages = coverPages;
         return true;
+    }
+
+    private static async Task<Dictionary<string, CoverPageRow>> ReadCoverPages(
+        TsvParser parser,
+        ZipArchiveEntry entry,
+        Dictionary<string, SubmissionRow> submissions
+    )
+    {
+        var coverPages = new Dictionary<string, CoverPageRow>(StringComparer.OrdinalIgnoreCase);
+        await foreach (var row in parser.ParseEntry(entry))
+        {
+            if (TryParseCoverPageRow(row, submissions, out var coverPage))
+                coverPages[coverPage.AccessionNumber] = coverPage;
+        }
+        return coverPages;
     }
 
     private static bool TryParseCoverPageRow(
@@ -703,14 +815,14 @@ public class HoldingsImportService
         // Retired CUSIPs must keep resolving: after an issuer-level CUSIP change, laggard filers
         // reference the old CUSIP for a quarter or two and every historical data set does forever.
         // Sibling classes resolve through listing claims and keep their listed ticker.
-        var claims = await HoldingCusipResolution.Load(
+        var claims = await CusipResolution.Load(
             stockRepo,
             query,
             uniqueCusipsList,
             cancellationToken
         );
         var contested = new List<string>();
-        var cusipMapping = HoldingCusipResolution.Resolve(claims, contested);
+        var cusipMapping = CusipResolution.Resolve(claims, contested);
         if (contested.Count > 0)
         {
             _logger.LogWarning(
@@ -826,7 +938,7 @@ public class HoldingsImportService
     }
 
     /// <summary>
-    /// Pre-fetches Yahoo closing prices for all (stock, reportDate) pairs in this dataset.
+    /// Pre-fetches the stored closing prices for all (stock, reportDate) pairs in this dataset.
     /// Holdings without an available price will be marked as ValuePending during import.
     /// </summary>
     private async Task BuildPriceMap(ImportContext context, CancellationToken cancellationToken)
@@ -852,7 +964,7 @@ public class HoldingsImportService
         );
 
         _logger.LogInformation(
-            "Fetched Yahoo prices for {Found}/{Requested} (stock, date) pairs",
+            "Read stored closing prices for {Found}/{Requested} (stock, date) pairs",
             context.StockPrices.Count,
             requests.Count
         );
@@ -2096,7 +2208,8 @@ public class HoldingsImportService
     }
 
     // A duplicated or swapped share-count column is a property of the filing, never of one row,
-    // so both repairs read the whole buffered table before any row merges.
+    // so both repairs read the whole buffered table before any row merges; a zeroed count is
+    // repaired per row, before a merge can add it to a filed count of the same position.
     internal static List<SplitBasisCorrection> RepairFiling(
         string accession,
         List<BufferedHoldingRow> bufferedRows,
@@ -2107,7 +2220,11 @@ public class HoldingsImportService
     {
         if (Corrupt13FShareCountRepairer.IsSuspect(bufferedRows))
         {
-            var outcome = Corrupt13FShareCountRepairer.Repair(bufferedRows, context.StockPrices);
+            var outcome = Corrupt13FShareCountRepairer.Repair(
+                bufferedRows,
+                holding => FilingBasisPrice(holding, context),
+                row => Revalue(row, context)
+            );
             logger.LogWarning(
                 "Filing {Accession} duplicates its value column into the share-count column; "
                     + "recovered {Repaired} row(s) from the filed value, dropped {Dropped} unrepairable row(s)",
@@ -2132,6 +2249,22 @@ public class HoldingsImportService
                 "Filing {Accession} swaps its share-count and value columns; swapped {Repaired} row(s) back",
                 accession,
                 repaired
+            );
+        }
+
+        // Rows the corrupt and swapped repairs never touch: their share column holds zero.
+        var zeroedRepaired = Zeroed13FShareCountRepairer.Repair(
+            bufferedRows,
+            holding => FilingBasisPrice(holding, context),
+            row => Revalue(row, context)
+        );
+        if (zeroedRepaired > 0)
+        {
+            logger.LogWarning(
+                "Filing {Accession} leaves the share count at zero and states it in voting "
+                    + "authority; recovered {Repaired} row(s) from the voting total",
+                accession,
+                zeroedRepaired
             );
         }
 
@@ -2248,18 +2381,8 @@ public class HoldingsImportService
                 var others = await dbContext
                     .Set<InstitutionalHolding>()
                     .AsNoTracking()
-                    .Where(h =>
-                        h.EquityIssuerId == issuerId
-                        && h.ReportDate == reportDate
-                        && h.ListedTicker == listedTicker
-                        && h.AccessionNumber != accession
-                        && h.FilingType == FilingType.Form13F
-                        && h.ShareType == ShareType.Shares
-                        && h.OptionType == null
-                        && h.Shares > 0
-                        && h.FiledValue > 0
-                    )
-                    .Select(h => new { h.Shares, h.FiledValue })
+                    .ValuedSharePositionsOfListedSeries(issuerId, listedTicker, reportDate)
+                    .Where(h => h.AccessionNumber != accession)
                     .ToListAsync(cancellationToken);
                 var (_, factor, price) = quarter.First();
                 if (
@@ -2782,10 +2905,12 @@ public class HoldingsImportService
             cancellationToken
         );
         await ValidateCapturedCusipMapping(dbContext, sourceCusips, context, cancellationToken);
-        await PreserveStoredObservationKeys(
+        var writableKeys = safeHoldings.Select(BuildHoldingKey).ToHashSet(StringComparer.Ordinal);
+        var retiredDuplicates = await PreserveStoredObservationKeys(
             dbContext,
             identityRows.Values.ToList(),
             sourceCusips,
+            writableKeys,
             cancellationToken
         );
         foreach (var row in safeHoldings)
@@ -2793,6 +2918,18 @@ public class HoldingsImportService
             var identity = identityRows[BuildHoldingKey(row)];
             row.Cusip = identity.Cusip;
             row.ListedTicker = identity.ListedTicker;
+        }
+        if (retiredDuplicates.Count > 0)
+        {
+            var retired = await dbContext
+                .Set<InstitutionalHolding>()
+                .Where(h => retiredDuplicates.Contains(h.Id))
+                .ExecuteDeleteAsync(cancellationToken);
+            _logger.LogInformation(
+                "Retired {Count} superseded duplicate holding row(s) while replaying {Accession}",
+                retired,
+                accession
+            );
         }
         if (vacatedDates.Count > 0)
             await DeleteRowsOutsideReportPeriod(
@@ -2804,10 +2941,18 @@ public class HoldingsImportService
                 cancellationToken
             );
         await HandleAmendment(dbContext, accession, context, cancellationToken);
+        // A filing's rollup commits with its positions: readers take "this holder filed the
+        // quarter" from either, so a rollup trailing the rows left a cached holder list keyed on
+        // the rollups stale for the rest of the import. The end-of-import sync stays as the net.
+        var lockedBooks = vacatedDates
+            .Append(reportDate)
+            .Select(date => (holderId, date, filingType))
+            .ToHashSet();
         if (safeHoldings.Count == 0)
         {
             if (context.ConfirmedZeroRestatement is { } zero && zero.AccessionNumber == accession)
                 await StoreZeroRestatement(dbContext, zero, holderId, cancellationToken);
+            await RefreshFilingSummaries(dbContext, lockedBooks, context, cancellationToken);
             await MarkVacatedQuartersDirty(dbContext, vacatedDates, cancellationToken);
             await RecordCommitted(dbContext, accession, context, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
@@ -2904,10 +3049,17 @@ public class HoldingsImportService
             cancellationToken
         );
         await dbContext.SaveChangesAsync(cancellationToken);
+        await RefreshFilingSummaries(dbContext, lockedBooks, context, cancellationToken);
 
         // Stamped last: the snapshot rows carry the drain's lease, so they must not stay locked
         // behind the position upsert.
         await MarkVacatedQuartersDirty(dbContext, vacatedDates, cancellationToken);
+        if (retiredDuplicates.Count > 0 && filingType == FilingType.Form13F)
+            await HoldingsRollupRefresher.MarkAumSnapshotsDirty(
+                dbContext,
+                [reportDate],
+                cancellationToken
+            );
         await RecordCommitted(dbContext, accession, context, cancellationToken);
         if (transaction != null)
             await transaction.CommitAsync(cancellationToken);
@@ -3059,13 +3211,13 @@ public class HoldingsImportService
         // a lock alone cannot make the mapping captured before a long archive current.
         // Never acquire the global CUSIP lock here; identity writers take it first.
         var stockRepo = new EquityIssuerRepository(dbContext);
-        var claims = await HoldingCusipResolution.Load(
+        var claims = await CusipResolution.Load(
             stockRepo,
             stockRepo.GetAll(),
             cusips,
             cancellationToken
         );
-        var current = HoldingCusipResolution.Resolve(claims, []);
+        var current = CusipResolution.Resolve(claims, []);
         foreach (var cusip in cusips)
             if (
                 !current.TryGetValue(cusip, out var target)
@@ -3077,10 +3229,85 @@ public class HoldingsImportService
                 );
     }
 
-    private static async Task PreserveStoredObservationKeys(
+    private sealed record IssuerConvergenceIdentity(
+        string PresentationTicker,
+        bool PresentationIdentified,
+        HashSet<string> UsTickers,
+        HashSet<string> ClaimedTickers
+    );
+
+    private static async Task<IssuerConvergenceIdentity> LoadIssuerConvergenceIdentity(
+        EquiblesFinancialDbContext dbContext,
+        Guid issuerId,
+        CancellationToken cancellationToken
+    )
+    {
+        var info = await dbContext
+            .Set<EquityIssuer>()
+            .Where(issuer => issuer.Id == issuerId)
+            .Select(issuer => new
+            {
+                PresentationTicker = issuer.Presentation != null
+                    ? issuer.Presentation.Listing.Ticker
+                    : null,
+                PresentationHasSecurityCusip = issuer.Presentation != null
+                    && issuer.Presentation.Listing.Security.Cusip != null,
+                PresentationHasListingEvidence = issuer.Presentation != null
+                    && dbContext
+                        .Set<EquityListingCusipEvidence>()
+                        .Any(evidence =>
+                            evidence.EquityIssuerId == issuer.Id
+                            && evidence.ListedTicker == issuer.Presentation.Listing.Ticker
+                        ),
+                UsTickers = issuer
+                    .Securities.SelectMany(security => security.Listings)
+                    .Where(listing => listing.MarketCountryCode == "US")
+                    .Select(listing => listing.Ticker)
+                    .ToList(),
+            })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (info == null)
+            return new IssuerConvergenceIdentity(null, false, [], []);
+
+        var stockRepo = new EquityIssuerRepository(dbContext);
+        var own = await CusipResolution.Load(
+            stockRepo,
+            stockRepo.GetAll().Where(stock => stock.Id == issuerId),
+            null,
+            cancellationToken
+        );
+        var cusips = own
+            .Listed.Select(claim => claim.Cusip)
+            .Concat(own.Aliases.Select(claim => claim.Cusip))
+            .Concat(own.Securities.Select(claim => claim.Cusip))
+            .ToList();
+        var claims =
+            cusips.Count == 0
+                ? new CusipResolution.Claims()
+                : await CusipResolution.Load(
+                    stockRepo,
+                    stockRepo.GetAll(),
+                    cusips,
+                    cancellationToken
+                );
+        var mapping = CusipResolution.Resolve(claims, []);
+        var claimedTickers = mapping
+            .Values.Where(target => target.CommonStockId == issuerId && target.ListedTicker != null)
+            .Select(target => target.ListedTicker)
+            .ToHashSet(StringComparer.Ordinal);
+        return new IssuerConvergenceIdentity(
+            info.PresentationTicker,
+            info.PresentationHasSecurityCusip || info.PresentationHasListingEvidence,
+            info.UsTickers.ToHashSet(StringComparer.Ordinal),
+            claimedTickers
+        );
+    }
+
+    private static async Task<List<Guid>> PreserveStoredObservationKeys(
         EquiblesFinancialDbContext dbContext,
         List<InstitutionalHolding> incoming,
         Dictionary<string, HashSet<string>> sourceCusips,
+        IReadOnlySet<string> writableKeys,
         CancellationToken cancellationToken
     )
     {
@@ -3136,29 +3363,89 @@ public class HoldingsImportService
         var retained = stored
             .GroupBy(row => ObservationKey(row, row.Cusip))
             .ToDictionary(group => group.Key, group => group.ToList());
+        var retiredDuplicates = new List<Guid>();
+        Dictionary<Guid, IssuerConvergenceIdentity> convergenceIdentities = null;
         foreach (var row in incoming)
         {
             if (row.Cusip == null)
                 continue;
-            var matches = sourceCusips[BuildHoldingKey(row)]
+            var holdingKey = BuildHoldingKey(row);
+            var matches = sourceCusips[holdingKey]
                 .SelectMany(cusip => retained.GetValueOrDefault(ObservationKey(row, cusip)) ?? [])
                 .DistinctBy(match => match.Id)
                 .ToList();
             if (matches.Count == 0)
                 continue;
-            if (matches.Count != 1)
-                throw new HoldingObservationConflictException(
-                    "The stored filing security has conflicting observation identities; replay was "
-                        + $"refused. {DescribeObservation(row)}; stored display tickers: "
-                        + string.Join(", ", matches.Select(DescribeTicker))
-                        + "."
-                );
-            row.ListedTicker = matches[0].ListedTicker;
-            row.Cusip = matches[0].Cusip;
+            if (matches.Count == 1)
+            {
+                row.ListedTicker = matches[0].ListedTicker;
+                row.Cusip = matches[0].Cusip;
+                continue;
+            }
+
+            InstitutionalHolding survivor = null;
+            var extras = new List<InstitutionalHolding>();
+            foreach (var match in matches)
+            {
+                if (match.ListedTicker == null)
+                    survivor = match;
+                else
+                    extras.Add(match);
+            }
+
+            if (
+                row.ListedTicker == null
+                && writableKeys.Contains(holdingKey)
+                && survivor != null
+                && extras.Count == matches.Count - 1
+            )
+            {
+                convergenceIdentities ??= [];
+                if (!convergenceIdentities.TryGetValue(row.EquityIssuerId, out var identity))
+                {
+                    identity = await LoadIssuerConvergenceIdentity(
+                        dbContext,
+                        row.EquityIssuerId,
+                        cancellationToken
+                    );
+                    convergenceIdentities[row.EquityIssuerId] = identity;
+                }
+
+                // Retire only rows that stored-label convergence itself could not collapse onto
+                // primary because the primary slot was already occupied by the sibling CUSIP leg.
+                if (
+                    extras.All(extra =>
+                        string.Equals(
+                            extra.ListedTicker,
+                            identity.PresentationTicker,
+                            StringComparison.Ordinal
+                        )
+                        || (
+                            identity.PresentationIdentified
+                            && identity.UsTickers.Contains(extra.ListedTicker)
+                            && !identity.ClaimedTickers.Contains(extra.ListedTicker)
+                        )
+                    )
+                )
+                {
+                    row.ListedTicker = survivor.ListedTicker;
+                    row.Cusip = survivor.Cusip;
+                    retiredDuplicates.AddRange(extras.Select(extra => extra.Id));
+                    continue;
+                }
+            }
+
+            throw new HoldingObservationConflictException(
+                "The stored filing security has conflicting observation identities; replay was "
+                    + $"refused. {DescribeObservation(row)}; stored display tickers: "
+                    + string.Join(", ", matches.Select(DescribeTicker))
+                    + "."
+            );
         }
         var collision = FindRetainedIdentityCollision(incoming);
         if (collision != null)
             throw collision;
+        return retiredDuplicates;
     }
 
     /// <summary>
@@ -3320,11 +3607,6 @@ public class HoldingsImportService
         CancellationToken cancellationToken
     )
     {
-        // The two IN lists widen to a (holder × quarter) cross-product in SQL; the
-        // in-memory HashSet narrows the result back to the exact pairs we touched.
-        var holderIds = affected.Select(a => a.HolderId).Distinct().ToList();
-        var reportDates = affected.Select(a => a.ReportDate).Distinct().ToList();
-
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         await using var transaction = await dbContext.Database.BeginTransactionAsync(
@@ -3345,7 +3627,29 @@ public class HoldingsImportService
             """,
             cancellationToken
         );
+        var synced = await RefreshFilingSummaries(dbContext, affected, context, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        _logger.LogInformation(
+            "Synced {Count} filing summaries across {Pairs} (holder, quarter) pair(s)",
+            synced,
+            affected.Count
+        );
+    }
 
+    // Each touched book's per-accession rollups, derived from its stored rows, and the book's
+    // rollups whose accession has no row left removed. The caller holds the books' locks and owns
+    // the transaction, so a flush commits its filing's rollup with its positions.
+    private static async Task<int> RefreshFilingSummaries(
+        EquiblesFinancialDbContext dbContext,
+        IReadOnlySet<(Guid HolderId, DateOnly ReportDate, FilingType FilingType)> affected,
+        ImportContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        // The two IN lists widen to a (holder × quarter) cross-product in SQL; the
+        // in-memory HashSet narrows the result back to the exact pairs we touched.
+        var holderIds = affected.Select(a => a.HolderId).Distinct().ToList();
+        var reportDates = affected.Select(a => a.ReportDate).Distinct().ToList();
         var rows = await dbContext
             .Set<InstitutionalHolding>()
             .Where(h =>
@@ -3372,47 +3676,20 @@ public class HoldingsImportService
                 TotalValue = g.Sum(h => h.Value),
             })
             .ToListAsync(cancellationToken);
-
-        // The upsert conflicts on AccessionNumber alone, and Postgres rejects a
-        // statement that touches the same conflict key twice (21000). An accession
-        // whose holdings rows disagree on grouping metadata (mixed amendment flag,
-        // inconsistent dates) yields several groups, so collapse to the dominant
-        // variant per accession instead of aborting the whole data set.
-        var summaries = rows.Where(r =>
-                affected.Contains((r.InstitutionalHolderId, r.ReportDate, r.FilingType))
-            )
-            .GroupBy(r => r.AccessionNumber, StringComparer.Ordinal)
-            .Select(g =>
-                g.OrderByDescending(r => r.PositionCount)
-                    .ThenByDescending(r => r.FilingDate)
-                    .ThenByDescending(r => r.ReportDate)
-                    .ThenByDescending(r => r.IsAmendment)
-                    .First()
-            )
-            .Select(r => new InstitutionalFiling
-            {
-                AccessionNumber = r.AccessionNumber,
-                InstitutionalHolderId = r.InstitutionalHolderId,
-                FilingDate = r.FilingDate,
-                ReportDate = r.ReportDate,
-                IsAmendment = r.IsAmendment,
-                FilingType = r.FilingType,
-                PositionCount = r.PositionCount,
-                TotalValue = r.TotalValue,
-                DeclaredPositionCount = context.SummaryPages.TryGetValue(
-                    r.AccessionNumber,
-                    out var declared
-                )
-                    ? declared.EntryTotal
-                    : null,
-                DeclaredTotalValue = context.SummaryPages.TryGetValue(
-                    r.AccessionNumber,
-                    out var declaredValue
-                )
-                    ? declaredValue.ValueTotal
-                    : null,
-            })
-            .ToList();
+        var summaries = SummarizeFilings(
+            rows.Select(r => new FilingSummaryRow(
+                r.AccessionNumber,
+                r.InstitutionalHolderId,
+                r.FilingDate,
+                r.ReportDate,
+                r.IsAmendment,
+                r.FilingType,
+                r.PositionCount,
+                r.TotalValue
+            )),
+            affected,
+            context.SummaryPages
+        );
 
         if (summaries.Count > 0)
         {
@@ -3470,14 +3747,53 @@ public class HoldingsImportService
             dbContext.Set<InstitutionalFiling>().RemoveRange(orphans);
             await dbContext.SaveChangesAsync(cancellationToken);
         }
-
-        await transaction.CommitAsync(cancellationToken);
-        _logger.LogInformation(
-            "Synced {Count} filing summaries across {Pairs} (holder, quarter) pair(s)",
-            summaries.Count,
-            affected.Count
-        );
+        return summaries.Count;
     }
+
+    // One rollup per touched accession, in accession order, so flushes sharing filings lock
+    // their rows in one order. The upsert conflicts on AccessionNumber alone, and Postgres rejects
+    // a statement that touches the same conflict key twice (21000): an accession whose rows
+    // disagree on grouping metadata (a mixed amendment flag, inconsistent dates) collapses to its
+    // dominant variant instead of aborting the whole data set.
+    internal static List<InstitutionalFiling> SummarizeFilings(
+        IEnumerable<FilingSummaryRow> rows,
+        IReadOnlySet<(Guid HolderId, DateOnly ReportDate, FilingType FilingType)> affected,
+        IReadOnlyDictionary<string, (int? EntryTotal, long? ValueTotal)> summaryPages
+    ) =>
+        rows.Where(r => affected.Contains((r.InstitutionalHolderId, r.ReportDate, r.FilingType)))
+            .GroupBy(r => r.AccessionNumber, StringComparer.Ordinal)
+            .Select(g =>
+                g.OrderByDescending(r => r.PositionCount)
+                    .ThenByDescending(r => r.FilingDate)
+                    .ThenByDescending(r => r.ReportDate)
+                    .ThenByDescending(r => r.IsAmendment)
+                    .First()
+            )
+            .OrderBy(r => r.AccessionNumber, StringComparer.Ordinal)
+            .Select(r => new InstitutionalFiling
+            {
+                AccessionNumber = r.AccessionNumber,
+                InstitutionalHolderId = r.InstitutionalHolderId,
+                FilingDate = r.FilingDate,
+                ReportDate = r.ReportDate,
+                IsAmendment = r.IsAmendment,
+                FilingType = r.FilingType,
+                PositionCount = r.PositionCount,
+                TotalValue = r.TotalValue,
+                DeclaredPositionCount = summaryPages.TryGetValue(
+                    r.AccessionNumber,
+                    out var declared
+                )
+                    ? declared.EntryTotal
+                    : null,
+                DeclaredTotalValue = summaryPages.TryGetValue(
+                    r.AccessionNumber,
+                    out var declaredValue
+                )
+                    ? declaredValue.ValueTotal
+                    : null,
+            })
+            .ToList();
 
     private static string BuildHoldingKey(
         Guid commonStockId,
@@ -3501,7 +3817,7 @@ public class HoldingsImportService
             h.ListedTicker
         );
 
-    private static bool IsYes(string raw) =>
+    internal static bool IsYes(string raw) =>
         !string.IsNullOrEmpty(raw)
         && (
             raw.Equals("Y", StringComparison.OrdinalIgnoreCase)

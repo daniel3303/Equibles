@@ -209,6 +209,44 @@ public class NportFilingReprocessManagerTests
         reprocessed.Holdings.Should().BeEmpty();
     }
 
+    // Re-narrowing keeps what the sweep keeps: a US-listed security's lines stated by ISIN alone,
+    // never a security listed only abroad or a real CUSIP we do not track beside a tracked ISIN.
+    [Fact]
+    public async Task Run_SweepFiling_KeepsIsinOnlyLinesOfAUsListedSecurity()
+    {
+        var (manager, dbContext, secClient) = CreateManagerWithDeps();
+        dbContext.AddRange(
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "LIN",
+                Name: "Linde",
+                Cusip: "G54950103",
+                Isin: "IE000S9YS762"
+            ),
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "1AMCR",
+                Name: "Amcor",
+                Isin: "JE00BV7DQ550",
+                MarketCountryCode: "IT",
+                MarketIdentifierCode: "XMIL"
+            )
+        );
+        dbContext.SaveChanges();
+        dbContext.ChangeTracker.Clear();
+        var filing = SeedSweepFiling(dbContext, parserVersion: 0);
+        secClient
+            .GetDocumentContent(filing.AccessionNumber, Arg.Any<string>())
+            .Returns(IsinOnlySubmission);
+
+        var result = await manager.Run(SeriesSet());
+
+        result.HoldingsAdded.Should().Be(2);
+        var reprocessed = await dbContext.Set<NportFiling>().Include(f => f.Holdings).SingleAsync();
+        reprocessed
+            .Holdings.Select(h => h.Name)
+            .Should()
+            .BeEquivalentTo(["Linde Masked", "Linde Empty"]);
+    }
+
     [Fact]
     public async Task Run_OptedInFilingStillNarrowed_IsReenrolledAndHealed()
     {
@@ -281,6 +319,50 @@ public class NportFilingReprocessManagerTests
         await secClient.DidNotReceive().GetDocumentContent(Arg.Any<string>(), Arg.Any<string>());
     }
 
+    // A version that only adds a fact shown for a fund's newest report re-reads that report and
+    // leaves the rest of the series' history as stored.
+    [Fact]
+    public async Task Run_FilingsAtTheWholeHistoryVersion_RereadsOnlyTheReportTheSeriesServes()
+    {
+        var (manager, dbContext, secClient) = CreateManagerWithDeps();
+        var stock = SeedStock(dbContext);
+        var older = SeedFiling(
+            dbContext,
+            stock,
+            NportFiling.WholeHistoryParserVersion,
+            "0001104659-26-000098"
+        );
+        var served = SeedFiling(dbContext, stock, NportFiling.WholeHistoryParserVersion);
+        dbContext.Add(
+            new FundSeries
+            {
+                IdentityKey = $"cs:{stock.Id}",
+                Slug = "big-tech-index-etf",
+                SeriesId = "S000087771",
+                EquityIssuerId = stock.Id,
+                LatestNportFilingId = served.Id,
+            }
+        );
+        dbContext.SaveChanges();
+        dbContext.ChangeTracker.Clear();
+        secClient
+            .GetDocumentContent(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(ValidNportSubmission);
+
+        var result = await manager.Run();
+
+        result.Total.Should().Be(1);
+        result.Processed.Should().Be(1);
+        await secClient
+            .DidNotReceive()
+            .GetDocumentContent(older.AccessionNumber, Arg.Any<string>());
+        var versions = await dbContext
+            .Set<NportFiling>()
+            .ToDictionaryAsync(f => f.AccessionNumber, f => f.ParserVersion);
+        versions[served.AccessionNumber].Should().Be(NportFiling.CurrentParserVersion);
+        versions[older.AccessionNumber].Should().Be(NportFiling.WholeHistoryParserVersion);
+    }
+
     // ── Helpers ──
 
     private static IReadOnlySet<string> SeriesSet(params string[] seriesIds) =>
@@ -340,14 +422,15 @@ public class NportFilingReprocessManagerTests
     private static NportFiling SeedFiling(
         Equibles.Data.EquiblesFinancialDbContext dbContext,
         EquityIssuer stock,
-        int parserVersion
+        int parserVersion,
+        string accessionNumber = "0001104659-26-000099"
     )
     {
         var filing = new NportFiling
         {
             Id = Guid.NewGuid(),
             EquityIssuerId = stock.Id,
-            AccessionNumber = "0001104659-26-000099",
+            AccessionNumber = accessionNumber,
             FilingDate = new DateOnly(2026, 3, 30),
             ReportPeriodDate = new DateOnly(2026, 2, 28),
             ReportPeriodEnd = new DateOnly(2026, 2, 28),
@@ -459,6 +542,76 @@ public class NportFilingReprocessManagerTests
                 <assetCat>EC</assetCat>
                 <issuerCat>CORP</issuerCat>
                 <invCountry>US</invCountry>
+              </invstOrSec>
+            </invstOrSecs>
+          </formData>
+        </edgarSubmission>
+        </XML>
+        </TEXT>
+        </DOCUMENT>
+        </SEC-DOCUMENT>
+        """;
+
+    // Linde stated by ISIN alone (masked and left out), Amcor's ISIN (listed only abroad), and a
+    // real untracked CUSIP beside Linde's ISIN.
+    private const string IsinOnlySubmission = """
+        <SEC-DOCUMENT>0001104659-26-000099.txt : 20260330
+        <DOCUMENT>
+        <TYPE>NPORT-P
+        <TEXT>
+        <XML>
+        <?xml version="1.0" encoding="UTF-8"?>
+        <edgarSubmission xmlns="http://www.sec.gov/edgar/nport">
+          <headerData>
+            <submissionType>NPORT-P</submissionType>
+          </headerData>
+          <formData>
+            <genInfo>
+              <regName>ETF Opportunities Trust</regName>
+              <seriesName>Big Tech Index ETF</seriesName>
+              <seriesId>S000087771</seriesId>
+              <repPdEnd>2026-08-31</repPdEnd>
+              <repPdDate>2026-02-28</repPdDate>
+              <isFinalFiling>N</isFinalFiling>
+            </genInfo>
+            <fundInfo>
+              <netAssets>100.00</netAssets>
+            </fundInfo>
+            <invstOrSecs>
+              <invstOrSec>
+                <name>Linde Masked</name>
+                <cusip>000000000</cusip>
+                <identifiers><isin value="IE000S9YS762"/></identifiers>
+                <balance>1</balance>
+                <units>NS</units>
+                <valUSD>1</valUSD>
+                <assetCat>EC</assetCat>
+              </invstOrSec>
+              <invstOrSec>
+                <name>Linde Empty</name>
+                <identifiers><isin value="IE000S9YS762"/></identifiers>
+                <balance>2</balance>
+                <units>NS</units>
+                <valUSD>2</valUSD>
+                <assetCat>EC</assetCat>
+              </invstOrSec>
+              <invstOrSec>
+                <name>Amcor</name>
+                <cusip>000000000</cusip>
+                <identifiers><isin value="JE00BV7DQ550"/></identifiers>
+                <balance>3</balance>
+                <units>NS</units>
+                <valUSD>3</valUSD>
+                <assetCat>EC</assetCat>
+              </invstOrSec>
+              <invstOrSec>
+                <name>Untracked Cusip</name>
+                <cusip>123456789</cusip>
+                <identifiers><isin value="IE000S9YS762"/></identifiers>
+                <balance>4</balance>
+                <units>NS</units>
+                <valUSD>4</valUSD>
+                <assetCat>EC</assetCat>
               </invstOrSec>
             </invstOrSecs>
           </formData>

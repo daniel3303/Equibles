@@ -7,8 +7,8 @@ using Microsoft.Extensions.Logging;
 
 namespace Equibles.Integrations.Gleif;
 
-// Name search and parent links for organizations a document names. A search hit only ranks a candidate for
-// the caller's own verified decision; a legal name is never an identity by itself.
+// Name search, parent and fund links, and ISIN issuers for organizations a document or listing names. A search hit
+// only ranks a candidate for the caller's own verified decision; a legal name is never an identity by itself.
 public partial class GleifEntityClient
 {
     public const int MaxSearchResults = 20;
@@ -169,7 +169,7 @@ public partial class GleifEntityClient
 
     // The one active legal entity a national register files under this registration authority and number, or null
     // when GLEIF holds none, several, or more than one page of candidates; a name is never consulted.
-    public virtual async Task<GleifEntity> GetRegistered(
+    public virtual Task<GleifEntity> GetRegistered(
         string registrationAuthorityId,
         string registeredAs,
         CancellationToken cancellationToken = default
@@ -180,6 +180,44 @@ public partial class GleifEntityClient
                 "A GLEIF registration authority id is required.",
                 nameof(registrationAuthorityId)
             );
+        return Registered(
+            registeredAs,
+            entity => entity.RegistrationAuthorityId == registrationAuthorityId,
+            cancellationToken
+        );
+    }
+
+    // The one active legal entity of a jurisdiction that any register files under this number, or null when GLEIF
+    // holds none, several, or more than one page of candidates. For a national number that several registers of
+    // one country file, as Brazil's CNPJ is under the federal revenue and each state's board of trade.
+    public virtual Task<GleifEntity> GetRegisteredInJurisdiction(
+        string countryCode,
+        string registeredAs,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (!CountryCode().IsMatch(countryCode ?? ""))
+            throw new ArgumentException(
+                "An ISO 3166 country code is required.",
+                nameof(countryCode)
+            );
+        // A legal jurisdiction is a country, or one of its subdivisions written after a hyphen.
+        return Registered(
+            registeredAs,
+            entity =>
+                entity.Jurisdiction == countryCode
+                || entity.Jurisdiction?.StartsWith(countryCode + "-", StringComparison.Ordinal)
+                    == true,
+            cancellationToken
+        );
+    }
+
+    private async Task<GleifEntity> Registered(
+        string registeredAs,
+        Func<GleifEntity, bool> files,
+        CancellationToken cancellationToken
+    )
+    {
         if (string.IsNullOrWhiteSpace(registeredAs) || registeredAs.Length > MaxQueryLength)
             throw new ArgumentException("A registered number is required.", nameof(registeredAs));
         var source = new Uri(
@@ -206,7 +244,7 @@ public partial class GleifEntityClient
                 var matches = data.EnumerateArray()
                     .Select(record => Entity(record, null))
                     .Where(entity =>
-                        entity.RegistrationAuthorityId == registrationAuthorityId
+                        files(entity)
                         && entity.RegisteredAs == registeredAs
                         && entity.EntityStatus == "ACTIVE"
                         && entity.RegistrationStatus is "ISSUED" or "LAPSED"
@@ -222,16 +260,57 @@ public partial class GleifEntityClient
     public virtual Task<GleifEntity> GetDirectParent(
         string lei,
         CancellationToken cancellationToken = default
-    ) => GetParent(lei, "direct-parent", cancellationToken);
+    ) => GetRelated(lei, "direct-parent", cancellationToken);
 
     // The top of the entity's consolidation chain, or null when GLEIF records none (Alphabet has no parent);
     // the same LEI rule as GetDirectParent applies.
     public virtual Task<GleifEntity> GetUltimateParent(
         string lei,
         CancellationToken cancellationToken = default
-    ) => GetParent(lei, "ultimate-parent", cancellationToken);
+    ) => GetRelated(lei, "ultimate-parent", cancellationToken);
 
-    private async Task<GleifEntity> GetParent(
+    // The management company GLEIF records for a fund, or null when it records none; the same LEI rule as
+    // GetDirectParent applies.
+    public virtual Task<GleifEntity> GetFundManager(
+        string lei,
+        CancellationToken cancellationToken = default
+    ) => GetRelated(lei, "fund-manager", cancellationToken);
+
+    // The umbrella fund GLEIF records for a sub-fund, or null when it records none; the same LEI rule as
+    // GetDirectParent applies.
+    public virtual Task<GleifEntity> GetUmbrellaFund(
+        string lei,
+        CancellationToken cancellationToken = default
+    ) => GetRelated(lei, "umbrella-fund", cancellationToken);
+
+    // The one legal entity GLEIF relates the ISIN to, or null when it relates none or several: several name no
+    // single issuer for the security.
+    public virtual async Task<GleifEntity> GetIsinIssuer(
+        string isin,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (!InternationalSecurityIdentifiers.IsValidIsin(isin))
+            throw new ArgumentException("A complete ISIN is required.", nameof(isin));
+        var source = new Uri(
+            GleifHttp.Origin,
+            "/api/v1/lei-records?filter%5Bisin%5D=" + Uri.EscapeDataString(isin)
+        );
+        var body = await GleifHttp.Read(_httpClient, source, _logger, cancellationToken);
+        return Parse(
+            body,
+            "GLEIF ISIN response has an invalid structure.",
+            root =>
+            {
+                var data = root.GetProperty("data");
+                if (data.ValueKind != JsonValueKind.Array)
+                    throw new InvalidDataException("GLEIF data must be an array.");
+                return data.GetArrayLength() == 1 ? Entity(data[0], null) : null;
+            }
+        );
+    }
+
+    private async Task<GleifEntity> GetRelated(
         string lei,
         string relationship,
         CancellationToken cancellationToken
@@ -249,14 +328,14 @@ public partial class GleifEntityClient
         {
             return null;
         }
-        var parent = Parse(
+        var related = Parse(
             body,
-            "GLEIF parent response has an invalid structure.",
+            $"GLEIF {relationship} response has an invalid structure.",
             root => Entity(root.GetProperty("data"), source)
         );
-        if (parent.LegalEntityIdentifier == lei)
-            throw new InvalidDataException("GLEIF named an entity as its own parent.");
-        return parent;
+        if (related.LegalEntityIdentifier == lei)
+            throw new InvalidDataException($"GLEIF named an entity as its own {relationship}.");
+        return related;
     }
 
     private static T Parse<T>(string body, string invalid, Func<JsonElement, T> read)
@@ -388,4 +467,7 @@ public partial class GleifEntityClient
 
     [GeneratedRegex("^RA[0-9]{6}$")]
     private static partial Regex RegistrationAuthority();
+
+    [GeneratedRegex("^[A-Z]{2}$")]
+    private static partial Regex CountryCode();
 }

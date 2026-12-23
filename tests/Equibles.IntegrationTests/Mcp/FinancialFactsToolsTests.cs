@@ -3,11 +3,16 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Mcp;
+using Equibles.Media.Repositories;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Mcp.Captures;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.Mcp.Tools;
+using Equibles.Sec.Repositories;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -20,12 +25,13 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
 
     private FinancialFactsTools Sut() =>
         new(
-            new FinancialFactRepository(DbContext),
+            new StatementFactRepository(DbContext),
             new FinancialConceptRepository(DbContext),
             new EquityIssuerRepository(DbContext),
             new StockSplitRepository(DbContext),
             ErrorManager,
-            NullLogger<FinancialFactsTools>()
+            NullLogger<FinancialFactsTools>(),
+            new DocumentRepository(DbContext)
         );
 
     private static EquityIssuer Apple() =>
@@ -57,7 +63,8 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
         decimal value,
         DateOnly filed,
         DocumentType form,
-        string accn
+        string accn,
+        Document document = null
     )
     {
         DbContext
@@ -78,6 +85,7 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
                     Form = form,
                     FiledDate = filed,
                     AccessionNumber = accn,
+                    Document = document,
                 }
             );
     }
@@ -444,12 +452,47 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
             );
 
     [Fact]
+    public async Task GetFinancialFact_ReportedRevenue_OpensTheSourceFiling()
+    {
+        var issuer = await BroadcomAnnualReportSeed.Add(DbContext);
+        var report = DbContext.Set<Document>().Local.Single();
+        foreach (var fact in DbContext.Set<FinancialFact>().Local)
+        {
+            fact.DocumentId = report.Id;
+        }
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var result = await Sut().GetFinancialFact("AVGO", "revenue");
+
+        result
+            .Should()
+            .Contain("$63,887,000,000")
+            .And.Contain("| documentId |")
+            .And.Contain("ReadDocumentLines")
+            .And.Contain("SearchDocument");
+        var row = result.Split('\n').Single(line => line.Contains("$63,887,000,000"));
+        var id = Guid.Parse(row.Split('|')[^2].Trim());
+        id.Should().Be(report.Id);
+        var reader = new DocumentTextTools(
+            new DocumentRepository(DbContext),
+            ErrorManager,
+            FileManagerTestFactory.Create(new FileRepository(DbContext)),
+            NullLogger<DocumentTextTools>()
+        );
+        var lines = await reader.ReadDocumentLines(id, 1, 1);
+        lines.Should().Contain(issuer.Name).And.Contain("2025-12-18").And.Contain("1 │ 10-K");
+    }
+
+    [Fact]
     public async Task GetFinancialFact_RestatementAndTagSwitch_LatestRestatedAcrossAliasTags()
     {
         EquityIssuer stock = Apple();
         DbContext.Set<EquityIssuer>().Add(stock);
         var revenues = AddConcept("Revenues");
         var asc606 = AddConcept("RevenueFromContractWithCustomerExcludingAssessedTax");
+        var original = FactDocumentSeed.Filing(stock, DocumentType.TenK, "Revenue 300 billion");
+        var revised = FactDocumentSeed.Filing(stock, DocumentType.TenK, "Revenue 320 billion");
         // FY2022 under the old tag, reported then restated.
         AddFact(
             stock,
@@ -459,7 +502,8 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
             300_000_000_000m,
             new DateOnly(2023, 1, 15),
             DocumentType.TenK,
-            "a-2022-orig"
+            "a-2022-orig",
+            original
         );
         AddFact(
             stock,
@@ -469,7 +513,8 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
             320_000_000_000m,
             new DateOnly(2023, 8, 1),
             DocumentType.TenK,
-            "a-2022-restate"
+            "a-2022-restate",
+            revised
         );
         // FY2023 under the ASC 606 tag — same alias 'revenue'.
         AddFact(
@@ -484,8 +529,22 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
         );
         await DbContext.SaveChangesAsync();
 
+        using var scope = McpResultCapture.Begin();
         var result = await Sut().GetFinancialFact("AAPL", "revenue");
 
+        // The card reads the same rows the table prints, newest first.
+        var capture = scope.Get<FinancialFactHistoryCapture>();
+        capture
+            .Rows.Select(row => (row.FiscalYear, row.Value))
+            .Should()
+            .Equal((2023, 400_000_000_000m), (2022, 320_000_000_000m));
+        capture.TotalPeriods.Should().Be(2);
+        capture.Rows.Select(row => row.DocumentId).Should().Equal(null, revised.Id);
+        result
+            .Should()
+            .Contain($"| a-2022-restate | {revised.Id} |")
+            .And.NotContain(original.Id.ToString());
+        result.Should().Contain("| a-2023 |  |");
         // Newest period first; the alias spans both tags.
         result.Should().Contain("| 2023-01-01 | 2023-12-31 | 2023 | FY | $400,000,000,000 |");
         result.Should().Contain("| 2022-01-01 | 2022-12-31 | 2022 | FY | $320,000,000,000 |");
@@ -493,6 +552,51 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
         var idx2023 = result.IndexOf("2023-12-31", StringComparison.Ordinal);
         var idx2022 = result.IndexOf("2022-12-31", StringComparison.Ordinal);
         idx2023.Should().BeLessThan(idx2022, "rows are ordered newest period first");
+
+        var first = await Sut().GetFinancialFact("AAPL", "revenue", asOriginallyReported: true);
+        first
+            .Should()
+            .Contain($"| a-2022-orig | {original.Id} |")
+            .And.NotContain(revised.Id.ToString());
+    }
+
+    // The card states the cut without the answer's advice on arguments, which only a model can act on.
+    [Fact]
+    public async Task GetFinancialFact_TruncatedHistory_CardNoteStatesTheCut()
+    {
+        EquityIssuer stock = Apple();
+        DbContext.Set<EquityIssuer>().Add(stock);
+        var revenues = AddConcept("Revenues");
+        AddFact(
+            stock,
+            revenues,
+            2022,
+            SecFiscalPeriod.FullYear,
+            320_000_000_000m,
+            new DateOnly(2023, 1, 15),
+            DocumentType.TenK,
+            "a-2022"
+        );
+        AddFact(
+            stock,
+            revenues,
+            2023,
+            SecFiscalPeriod.FullYear,
+            400_000_000_000m,
+            new DateOnly(2024, 1, 15),
+            DocumentType.TenK,
+            "a-2023"
+        );
+        await DbContext.SaveChangesAsync();
+
+        using var scope = McpResultCapture.Begin();
+        var result = await Sut().GetFinancialFact("AAPL", "revenue", maxResults: 1);
+
+        result.Should().Contain("Showing first 1 of 2 results - raise maxResults to see more.");
+        scope
+            .Get<FinancialFactHistoryCapture>()
+            .Notes.Should()
+            .Contain("Showing the newest 1 of 2 periods.");
     }
 
     [Fact]
@@ -698,5 +802,115 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
         var result = await Sut().GetFinancialFact("AAPL", "   ");
 
         result.Should().Contain("A concept is required");
+    }
+
+    [Fact]
+    public async Task GetFinancialFact_CompanyWithNoFacts_SaysNoneAreOnRecord()
+    {
+        DbContext.Set<EquityIssuer>().Add(Apple());
+        AddConcept("GrossProfit");
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetFinancialFact("AAPL", "gross-profit");
+
+        result
+            .Should()
+            .Be(
+                "No 'gross-profit' data found for AAPL with the given filters. "
+                    + "No reported financial statements are held for AAPL. This is a gap in coverage, not a failed call: retrying gives the same answer, and it does not mean the company reports none."
+            );
+    }
+
+    // The lines named are the issuer's own tagged lines of the alias's statement, the first six
+    // in catalog order; a line on another statement is never named.
+    [Fact]
+    public async Task GetFinancialFact_AliasTheFilingsNeverTag_NamesTheStatementLinesTheyDoTag()
+    {
+        EquityIssuer stock = Apple();
+        DbContext.Set<EquityIssuer>().Add(stock);
+        AddConcept("GrossProfit");
+        string[] tags =
+        [
+            "Assets",
+            "EarningsPerShareDiluted",
+            "NetIncomeLoss",
+            "IncomeTaxExpenseBenefit",
+            "OperatingIncomeLoss",
+            "ResearchAndDevelopmentExpense",
+            "CostOfRevenue",
+            "Revenues",
+        ];
+        foreach (var tag in tags)
+        {
+            AddFact(
+                stock,
+                AddConcept(tag),
+                2024,
+                SecFiscalPeriod.FullYear,
+                1_000_000m,
+                new DateOnly(2025, 2, 1),
+                DocumentType.TenK,
+                tag
+            );
+        }
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetFinancialFact("AAPL", "gross-profit");
+
+        result
+            .Should()
+            .Be(
+                "No 'gross-profit' data found for AAPL with the given filters. "
+                    + "Its filings on record tag no 'gross-profit' line; the income statement lines they tag "
+                    + "include 'revenue', 'cost-of-revenue', 'research-and-development', 'operating-income', "
+                    + "'income-tax', 'net-income'."
+            );
+    }
+
+    [Theory]
+    [InlineData("2026-01-01", null, null, "")]
+    [InlineData(null, "Q1", null, "")]
+    [InlineData(null, null, "10-Q", ", filed on 10-K")]
+    public async Task GetFinancialFact_FiltersCutEveryRow_StatesWhatIsOnRecord(
+        string fromDate,
+        string fiscalPeriod,
+        string form,
+        string filedOn
+    )
+    {
+        EquityIssuer stock = Apple();
+        DbContext.Set<EquityIssuer>().Add(stock);
+        var revenues = AddConcept("Revenues");
+        foreach (var year in new[] { 2022, 2023, 2024 })
+        {
+            AddFact(
+                stock,
+                revenues,
+                year,
+                SecFiscalPeriod.FullYear,
+                100_000_000m * year,
+                new DateOnly(year + 1, 2, 1),
+                DocumentType.TenK,
+                $"revenue-{year}"
+            );
+        }
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut()
+            .GetFinancialFact(
+                "AAPL",
+                "revenue",
+                form: form,
+                fromDate: fromDate,
+                fiscalPeriod: fiscalPeriod
+            );
+
+        result
+            .Should()
+            .Be(
+                "No 'revenue' data found for AAPL with the given filters. "
+                    + "Rows on record for 'revenue' have period ends from 2022-12-31 to 2024-12-31 "
+                    + $"and fiscal periods FY{filedOn}."
+            );
     }
 }

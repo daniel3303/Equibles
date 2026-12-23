@@ -103,6 +103,7 @@ public class StockBeneficialOwnershipReader
                 {
                     FilerName = p.HolderName,
                     FilerCik = CikNormalizer.Canonicalize(p.HolderCik),
+                    StoredFilerCik = p.HolderCik,
                     FilingType = p.FilingType,
                     IsAmendment = p.IsAmendment,
                     EventDate = p.EventDate,
@@ -116,6 +117,13 @@ public class StockBeneficialOwnershipReader
                     PriorEventDate = prior == null ? null : p.PriorEventDate,
                     SplitUnresolved = scope.SplitUnresolved(p.EventDate, p.ListedTicker),
                     HasCoverPage = p.HasCoverPage,
+                    Status = Schedule13DGStatus.Of(
+                        shares,
+                        p.PercentOfClass,
+                        p.EventDate,
+                        today,
+                        Schedule13DGStatus.IsListed(stock)
+                    ),
                     Persons = (
                         p.AccessionNumber != null
                             ? personsByAccession.GetValueOrDefault(p.AccessionNumber) ?? []

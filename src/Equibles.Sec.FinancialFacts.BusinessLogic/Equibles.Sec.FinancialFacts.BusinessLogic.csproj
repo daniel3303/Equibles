@@ -2,6 +2,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Equibles.UnitTests" />
     <InternalsVisibleTo Include="Equibles.IntegrationTests" />
+    <InternalsVisibleTo Include="Equibles.Sec.FinancialFacts.Mcp" />
   </ItemGroup>
 
   <ItemGroup>
@@ -11,9 +12,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Equibles.CommonStocks.Repositories\Equibles.CommonStocks.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.Core\Equibles.Core.csproj" />
     <ProjectReference Include="..\Equibles.CorporateActions.Repositories\Equibles.CorporateActions.Repositories.csproj" />
+    <ProjectReference Include="..\Equibles.Holdings.Repositories\Equibles.Holdings.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.Sec.FinancialFacts.Data\Equibles.Sec.FinancialFacts.Data.csproj" />
     <ProjectReference Include="..\Equibles.Sec.FinancialFacts.Repositories\Equibles.Sec.FinancialFacts.Repositories.csproj" />
+    <ProjectReference Include="..\Equibles.Sec.Repositories\Equibles.Sec.Repositories.csproj" />
   </ItemGroup>
 </Project>

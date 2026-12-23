@@ -1,3 +1,5 @@
+using Equibles.CommonStocks.Data.Models;
+
 namespace Equibles.Sec.Data.Models;
 
 /// <summary>The kind of SEC form, for surfaces that group or describe forms.</summary>
@@ -8,6 +10,7 @@ public enum SecFormFamily
     Proxy,
     Registration,
     TenderOffer,
+    BusinessCombination,
     LateFilingNotice,
     AnnualReportToHolders,
     Ownership,
@@ -28,6 +31,13 @@ public sealed record SecForm(
     /// <summary>Ownership, offering and fund forms are parsed into their own datasets, never stored as documents.</summary>
     public bool IsDocument =>
         Family is not (SecFormFamily.Ownership or SecFormFamily.Offering or SecFormFamily.Fund);
+
+    /// <summary>
+    /// A filer with no listing yet (an IPO registrant) is followed for its registration statements only, so
+    /// the lanes that read periodic, current and ownership filings never meet a company without a listing.
+    /// </summary>
+    public bool SyncsFor(EquityIssuer issuer) =>
+        issuer.Presentation != null || Family == SecFormFamily.Registration;
 }
 
 /// <summary>
@@ -46,6 +56,11 @@ public static class SecForms
         new(DocumentType.TwentyFa, SecFormFamily.Periodic, DocumentType.TwentyF),
         new(DocumentType.FortyF, SecFormFamily.Periodic),
         new(DocumentType.FortyFa, SecFormFamily.Periodic, DocumentType.FortyF),
+        // A registered fund reports to its shareholders on N-CSR and N-CSRS where a company files 10-K and 10-Q.
+        new(DocumentType.NCsr, SecFormFamily.Periodic),
+        new(DocumentType.NCsrA, SecFormFamily.Periodic, DocumentType.NCsr),
+        new(DocumentType.NCsrs, SecFormFamily.Periodic),
+        new(DocumentType.NCsrsA, SecFormFamily.Periodic, DocumentType.NCsrs),
         new(DocumentType.EightK, SecFormFamily.Current),
         new(DocumentType.EightKa, SecFormFamily.Current, DocumentType.EightK),
         new(DocumentType.SixK, SecFormFamily.Current),
@@ -71,6 +86,8 @@ public static class SecForms
         new(DocumentType.FThreeAsr, SecFormFamily.Registration),
         new(DocumentType.FFour, SecFormFamily.Registration),
         new(DocumentType.FFourA, SecFormFamily.Registration, DocumentType.FFour),
+        // The final prospectus of a priced offering (Rule 424(b)(4)): an IPO's price, share count and underwriters.
+        new(DocumentType.FinalProspectus, SecFormFamily.Registration),
         new(DocumentType.TenderOfferThirdParty, SecFormFamily.TenderOffer),
         new(
             DocumentType.TenderOfferThirdPartyA,
@@ -90,6 +107,7 @@ public static class SecForms
             SecFormFamily.TenderOffer,
             DocumentType.TenderOfferResponse
         ),
+        new(DocumentType.BusinessCombinationCommunication, SecFormFamily.BusinessCombination),
         new(DocumentType.LateTenK, SecFormFamily.LateFilingNotice),
         new(DocumentType.LateTenQ, SecFormFamily.LateFilingNotice),
         new(DocumentType.LateTwentyF, SecFormFamily.LateFilingNotice),
@@ -104,6 +122,30 @@ public static class SecForms
         new(DocumentType.Form144, SecFormFamily.Ownership),
         new(DocumentType.FormD, SecFormFamily.Offering),
         new(DocumentType.FormDa, SecFormFamily.Offering, DocumentType.FormD),
+        // Read market-wide from the daily index into crowdfunding notices, never through an issuer's feed.
+        new(DocumentType.FormC, SecFormFamily.Offering, SyncedByDefault: false),
+        new(
+            DocumentType.FormCa,
+            SecFormFamily.Offering,
+            DocumentType.FormC,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.FormCu, SecFormFamily.Offering, SyncedByDefault: false),
+        new(
+            DocumentType.FormCuA,
+            SecFormFamily.Offering,
+            DocumentType.FormCu,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.FormCar, SecFormFamily.Offering, SyncedByDefault: false),
+        new(
+            DocumentType.FormCarA,
+            SecFormFamily.Offering,
+            DocumentType.FormCar,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.FormCtr, SecFormFamily.Offering, SyncedByDefault: false),
+        new(DocumentType.FormCw, SecFormFamily.Offering, SyncedByDefault: false),
         new(DocumentType.NCen, SecFormFamily.Fund),
         new(DocumentType.NCenA, SecFormFamily.Fund, DocumentType.NCen),
         new(DocumentType.NportP, SecFormFamily.Fund),

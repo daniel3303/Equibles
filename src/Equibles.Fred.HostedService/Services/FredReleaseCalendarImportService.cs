@@ -1,12 +1,11 @@
-using System.Globalization;
 using Equibles.Core.AutoWiring;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Fred.Data.Models;
+using Equibles.Fred.HostedService.UsSchedules;
 using Equibles.Fred.Repositories;
 using Equibles.Integrations.Fred;
 using Equibles.Integrations.Fred.Contracts;
-using Equibles.Integrations.Fred.Models;
 using Equibles.Worker;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,32 +14,41 @@ using Microsoft.Extensions.Logging;
 namespace Equibles.Fred.HostedService.Services;
 
 /// <summary>
-/// Imports the FRED release calendar: links each stored series to its parent
-/// release (/fred/series/release) and upserts the scheduled and realized
-/// publication dates of every tracked release (/fred/releases/dates). Runs
-/// after the observation import in the same scraper cycle.
+/// Imports the US release calendar: links each stored series to its parent
+/// release (/fred/series/release) and keeps the scheduled and realized
+/// publication dates of every tracked release. It is the only writer of those
+/// dates, and merges what the agencies, FRED and the budget office publish
+/// before it stores, since FRED alone lists no date of the next year until late.
+/// Runs after the observation import in the same scraper cycle.
 /// </summary>
 [Service]
 public class FredReleaseCalendarImportService : IImporter
 {
-    private const int InsertBatchSize = 1000;
+    // Any run of this many days holds a Saturday and the Sunday after it.
+    private const int DaysHoldingAWeekend = 8;
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<FredReleaseCalendarImportService> _logger;
     private readonly IFredClient _fredClient;
+    private readonly UsReleaseScheduleReader _usSchedules;
     private readonly ErrorReporter _errorReporter;
+    private readonly TimeProvider _timeProvider;
 
     public FredReleaseCalendarImportService(
         IServiceScopeFactory scopeFactory,
         ILogger<FredReleaseCalendarImportService> logger,
         IFredClient fredClient,
-        ErrorReporter errorReporter
+        UsReleaseScheduleReader usSchedules,
+        ErrorReporter errorReporter,
+        TimeProvider timeProvider = null
     )
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
         _fredClient = fredClient;
+        _usSchedules = usSchedules;
         _errorReporter = errorReporter;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public async Task Import(CancellationToken cancellationToken)
@@ -84,9 +92,16 @@ public class FredReleaseCalendarImportService : IImporter
         using (var scope = _scopeFactory.CreateScope())
         {
             var seriesRepo = scope.ServiceProvider.GetRequiredService<FredSeriesRepository>();
+            // The calendar covers US releases: a series from another publisher has no FRED release
+            // to ask for (FRED would refuse its id and end the cycle), and a Canadian series on FRED
+            // belongs to an OECD or BIS release, not the US calendar.
             unlinkedSeries = await seriesRepo
                 .GetAll()
-                .Where(s => s.FredReleaseId == null)
+                .Where(s =>
+                    s.FredReleaseId == null
+                    && s.Source == IndicatorSource.Fred
+                    && s.CountryCode == "US"
+                )
                 .ToListAsync(cancellationToken);
         }
 
@@ -150,14 +165,17 @@ public class FredReleaseCalendarImportService : IImporter
         using (var scope = _scopeFactory.CreateScope())
         {
             var releaseRepo = scope.ServiceProvider.GetRequiredService<FredReleaseRepository>();
-            var releases = await releaseRepo.GetAll().ToListAsync(cancellationToken);
+            var releases = await releaseRepo
+                .GetAll()
+                .Where(r => r.Source == IndicatorSource.Fred)
+                .ToListAsync(cancellationToken);
 
             // Re-stamp importance from the curated map every cycle so editing the map
             // heals releases that were stored before their entry existed (or changed).
             var restamped = 0;
             foreach (var release in releases)
             {
-                var importance = CuratedReleaseImportanceRegistry.Resolve(release.ReleaseId);
+                var importance = CuratedReleaseImportanceRegistry.Resolve(release.ReleaseId!.Value);
                 if (release.Importance == importance)
                     continue;
                 release.Importance = importance;
@@ -172,7 +190,7 @@ public class FredReleaseCalendarImportService : IImporter
                 );
             }
 
-            trackedReleases = releases.ToDictionary(r => r.ReleaseId, r => r.Id);
+            trackedReleases = releases.ToDictionary(r => r.ReleaseId!.Value, r => r.Id);
         }
 
         if (trackedReleases.Count == 0)
@@ -181,25 +199,121 @@ public class FredReleaseCalendarImportService : IImporter
             return;
         }
 
-        // One cheap per-release call per tracked release instead of paging the global
-        // /fred/releases/dates feed: FRED reliably 504s that feed at offset >= 1000, and
-        // a single failed page aborted the whole cycle — the calendar then froze at its
-        // last successful import. The per-release endpoint answers instantly, and a
-        // failing release only skips that release, never the cycle. realtimeStart mirrors
-        // the global feed's default window (first day of the current month onward);
-        // without it the per-release endpoint returns all history back to 1776.
-        var utcToday = DateTime.UtcNow;
-        var realtimeStart = new DateOnly(utcToday.Year, utcToday.Month, 1);
+        var today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
+        var windowStart = WindowStart(today);
+        var fred = await ReadFred(trackedReleases.Keys, windowStart, cancellationToken);
+        var published = await _usSchedules.Read(today, cancellationToken);
 
-        var parsed = new List<(Guid ReleaseId, DateOnly Date)>();
-        foreach (var (fredReleaseId, releaseId) in trackedReleases.OrderBy(r => r.Key))
+        using var storeScope = _scopeFactory.CreateScope();
+        var dateRepo = storeScope.ServiceProvider.GetRequiredService<FredReleaseDateRepository>();
+        var releaseIds = trackedReleases.Values.ToList();
+        // FRED's own answer decides how far back to compare, so a day it lists from before the
+        // window is not stored twice.
+        var storedFrom = fred.Values.SelectMany(listing => listing.Dates).Append(windowStart).Min();
+        var stored = (
+            await dateRepo
+                .GetAll()
+                .Where(d => releaseIds.Contains(d.FredReleaseId) && d.Date >= storedFrom)
+                .ToListAsync(cancellationToken)
+        ).ToLookup(d => d.FredReleaseId);
+
+        var added = new List<FredReleaseDate>();
+        var removed = new List<FredReleaseDate>();
+        // An agency outranks FRED, so without its answer nothing about its releases can be judged.
+        var judged = trackedReleases.Where(release =>
+            !published.UnreadReleases.Contains(release.Key)
+        );
+        foreach (var (fredReleaseId, releaseId) in judged)
+        {
+            var listing = fred[fredReleaseId];
+            var schedule = ReleaseScheduleMerge.Merge(
+                ByPrecedence(fredReleaseId, published, listing)
+            );
+            // Upcoming days follow the merged schedule. Past ones are history: FRED's are added,
+            // and none is removed but the fills of a release FRED carries forward.
+            var wanted = schedule
+                .Dates.Where(date => date >= today)
+                .Union(listing.Dates.Where(date => date < today))
+                .ToHashSet();
+            removed.AddRange(
+                stored[releaseId]
+                    .Where(date =>
+                        (date.Date >= today || listing.IsCarriedForward)
+                        && !wanted.Contains(date.Date)
+                        && !schedule.Dates.Contains(date.Date)
+                        && schedule.Covers(date.Date)
+                    )
+            );
+            wanted.ExceptWith(stored[releaseId].Select(date => date.Date));
+            added.AddRange(
+                wanted.Select(date => new FredReleaseDate
+                {
+                    FredReleaseId = releaseId,
+                    Date = date,
+                })
+            );
+        }
+
+        // One save, so a moved date is never missing or shown twice between two writes.
+        dateRepo.Delete(removed);
+        dateRepo.AddRange(added);
+        await dateRepo.SaveChanges();
+
+        _logger.LogInformation(
+            "Imported {Count} US release dates and removed {Removed} across {Releases} tracked releases",
+            added.Count,
+            removed.Count,
+            trackedReleases.Count
+        );
+    }
+
+    // The agency's own schedule, then FRED's calendar, then the budget office's yearly file. The
+    // file is not heard while FRED's answer for the release is unknown.
+    private static IEnumerable<ReleaseScheduleStatement> ByPrecedence(
+        int fredReleaseId,
+        UsReleaseSchedules published,
+        FredReleaseListing listing
+    )
+    {
+        if (published.Agencies.TryGetValue(fredReleaseId, out var agency))
+            yield return agency;
+        if (!listing.WasRead)
+            yield break;
+        if (listing.Statement is { } fred)
+            yield return fred;
+        if (published.BudgetOffice.TryGetValue(fredReleaseId, out var budgetOffice))
+            yield return budgetOffice;
+    }
+
+    // The current month onward, and always a whole weekend: a carried-forward release is known by
+    // one (FredReleaseListing), and a window without one would store its fills for a few days.
+    private static DateOnly WindowStart(DateOnly today)
+    {
+        var monthStart = new DateOnly(today.Year, today.Month, 1);
+        var weekendReach = today.AddDays(-DaysHoldingAWeekend);
+        return weekendReach < monthStart ? weekendReach : monthStart;
+    }
+
+    // One cheap call per tracked release instead of paging the global /fred/releases/dates feed:
+    // FRED reliably 504s that feed at offset >= 1000, and a single failed page aborted the whole
+    // cycle, which froze the calendar at its last successful import. A failing release only skips
+    // itself. Without a window start the endpoint returns all history back to 1776.
+    private async Task<Dictionary<int, FredReleaseListing>> ReadFred(
+        IEnumerable<int> fredReleaseIds,
+        DateOnly windowStart,
+        CancellationToken cancellationToken
+    )
+    {
+        var listings = new Dictionary<int, FredReleaseListing>();
+        foreach (var fredReleaseId in fredReleaseIds.Order())
         {
             cancellationToken.ThrowIfCancellationRequested();
-
-            List<FredReleaseDateRecord> records;
             try
             {
-                records = await _fredClient.GetReleaseDates(fredReleaseId, realtimeStart);
+                listings[fredReleaseId] = FredReleaseListing.Read(
+                    await _fredClient.GetReleaseDates(fredReleaseId, windowStart),
+                    windowStart
+                );
             }
             catch (HttpRequestException ex) when (ex is not FredUnavailableException)
             {
@@ -208,130 +322,9 @@ public class FredReleaseCalendarImportService : IImporter
                     "Failed to fetch FRED release dates for release {ReleaseId}, skipping it this cycle",
                     fredReleaseId
                 );
-                continue;
-            }
-
-            foreach (var record in records)
-            {
-                if (
-                    !DateOnly.TryParse(
-                        record.Date,
-                        CultureInfo.InvariantCulture,
-                        DateTimeStyles.None,
-                        out var date
-                    )
-                )
-                    continue;
-                parsed.Add((releaseId, date));
+                listings[fredReleaseId] = FredReleaseListing.Unread;
             }
         }
-
-        if (parsed.Count == 0)
-        {
-            _logger.LogDebug("No FRED release dates for tracked releases");
-            return;
-        }
-
-        // Drop releases whose value is merely carried forward every calendar day
-        // rather than published on scheduled announcement dates. With
-        // include_release_dates_with_no_data=true, FRED fills a "release date" for
-        // EVERY day — including weekends — for releases backed by a continuously
-        // carried-forward daily rate level (e.g. the FOMC Press Release driven by
-        // the DFEDTARL/DFEDTARU target range). The daily level update is not an
-        // announcement event, so projecting it onto the calendar produced a phantom
-        // "FOMC Press Release" entry on every single day (the only row on weekends).
-        //
-        // The defensible, data-only discriminator: no genuine statistical release
-        // (CPI, Employment Situation, GDP) — and no genuine business-day daily print
-        // (EFFR, SOFR, VIXCLS) — is ever published on a Saturday or Sunday. A release
-        // that FRED reports on any weekend day is therefore a 7-day carry-forward, not
-        // an announcement. We never model the 8 real FOMC meeting dates from this feed,
-        // so suppressing such a release entirely is the conservative correct outcome.
-        var carriedForwardReleases = parsed
-            .Where(p => p.Date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
-            .Select(p => p.ReleaseId)
-            .ToHashSet();
-
-        if (carriedForwardReleases.Count > 0)
-        {
-            var dropped = parsed.RemoveAll(p => carriedForwardReleases.Contains(p.ReleaseId));
-            _logger.LogDebug(
-                "Skipped {Count} carry-forward release dates across {Releases} continuously-updated releases",
-                dropped,
-                carriedForwardReleases.Count
-            );
-
-            // The skip above only guards new inserts; phantom rows persisted before a
-            // release was recognized as carry-forward would otherwise stay on the
-            // calendar forever (the import is insert-only). Purge them here.
-            await PurgeStoredDates(carriedForwardReleases, cancellationToken);
-
-            if (parsed.Count == 0)
-            {
-                _logger.LogDebug(
-                    "No scheduled FRED release dates after dropping carry-forward fills"
-                );
-                return;
-            }
-        }
-
-        var minDate = parsed.Min(p => p.Date);
-        var maxDate = parsed.Max(p => p.Date);
-
-        HashSet<(Guid, DateOnly)> existing;
-        using (var scope = _scopeFactory.CreateScope())
-        {
-            var dateRepo = scope.ServiceProvider.GetRequiredService<FredReleaseDateRepository>();
-            existing = (
-                await dateRepo
-                    .GetInRange(minDate, maxDate)
-                    .Select(d => new { d.FredReleaseId, d.Date })
-                    .ToListAsync(cancellationToken)
-            )
-                .Select(d => (d.FredReleaseId, d.Date))
-                .ToHashSet();
-        }
-
-        var newDates = parsed
-            .Where(p => !existing.Contains((p.ReleaseId, p.Date)))
-            .Distinct()
-            .Select(p => new FredReleaseDate { FredReleaseId = p.ReleaseId, Date = p.Date })
-            .ToList();
-
-        var totalInserted = await BatchPersister.Persist<
-            FredReleaseDate,
-            FredReleaseDateRepository
-        >(newDates, InsertBatchSize, _scopeFactory);
-
-        _logger.LogInformation(
-            "Imported {Count} FRED release dates across {Releases} tracked releases",
-            totalInserted,
-            trackedReleases.Count
-        );
-    }
-
-    private async Task PurgeStoredDates(
-        HashSet<Guid> releaseIds,
-        CancellationToken cancellationToken
-    )
-    {
-        using var scope = _scopeFactory.CreateScope();
-        var dateRepo = scope.ServiceProvider.GetRequiredService<FredReleaseDateRepository>();
-
-        var phantom = await dateRepo
-            .GetAll()
-            .Where(d => releaseIds.Contains(d.FredReleaseId))
-            .ToListAsync(cancellationToken);
-        if (phantom.Count == 0)
-            return;
-
-        dateRepo.Delete(phantom);
-        await dateRepo.SaveChanges();
-
-        _logger.LogInformation(
-            "Purged {Count} stored calendar dates of {Releases} carry-forward releases",
-            phantom.Count,
-            releaseIds.Count
-        );
+        return listings;
     }
 }

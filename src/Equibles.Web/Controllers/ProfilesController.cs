@@ -318,13 +318,13 @@ public class ProfilesController : BaseController
         {
             viewModel.Overlap = combinedOverlap;
 
-            // Consensus count per stock = number of funds whose slice has Value > 0. This is
-            // the primary sort key for the combined-portfolio view; the calculator already
-            // sorts by combined value, so we apply consensus on top as a stable secondary
-            // re-sort.
+            // Consensus count per stock = number of funds that report it (FundOverlapRow
+            // .HeldByCount). This is the primary sort key for the combined-portfolio view; the
+            // calculator already sorts by combined value, so we apply consensus on top as a
+            // stable secondary re-sort.
             foreach (var row in viewModel.Overlap.Rows)
             {
-                var heldBy = row.Slices.Count(s => s.Value > 0);
+                var heldBy = row.HeldByCount;
                 viewModel.FundsHoldingByStock[row] = heldBy;
             }
             viewModel.Overlap.Rows = viewModel
@@ -351,6 +351,7 @@ public class ProfilesController : BaseController
         var transactions = await _insiderTransactionRepository
             .GetByOwner(owner)
             .ExcludeHoldings()
+            .ExcludeRepeatedReports()
             .TakeMostRecent(transaction => transaction.TransactionDate, RecentRowLimit)
             .Select(transaction => new InsiderTradeRowViewModel
             {
@@ -530,7 +531,7 @@ public class ProfilesController : BaseController
     private Task<List<InstitutionalHolding>> LoadHoldingsByHolderWithStock(
         InstitutionalHolder holder,
         DateOnly reportDate
-    ) => _institutionalHoldingRepository.GetByHolderWithStock(holder, reportDate).ToListAsync();
+    ) => _institutionalHoldingRepository.Get13FByHolderWithStock(holder, reportDate).ToListAsync();
 
     private static DateOnly ResolveSelectedDate(DateOnly? requested, List<DateOnly> available) =>
         available.ResolveSelectedDateOrFirst(requested);

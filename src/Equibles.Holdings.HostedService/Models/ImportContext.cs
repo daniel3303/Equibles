@@ -1,15 +1,9 @@
 using System.IO.Compression;
+using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Holdings.HostedService.Services;
 
 namespace Equibles.Holdings.HostedService.Models;
-
-/// <summary>
-/// The exact security a filed CUSIP resolves to: the filer's <see cref="CommonStockId"/>,
-/// plus the listed ticker when the CUSIP identifies one of the filer's SECONDARY listings.
-/// Null <see cref="ListedTicker"/> = the primary security (or a retired alias of it).
-/// </summary>
-public readonly record struct CusipTarget(Guid CommonStockId, string ListedTicker);
 
 public class ImportContext
 {
@@ -53,7 +47,7 @@ public class ImportContext
     // whole (reportDate, filingType) slice.
     public Dictionary<string, HashSet<CusipTarget>> ScheduleAccessionTargets { get; set; } = [];
 
-    // Yahoo stock prices: (CommonStockId, ListedTicker, ReportDate) → closing price. The
+    // Stored stock prices: (CommonStockId, ListedTicker, ReportDate) → closing price. The
     // listing (null = primary series) is load-bearing: a sibling class trades at its own
     // price, and BRK-A priced at the BRK-B close is off by ~1500x with no guard firing.
     public Dictionary<(Guid, string, DateOnly), decimal> StockPrices { get; set; } = [];

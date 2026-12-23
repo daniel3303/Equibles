@@ -6,10 +6,10 @@ using Equibles.DelayedTrades.Data;
 using Equibles.DelayedTrades.Repositories;
 using Equibles.EquityMarkets.Data;
 using Equibles.EquityMarkets.Repositories;
+using Equibles.Prices.Data;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 using Equibles.TestSupport;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -23,7 +23,7 @@ internal sealed class DelayedTradeDbFixture
     private static readonly IModuleConfiguration[] Modules =
     [
         new CommonStocksModuleConfiguration(),
-        new YahooModuleConfiguration(),
+        new PricesModuleConfiguration(),
         new EquityMarketsModuleConfiguration(),
         new DelayedTradesModuleConfiguration(),
     ];
@@ -32,7 +32,7 @@ internal sealed class DelayedTradeDbFixture
     public IServiceScopeFactory ScopeFactory { get; }
     public IServiceProvider Services { get; }
 
-    public DelayedTradeDbFixture()
+    public DelayedTradeDbFixture(Action<IServiceCollection> configure = null)
     {
         var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString(), new InMemoryDatabaseRoot())
@@ -52,7 +52,9 @@ internal sealed class DelayedTradeDbFixture
         services.AddScoped<LatestDelayedTradeRepository>();
         services.AddScoped<DelayedTradeImportPartitionRepository>();
         services.AddScoped<DelayedTradeFileCaptureRepository>();
+        services.AddScoped<DelayedTradePendingVolumeRepository>();
         services.AddScoped<EquityMarketRegistrationRepository>();
+        configure?.Invoke(services);
         Services = services.BuildServiceProvider();
         ScopeFactory = Services.GetRequiredService<IServiceScopeFactory>();
     }

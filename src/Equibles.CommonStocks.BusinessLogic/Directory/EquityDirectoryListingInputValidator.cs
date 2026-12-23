@@ -15,7 +15,8 @@ internal static class EquityDirectoryListingInputValidator
     }
 
     private static bool Source(EquityDirectoryListingInput input) =>
-        Text(input.Source, 64)
+        input.ProvenIssuerId != Guid.Empty
+        && Text(input.Source, 64)
         && Text(input.SourceIssuerIdentifier, 128)
         && Text(input.IssuerName, 500)
         && input.IssuerNameAliases != null
@@ -35,6 +36,21 @@ internal static class EquityDirectoryListingInputValidator
         if (input.Isin != null && !InternationalSecurityIdentifiers.IsValidIsin(input.Isin))
             return false;
         if (input.Isin == null && input.SourceSecurityIdentifier == null)
+            return false;
+        if (
+            input.IsinSupersedesRecorded
+            && (input.Isin == null || input.SourceSecurityIdentifier == null)
+        )
+            return false;
+        if (
+            input.ReplacesIsin != null
+            && (
+                input.Isin == null
+                || input.ReplacesIsin == input.Isin
+                || input.DelistedOn != null
+                || !InternationalSecurityIdentifiers.IsValidIsin(input.ReplacesIsin)
+            )
+        )
             return false;
         if ((input.SourceSecurityIdentifier == null) != (input.SourceListingIdentifier == null))
             return false;
@@ -61,7 +77,19 @@ internal static class EquityDirectoryListingInputValidator
     {
         if (!Identifier(input.MarketIdentifierCode, 4) || !Identifier(input.MarketCountryCode, 2))
             return false;
-        return Text(input.Ticker, 32) && input.Ticker == input.Ticker.Trim();
+        return Text(input.Ticker, 32) && input.Ticker == input.Ticker.Trim() && Withdrawal(input);
+    }
+
+    // A retired line comes from no directory snapshot, is no home line, and was listed before it was delisted.
+    private static bool Withdrawal(EquityDirectoryListingInput input)
+    {
+        if (input.DelistedOn is not { } delistedOn)
+            return true;
+        var listedFirst = input.ListedOn is not { } listedOn || listedOn <= delistedOn;
+        return delistedOn != DateOnly.MinValue
+            && input.DirectorySnapshotId == null
+            && !input.HomeListing
+            && listedFirst;
     }
 
     private static bool Quotation(EquityDirectoryListingInput input) =>

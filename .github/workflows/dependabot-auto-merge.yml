@@ -1,0 +1,27 @@
+name: Dependabot auto-merge
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'daniel3303/Equibles'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read what the update changes
+        id: update
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98  # v3.1.0
+
+      # GitHub merges it only once every required check is green. A major version, which a security update can still
+      # bring, waits for a person. A merge made with this token starts no run on main; the next merge's run covers it.
+      - name: Merge it when the checks pass
+        if: steps.update.outputs.update-type != 'version-update:semver-major'
+        run: gh pr merge --auto --squash "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

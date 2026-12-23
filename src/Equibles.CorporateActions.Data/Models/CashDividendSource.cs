@@ -4,8 +4,9 @@ namespace Equibles.CorporateActions.Data.Models;
 
 public enum CashDividendSource
 {
-    [Display(Name = "Yahoo")]
-    Yahoo,
+    // Read from a price chart's event list; first so it keeps ordinal 0.
+    [Display(Name = "Chart feed")]
+    ChartFeed,
 
     [Display(Name = "Manual")]
     Manual,
@@ -13,4 +14,8 @@ public enum CashDividendSource
     // A non-primary external data integration configured by the hosting deployment.
     [Display(Name = "External")]
     External,
+
+    // The install's Equibles account, the primary price feed of a self-hosted install that mirrors it.
+    [Display(Name = "Equibles API")]
+    EquiblesApi,
 }

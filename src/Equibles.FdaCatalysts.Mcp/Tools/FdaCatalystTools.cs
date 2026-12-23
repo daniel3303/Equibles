@@ -2,6 +2,7 @@ using System.ComponentModel;
 using Equibles.Core.Extensions;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
+using Equibles.FdaCatalysts.Mcp.Models;
 using Equibles.FdaCatalysts.Repositories;
 using Equibles.Mcp;
 using Equibles.Mcp.Helpers;
@@ -33,15 +34,13 @@ public class FdaCatalystTools
         ReadOnly = true
     )]
     [Description(
-        "Get scheduled FDA advisory-committee (AdComm) meetings, sourced from the FDA.gov advisory-committee calendar, each with a link to its FDA meeting page. Defaults to meetings in the next 90 days; pass a date range to look further ahead. This is a forward-looking calendar of announced meetings, not a historical archive — coverage starts in late 2025 — and entries are the FDA's own listings, not linked to stock tickers."
+        "Get scheduled FDA advisory-committee (AdComm) meetings from the FDA.gov calendar, each with its meeting page link, for the next 90 days by default. A forward-looking calendar of announced meetings, not a historical archive (coverage starts in late 2025); entries are not linked to stock tickers."
     )]
     public Task<string> GetFdaAdvisoryCommitteeMeetings(
-        [Description("Start date in YYYY-MM-DD format (defaults to today)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to 90 days after the start)")]
+        [Description("First day, YYYY-MM-DD (default today)")] string startDate = null,
+        [Description("Last day, YYYY-MM-DD (default 90 days after the start)")]
             string endDate = null,
-        [Description("Maximum number of meetings to return (default: 60, soonest first)")]
-            int maxResults = 60
+        [Description("Meetings to return, soonest first (default 60)")] int maxResults = 60
     )
     {
         return _runner.Execute(
@@ -82,14 +81,24 @@ public class FdaCatalystTools
                 if (records.Count == 0)
                     return await EmptyRangeMessage(start, end);
 
+                var rows = records
+                    .Select(c => new FdaMeetingRow(
+                        c.MeetingDate,
+                        Clean(c.Title),
+                        Clean(c.Center),
+                        c.CatalystType.NameForHumans(),
+                        c.EndDate.HasValue ? c.EndDate.Value.ToString("yyyy-MM-dd") : "—",
+                        string.IsNullOrEmpty(c.SourceUrl) ? null : c.SourceUrl
+                    ))
+                    .ToList();
                 var result = MarkdownTable.Render(
-                    records,
+                    rows,
                     string.Empty,
                     $"FDA Catalyst Calendar (advisory-committee meetings, {start:yyyy-MM-dd} to {end:yyyy-MM-dd}):",
                     "| Date | Meeting | Center | Type | Through | Details |",
                     "|------|---------|--------|------|---------|---------|",
                     c =>
-                        $"| {c.MeetingDate:yyyy-MM-dd} | {Clean(c.Title)} | {Clean(c.Center)} | {c.CatalystType.NameForHumans()} | {(c.EndDate.HasValue ? c.EndDate.Value.ToString("yyyy-MM-dd") : "—")} | {(string.IsNullOrEmpty(c.SourceUrl) ? "—" : c.SourceUrl)} |"
+                        $"| {c.MeetingDate:yyyy-MM-dd} | {c.Title} | {c.Center} | {c.Type} | {c.Through} | {c.Url ?? "—"} |"
                 );
                 var truncation = McpOutput.TruncationNote(records.Count, total);
                 return truncation.Length == 0 ? result : result + "\n" + truncation + "\n";

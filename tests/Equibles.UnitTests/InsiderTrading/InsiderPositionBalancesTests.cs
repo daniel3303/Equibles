@@ -173,6 +173,409 @@ public class InsiderPositionBalancesTests
         InsiderPositionBalances.Resolve(rows.Take(2)).IndirectAmbiguous.Should().BeFalse();
     }
 
+    [Fact]
+    public void Holdings_TrustAndLlcSellingOneDay_NameEachVehicle()
+    {
+        // Accession 0001588670-26-000010 (Nvidia's CFO): sales out of her own account, a trust and an
+        // LLC on one day, then holding lines for six more vehicles.
+        var rows = new List<InsiderTransaction>
+        {
+            Vehicle(0, TransactionCode.Sale, 715, 923_322, null),
+            Vehicle(1, TransactionCode.Sale, 1_907, 921_415, null),
+            Vehicle(2, TransactionCode.Sale, 180, 92_880, "By Trust"),
+            Vehicle(3, TransactionCode.Sale, 453, 92_427, "By Trust"),
+            Vehicle(4, TransactionCode.Sale, 230, 722_704, "By Limited Liability Company"),
+            Vehicle(5, TransactionCode.Sale, 471, 722_233, "By Limited Liability Company"),
+            Vehicle(6, TransactionCode.Holding, 4_000, 4_000, "By immediate family member 1"),
+        };
+
+        var holdings = InsiderPositionBalances.Holdings(rows);
+
+        rows.Select(row => holdings[row.Id])
+            .Should()
+            .Equal(
+                null,
+                null,
+                "By Trust",
+                "By Trust",
+                "By Limited Liability Company",
+                "By Limited Liability Company",
+                "By immediate family member 1"
+            );
+        Indirect(rows).Should().Equal(4_000, 92_427, 722_233);
+    }
+
+    [Fact]
+    public void Holdings_TwoFundsUnderOneStatedVehicle_NameEachByTheFootnotesItCites()
+    {
+        // Accession 0001193125-26-451994: two funds buy on two days, every line "See Footnotes"; the
+        // balances chain per fund, and each fund cites its own footnotes.
+        var rows = new List<InsiderTransaction>
+        {
+            Vehicle(
+                0,
+                TransactionCode.Purchase,
+                8_742,
+                1_678_469,
+                "See Footnotes",
+                "F1",
+                "F2",
+                "F3"
+            ),
+            Vehicle(
+                1,
+                TransactionCode.Purchase,
+                151_916,
+                20_343_130,
+                "See Footnotes",
+                "F2",
+                "F3",
+                "F4"
+            ),
+            Vehicle(
+                2,
+                TransactionCode.Purchase,
+                4_703,
+                1_683_172,
+                "See Footnotes",
+                "F1",
+                "F2",
+                "F3"
+            ),
+            Vehicle(
+                3,
+                TransactionCode.Purchase,
+                81_729,
+                20_424_859,
+                "See Footnotes",
+                "F2",
+                "F3",
+                "F4"
+            ),
+        };
+
+        var holdings = InsiderPositionBalances.Holdings(rows);
+
+        rows.Select(row => holdings[row.Id])
+            .Should()
+            .Equal(
+                "See Footnotes (F1, F2, F3)",
+                "See Footnotes (F2, F3, F4)",
+                "See Footnotes (F1, F2, F3)",
+                "See Footnotes (F2, F3, F4)"
+            );
+        Indirect(rows).Should().Equal(1_683_172, 20_424_859);
+    }
+
+    [Fact]
+    public void Holdings_BalancesOfOneVehicleCitedAlike_NameEachByItsPlace()
+    {
+        // A trust's sale, then a holding line under the same name and footnote that repeats no
+        // balance, then a sale out of that second balance.
+        var rows = new List<InsiderTransaction>
+        {
+            Vehicle(0, TransactionCode.Sale, 1_000, 5_000, "By Trust", "F1"),
+            Vehicle(1, TransactionCode.Holding, 6_800, 6_800, "By Trust", "F1"),
+            Vehicle(2, TransactionCode.Sale, 200, 6_600, "By Trust", "F1"),
+        };
+
+        var holdings = InsiderPositionBalances.Holdings(rows);
+
+        rows.Select(row => holdings[row.Id])
+            .Should()
+            .Equal(
+                "By Trust (holding 1 of 2)",
+                "By Trust (holding 2 of 2)",
+                "By Trust (holding 2 of 2)"
+            );
+        InsiderPositionBalances.Resolve(rows).IndirectAmbiguous.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Holdings_RowsNamingNoVehicle_StayOneUnnamedHolding()
+    {
+        var date = new DateOnly(2026, 9, 18);
+        var rows = new List<InsiderTransaction>
+        {
+            Unnamed(0, TransactionCode.Sale, 10_000, 980_531, date),
+            Unnamed(1, TransactionCode.Holding, 0, 15_017_750, date),
+        };
+
+        InsiderPositionBalances.Holdings(rows).Values.Should().Equal(null, null);
+    }
+
+    [Fact]
+    public void Holdings_TrustsEachGivenSharesOnOneDay_AreEachTheirOwnHolding()
+    {
+        // Accession 0001008886-26-000223, as stored: a GRAT gives 1,360 shares to each of three
+        // trusts, twice. Each trust's balance cites its own footnote, and each second gift starts
+        // from the balance a first gift left, so the first three gifts were three trusts.
+        var day = new DateOnly(2026, 10, 5);
+        var rows = new List<InsiderTransaction>
+        {
+            Filed(0, day, TransactionCode.Gift, AcquiredDisposed.Disposed, 4_080, 0, "By GRAT"),
+            Filed(
+                1,
+                day,
+                TransactionCode.Gift,
+                AcquiredDisposed.Acquired,
+                1_360,
+                3_860,
+                "By Trust",
+                "F2"
+            ),
+            Filed(
+                2,
+                day,
+                TransactionCode.Gift,
+                AcquiredDisposed.Acquired,
+                1_360,
+                6_360,
+                "By Trust",
+                "F3"
+            ),
+            Filed(
+                3,
+                day,
+                TransactionCode.Gift,
+                AcquiredDisposed.Acquired,
+                1_360,
+                11_360,
+                "By Trust",
+                "F4"
+            ),
+            Filed(4, day, TransactionCode.Gift, AcquiredDisposed.Disposed, 4_080, 0, "By GRAT"),
+            Filed(
+                5,
+                day,
+                TransactionCode.Gift,
+                AcquiredDisposed.Acquired,
+                1_360,
+                5_220,
+                "By Trust",
+                "F2"
+            ),
+            Filed(
+                6,
+                day,
+                TransactionCode.Gift,
+                AcquiredDisposed.Acquired,
+                1_360,
+                7_720,
+                "By Trust",
+                "F3"
+            ),
+            Filed(
+                7,
+                day,
+                TransactionCode.Gift,
+                AcquiredDisposed.Acquired,
+                1_360,
+                12_720,
+                "By Trust",
+                "F4"
+            ),
+        };
+
+        var holdings = InsiderPositionBalances.Holdings(rows);
+
+        rows.Skip(1)
+            .Take(3)
+            .Select(row => holdings[row.Id])
+            .Should()
+            .Equal(
+                "By Trust (holding 1 of 3)",
+                "By Trust (holding 2 of 3)",
+                "By Trust (holding 3 of 3)"
+            );
+        rows.Skip(5)
+            .Select(row => holdings[row.Id])
+            .Should()
+            .Equal(rows.Skip(1).Take(3).Select(row => holdings[row.Id]));
+        Indirect(rows).Should().Equal(0, 5_220, 7_720, 12_720);
+    }
+
+    [Fact]
+    public void Resolve_GiftsEachOpeningATrust_CountEachTrust()
+    {
+        // Accession 0001114923-26-000003, as stored: an LLC gives 92,850 shares, and three gifts of
+        // 30,950 each leave a trust holding 30,950, so each opens its own balance.
+        var day = new DateOnly(2026, 11, 17);
+        var rows = new List<InsiderTransaction>
+        {
+            Filed(
+                0,
+                day,
+                TransactionCode.Gift,
+                AcquiredDisposed.Disposed,
+                92_850,
+                159_650,
+                "by LLC",
+                "F2"
+            ),
+            Filed(
+                1,
+                day,
+                TransactionCode.Gift,
+                AcquiredDisposed.Acquired,
+                30_950,
+                30_950,
+                "by trust",
+                "F1"
+            ),
+            Filed(
+                2,
+                day,
+                TransactionCode.Gift,
+                AcquiredDisposed.Acquired,
+                30_950,
+                30_950,
+                "by trust",
+                "F1"
+            ),
+            Filed(
+                3,
+                day,
+                TransactionCode.Gift,
+                AcquiredDisposed.Acquired,
+                30_950,
+                30_950,
+                "by trust",
+                "F1"
+            ),
+        };
+
+        Indirect(rows).Should().Equal(30_950, 30_950, 30_950, 159_650);
+    }
+
+    [Fact]
+    public void Resolve_PlanAccrualsFootnotedPerQuarter_StayOneBalance()
+    {
+        // Accession 0001174850-26-000037, as stored: a deferred compensation plan accrues 7 shares a
+        // quarter, and reinvested dividends move the balance between them. Each quarter's balance
+        // cites its own footnote, which explains the move rather than naming another plan.
+        const string plan =
+            "By Nicolet National Bank Deferred Compensation Plan For Non-employee Directors";
+        var rows = new List<InsiderTransaction>
+        {
+            Filed(
+                0,
+                new DateOnly(2025, 10, 21),
+                TransactionCode.Award,
+                AcquiredDisposed.Acquired,
+                7,
+                1_958,
+                plan,
+                "F2"
+            ),
+            Filed(
+                1,
+                new DateOnly(2026, 1, 20),
+                TransactionCode.Award,
+                AcquiredDisposed.Acquired,
+                7,
+                1_970,
+                plan,
+                "F4"
+            ),
+        };
+
+        Indirect(rows).Should().Equal(1_970);
+    }
+
+    [Fact]
+    public void Resolve_SameDayRowsRestatingOneBalance_StayOneBalance()
+    {
+        // Accession 0001104659-23-128793, as stored: a purchase and a sale of 268,630 shares on one
+        // day each print the closing balance, under their own balance footnotes.
+        var day = new DateOnly(2023, 12, 21);
+        var rows = new List<InsiderTransaction>
+        {
+            Filed(
+                0,
+                day,
+                TransactionCode.Purchase,
+                AcquiredDisposed.Acquired,
+                268_630,
+                679_580,
+                "See footnotes",
+                "F1",
+                "F3"
+            ),
+            Filed(
+                1,
+                day,
+                TransactionCode.Sale,
+                AcquiredDisposed.Disposed,
+                268_630,
+                679_580,
+                "See footnotes",
+                "F2",
+                "F3"
+            ),
+        };
+
+        Indirect(rows).Should().Equal(679_580);
+    }
+
+    // An indirect row as stored: its vehicle as filed, the balance footnote it cites and the
+    // footnotes on its nature of ownership.
+    private static InsiderTransaction Filed(
+        int order,
+        DateOnly date,
+        TransactionCode code,
+        AcquiredDisposed direction,
+        long shares,
+        long ownedAfter,
+        string nature,
+        string balanceFootnote = null,
+        string natureFootnote = null
+    ) =>
+        new()
+        {
+            Id = Guid.NewGuid(),
+            TransactionOrder = order,
+            TransactionDate = date,
+            TransactionCode = code,
+            Shares = shares,
+            AcquiredDisposed = direction,
+            SharesOwnedAfter = ownedAfter,
+            OwnershipNature = OwnershipNature.Indirect,
+            NatureOfOwnership = nature,
+            OwnershipNatureFootnoteIds = natureFootnote == null ? [] : [natureFootnote],
+            BalanceFootnoteIds = balanceFootnote == null ? [] : [balanceFootnote],
+            SecurityTitle = "Common Stock",
+            SecurityKind = InsiderSecurityKind.NonDerivative,
+        };
+
+    // A row of one filing dated 20 March 2026: held directly when it names no vehicle, otherwise
+    // through the vehicle and footnotes it cites. Purchases acquire, every other code disposes.
+    private static InsiderTransaction Vehicle(
+        int order,
+        TransactionCode code,
+        long shares,
+        long ownedAfter,
+        string nature,
+        params string[] footnotes
+    ) =>
+        new()
+        {
+            Id = Guid.NewGuid(),
+            TransactionOrder = order,
+            TransactionDate = new DateOnly(2026, 3, 20),
+            TransactionCode = code,
+            Shares = shares,
+            AcquiredDisposed = code is TransactionCode.Purchase or TransactionCode.Holding
+                ? AcquiredDisposed.Acquired
+                : AcquiredDisposed.Disposed,
+            SharesOwnedAfter = ownedAfter,
+            OwnershipNature = nature == null ? OwnershipNature.Direct : OwnershipNature.Indirect,
+            NatureOfOwnership = nature,
+            OwnershipNatureFootnoteIds = [.. footnotes],
+            SecurityTitle = "Common",
+            SecurityKind = InsiderSecurityKind.NonDerivative,
+        };
+
     private static InsiderTransaction Unnamed(
         int order,
         TransactionCode code,

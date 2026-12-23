@@ -13,6 +13,7 @@ public class SecScraperWorker : BaseScraperWorker
     protected override string WorkerName => "SEC filing scraper";
     protected override TimeSpan SleepInterval => TimeSpan.FromSeconds(10);
     protected override ErrorSource ErrorSource => ErrorSource.DocumentScraper;
+    protected override bool PacedOnStartup => false;
 
     // Staggered so the SEC scrapers don't drain the shared EDGAR request budget at
     // deploy time before the time-sensitive 13F real-time sweep (delay 0) runs.

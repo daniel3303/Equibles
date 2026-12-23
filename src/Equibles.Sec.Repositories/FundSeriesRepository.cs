@@ -21,6 +21,21 @@ public class FundSeriesRepository : BaseRepository<FundSeries>
     }
 
     /// <summary>
+    /// The series these issuers own that claim any of these dash-listed class tickers. A caller
+    /// pairs issuer and ticker itself: a ticker of one issuer can match another issuer's series.
+    /// </summary>
+    public IQueryable<FundSeries> GetByIssuerClassTickers(
+        IReadOnlyCollection<Guid> issuerIds,
+        IReadOnlyCollection<string> tickers
+    ) =>
+        GetAll()
+            .Where(s =>
+                s.EquityIssuerId != null
+                && issuerIds.Contains(s.EquityIssuerId.Value)
+                && s.ClassTickers.Any(ticker => tickers.Contains(ticker))
+            );
+
+    /// <summary>
     /// Finds fund series by punctuation-independent tokens across series name, registrant, and
     /// ticker. Exact stored identifiers win, followed by a verified share-class alias, all-token
     /// matches, then a sparse any-token fallback. Share-class aliases resolve even when N-PORT
@@ -119,6 +134,44 @@ public class FundSeriesRepository : BaseRepository<FundSeries>
         var uniqueExactTicker = exactTicker.Where(_ => exactTicker.Count() == 1);
         var empty = GetAll().Where(_ => false);
         return SearchTerms.WithExclusiveResolutionTiers(uniqueExactTicker, empty, empty, empty);
+    }
+
+    /// <summary>
+    /// The series a listing of the issuer <paramref name="issuerId"/> resolves to: the unique exact class-ticker
+    /// claim, never a series another issuer owns, else the unique series of the issuer with no class ticker whose
+    /// newest annual report lists the symbol on an exchange. A symbol an ended fund gave up can trade for another
+    /// issuer's product while SEC's fund-class directory still names the ended series, and SEC's directory lists
+    /// no class for many exchange-traded series.
+    /// </summary>
+    public IQueryable<FundSeries> ResolveListedClassTicker(string ticker, Guid issuerId)
+    {
+        var normalized = TickerNormalizer.NormalizeDashListed(ticker);
+        if (normalized == null)
+            return GetAll().Where(_ => false);
+        var exact = ResolveListedClassTicker(ticker)
+            .Where(series => series.EquityIssuerId == null || series.EquityIssuerId == issuerId);
+        var reports = DbContext.Set<NCenFundReport>();
+        var listed = GetAll()
+            .Where(series =>
+                series.EquityIssuerId == issuerId
+                && series.ClassTickers.Count == 0
+                && series.SeriesId != null
+                && reports.Any(report =>
+                    report.SeriesId == series.SeriesId
+                    && !report.IsSuperseded
+                    && !reports.Any(newer =>
+                        newer.SeriesId == report.SeriesId
+                        && !newer.IsSuperseded
+                        && newer.ReportEndingPeriod > report.ReportEndingPeriod
+                    )
+                    && report.ExchangeListings.Any(listing =>
+                        listing.Ticker.ToUpper().Replace(".", "-") == normalized
+                    )
+                )
+            );
+        var uniqueListed = listed.Where(_ => listed.Count() == 1);
+        var empty = GetAll().Where(_ => false);
+        return SearchTerms.WithExclusiveResolutionTiers(exact, uniqueListed, empty, empty);
     }
 }
 

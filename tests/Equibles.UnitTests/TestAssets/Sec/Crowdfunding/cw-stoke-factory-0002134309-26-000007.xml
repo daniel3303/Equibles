@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<edgarSubmission xmlns="http://www.sec.gov/edgar/formc">
+  <headerData>
+    <submissionType>C-W</submissionType>
+    <filerInfo>
+      <filer>
+        <filerCredentials>
+          <filerCik>0002134309</filerCik>
+          <filerCcc>XXXXXXXX</filerCcc>
+        </filerCredentials>
+        <fileNumber>020-37105</fileNumber>
+      </filer>
+      <liveTestFlag>LIVE</liveTestFlag>
+      <flags>
+        <confirmingCopyFlag>false</confirmingCopyFlag>
+        <returnCopyFlag>false</returnCopyFlag>
+        <overrideInternetFlag>false</overrideInternetFlag>
+      </flags>
+    </filerInfo>
+  </headerData>
+  <formData>
+    <issuerInformation>
+      <issuerInfo>
+        <nameOfIssuer>Stoke Factory, Inc</nameOfIssuer>
+      </issuerInfo>
+    </issuerInformation>
+    <signatureInfo>
+      <issuerSignature>
+        <issuer>Stoke Factory, Inc</issuer>
+        <issuerSignature>Tony Finn</issuerSignature>
+        <issuerTitle>CEO, Board Member</issuerTitle>
+      </issuerSignature>
+      <signaturePersons>
+        <signaturePerson>
+          <personSignature>Tony Finn</personSignature>
+          <personTitle>CEO, Board Member</personTitle>
+          <signatureDate>11-30-2026</signatureDate>
+        </signaturePerson>
+        <signaturePerson>
+          <personSignature>Kami Brooke Collver</personSignature>
+          <personTitle>Chief Financial Officer</personTitle>
+          <signatureDate>11-30-2026</signatureDate>
+        </signaturePerson>
+        <signaturePerson>
+          <personSignature>Darren Gregory Porter</personSignature>
+          <personTitle>CMO, Board Member</personTitle>
+          <signatureDate>11-30-2026</signatureDate>
+        </signaturePerson>
+      </signaturePersons>
+    </signatureInfo>
+  </formData>
+</edgarSubmission>

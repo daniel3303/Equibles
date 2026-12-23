@@ -15,6 +15,7 @@ public class EsefReportScraperWorker : BaseScraperWorker
 
     // Staggered like the other document scrapers so a deploy does not start every sweep at once.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(11);
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public EsefReportScraperWorker(
         ILogger<EsefReportScraperWorker> logger,

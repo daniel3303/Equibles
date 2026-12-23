@@ -1,0 +1,62 @@
+{
+  "documentInfo": {
+    "documentType": "https://xbrl.org/2021/xbrl-json",
+    "features": {
+      "xbrl:canonicalValues": true
+    },
+    "namespaces": {
+      "Legrand": "http://www.legrandgroup.com",
+      "ifrs-full": "https://xbrl.ifrs.org/taxonomy/2024-03-27/ifrs-full",
+      "iso4217": "http://www.xbrl.org/2003/iso4217",
+      "scheme": "http://standards.iso.org/iso/17442",
+      "xbrl": "https://xbrl.org/2021",
+      "xbrli": "http://www.xbrl.org/2003/instance"
+    },
+    "taxonomy": [
+      "http://www.legrandgroup.com/Legrand-2025-12-31.xsd"
+    ]
+  },
+  "facts": {
+    "tag_30526190980183691": {
+      "value": "221100000.0",
+      "decimals": -5,
+      "dimensions": {
+        "concept": "Legrand:AcquisitionActifsImmobilises",
+        "entity": "scheme:969500XXRPGD7HCAFA90",
+        "period": "2025-01-01T00:00:00/2026-01-01T00:00:00",
+        "unit": "iso4217:EUR"
+      }
+    },
+    "tag_30526190980262139": {
+      "value": "210300000.0",
+      "decimals": -5,
+      "dimensions": {
+        "concept": "Legrand:AcquisitionActifsImmobilises",
+        "entity": "scheme:969500XXRPGD7HCAFA90",
+        "period": "2024-01-01T00:00:00/2025-01-01T00:00:00",
+        "unit": "iso4217:EUR"
+      }
+    },
+    "tag_30526397443997777": {
+      "value": "-1607700000.0",
+      "decimals": -5,
+      "dimensions": {
+        "concept": "ifrs-full:CashFlowsFromUsedInInvestingActivities",
+        "entity": "scheme:969500XXRPGD7HCAFA90",
+        "period": "2025-01-01T00:00:00/2026-01-01T00:00:00",
+        "unit": "iso4217:EUR"
+      }
+    },
+    "tag_30530492678704960": {
+      "value": "101500000.0",
+      "decimals": -5,
+      "dimensions": {
+        "concept": "Legrand:IssuanceConvertibleInstruments",
+        "entity": "scheme:969500XXRPGD7HCAFA90",
+        "period": "2025-01-01T00:00:00/2026-01-01T00:00:00",
+        "ifrs-full:ComponentsOfEquityAxis": "ifrs-full:RetainedEarningsMember",
+        "unit": "iso4217:EUR"
+      }
+    }
+  }
+}

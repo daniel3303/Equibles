@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 
@@ -119,21 +120,50 @@ public class FormDFilingRepositoryTests : IDisposable
     }
 
     [Fact]
-    public async Task GetRecent_ReturnsOnlyFilingsOnOrAfterCutoff()
+    public async Task GetLatestNotices_ServesTheNoticeStagingFlagged_OnePerFileNumber()
     {
         EquityIssuer stock = CreateStock();
         _dbContext.Set<EquityIssuer>().Add(stock);
         await _dbContext.SaveChangesAsync();
 
-        _repository.Add(CreateFiling(stock.Id, "old", filingDate: new DateOnly(2025, 1, 1)));
-        _repository.Add(CreateFiling(stock.Id, "new", filingDate: new DateOnly(2025, 5, 27)));
+        // The backfill walks newest first, so the D/A is stored before the D it amends.
+        var amendment = CreateFiling(stock.Id, "0001-25-2", filingDate: new DateOnly(2025, 5, 27));
+        amendment.FileNumber = "021-100001";
+        var original = CreateFiling(stock.Id, "0001-25-1", filingDate: new DateOnly(2025, 1, 1));
+        original.FileNumber = "021-100001";
+        // A notice whose file number is not yet read stands apart, as does a private filer's.
+        var unread = CreateFiling(stock.Id, "0001-25-3", filingDate: new DateOnly(2025, 3, 1));
+        var privateFiler = CreateFiling(
+            stock.Id,
+            "0002-25-1",
+            filingDate: new DateOnly(2025, 4, 1)
+        );
+        privateFiler.EquityIssuerId = null;
+        privateFiler.FilerCik = "0002166715";
+        privateFiler.FileNumber = "021-606990";
+        foreach (var notice in new[] { amendment, original, unread, privateFiler })
+        {
+            await OfferingNoticeChain.Stage(_repository, notice, CancellationToken.None);
+            _repository.Add(notice);
+            await _repository.SaveChanges();
+        }
+
+        (await LatestAccessions()).Should().BeEquivalentTo(["0001-25-2", "0001-25-3", "0002-25-1"]);
+
+        // A second D/A filed the same day takes the flag by its higher accession number.
+        var sameDay = CreateFiling(stock.Id, "0001-25-4", filingDate: new DateOnly(2025, 5, 27));
+        sameDay.FileNumber = "021-100001";
+        await OfferingNoticeChain.Stage(_repository, sameDay, CancellationToken.None);
+        _repository.Add(sameDay);
         await _repository.SaveChanges();
 
-        var result = await _repository.GetRecent(new DateOnly(2025, 5, 1)).ToListAsync();
-
-        result.Should().ContainSingle();
-        result[0].AccessionNumber.Should().Be("new");
+        (await LatestAccessions()).Should().BeEquivalentTo(["0001-25-4", "0001-25-3", "0002-25-1"]);
+        (await _repository.GetByFilerCik("2166715").CountAsync()).Should().Be(1);
+        (await _repository.GetByIssuerId(stock.Id).CountAsync()).Should().Be(4);
     }
+
+    private Task<List<string>> LatestAccessions() =>
+        _repository.GetLatestNotices().Select(f => f.AccessionNumber).ToListAsync();
 
     [Fact]
     public async Task Add_FilingWithRelatedPersons_PersistsChildRows()

@@ -13,7 +13,7 @@ public class FinancialFactsScraperWorkerSleepIntervalTests
 {
     // Closes the SleepInterval gap in the per-worker pin family. Every
     // other scraper worker (Cboe, Cftc, Congressional, Finra, Fred, Ftd,
-    // Holdings, Sec, DocumentProcessor, YahooPrice) has a SleepInterval
+    // Holdings, Sec, DocumentProcessor, Prices) has a SleepInterval
     // pin asserting the constructor's `TimeSpan.FromHours(options.Value
     // .SleepIntervalHours)` conversion; FinancialFactsScraperWorker
     // alone was missing it.

@@ -1,6 +1,8 @@
 using System.Globalization;
 using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
+using Equibles.CommonStocks.Data.Helpers;
+using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Documents;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
@@ -39,7 +41,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 /// </para>
 /// </summary>
 [Service]
-public class InlineXbrlParser
+public partial class InlineXbrlParser
 {
     private const string NonFractionLocalName = "ix:nonfraction";
     private const string NonNumericLocalName = "ix:nonnumeric";
@@ -54,6 +56,11 @@ public class InlineXbrlParser
     // proven to be the SEC dei namespace.
     private const string EntityFileNumberName = "EntityFileNumber";
     private const string EntityShellCompanyName = "EntityShellCompany";
+    private const string EntityCentralIndexKeyName = "EntityCentralIndexKey";
+    private const string EntityRegistrantName = "EntityRegistrantName";
+    private const string EntityFormerName = "EntityInformationFormerLegalOrRegisteredName";
+    private const string HiddenLocalName = "ix:hidden";
+    private const string HiddenDisplayCssProperty = "-sec-ix-hidden";
 
     // The SEC transformation registry's ixt-sec:boolballotbox: an empty box is false, a checked or
     // crossed box is true.
@@ -81,6 +88,7 @@ public class InlineXbrlParser
     private const string NumeratorLocalName = "xbrli:unitnumerator";
     private const string DenominatorLocalName = "xbrli:unitdenominator";
     private const string ExplicitMemberLocalName = "xbrldi:explicitmember";
+    private const string DimensionsNamespace = "http://xbrl.org/2006/xbrldi";
 
     // Whitespace glyphs filers insert around figures; named because they are
     // visually indistinguishable from a regular space in source.
@@ -122,12 +130,15 @@ public class InlineXbrlParser
             if (TryParseFact(element, contexts, units, namespaces, out var fact))
                 facts.Add(fact);
         }
+        var registrants = ReadCoverRegistrants(document, contexts, namespaces);
         return new InlineXbrlParseResult
         {
             Facts = facts,
-            CoverListings = ExtractCoverListings(document),
+            CoverListings = ExtractCoverListings(document, contexts, namespaces, registrants),
+            CoverRegistrants = registrants.ToSet(),
             FiscalYearEnds = ExtractFiscalYearEnds(document, contexts, namespaces),
             RegistrantCovers = ExtractRegistrantCovers(document, contexts, namespaces),
+            CoverNameChanges = ExtractCoverNameChanges(document, contexts, namespaces),
         };
     }
 
@@ -197,6 +208,220 @@ public class InlineXbrlParser
                     : null
             ))
             .ToList();
+    }
+
+    /// <summary>
+    /// Registrant name changes stated on the cover page per unqualified CIK context: displayed
+    /// <c>dei:EntityRegistrantName</c> (following CSS <c>-sec-ix-hidden</c> links when the tagged
+    /// fact sits in <c>ix:hidden</c>) paired with <c>dei:EntityInformationFormerLegalOrRegisteredName</c>.
+    /// Emitted only when both names are unambiguous and differ by normalized comparison key.
+    /// </summary>
+    private static List<ParsedCoverNameChange> ExtractCoverNameChanges(
+        IDocument document,
+        Dictionary<string, ParsedContext> contexts,
+        Dictionary<string, string> namespaces
+    )
+    {
+        var nameElements = new List<(IElement Element, string LocalName, ParsedContext Context)>();
+        var needsHiddenDisplayMap = false;
+        foreach (var element in FindByLocalName(document, NonNumericLocalName))
+        {
+            var nil = element.GetAttribute("xsi:nil") ?? element.GetAttribute("nil");
+            if (nil == "1" || string.Equals(nil, "true", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var parts = (element.GetAttribute("name") ?? "").Split(':');
+            if (
+                parts.Length != 2
+                || parts[1] is not (EntityRegistrantName or EntityFormerName)
+                || !IsSecDeiNamespace(namespaces.GetValueOrDefault(parts[0]))
+            )
+                continue;
+            var contextRef =
+                element.GetAttribute("contextRef") ?? element.GetAttribute("contextref");
+            if (
+                contextRef == null
+                || !contexts.TryGetValue(contextRef, out var context)
+                || string.IsNullOrWhiteSpace(context.ConsolidatedCik)
+            )
+                continue;
+            if (IsInsideHidden(element))
+                needsHiddenDisplayMap = true;
+            nameElements.Add((element, parts[1], context));
+        }
+
+        if (nameElements.Count == 0)
+            return [];
+
+        var hiddenDisplayById = needsHiddenDisplayMap
+            ? BuildHiddenDisplayMap(document)
+            : new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+        var registrantsByCik = new Dictionary<string, CoverNameAccumulator>(StringComparer.Ordinal);
+        var formersByCik = new Dictionary<string, CoverNameAccumulator>(StringComparer.Ordinal);
+        var eventDatesByCik = new Dictionary<string, HashSet<DateOnly>>(StringComparer.Ordinal);
+
+        foreach (var (element, localName, context) in nameElements)
+        {
+            var cik = context.ConsolidatedCik;
+            var resolved = ResolveDisplayedCoverName(element, hiddenDisplayById, out var ambiguous);
+            var target = localName == EntityRegistrantName ? registrantsByCik : formersByCik;
+            if (!target.TryGetValue(cik, out var accumulator))
+                target[cik] = accumulator = new CoverNameAccumulator();
+            if (ambiguous)
+            {
+                accumulator.Ambiguous = true;
+                continue;
+            }
+            if (
+                string.IsNullOrWhiteSpace(resolved)
+                || CompanyNameCasing.IsCoverNamePlaceholderOrAddress(resolved)
+            )
+                continue;
+
+            var key = CompanyNameCasing.ComparisonKey(resolved);
+            if (key.Length == 0)
+                continue;
+            accumulator.Add(key, resolved);
+
+            if (!eventDatesByCik.TryGetValue(cik, out var dates))
+                eventDatesByCik[cik] = dates = [];
+            dates.Add(context.End);
+        }
+
+        var results = new List<ParsedCoverNameChange>();
+        foreach (var (cik, former) in formersByCik)
+        {
+            if (
+                !former.TrySingle(out var formerKey, out var formerName)
+                || !registrantsByCik.TryGetValue(cik, out var registrant)
+                || !registrant.TrySingle(out var registrantKey, out var registrantName)
+                || registrantKey == formerKey
+            )
+                continue;
+            DateOnly? eventDate =
+                eventDatesByCik.TryGetValue(cik, out var dates) && dates.Count == 1
+                    ? dates.Single()
+                    : null;
+            results.Add(new ParsedCoverNameChange(cik, registrantName, formerName, eventDate));
+        }
+        return results;
+    }
+
+    private static string ResolveDisplayedCoverName(
+        IElement element,
+        Dictionary<string, List<string>> hiddenDisplayById,
+        out bool ambiguous
+    )
+    {
+        ambiguous = false;
+        if (IsInsideHidden(element))
+        {
+            var id = element.GetAttribute("id")?.Trim();
+            if (
+                !string.IsNullOrEmpty(id)
+                && hiddenDisplayById.TryGetValue(id, out var linkedTexts)
+                && linkedTexts.Count > 0
+            )
+            {
+                var distinctByKey = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var linked in linkedTexts)
+                {
+                    var key = CompanyNameCasing.ComparisonKey(linked);
+                    if (key.Length > 0 && !distinctByKey.ContainsKey(key))
+                        distinctByKey[key] = linked;
+                }
+                if (distinctByKey.Count > 1)
+                {
+                    ambiguous = true;
+                    return null;
+                }
+                if (distinctByKey.Count == 1)
+                    return distinctByKey.Values.Single();
+            }
+        }
+        return CollapseWhitespace(element.TextContent);
+    }
+
+    private static Dictionary<string, List<string>> BuildHiddenDisplayMap(IDocument document) =>
+        document
+            .QuerySelectorAll("[style]")
+            .Where(element => !IsInsideHidden(element))
+            .Select(element =>
+                (Id: ExtractHiddenReferenceId(element.GetAttribute("style")), Element: element)
+            )
+            .Where(link => !string.IsNullOrEmpty(link.Id))
+            .Select(link => (link.Id, Text: CollapseWhitespace(link.Element.TextContent)))
+            .Where(link => !string.IsNullOrEmpty(link.Text))
+            .GroupBy(link => link.Id, link => link.Text, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
+
+    private static string ExtractHiddenReferenceId(string style)
+    {
+        if (string.IsNullOrWhiteSpace(style))
+            return null;
+        foreach (var declaration in style.Split(';'))
+        {
+            var colon = declaration.IndexOf(':');
+            if (colon <= 0)
+                continue;
+            var property = declaration[..colon].Trim();
+            if (!property.Equals(HiddenDisplayCssProperty, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var value = declaration[(colon + 1)..].Trim().Trim('"', '\'');
+            if (!string.IsNullOrWhiteSpace(value))
+                return value;
+        }
+        return null;
+    }
+
+    private static bool IsInsideHidden(IElement element)
+    {
+        for (var current = element?.ParentElement; current != null; current = current.ParentElement)
+        {
+            if (
+                string.Equals(
+                    current.LocalName,
+                    HiddenLocalName,
+                    StringComparison.OrdinalIgnoreCase
+                )
+            )
+                return true;
+        }
+        return false;
+    }
+
+    private sealed class CoverNameAccumulator
+    {
+        private readonly Dictionary<string, string> _byKey = new(StringComparer.Ordinal);
+        public bool Ambiguous { get; set; }
+
+        public void Add(string key, string display)
+        {
+            if (!_byKey.ContainsKey(key))
+                _byKey[key] = display;
+        }
+
+        public bool TrySingle(out string key, out string display)
+        {
+            if (!Ambiguous && _byKey.Count == 1)
+            {
+                var single = _byKey.Single();
+                key = single.Key;
+                display = single.Value;
+                return true;
+            }
+            key = null;
+            display = null;
+            return false;
+        }
+    }
+
+    private static bool IsLegalEntityAxis(string axis, Dictionary<string, string> namespaces)
+    {
+        var parts = (axis ?? "").Split(':');
+        return parts.Length == 2
+            && parts[1] == "LegalEntityAxis"
+            && IsSecDeiNamespace(namespaces.GetValueOrDefault(parts[0]));
     }
 
     private static bool IsSecDeiNamespace(string namespaceValue) =>
@@ -330,14 +555,23 @@ public class InlineXbrlParser
     /// (the per-security member on a class-of-stock axis, or the dimensionless
     /// context when only one security is registered), so grouping the three
     /// whitelisted <c>ix:nonNumeric</c> tags by <c>contextRef</c> reassembles
-    /// the table's rows without resolving contexts at all. Only groups that
-    /// carry a title become listings; a repeated rendering of the same fact in
-    /// a context keeps the first non-empty value.
+    /// the table's rows. The resolved context only names whose security a row is
+    /// (its entity CIK and any legal-entity member); a row whose context is
+    /// missing still becomes a listing. Only groups that carry a title become
+    /// listings; a repeated rendering of the same fact in a context keeps the
+    /// first non-empty value. The one row read without tags is the share a tagged
+    /// right is attached to (<see cref="UntaggedShareRow"/>).
     /// </summary>
-    private static List<ParsedSecurityListing> ExtractCoverListings(IDocument document)
+    private static List<ParsedSecurityListing> ExtractCoverListings(
+        IDocument document,
+        Dictionary<string, ParsedContext> contexts,
+        Dictionary<string, string> namespaces,
+        CoverRegistrants registrants
+    )
     {
         var byContext = new Dictionary<string, ParsedSecurityListing>(StringComparer.Ordinal);
         var contextOrder = new List<string>();
+        var titleElements = new Dictionary<ParsedSecurityListing, IElement>();
 
         foreach (var element in FindByLocalName(document, NonNumericLocalName))
         {
@@ -375,22 +609,218 @@ public class InlineXbrlParser
             if (!byContext.TryGetValue(contextRef, out var listing))
             {
                 listing = new ParsedSecurityListing();
+                if (contexts.TryGetValue(contextRef, out var context))
+                    NameRegistrant(listing, context, namespaces, registrants);
                 byContext[contextRef] = listing;
                 contextOrder.Add(contextRef);
             }
 
             if (isTitle)
+            {
                 listing.Title ??= text;
+                titleElements.TryAdd(listing, element);
+            }
             else if (isSymbol)
                 listing.TradingSymbol ??= text;
             else
                 listing.ExchangeName ??= text;
         }
 
-        return contextOrder
+        var listings = contextOrder
             .Select(id => byContext[id])
             .Where(listing => listing.Title != null)
             .ToList();
+        var untaggedShares = listings
+            .Select(listing => UntaggedShareRow(listing, titleElements[listing], listings))
+            .Where(share => share != null)
+            .ToList();
+        listings.AddRange(untaggedShares);
+        return listings;
+    }
+
+    // Some covers tag only the right's row and leave the share's row above it as plain text, so the tags
+    // alone would name the line after the right. The share is read from the right's own table, and only
+    // when a row there shows the same symbol beside a title that names a share.
+    private static ParsedSecurityListing UntaggedShareRow(
+        ParsedSecurityListing right,
+        IElement titleElement,
+        List<ParsedSecurityListing> tagged
+    )
+    {
+        var symbol = TickerNormalizer.NormalizeIdentity(right.TradingSymbol);
+        if (
+            symbol == null
+            || ListedSecurityClassifier.Classify(right.Title) != ListedSecurityType.Rights
+            || tagged.Any(other =>
+                TickerNormalizer.NormalizeIdentity(other.TradingSymbol) == symbol
+                && AttachedRight.YieldsTo(right.Title, other.Title)
+            )
+            || titleElement.Closest("table") is not { } table
+        )
+            return null;
+
+        var title = table
+            .QuerySelectorAll("tr")
+            .Select(row =>
+                row.Children.Select(cell => CollapseWhitespace(cell.TextContent))
+                    .Where(text => text != null)
+                    .ToList()
+            )
+            .Where(cells =>
+                cells.Skip(1).Any(text => TickerNormalizer.NormalizeIdentity(text) == symbol)
+                && AttachedRight.YieldsTo(right.Title, cells[0])
+            )
+            .Select(cells => cells[0])
+            .FirstOrDefault();
+        return title == null
+            ? null
+            : new ParsedSecurityListing
+            {
+                Title = title,
+                TradingSymbol = right.TradingSymbol,
+                ExchangeName = right.ExchangeName,
+                FilerCik = right.FilerCik,
+                RegistrantCik = right.RegistrantCik,
+                IsCoRegistrantRow = right.IsCoRegistrantRow,
+                IsSoleCoRegistrantRow = right.IsSoleCoRegistrantRow,
+            };
+    }
+
+    // A combined cover's contexts all name the filer CIK, and filers tag the 12(b) rows of every
+    // registrant on class axes alone, so the context's CIK names the owner only when the cover
+    // names no co-registrant. Otherwise only a legal-entity member ties a row to one registrant;
+    // the rest stay open for the caller to settle from other evidence.
+    private static void NameRegistrant(
+        ParsedSecurityListing listing,
+        ParsedContext context,
+        Dictionary<string, string> namespaces,
+        CoverRegistrants registrants
+    )
+    {
+        listing.FilerCik = context.FilerCik;
+        var member = context
+            .Dimensions.FirstOrDefault(dimension => IsLegalEntityAxis(dimension.Axis, namespaces))
+            ?.Member;
+        listing.IsCoRegistrantRow = member != null;
+        if (member != null && registrants.CiksByMember.TryGetValue(member, out var memberCik))
+            listing.RegistrantCik = memberCik;
+        // A member that is no registrant here is a subsidiary's or trust's security the filer registers.
+        else if (registrants.Members.Count == 0)
+            listing.RegistrantCik = CikNormalizer.Canonicalize(context.FilerCik);
+        else if (
+            member != null
+            && registrants.Members.Count == 1
+            && registrants.Members.Contains(member)
+        )
+            listing.IsSoleCoRegistrantRow = true;
+    }
+
+    /// <summary>
+    /// Reads which registrants the cover names from the <c>dei:EntityCentralIndexKey</c> and
+    /// <c>dei:EntityFileNumber</c> facts of its dimensionless context and of every context whose
+    /// only dimension is a <c>dei:LegalEntityAxis</c> member. A member context that states only the
+    /// filer's own CIK restates the filer; one stating a CIK another member also states, or several
+    /// CIKs, is a co-registrant no member CIK is mapped for, though its CIKs still count among the
+    /// cover's registrants. A member stating only a file number the filer does not state is a
+    /// co-registrant whose CIK the cover never gives.
+    /// </summary>
+    private static CoverRegistrants ReadCoverRegistrants(
+        IDocument document,
+        Dictionary<string, ParsedContext> contexts,
+        Dictionary<string, string> namespaces
+    )
+    {
+        var filerCiks = new HashSet<string>(StringComparer.Ordinal);
+        var filerFileNumbers = new HashSet<string>(StringComparer.Ordinal);
+        var memberCiks = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var memberFileNumbers = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var memberContextCiks = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var element in FindByLocalName(document, NonNumericLocalName))
+        {
+            var parts = (element.GetAttribute("name") ?? "").Split(':');
+            if (
+                parts.Length != 2
+                || parts[1] is not (EntityCentralIndexKeyName or EntityFileNumberName)
+                || !IsSecDeiNamespace(namespaces.GetValueOrDefault(parts[0]))
+            )
+                continue;
+            var contextRef =
+                element.GetAttribute("contextRef") ?? element.GetAttribute("contextref");
+            if (contextRef == null || !contexts.TryGetValue(contextRef, out var context))
+                continue;
+            var isCik = parts[1] == EntityCentralIndexKeyName;
+            var value = CollapseWhitespace(element.TextContent);
+            if (isCik)
+                value = CikNormalizer.Canonicalize(value);
+            if (value == null)
+                continue;
+
+            if (context.Dimensions.Count == 0)
+            {
+                (isCik ? filerCiks : filerFileNumbers).Add(value);
+                continue;
+            }
+            if (
+                context.Dimensions.Count != 1
+                || !IsLegalEntityAxis(context.Dimensions[0].Axis, namespaces)
+            )
+                continue;
+            var member = context.Dimensions[0].Member;
+            AddTo(isCik ? memberCiks : memberFileNumbers, member, value);
+            if (CikNormalizer.Canonicalize(context.FilerCik) is { } contextCik)
+                AddTo(memberContextCiks, member, contextCik);
+        }
+
+        // A cover that states no dei:EntityCentralIndexKey still names its filer on its contexts.
+        if (filerCiks.Count == 0)
+            filerCiks.UnionWith(
+                contexts
+                    .Values.Where(context => context.Dimensions.Count == 0)
+                    .Select(context => CikNormalizer.Canonicalize(context.FilerCik))
+                    .Where(cik => cik != null)
+            );
+        var filerCik = filerCiks.Count == 1 ? filerCiks.Single() : null;
+        var registrants = new CoverRegistrants { FilerCik = filerCik };
+        var statedByMembers = memberCiks
+            .Values.SelectMany(ciks => ciks)
+            .GroupBy(cik => cik, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
+        foreach (var member in memberCiks.Keys.Union(memberFileNumbers.Keys))
+        {
+            var ciks = memberCiks.GetValueOrDefault(member) ?? [];
+            var contextCiks = memberContextCiks.GetValueOrDefault(member) ?? [];
+            if (ciks.Count > 0)
+            {
+                if (ciks.All(cik => cik == filerCik || contextCiks.Contains(cik)))
+                    continue;
+                registrants.Members.Add(member);
+                registrants.CoRegistrantCiks.UnionWith(ciks);
+                if (ciks.Count == 1 && statedByMembers[ciks.Single()] == 1)
+                    registrants.CiksByMember[member] = ciks.Single();
+            }
+            else
+            {
+                var ownFileNumbers = (memberFileNumbers.GetValueOrDefault(member) ?? [])
+                    .Where(number => !filerFileNumbers.Contains(number))
+                    .ToList();
+                if (ownFileNumbers.Count == 0)
+                    continue;
+                registrants.Members.Add(member);
+                registrants.FileNumbersWithoutCik.UnionWith(ownFileNumbers);
+            }
+        }
+        return registrants;
+    }
+
+    private static void AddTo(
+        Dictionary<string, HashSet<string>> values,
+        string member,
+        string value
+    )
+    {
+        if (!values.TryGetValue(member, out var set))
+            values[member] = set = new HashSet<string>(StringComparer.Ordinal);
+        set.Add(value);
     }
 
     // Cover-page text values are short strings, but escaped titles can carry
@@ -479,13 +909,16 @@ public class InlineXbrlParser
                 unqualified && scheme == "http://standards.iso.org/iso/17442"
                     ? identifier.TextContent?.Trim()
                     : null;
+            var filerCik =
+                scheme == "http://www.sec.gov/CIK" ? identifier.TextContent?.Trim() : null;
             // Repeated IDs across concatenated exhibits cannot prove one source context.
             if (contexts.ContainsKey(id))
             {
                 cik = null;
                 lei = null;
+                filerCik = null;
             }
-            contexts[id] = new ParsedContext(isInstant, start, end, dimensions, cik, lei);
+            contexts[id] = new ParsedContext(isInstant, start, end, dimensions, cik, lei, filerCik);
         }
 
         return contexts;
@@ -544,7 +977,7 @@ public class InlineXbrlParser
     private static List<ParsedXbrlDimension> ExtractDimensions(IElement contextElement)
     {
         var dimensions = new List<ParsedXbrlDimension>();
-        foreach (var member in FindByLocalName(contextElement, ExplicitMemberLocalName))
+        foreach (var member in contextElement.QuerySelectorAll("*").Where(IsExplicitMember))
         {
             var axis = member.GetAttribute("dimension");
             var memberValue = member.TextContent?.Trim();
@@ -553,6 +986,30 @@ public class InlineXbrlParser
             dimensions.Add(new ParsedXbrlDimension { Axis = axis, Member = memberValue });
         }
         return dimensions;
+    }
+
+    // Some ESEF authoring tools bind the dimension namespace as the member's default
+    // namespace (on the member or an enclosing scenario) instead of the xbrldi prefix.
+    private static bool IsExplicitMember(IElement element) =>
+        string.Equals(
+            element.LocalName,
+            ExplicitMemberLocalName,
+            StringComparison.OrdinalIgnoreCase
+        )
+        || (
+            string.Equals(element.LocalName, "explicitmember", StringComparison.OrdinalIgnoreCase)
+            && ResolveDefaultNamespace(element) == DimensionsNamespace
+        );
+
+    private static string ResolveDefaultNamespace(IElement element)
+    {
+        for (var current = element; current != null; current = current.ParentElement)
+        {
+            var value = current.GetAttribute("xmlns");
+            if (value != null)
+                return value;
+        }
+        return null;
     }
 
     private static Dictionary<string, string> BuildUnitMap(IDocument document)

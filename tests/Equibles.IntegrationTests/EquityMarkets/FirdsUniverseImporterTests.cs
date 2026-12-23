@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using Equibles.EquityMarkets.BusinessLogic.Directory;
 using Equibles.EquityMarkets.BusinessLogic.Firds;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.EquityMarkets.Data.Models;
@@ -31,9 +32,10 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             Path.Combine(AppContext.BaseDirectory, "TestAssets", "EquityMarkets", "Firds", name)
         );
 
-    private FirdsUniverseImporter Importer(FakeIndex index) =>
+    private FirdsUniverseImporter Importer(FakeIndex index, NoteList notes = null) =>
         new(
             [index],
+            notes == null ? [] : [notes],
             ServiceScopeSubstitute.Create(
                 (typeof(FirdsImportRunRepository), new FirdsImportRunRepository(DbContext)),
                 (
@@ -43,6 +45,13 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             ),
             NullLogger<FirdsUniverseImporter>()
         );
+
+    // The runs that name a published file; the coverage marker names none.
+    private IQueryable<FirdsImportRun> FileRuns() =>
+        DbContext
+            .Set<FirdsImportRun>()
+            .AsNoTracking()
+            .Where(run => !run.FileName.StartsWith(FirdsImportRunRepository.CoveragePrefix));
 
     private Task<List<FirdsInstrumentRecord>> Rows() =>
         DbContext
@@ -77,11 +86,7 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         rows.Single(row => row.Isin == "DE0005558696").TerminationDate.Should().NotBeNull();
         rows.Single(row => row.Isin == "PTSLB0AM0010").IssuerRequested.Should().BeTrue();
         rows.Single(row => row.Isin == "FI0009800395").IssuerRequested.Should().BeFalse();
-        var runs = await DbContext
-            .Set<FirdsImportRun>()
-            .AsNoTracking()
-            .OrderBy(run => run.FileName)
-            .ToListAsync();
+        var runs = await FileRuns().OrderBy(run => run.FileName).ToListAsync();
         runs.Select(run => (run.FileName, run.Kind, run.RowsRead, run.RowsStored))
             .Should()
             .Equal(
@@ -159,7 +164,8 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             .Be(0, "no Stockholm line is in the fixture");
         (
             await new FirdsImportRunRepository(DbContext).GetLatestFullPublication(
-                EsmaFirdsClient.AuthorityCode
+                EsmaFirdsClient.AuthorityCode,
+                'E'
             )
         )
             .Should()
@@ -224,6 +230,208 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         (await records.CountHomeShares(EquityMarketCatalog.TryGet("euronext-oslo"), observedAt))
             .Should()
             .Be(1);
+    }
+
+    // FIRDS rows read on 2026-12-01: SpareBank 1 SMN's equity certificate on Oslo, in both registers, classed as other
+    // equity. Oslo's own list holds 26 savings banks this way. The last two rows are not register rows: they are the
+    // shapes that must never count for another market.
+    [Fact]
+    public async Task HomeShares_CountAnotherEquityClassOnlyOnTheMarketThatNamesItAsItsOwn()
+    {
+        var observedAt = DateTime.UtcNow;
+        FirdsInstrumentRecord Line(
+            string isin,
+            string mic,
+            string cfi,
+            string country,
+            string relevantVenue,
+            string authority = EsmaFirdsClient.AuthorityCode
+        ) =>
+            new()
+            {
+                Authority = authority,
+                Isin = isin,
+                Mic = mic,
+                IssuerRequested = true,
+                Lei = "7V6Z97IO7R1SEAO84Q32",
+                Cfi = cfi,
+                RelevantCompetentAuthority = country,
+                RelevantTradingVenue = relevantVenue,
+                ObservedAt = observedAt,
+            };
+        DbContext
+            .Set<FirdsInstrumentRecord>()
+            .AddRange(
+                Line("NO0006390301", "XOSL", "EMXXXR", "NO", "XOSL"),
+                Line("NO0006390301", "XOSL", "EMXXXR", "GB", "TRQM", FcaFirdsClient.AuthorityCode),
+                Line("NO0010000001", "XOSL", "EMXXXR", "GB", "XLON", FcaFirdsClient.AuthorityCode),
+                Line("NO0010000002", "XOSL", "EMXXXR", "FR", "XPAR")
+            );
+        await DbContext.SaveChangesAsync();
+        var records = new FirdsInstrumentRecordRepository(DbContext);
+        var oslo = EquityMarketCatalog.TryGet("euronext-oslo");
+
+        var certificate = await records.GetLiveShare(
+            "NO0006390301",
+            oslo.FirdsAuthority,
+            oslo.FirdsVenueCodes,
+            observedAt
+        );
+
+        certificate.Should().NotBeNull();
+        certificate.RelevantTradingVenue.Should().Be("XOSL");
+        (await records.GetLiveShareLines("NO0006390301", observedAt))
+            .Should()
+            .ContainSingle(
+                "the British register's line names a London venue, so it is not Oslo's own"
+            )
+            .Which.Authority.Should()
+            .Be(EsmaFirdsClient.AuthorityCode);
+        (await records.CountHomeShares(oslo, observedAt)).Should().Be(1);
+        (await records.CountHomeShares(EquityMarketCatalog.TryGet("euronext-paris"), observedAt))
+            .Should()
+            .Be(0, "an Oslo line of the class whose relevant venue is Paris is nobody's share");
+        (await records.CountHomeShares(EquityMarketCatalog.TryGet("lse"), observedAt))
+            .Should()
+            .Be(0, "London names no such class, and cannot list an Oslo line");
+    }
+
+    // Bruton's Oslo receipt as three venues file it (rows read 2026-12-02): Euronext Growth Oslo, its relevant venue,
+    // names the company; the British register's own relevant venue for it names the firm that reported it. Only the
+    // relevant venue's row in the asked register states the issuer the venue admitted.
+    [Fact]
+    public async Task RelevantVenueLines_AreTheRowsEachIsinsOwnRelevantVenueFilesInOneRegister()
+    {
+        const string bruton = "2138002THGIF5AGMVR57";
+        const string omcTankers = "213800UN25ILPRUQVA75";
+        var observedAt = DateTime.UtcNow;
+        FirdsInstrumentRecord Line(
+            string isin,
+            string mic,
+            string relevantVenue,
+            string lei,
+            string authority = EsmaFirdsClient.AuthorityCode,
+            string cfi = "EDSXDR",
+            DateTime? removedAt = null
+        ) =>
+            new()
+            {
+                Authority = authority,
+                Isin = isin,
+                Mic = mic,
+                Lei = lei,
+                Cfi = cfi,
+                RelevantCompetentAuthority = "NO",
+                RelevantTradingVenue = relevantVenue,
+                ObservedAt = observedAt,
+                RemovedAt = removedAt,
+            };
+        DbContext
+            .Set<FirdsInstrumentRecord>()
+            .AddRange(
+                Line("NO0013036814", "MERK", "MERK", bruton),
+                Line("NO0013036814", "CEUX", "MERK", bruton),
+                Line("NO0013036814", "SGMX", "SGMX", "N9FYJ29MC81JI74MJE92", "FCA"),
+                Line("NO0013759159", "MERK", "MERK", omcTankers),
+                Line("NO0013597419", "XOSL", "XOSL", "5493005YJTU769NW5I10"),
+                Line("NO0012785098", "MERK", "MERK", bruton, removedAt: observedAt),
+                Line("NO0010096985", "XOSL", "XOSL", bruton, cfi: "ESVUFR")
+            );
+        await DbContext.SaveChangesAsync();
+        var records = new FirdsInstrumentRecordRepository(DbContext);
+        var asOf = DateTime.UtcNow;
+
+        var lines = await records.GetRelevantVenueLines(
+            EsmaFirdsClient.AuthorityCode,
+            ["NO0013036814", "NO0013759159", "NO0012785098", "NO0012751991"],
+            asOf
+        );
+        var receipts = await records.GetReceiptIsins(bruton, asOf);
+
+        lines
+            .Select(line => (line.Isin, line.Mic, line.Lei))
+            .Should()
+            .BeEquivalentTo([
+                ("NO0013036814", "MERK", bruton),
+                ("NO0013759159", "MERK", omcTankers),
+            ]);
+        receipts.Should().Equal("NO0013036814");
+    }
+
+    // FIRDS rows read on 2026-12-02. Counted: ABN AMRO's certificates of shares on Amsterdam, a French regional bank's
+    // cooperative certificate on Paris, Implantica's Swedish receipts on Stockholm's growth market, and The Kingfish
+    // Company on Oslo, whose one ISIN ESMA's register classes as convertible and the British register as a share.
+    // Refused: Robertet's investment certificate, since Robertet's share is listed in Paris, and Autoliv's Swedish
+    // receipt, since Autoliv's share trades under its American ISIN. The last row is not a register row: a line that
+    // names no issuer.
+    [Fact]
+    public async Task HomeShares_CountACertificateOrReceiptOnlyWhileTheRegisterListsNoShareOfItsIssuer()
+    {
+        var observedAt = DateTime.UtcNow;
+        FirdsInstrumentRecord Line(
+            string isin,
+            string mic,
+            string cfi,
+            string lei,
+            string country,
+            string relevantVenue,
+            string authority = EsmaFirdsClient.AuthorityCode
+        ) =>
+            new()
+            {
+                Authority = authority,
+                Isin = isin,
+                Mic = mic,
+                IssuerRequested = true,
+                Lei = lei,
+                Cfi = cfi,
+                RelevantCompetentAuthority = country,
+                RelevantTradingVenue = relevantVenue,
+                ObservedAt = observedAt,
+            };
+        const string robertet = "969500EUEC3HIYQOCS92";
+        const string autoliv = "A23RUXWKASG834LTMK28";
+        const string kingfish = "9845004WD3997B9F1061";
+        DbContext
+            .Set<FirdsInstrumentRecord>()
+            .AddRange(
+                Line("NL0011540547", "XAMS", "EDSXDR", "BFXS5XCH7N0Y05NIXW11", "NL", "XAMS"),
+                Line("FR0000044323", "XPAR", "EMXXXN", "969500VSI0Q11PB93327", "FR", "XPAR"),
+                Line("SE0014855029", "MNSE", "EDSXDR", "5493007VLX358PSHF006", "SE", "MNSE"),
+                Line("NL00150001S5", "MERK", "ECVUFB", kingfish, "NO", "MERK"),
+                Line(
+                    "NL00150001S5",
+                    "MERK",
+                    "ESVUFR",
+                    kingfish,
+                    "GB",
+                    "BLOX",
+                    FcaFirdsClient.AuthorityCode
+                ),
+                Line("FR0000045601", "XPAR", "EMXXXN", robertet, "FR", "XPAR"),
+                Line("FR0000039091", "XPAR", "ESVUFN", robertet, "FR", "XPAR"),
+                Line("SE0021309614", "XSTO", "EDSXDR", autoliv, "SE", "XSTO"),
+                Line("US0528001094", "FRAB", "ESVUFR", autoliv, "DE", "MUNB"),
+                Line("NL0010000003", "XAMS", "EDSXDR", null, "NL", "XAMS")
+            );
+        await DbContext.SaveChangesAsync();
+        var records = new FirdsInstrumentRecordRepository(DbContext);
+        Task<List<string>> Home(string market) =>
+            records
+                .GetHomeShareIsins(EquityMarketCatalog.TryGet(market), observedAt)
+                .OrderBy(isin => isin)
+                .ToListAsync();
+
+        (await Home("euronext-amsterdam")).Should().Equal("NL0011540547");
+        (await Home("euronext-paris"))
+            .Should()
+            .Equal(["FR0000039091", "FR0000044323"], "Robertet is listed by its share");
+        (await Home("nasdaq-stockholm"))
+            .Should()
+            .Equal(["SE0014855029"], "Autoliv's share trades, so its receipt is a second line");
+        (await Home("euronext-oslo"))
+            .Should()
+            .Equal(["NL00150001S5"], "a share row of the same ISIN is no second line");
     }
 
     [Fact]
@@ -293,23 +501,243 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
     }
 
     [Fact]
+    public async Task FundAndEquityFullSets_EachRetireOnlyTheirOwnCategory()
+    {
+        var full = Fixture("FULINS_E_sample.xml");
+        var funds = Fund(full);
+        var index = new FakeIndex();
+        index.AddFull(FirstFull, full, EmptyFull(full));
+        index.AddFundFull(FirstFull, funds);
+        await Importer(index).Import(CancellationToken.None);
+        (await Rows()).Single(row => row.Isin == FundIsin).Cfi.Should().Be("CEOGES");
+
+        // A newer equity set never restates fund lines, so it must leave them live.
+        index.AddFull(SecondFull, full, EmptyFull(full));
+        await Importer(index).Import(CancellationToken.None);
+        (await Rows()).Single(row => row.Isin == FundIsin).RemovedAt.Should().BeNull();
+
+        // A newer fund set that no longer states the fund retires it, and only it.
+        index.AddFundFull(SecondFull, EmptyFull(funds));
+        await Importer(index).Import(CancellationToken.None);
+        var rows = await Rows();
+        rows.Single(row => row.Isin == FundIsin).RemovedAt.Should().NotBeNull();
+        rows.Where(row => row.Cfi.StartsWith("ES"))
+            .Should()
+            .OnlyContain(row => row.RemovedAt == null);
+    }
+
+    [Fact]
+    public async Task ABrokenFundSet_LeavesTheShareDeltasFlowing()
+    {
+        var full = Fixture("FULINS_E_sample.xml");
+        var index = new FakeIndex();
+        index.AddFull(FirstFull, full, EmptyFull(full));
+        index.AddFundFull(FirstFull, "<BizData>truncated");
+        index.AddDelta(DeltaDate, 1, 1, Fixture("DLTINS_sample.xml"));
+
+        await Importer(index).Import(CancellationToken.None);
+
+        (await Rows())
+            .Single(row => row.Isin == "DE0005558696")
+            .TerminationDate.Should()
+            .NotBeNull("the share delta still applies");
+        (
+            await DbContext
+                .Set<FirdsImportRun>()
+                .CountAsync(run => run.FileName.StartsWith("FULINS_C_"))
+        )
+            .Should()
+            .Be(0, "the broken fund set records no run, so the next pass retries it");
+    }
+
+    private const string Gold = "JE00B1VS3770";
+    private const string LeveragedIndex = "IE00B7Y34M31";
+    private const string EndedNote = "XS2836701123";
+
+    // FCA's debt set of 2026-12-05: the gold product on London's book and its auction book, a leveraged index note, a
+    // note the register ended days later, and a company's bond the exchange lists as no commodity or note.
+    [Fact]
+    public async Task DebtSet_KeepsOnlyTheLinesTheExchangesOwnListNamesAndADeltaEndsThem()
+    {
+        var (index, notes) = LondonDebt();
+
+        await Importer(index, notes).Import(CancellationToken.None);
+
+        (await Debt())
+            .Select(row => (row.Isin, row.Mic, row.Cfi))
+            .Should()
+            .BeEquivalentTo([(Gold, "XLON", "DAZSPR"), (EndedNote, "XLON", "DEXYRX")]);
+        (await GetEnded()).Should().BeEmpty();
+
+        index.AddDelta(DeltaDate, 1, 1, Fixture("DLTINS_D_terminated_sample.xml"));
+        index.Downloads.Clear();
+        await Importer(index, notes).Import(CancellationToken.None);
+
+        index.Downloads.Should().ContainSingle("only the new delta is read");
+        (await GetEnded()).Should().Equal(EndedNote);
+        var records = new FirdsInstrumentRecordRepository(DbContext);
+        (await LiveProduct(records, Gold, orDebt: true)).Cfi.Should().Be("DAZSPR");
+        (await LiveProduct(records, Gold, orDebt: false))
+            .Should()
+            .BeNull("debt answers only for a line its exchange lists as a commodity or note");
+        (await LiveProduct(records, EndedNote, orDebt: true)).Should().BeNull();
+    }
+
+    // The exchange starts naming a note after the set and a later delta were read: the set is read again for it, and the
+    // delta already recorded still ends the line it terminated.
+    [Fact]
+    public async Task ANewlyNamedNote_IsReadFromTheStoredDebtSetAndTheDeltasSince()
+    {
+        var (index, notes) = LondonDebt();
+        notes.Isins = [Gold];
+        index.AddDelta(DeltaDate, 1, 1, Fixture("DLTINS_D_terminated_sample.xml"));
+        await Importer(index, notes).Import(CancellationToken.None);
+        (await Debt()).Select(row => row.Isin).Should().Equal(Gold);
+
+        notes.Isins = [Gold, LeveragedIndex, EndedNote];
+        await Importer(index, notes).Import(CancellationToken.None);
+
+        (await Debt()).Should().HaveCount(3);
+        (await GetEnded()).Should().Equal(EndedNote);
+        index.Downloads.Clear();
+        await Importer(index, notes).Import(CancellationToken.None);
+        index.Downloads.Should().BeEmpty();
+    }
+
+    // Shares keep their deltas while the debt set cannot be read, and the pass that reads it applies those deltas too.
+    [Fact]
+    public async Task ABrokenDebtSet_LeavesTheShareDeltasFlowingAndIsRetriedWithThem()
+    {
+        var (index, notes) = LondonDebt();
+        index.Broken.Add("FULINS_D_");
+        index.AddDelta(DeltaDate, 1, 2, Fixture("DLTINS_sample.xml"));
+        index.AddDelta(DeltaDate, 2, 2, Fixture("DLTINS_D_terminated_sample.xml"));
+
+        await Importer(index, notes).Import(CancellationToken.None);
+
+        (await Rows())
+            .Single(row => row.Isin == "DE0005558696")
+            .TerminationDate.Should()
+            .NotBeNull();
+        (await Debt()).Should().BeEmpty();
+
+        index.Broken.Clear();
+        await Importer(index, notes).Import(CancellationToken.None);
+
+        (await Debt()).Select(row => row.Isin).Should().BeEquivalentTo([Gold, EndedNote]);
+        (await GetEnded()).Should().Equal(EndedNote);
+    }
+
+    // Without a committed list of the exchange no debt file is even downloaded.
+    [Fact]
+    public async Task DebtSet_IsNeverReadWhileNoExchangeListNamesALine()
+    {
+        var (index, notes) = LondonDebt();
+        notes.Isins = [];
+
+        await Importer(index, notes).Import(CancellationToken.None);
+
+        index.Downloads.Should().NotContain(name => name.StartsWith("FULINS_D_"));
+        (await Debt()).Should().BeEmpty();
+    }
+
+    private static (FakeIndex Index, NoteList Notes) LondonDebt()
+    {
+        var index = new FakeIndex { Authority = FcaFirdsClient.AuthorityCode };
+        index.AddFull(FirstFull, Fixture("FULINS_E_sample.xml"));
+        index.AddDebtFull(FirstFull, Fixture("FULINS_D_sample.xml"));
+        return (index, new NoteList { Isins = [Gold, EndedNote] });
+    }
+
+    private async Task<List<FirdsInstrumentRecord>> Debt() =>
+        (await Rows()).Where(row => row.Cfi.StartsWith('D')).ToList();
+
+    private Task<HashSet<string>> GetEnded() =>
+        new FirdsInstrumentRecordRepository(DbContext).GetEndedIsins(
+            [Gold, LeveragedIndex, EndedNote],
+            FcaFirdsClient.AuthorityCode,
+            ["XLON"],
+            DateTime.UtcNow
+        );
+
+    private static Task<FirdsInstrumentRecord> LiveProduct(
+        FirdsInstrumentRecordRepository records,
+        string isin,
+        bool orDebt
+    ) =>
+        records.GetLiveProduct(
+            isin,
+            FcaFirdsClient.AuthorityCode,
+            ["XLON"],
+            DateTime.UtcNow,
+            orDebt
+        );
+
+    private const string FundIsin = "IE00B5BMR087";
+
+    // The sample's first record restated as a UCITS ETF line on Xetra, inside a fund full file's header.
+    private static string Fund(string full) =>
+        OnlyFirstRecord(full)
+            .Replace("PTSLB0AM0010", FundIsin)
+            .Replace("ESRTFR", "CEOGES")
+            .Replace("<TradgVnRltdAttrbts><Id>XLIS</Id>", "<TradgVnRltdAttrbts><Id>XETA</Id>")
+            .Replace("FULINS_E_", "FULINS_C_");
+
+    // Xetra's fund line was not stored when the fund set was read, as when the catalog starts covering a venue after
+    // it. The changed coverage reads the stored sets once more for products of venues holding none: the fund arrives,
+    // the share the delta terminated stays terminated, and nothing is downloaded again afterwards.
+    [Fact]
+    public async Task AVenueCoveredAfterTheStoredSets_GetsItsProductRowsFromThem()
+    {
+        var full = Fixture("FULINS_E_sample.xml");
+        var index = new FakeIndex();
+        index.AddFull(FirstFull, full, EmptyFull(full));
+        index.AddFundFull(FirstFull, Fund(full));
+        index.AddDelta(DeltaDate, 1, 1, Fixture("DLTINS_sample.xml"));
+        await Importer(index).Import(CancellationToken.None);
+        await DbContext
+            .Set<FirdsInstrumentRecord>()
+            .Where(row => row.Isin == FundIsin)
+            .ExecuteDeleteAsync();
+        await DbContext
+            .Set<FirdsImportRun>()
+            .Where(run => run.FileName.StartsWith(FirdsImportRunRepository.CoveragePrefix))
+            .ExecuteDeleteAsync();
+        index.Downloads.Clear();
+
+        await Importer(index).Import(CancellationToken.None);
+
+        var rows = await Rows();
+        rows.Single(row => row.Isin == FundIsin).RemovedAt.Should().BeNull();
+        rows.Single(row => row.Isin == "DE0005558696")
+            .TerminationDate.Should()
+            .NotBeNull("a share is never read again");
+        index.Downloads.Should().Contain(name => name.StartsWith("FULINS_C_"));
+        index.Downloads.Clear();
+        await Importer(index).Import(CancellationToken.None);
+        index.Downloads.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task RecordedFiles_AreNeverDownloadedAgain()
     {
         var full = Fixture("FULINS_E_sample.xml");
         var index = new FakeIndex();
         index.AddFull(FirstFull, full, EmptyFull(full));
+        index.AddFundFull(FirstFull, Fund(full));
         index.AddDelta(DeltaDate, 1, 1, Fixture("DLTINS_sample.xml"));
         await Importer(index).Import(CancellationToken.None);
-        index.Downloads.Should().HaveCount(3);
+        index.Downloads.Should().HaveCount(4);
 
         await Importer(index).Import(CancellationToken.None);
 
-        index.Downloads.Should().HaveCount(3);
+        // Once both categories hold a full set, a run lists only from the older of the two.
+        index.Downloads.Should().HaveCount(4);
         index
             .ListedSince.Should()
             .Equal(DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-14), FirstFull);
-        (await Rows()).Should().HaveCount(10);
-        (await DbContext.Set<FirdsImportRun>().CountAsync()).Should().Be(3);
+        (await Rows()).Should().HaveCount(11);
+        (await FileRuns().CountAsync()).Should().Be(4);
     }
 
     [Fact]
@@ -341,12 +769,13 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             .BeNull();
         (
             await new FirdsImportRunRepository(DbContext).GetLatestFullPublication(
-                EsmaFirdsClient.AuthorityCode
+                EsmaFirdsClient.AuthorityCode,
+                'E'
             )
         )
             .Should()
             .Be(SecondFull);
-        (await DbContext.Set<FirdsImportRun>().CountAsync()).Should().Be(4);
+        (await FileRuns().CountAsync()).Should().Be(4);
     }
 
     [Fact]
@@ -362,7 +791,8 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
 
         (
             await new FirdsImportRunRepository(DbContext).GetLatestFullPublication(
-                EsmaFirdsClient.AuthorityCode
+                EsmaFirdsClient.AuthorityCode,
+                'E'
             )
         )
             .Should()
@@ -389,7 +819,7 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
                 row.Mic.Should().Be("XLIS");
                 row.RemovedAt.Should().BeNull();
             });
-        var run = await DbContext.Set<FirdsImportRun>().AsNoTracking().SingleAsync();
+        var run = await FileRuns().SingleAsync();
         (run.RowsRead, run.RowsStored).Should().Be((records, records));
     }
 
@@ -475,6 +905,32 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         return full[..firstEnd] + full[end..];
     }
 
+    // London's committed commodity and note list, as the ISINs it names.
+    private sealed class NoteList : IExchangeTradedProductDirectorySource
+    {
+        public IReadOnlyCollection<string> Isins { get; set; }
+
+        public string SourceKey => "notes";
+
+        public bool Supports(EquityMarket market) => market.Code == "lse";
+
+        public Task<IReadOnlyCollection<string>> GetCommodityAndNoteIsins(
+            CancellationToken cancellationToken
+        ) => Task.FromResult(Isins);
+
+        public Task<EquityMarketDirectorySnapshot> CaptureProducts(
+            EquityMarket market,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+
+        public Task<EquityMarketDirectoryProduct> Resolve(
+            EquityMarket market,
+            EquityMarketDirectoryRow row,
+            FirdsInstrumentRecord firds,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+    }
+
     private sealed class FakeIndex : IFirdsFileIndex
     {
         private readonly List<(FirdsFile File, byte[] Zip)> _files = [];
@@ -482,7 +938,8 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         public List<string> Downloads { get; } = [];
         public List<DateOnly> ListedSince { get; } = [];
 
-        public string Authority => EsmaFirdsClient.AuthorityCode;
+        public List<string> Broken { get; } = [];
+        public string Authority { get; init; } = EsmaFirdsClient.AuthorityCode;
 
         public void AddFull(DateOnly publishedOn, params string[] parts)
         {
@@ -493,6 +950,22 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         public void AddPart(DateOnly publishedOn, int part, int of, string xml) =>
             Add(
                 $"FULINS_E_{publishedOn:yyyyMMdd}_{part:00}of{of:00}.zip",
+                FirdsFileType.Full,
+                publishedOn,
+                xml
+            );
+
+        public void AddFundFull(DateOnly publishedOn, string xml) =>
+            Add(
+                $"FULINS_C_{publishedOn:yyyyMMdd}_01of01.zip",
+                FirdsFileType.Full,
+                publishedOn,
+                xml
+            );
+
+        public void AddDebtFull(DateOnly publishedOn, string xml) =>
+            Add(
+                $"FULINS_D_{publishedOn:yyyyMMdd}_01of01.zip",
                 FirdsFileType.Full,
                 publishedOn,
                 xml
@@ -559,6 +1032,8 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         )
         {
             Downloads.Add(file.FileName);
+            if (Broken.Any(prefix => file.FileName.StartsWith(prefix)))
+                throw new HttpRequestException("The authority did not answer.");
             var zip = _files.Single(entry => entry.File.FileName == file.FileName).Zip;
             var path = Path.Combine(
                 Path.GetTempPath(),

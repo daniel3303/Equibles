@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
 using Equibles.Sec.Data.Models;
@@ -43,6 +44,33 @@ public class NportFilingRepository : BaseRepository<NportFiling>
     }
 
     /// <summary>
+    /// The filing's holdings a reader ranks and aggregates: every row but the ones the report
+    /// marks as mostly lending collateral (<see cref="NportHolding.IsLendingCollateral"/>). A row
+    /// with no stated collateral stays, which is every row of a schedule stored before the parser
+    /// read the mark.
+    /// </summary>
+    public IQueryable<NportHolding> GetHoldingsExcludingLendingCollateral(NportFiling filing)
+    {
+        return GetHoldings(filing).Where(NotLendingCollateral);
+    }
+
+    /// <summary>The filing's rows the report marks as mostly lending collateral.</summary>
+    public IQueryable<NportHolding> GetLendingCollateral(NportFiling filing)
+    {
+        return GetHoldings(filing).Where(LendingCollateral);
+    }
+
+    // NportHolding.IsLendingCollateral for SQL, and its complement spelled out: negating the first
+    // would drop every row with no stated collateral, since NOT of an unknown is unknown.
+    private static readonly Expression<Func<NportHolding, bool>> LendingCollateral = h =>
+        h.LendingCashCollateralValue > 0 && h.LendingCashCollateralValue * 2 > h.ValueUsd;
+
+    private static readonly Expression<Func<NportHolding, bool>> NotLendingCollateral = h =>
+        h.LendingCashCollateralValue == null
+        || h.LendingCashCollateralValue <= 0
+        || h.LendingCashCollateralValue * 2 <= h.ValueUsd;
+
+    /// <summary>
     /// Reads one selected filing's facts, complete stored count and bounded portfolio page in
     /// one statement, so a concurrent parser replay cannot mix the header and schedule revisions.
     /// Directory callers pass FundSeries.LatestNportFilingId; this read never selects a report.
@@ -69,6 +97,15 @@ public class NportFilingRepository : BaseRepository<NportFiling>
                 TotalAssets = f.TotalAssets,
                 TotalHoldings = f.Holdings.Count,
                 ReportedHoldingCount = f.ReportedHoldingCount,
+                LendingCollateralCount = f.Holdings.AsQueryable().Count(LendingCollateral),
+                LendingCollateralValueUsd = f
+                    .Holdings.AsQueryable()
+                    .Where(LendingCollateral)
+                    .Sum(h => h.ValueUsd),
+                LendingCollateralPercent = f
+                    .Holdings.AsQueryable()
+                    .Where(LendingCollateral)
+                    .Sum(h => h.PercentValue),
                 Holdings = f
                     .Holdings.Where(h => h.NportFilingId == filingId)
                     .OrderByDescending(h => h.ValueUsd)
@@ -97,44 +134,23 @@ public class NportFilingRepository : BaseRepository<NportFiling>
     }
 
     /// <summary>
-    /// The reported holding rows carrying the stock's current CUSIP or any of its retired-CUSIP
-    /// aliases (<see cref="EquityIssuerCusipAlias"/>), across all NPORT filings. After an issuer-level
-    /// CUSIP change a fund keeps reporting the position under the old CUSIP — a laggard filer for a
-    /// quarter or two, and every historical report forever — so the reverse lookup must match the
-    /// alias too, mirroring the 13F import-time alias union, or the fund reads as having exited.
-    ///
-    /// The current CUSIP is unioned into the alias subquery (read off the stock's own row) rather
-    /// than OR-ed as a separate predicate: <c>Cusip = $1 OR Cusip IN (subquery)</c> defeats the
-    /// CUSIP index and degrades to a full scan of the holdings table, while a single
-    /// <c>Cusip IN (subquery)</c> plans as an index semi-join. Stocks without a CUSIP have no
-    /// NPORT identity, so the lookup is empty for them (callers guard, and a NULL never matches
-    /// an IN) — cusip-less holding rows (bonds, foreign instruments) are never swept in.
+    /// Positions for an already resolved CUSIP set in the caller's snapshot. Used on the
+    /// ownership path to avoid resolving the listing again in both current and prior reads.
     /// </summary>
-    public IQueryable<NportHolding> GetHoldingsByStockCusip(EquityIssuer stock)
-    {
-        return GetHoldingsByListingCusip(stock, stock.Presentation.Listing.Ticker);
-    }
+    // The explicit not-null filter lets EF emit the membership test as a plain equality instead
+    // of null-compensating it into "= OR both-null", which would defeat the CUSIP index.
+    public IQueryable<NportHolding> GetHoldingsByCusips(IReadOnlyCollection<string> cusips) =>
+        DbContext
+            .Set<NportHolding>()
+            .Where(holding => holding.Cusip != null && cusips.Contains(holding.Cusip));
 
     /// <summary>
-    /// Holdings carrying the exact listed security's authoritative CUSIP identity. A primary
-    /// listing uses the stock's current and retired CUSIPs; a secondary listing uses only its
-    /// <see cref="EquityListingCusipEvidence"/> rows, so sibling fund series never bleed together.
+    /// The CUSIPs that identify one listed security: a primary listing's current and retired ones,
+    /// a secondary listing's own evidence. After an issuer-level CUSIP change a fund keeps
+    /// reporting the old CUSIP, a laggard for a quarter or two and every historical report
+    /// forever, so the retired ones must match too or the fund reads as having exited.
     /// </summary>
-    public IQueryable<NportHolding> GetHoldingsByListingCusip(
-        EquityIssuer stock,
-        string listedTicker
-    )
-    {
-        // The explicit not-null filters on both legs let EF's nullability analysis emit the
-        // membership test as a plain equality semi-join instead of null-compensating it into
-        // "= OR both-null", which would defeat the CUSIP index the same way the OR did.
-        var cusips = GetCusipIdentity(stock, listedTicker);
-        return DbContext
-            .Set<NportHolding>()
-            .Where(h => h.Cusip != null && cusips.Contains(h.Cusip));
-    }
-
-    private IQueryable<string> GetCusipIdentity(EquityIssuer stock, string listedTicker)
+    public IQueryable<string> GetCusipIdentity(EquityIssuer stock, string listedTicker)
     {
         var isPrimary =
             stock.Presentation?.Listing is { MarketCountryCode: "US" } primary
@@ -166,11 +182,84 @@ public class NportFilingRepository : BaseRepository<NportFiling>
             );
     }
 
-    public Task<bool> HasCusipIdentity(
+    /// <summary>
+    /// The ISINs of the issuer's securities listed in the US under the ticker. Unlike the CUSIPs
+    /// there is no alias history: a filer that states no CUSIP identifies the line by the
+    /// security's current ISIN. Inactive listings stay, so a delisted page keeps its history.
+    /// </summary>
+    public IQueryable<string> GetIsinIdentity(EquityIssuer stock, string listedTicker) =>
+        DbContext
+            .Set<EquitySecurity>()
+            .Where(security =>
+                security.EquityIssuerId == stock.Id
+                && security.Isin != null
+                && security.Listings.Any(listing =>
+                    listing.MarketCountryCode == "US" && listing.Ticker == listedTicker
+                )
+            )
+            .Select(security => security.Isin)
+            .Distinct();
+
+    /// <summary>
+    /// The listing's CUSIPs and its ISIN. Two or more ISINs under one ticker are ambiguous, so
+    /// the identity keeps none rather than guess.
+    /// </summary>
+    public async Task<NportListingIdentity> ResolveListingIdentity(
         EquityIssuer stock,
         string listedTicker,
         CancellationToken cancellationToken = default
-    ) => GetCusipIdentity(stock, listedTicker).AnyAsync(cancellationToken);
+    )
+    {
+        var cusips = await GetCusipIdentity(stock, listedTicker)
+            .OrderBy(cusip => cusip)
+            .ToListAsync(cancellationToken);
+        var isins = await GetIsinIdentity(stock, listedTicker)
+            .OrderBy(isin => isin)
+            .Take(2)
+            .ToListAsync(cancellationToken);
+        return new NportListingIdentity(cusips, isins.Count == 1 ? isins[0] : null);
+    }
+
+    /// <summary>Whether the listing has a CUSIP or exactly one ISIN to match fund lines by.</summary>
+    public async Task<bool> HasListingIdentity(
+        EquityIssuer stock,
+        string listedTicker,
+        CancellationToken cancellationToken = default
+    ) =>
+        await GetCusipIdentity(stock, listedTicker).AnyAsync(cancellationToken)
+        || await GetIsinIdentity(stock, listedTicker).Take(2).CountAsync(cancellationToken) == 1;
+
+    /// <summary>
+    /// The listing's positions: lines carrying one of its CUSIPs, plus lines that state no real
+    /// CUSIP but carry its ISIN. The legs are disjoint and concatenated, never OR-ed, so each
+    /// keeps its own index. A security with no CUSIP matches every line carrying its ISIN.
+    /// </summary>
+    public IQueryable<NportHolding> GetHoldingsByIdentity(NportListingIdentity identity)
+    {
+        if (identity.IsEmpty)
+            return DbContext.Set<NportHolding>().Where(_ => false);
+        if (identity.Isin == null)
+            return GetHoldingsByCusips(identity.Cusips);
+        if (identity.Cusips.Count == 0)
+            return GetHoldingsByIsin(identity.Isin);
+        return GetHoldingsByCusips(identity.Cusips)
+            .Concat(GetHoldingsByIsinWithoutFiledCusip(identity.Isin));
+    }
+
+    /// <summary>
+    /// Lines carrying the ISIN whose filer states no real CUSIP: none, all zeros, or not nine
+    /// characters. Paired with a CUSIP leg it adds only the lines that leg cannot see.
+    /// </summary>
+    public IQueryable<NportHolding> GetHoldingsByIsinWithoutFiledCusip(string isin) =>
+        GetHoldingsByIsin(isin).Where(WithoutFiledCusip);
+
+    /// <summary>
+    /// SQL's reading of a line without a real CUSIP (see <c>NportCusip.IsFiled</c>). Every CUSIP a
+    /// listing is identified by is nine characters and not all zeros, so a line this matches is
+    /// never also matched by the listing's CUSIP leg.
+    /// </summary>
+    public static readonly Expression<Func<NportHolding, bool>> WithoutFiledCusip = h =>
+        h.Cusip == null || h.Cusip == "000000000" || h.Cusip.Length != 9;
 
     /// <summary>
     /// Filings of a sweep-discovered series, identified by registrant CIK and series id (an id-less
@@ -190,6 +279,35 @@ public class NportFilingRepository : BaseRepository<NportFiling>
                 && (
                     f.SeriesId == seriesId
                     || (string.IsNullOrEmpty(f.SeriesId) && string.IsNullOrEmpty(seriesId))
+                )
+            );
+    }
+
+    /// <summary>
+    /// The filings the reprocess pass must re-read from EDGAR. Every filing below
+    /// <see cref="NportFiling.WholeHistoryParserVersion"/> is one. Above it, a filing short of
+    /// <see cref="NportFiling.CurrentParserVersion"/> is one only while a series serves it as its
+    /// latest report and its schedule is stored whole (a tracked issuer's own feed, or a series
+    /// opted into full fidelity), so a version that adds a fact shown for the newest report alone
+    /// re-reads thousands of filings instead of the whole table. A report that becomes a series'
+    /// latest later enrolls by itself.
+    /// </summary>
+    public IQueryable<NportFiling> GetAwaitingReprocess(
+        IReadOnlyCollection<string> fullFidelitySeriesIds
+    )
+    {
+        var wholeSeries = fullFidelitySeriesIds.Select(s => s.ToUpperInvariant()).ToList();
+
+        return GetAll()
+            .Where(f =>
+                f.ParserVersion < NportFiling.WholeHistoryParserVersion
+                || (
+                    f.ParserVersion < NportFiling.CurrentParserVersion
+                    && (
+                        f.EquityIssuerId != null
+                        || (f.SeriesId != null && wholeSeries.Contains(f.SeriesId.ToUpper()))
+                    )
+                    && DbContext.Set<FundSeries>().Any(s => s.LatestNportFilingId == f.Id)
                 )
             );
     }

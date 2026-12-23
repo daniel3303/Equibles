@@ -25,17 +25,13 @@ public class HoldingsBacktestCalculatorMarkToMarketNegativePriceTests
             BindingFlags.NonPublic | BindingFlags.Static
         );
 
-        var validId = Guid.NewGuid();
-        var badId = Guid.NewGuid();
-        var holdings = new Dictionary<HoldingsBacktestCalculator.BacktestSecurityKey, decimal>
+        var holdings = new List<(IBacktestPriceSeries Series, decimal Shares)>
         {
-            [new(validId, null)] = 100m,
-            [new(badId, null)] = 200m,
+            (new ConstantPriceSeries(50m), 100m),
+            (new ConstantPriceSeries(-10m), 200m),
         };
-        Func<Guid, string, DateOnly, decimal?> priceOf = (id, _, _) => id == validId ? 50m : -10m;
 
-        var result = (decimal)
-            method!.Invoke(null, [holdings, new DateOnly(2024, 6, 14), priceOf, 0m]);
+        var result = (decimal)method!.Invoke(null, [holdings, new DateOnly(2024, 6, 14), 0m]);
 
         result.Should().Be(5000m);
     }

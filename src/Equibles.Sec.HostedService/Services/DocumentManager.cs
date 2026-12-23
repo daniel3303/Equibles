@@ -51,17 +51,18 @@ public class DocumentManager
         if (await BackfillChunkedAtBatch(cancellationToken) > 0)
             return true;
 
+        return await ChunkBatch(archive: false, _loadSize, cancellationToken);
+    }
+
+    private async Task<bool> ChunkBatch(
+        bool archive,
+        int limit,
+        CancellationToken cancellationToken
+    )
+    {
         var pendingDocumentIds = await _documentRepository
-            .GetAll()
-            .Where(d =>
-                d.ChunkedAt == null
-                && d.Content != null
-                && d.ChunkAttempts < Document.MaxChunkAttempts
-            )
-            .OrderBy(d => d.CreationTime)
-            .ThenBy(d => d.Id)
-            .Select(d => d.Id)
-            .Take(_loadSize)
+            .GetPendingChunkDocumentIds(archive)
+            .Take(limit)
             .ToListAsync(cancellationToken);
 
         if (pendingDocumentIds.Count == 0)
@@ -75,6 +76,7 @@ public class DocumentManager
             if (cancellationToken.IsCancellationRequested)
                 break;
 
+            using var savepoints = _documentRepository.WithoutAutoSavepoints();
             await using var transaction = await _documentRepository.CreateTransaction(
                 IsolationLevel.ReadCommitted,
                 cancellationToken
@@ -159,8 +161,29 @@ public class DocumentManager
         }
     }
 
-    public async Task<bool> GenerateEmbeddingBatch(
+    public Task<bool> GenerateEmbeddingBatch(
         BackfillCursor cursor,
+        CancellationToken cancellationToken
+    ) => GenerateEmbeddingBatch(cursor, archive: false, cancellationToken);
+
+    internal async Task<bool> ProcessArchiveBatch(
+        BackfillCursor cursor,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!await _documentRepository.HasArchiveDocuments(cancellationToken))
+            return false;
+
+        return await ChunkBatch(archive: true, 1, cancellationToken)
+            || (
+                !cancellationToken.IsCancellationRequested
+                && await GenerateEmbeddingBatch(cursor, archive: true, cancellationToken)
+            );
+    }
+
+    private async Task<bool> GenerateEmbeddingBatch(
+        BackfillCursor cursor,
+        bool archive,
         CancellationToken cancellationToken
     )
     {
@@ -170,7 +193,7 @@ public class DocumentManager
         var chunksWithoutEmbeddings = await LoadBatch(
             floor =>
             {
-                var query = _chunkRepository.GetAll().Where(c => !c.Embeddings.Any());
+                var query = _chunkRepository.GetUnembeddedChunks(archive);
                 if (floor is { } f)
                     query = query.Where(c => c.CreationTime >= f);
                 return query

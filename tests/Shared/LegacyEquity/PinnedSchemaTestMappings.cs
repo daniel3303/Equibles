@@ -33,8 +33,25 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Entity<EquityIssuer>().Ignore(issuer => issuer.WebsiteDiscoveryVersion);
         builder.Entity<EquityIssuer>().Ignore(issuer => issuer.WebsiteRecheckProbeFailedAt);
 
-        // Added by 20260916043012_AddDelayedTrades.
-        builder.Entity<EquityListing>().Ignore(listing => listing.YahooPriceSyncAttemptedAt);
+        // Added by 20261105144620_AddEquityIssuerWebsiteLivenessCheck.
+        builder.Entity<EquityIssuer>().Ignore(issuer => issuer.WebsiteLivenessCheckedAt);
+
+        // Added by 20261106020552_AddCashDividendRecordAndPaymentDates.
+        builder.Entity<CashDividend>().Ignore(dividend => dividend.RecordDate);
+        builder.Entity<CashDividend>().Ignore(dividend => dividend.PaymentDate);
+
+        // Added by 20261114233511_AddFiscalYearEndMonthChange.
+        builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FiscalYearEndMonthBeforeChange);
+        builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FiscalYearEndMonthChangedAt);
+
+        // Added by 20261115205700_AddFiscalYearLabelOffset.
+        builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FiscalYearLabelOffset);
+
+        // Added by 20261115031017_NportHoldingLendingCashCollateral.
+        builder.Entity<NportHolding>().Ignore(holding => holding.LendingCashCollateralValue);
+
+        // Added by 20261115153855_AddEquityListingWasReferenceListed.
+        builder.Entity<EquityListing>().Ignore(listing => listing.WasReferenceListed);
 
         // Added by 20260928022742_AddDurableImportRecovery.
         builder.Entity<FinancialFactsSyncStatus>().Ignore(status => status.ImportAttemptId);
@@ -57,6 +74,11 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Entity<StockSplit>().Ignore(split => split.ShareCountEvidence);
         builder.Entity<StockSplit>().Ignore(split => split.ShareCountEvidenceAsOf);
         builder.Entity<StockSplit>().Ignore(split => split.ShareCountEvidenceTime);
+
+        // Added by 20261222232335_SplitPerShareEvidence.
+        builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidence);
+        builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidenceAsOf);
+        builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidenceTime);
 
         // Added by 20261014214216_DocumentAcceptedAt.
         builder.Entity<Document>().Ignore(document => document.AcceptedAt);
@@ -100,5 +122,22 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Ignore<CongressMemberTerm>();
         builder.Ignore<CongressLegislator>();
         builder.Entity<CongressMember>().Ignore(member => member.BioguideIdSource);
+
+        // Added by 20261209220213_AddEquityIssuerPreviousPresentation.
+        builder
+            .Entity<EquityIssuerPresentation>()
+            .Ignore(presentation => presentation.PreviousListing);
+        builder
+            .Entity<EquityIssuerPresentation>()
+            .Ignore(presentation => presentation.PreviousEquityListingId);
+
+        // Added by 20261222235339_AddCusipHandoverVerdict.
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.Security);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.EquitySecurityId);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.FirstSettledOn);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.LastSettledOn);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.ProofKind);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.ProofSource);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.RuleVersion);
     }
 }

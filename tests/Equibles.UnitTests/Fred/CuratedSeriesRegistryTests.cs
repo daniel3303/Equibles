@@ -1,4 +1,5 @@
 using Equibles.Fred.Data.Models;
+using Equibles.Fred.HostedService.Bcrp;
 using Equibles.Fred.HostedService.Services;
 
 namespace Equibles.UnitTests.Fred;
@@ -154,8 +155,10 @@ public class CuratedSeriesRegistryTests
     public void AllCategories_HaveAtLeastOneSeries()
     {
         var allCategories = Enum.GetValues<FredSeriesCategory>();
+        // Commodities are the BCRP's registered series, which its own lane imports.
         var representedCategories = CuratedSeriesRegistry
             .Series.Select(s => s.Category)
+            .Concat(BcrpSeriesSources.Registered.Select(s => s.Category))
             .Distinct()
             .ToHashSet();
 
@@ -175,5 +178,31 @@ public class CuratedSeriesRegistryTests
     public void Series_IsReadOnly()
     {
         CuratedSeriesRegistry.Series.Should().BeAssignableTo<IReadOnlyList<CuratedSeries>>();
+    }
+
+    // A series outside FRED carries its publisher's key and page, a prefix naming that publisher,
+    // and an upper-case id, since the series page looks ids up upper-cased.
+    [Fact]
+    public void SeriesOutsideFred_NameTheirPublisherAndPage()
+    {
+        var outside = CuratedSeriesRegistry
+            .Series.Where(s => s.Source != IndicatorSource.Fred)
+            .ToList();
+
+        outside.Should().NotBeEmpty();
+        outside
+            .Should()
+            .AllSatisfy(s =>
+            {
+                s.SeriesId.Should()
+                    .StartWith(s.Source == IndicatorSource.BankOfCanada ? "BOC-" : "STATCAN-");
+                s.SeriesId.Should().Be(s.SeriesId.ToUpperInvariant());
+                s.CountryCode.Should().Be("CA");
+                s.SourceKey.Should().NotBeNullOrWhiteSpace();
+                s.Title.Should().Contain("Canad");
+                s.Units.Should().NotBeNullOrWhiteSpace();
+                s.Frequency.Should().NotBeNullOrWhiteSpace();
+                s.SourceUrl.Should().StartWith("https://www");
+            });
     }
 }

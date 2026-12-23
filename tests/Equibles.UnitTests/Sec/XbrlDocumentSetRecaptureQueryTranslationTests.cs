@@ -40,7 +40,7 @@ public class XbrlDocumentSetRecaptureQueryTranslationTests
     }
 
     [Fact]
-    public void Pending_ChecksCurrencyFactsWithAFirstRowLookup_NeverNotExists()
+    public void Pending_ChecksCurrencyFactsWithAFirstRowLookup()
     {
         using var ctx = CreateContext();
         var service = new XbrlDocumentSetRecaptureService(
@@ -53,7 +53,9 @@ public class XbrlDocumentSetRecaptureQueryTranslationTests
 
         var sql = service.Pending().ToQueryString().ToUpperInvariant();
 
-        sql.Should().NotContain("NOT EXISTS");
-        sql.Should().Contain("LIMIT 1");
+        sql.Should()
+            .MatchRegex(
+                """(?s)AND\s+\(\s*SELECT \w+\."ID"\s+FROM "FINANCIALFACT".*?LIMIT 1\) IS NULL"""
+            );
     }
 }

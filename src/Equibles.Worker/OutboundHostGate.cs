@@ -16,7 +16,8 @@ namespace Equibles.Worker;
 /// </list>
 /// Registered as a singleton and shared across all scraper lanes (IR discovery, webcast/slides capture,
 /// IR-flow) because the ban is IP-wide. In-memory: a cooldown does not survive a worker restart, which
-/// is acceptable — the throttle prevents re-tripping it quickly anyway.
+/// is acceptable — the throttle prevents re-tripping it quickly anyway; a caller that keeps a cooldown
+/// of its own restores it with <see cref="ParkUntil"/>. A park only ever extends: no call shortens one in force.
 /// </summary>
 public sealed class OutboundHostGate
 {
@@ -77,12 +78,34 @@ public sealed class OutboundHostGate
             return;
 
         var state = _hosts.GetOrAdd(key, _ => new HostState());
-        var until = DateTimeOffset.UtcNow.AddMinutes(Math.Max(1, _options.CooldownMinutes));
-        state.CooldownUntil = until;
+        var until = Extend(
+            state,
+            DateTimeOffset.UtcNow.AddMinutes(Math.Max(1, _options.CooldownMinutes))
+        );
         _logger.LogWarning(
             "Outbound host {Host} rate-limited us; cooling down until {Until:u}",
             key,
             until
+        );
+    }
+
+    /// <summary>
+    /// Parks <paramref name="url"/>'s host until <paramref name="until"/>, for a caller that sets the end
+    /// itself, such as one restoring a cooldown it kept across a restart. A longer cooldown already in
+    /// force is kept, and a time that is not in the future parks nothing.
+    /// </summary>
+    public void ParkUntil(string url, DateTimeOffset until)
+    {
+        var key = HostKey(url);
+        if (key == null || until <= DateTimeOffset.UtcNow)
+            return;
+
+        var state = _hosts.GetOrAdd(key, _ => new HostState());
+        var parked = Extend(state, until);
+        _logger.LogInformation(
+            "Outbound host {Host} parked by its caller until {Until:u}",
+            key,
+            parked
         );
     }
 
@@ -94,6 +117,17 @@ public sealed class OutboundHostGate
             && _hosts.TryGetValue(key, out var state)
             && state.CooldownUntil is { } until
             && DateTimeOffset.UtcNow < until;
+    }
+
+    // Under the host's lock, so a concurrent call can never replace a later end with an earlier one.
+    private static DateTimeOffset Extend(HostState state, DateTimeOffset until)
+    {
+        lock (state.CooldownLock)
+        {
+            if (state.CooldownUntil is not { } current || current < until)
+                state.CooldownUntil = until;
+            return state.CooldownUntil.Value;
+        }
     }
 
     private static void ThrowIfCoolingDown(string key, HostState state)
@@ -118,6 +152,7 @@ public sealed class OutboundHostGate
     private sealed class HostState
     {
         public SemaphoreSlim Gate { get; } = new(1, 1);
+        public object CooldownLock { get; } = new();
         public DateTimeOffset LastRequest { get; set; } = DateTimeOffset.MinValue;
         public DateTimeOffset? CooldownUntil { get; set; }
     }

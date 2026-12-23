@@ -1,5 +1,6 @@
 using System.Text;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
 using Equibles.InsiderTrading.BusinessLogic;
 using Equibles.InsiderTrading.Data.Models;
@@ -8,7 +9,7 @@ using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
 using NSubstitute;
 using Xunit;
@@ -104,6 +105,7 @@ public class InsiderFilingReprocessManagerOwnershipVehicleTests : ParadeDbMcpTes
             new InsiderFilingRepository(runCtx),
             new EquityDailyStockPriceRepository(runCtx),
             new StockSplitRepository(runCtx),
+            new EquityIssuerRepository(runCtx),
             new InsiderTransactionPriceValidator(),
             Substitute.For<ISecEdgarClient>(),
             InsiderReprocessTestSupport.NewFileManager(),

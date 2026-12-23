@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Data;
+using Equibles.Holdings.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories.Extensions;
 using Equibles.Holdings.Repositories.Models;
@@ -385,7 +386,8 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
             );
     }
 
-    // Each listed holder's profiled entity type; a holder not yet profiled is absent.
+    // Each listed holder's profiled entity type; a holder not yet profiled is absent. Only the
+    // type is read: the dictionary selectors alone loaded and tracked every whole profile.
     public Task<Dictionary<Guid, HolderEntityType>> GetEntityTypes(
         IReadOnlyCollection<Guid> holderIds,
         CancellationToken cancellationToken = default
@@ -393,6 +395,7 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
         DbContext
             .Set<InstitutionalHolderProfile>()
             .Where(profile => holderIds.Contains(profile.InstitutionalHolderId))
+            .Select(profile => new { profile.InstitutionalHolderId, profile.EntityType })
             .ToDictionaryAsync(
                 profile => profile.InstitutionalHolderId,
                 profile => profile.EntityType,
@@ -417,11 +420,57 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
     public IQueryable<FormAdvAdviserVersion> GetAdviserVersions() =>
         DbContext.Set<FormAdvAdviserVersion>();
 
+    public IQueryable<FormAdvClientTypeAum> GetAdviserClientTypes() =>
+        DbContext.Set<FormAdvClientTypeAum>();
+
     public IQueryable<FormAdvPrivateFundFiling> GetPrivateFundFilings() =>
         DbContext.Set<FormAdvPrivateFundFiling>();
 
     public IQueryable<FormAdvRosterImport> GetAdviserRosters() =>
         DbContext.Set<FormAdvRosterImport>();
+
+    // Distinct adviser CRDs referenced by any profiled holder, for bulk Form ADV snapshots.
+    public IQueryable<int> GetAdviserProfileCrds() =>
+        DbContext
+            .Set<InstitutionalHolderProfile>()
+            .Where(profile => profile.AdviserCrd != null)
+            .Select(profile => profile.AdviserCrd.Value)
+            .Distinct();
+
+    // Cheap version stamp for Form ADV roster and Schedule D private-fund caches: 166-row roster
+    // table plus two backward index-only seeks on (Registration, FilingId).
+    public async Task<string> GetFormAdvStamp(CancellationToken cancellationToken = default)
+    {
+        var rosters = await DbContext
+            .Set<FormAdvRosterImport>()
+            .AsNoTracking()
+            .Select(r => new { r.ReportDate, r.VersionedAt })
+            .ToListAsync(cancellationToken);
+        var maxVersionedTicks = rosters
+            .Where(r => r.VersionedAt.HasValue)
+            .Select(r => r.VersionedAt.Value.Ticks)
+            .DefaultIfEmpty(0L)
+            .Max();
+        var maxReportDay = rosters.Select(r => r.ReportDate.DayNumber).DefaultIfEmpty(0).Max();
+        var maxRegisteredFiling = await DbContext
+            .Set<FormAdvPrivateFundFiling>()
+            .AsNoTracking()
+            .Where(f => f.Registration == FormAdvRegistration.Registered)
+            .OrderByDescending(f => f.FilingId)
+            .Select(f => (int?)f.FilingId)
+            .FirstOrDefaultAsync(cancellationToken);
+        var maxExemptFiling = await DbContext
+            .Set<FormAdvPrivateFundFiling>()
+            .AsNoTracking()
+            .Where(f => f.Registration == FormAdvRegistration.ExemptReporting)
+            .OrderByDescending(f => f.FilingId)
+            .Select(f => (int?)f.FilingId)
+            .FirstOrDefaultAsync(cancellationToken);
+        return string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"{rosters.Count}:{maxVersionedTicks}:{maxReportDay}:{maxRegisteredFiling ?? 0}:{maxExemptFiling ?? 0}"
+        );
+    }
 
     // The holder's measured quarters, one row per closed quarter the intelligence drain computed.
     public IQueryable<HolderQuarterlyMetrics> GetQuarterlyMetrics(InstitutionalHolder holder) =>
@@ -465,6 +514,14 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
     public IQueryable<HolderQuarterlyMetrics> GetQuarterlyMetrics(DateOnly reportDate) =>
         DbContext.Set<HolderQuarterlyMetrics>().Where(metrics => metrics.ReportDate == reportDate);
 
+    // Every filer's measurements in the listed quarters.
+    public IQueryable<HolderQuarterlyMetrics> GetQuarterlyMetrics(
+        IReadOnlyCollection<DateOnly> reportDates
+    ) =>
+        DbContext
+            .Set<HolderQuarterlyMetrics>()
+            .Where(metrics => reportDates.Contains(metrics.ReportDate));
+
     // The profiles of the filers measured in one quarter, joined on the server.
     public IQueryable<InstitutionalHolderProfile> GetProfilesMeasuredIn(DateOnly reportDate) =>
         DbContext
@@ -493,6 +550,7 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
             .MaxAsync(metrics => (DateOnly?)metrics.ReportDate, cancellationToken);
 
     // Each listed holder's style band in one measured quarter; a holder not measured is absent.
+    // Only the band is read, for the same reason as the entity types.
     public Task<Dictionary<Guid, HolderStyleBand>> GetStyleBands(
         IReadOnlyCollection<Guid> holderIds,
         DateOnly reportDate,
@@ -504,6 +562,7 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
                 metrics.ReportDate == reportDate
                 && holderIds.Contains(metrics.InstitutionalHolderId)
             )
+            .Select(metrics => new { metrics.InstitutionalHolderId, metrics.StyleBand })
             .ToDictionaryAsync(
                 metrics => metrics.InstitutionalHolderId,
                 metrics => metrics.StyleBand,
@@ -528,6 +587,48 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
             .Set<HolderSuccession>()
             .Where(succession => predecessorIds.Contains(succession.PredecessorHolderId))
             .StillSucceeded(DbContext);
+
+    /// <summary>
+    /// A content hash of the successions still in force: a predecessor that has since filed a 13F
+    /// for its successor's first quarter drops out, whatever quarter that is, before the next
+    /// refresh rewrites the table.
+    /// </summary>
+    public Task<decimal> GetLiveSuccessionsHash(CancellationToken cancellationToken = default) =>
+        DbContext
+            .Set<HolderSuccession>()
+            .StillSucceeded(DbContext)
+            .SumAsync(
+                succession =>
+                    (decimal)
+                        HoldingsDbFunctions.HashText(
+                            succession.PredecessorHolderId + "|" + succession.SuccessorHolderId,
+                            0
+                        ),
+                cancellationToken
+            );
+
+    /// <summary>
+    /// A content hash of every holder's identity and labels (id, CIK, name, state or country), so a
+    /// renamed holder, or one created for a CIK a list already names, changes it.
+    /// </summary>
+    public Task<decimal> GetIdentityHash(CancellationToken cancellationToken = default) =>
+        DbContext
+            .Set<InstitutionalHolder>()
+            .SumAsync(
+                holder =>
+                    (decimal)
+                        HoldingsDbFunctions.HashText(
+                            holder.Id
+                                + "|"
+                                + (holder.Cik ?? "")
+                                + "|"
+                                + (holder.Name ?? "")
+                                + "|"
+                                + (holder.StateOrCountry ?? ""),
+                            0
+                        ),
+                cancellationToken
+            );
 
     /// <summary>When the stored parent rollups were last replaced; null before the first refresh.</summary>
     public Task<DateTime?> GetRollupsComputedAt(CancellationToken cancellationToken = default) =>
@@ -723,6 +824,20 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
             .ToList();
         if (normalizedExactIds.Count > 0)
             return await BuildExactResolution(normalizedExactIds, maxCandidates, cancellationToken);
+
+        // A name of several words that exactly one filer carries word for word is that filer:
+        // the substring match also admits a filer holding a word only inside another one
+        // ("PL Capital Advisors" against "Capital Planning Advisors").
+        var words = SearchTerms.Tokenize(search);
+        if (words.Count > 1)
+        {
+            var wholeWordIds = nameCandidates
+                .Where(m => words.All(SearchTerms.Tokenize(m.Name).Contains))
+                .Select(m => m.Id)
+                .ToList();
+            if (wholeWordIds.Count == 1)
+                return await BuildExactResolution(wholeWordIds, maxCandidates, cancellationToken);
+        }
 
         var aliasCik = InstitutionalHolderSearchAliases.ResolveCik(search);
         if (aliasCik != null)

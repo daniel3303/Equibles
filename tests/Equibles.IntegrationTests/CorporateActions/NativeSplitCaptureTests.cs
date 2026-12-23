@@ -29,7 +29,7 @@ public class NativeSplitCaptureTests(ParadeDbFixture fixture) : ParadeDbMcpTestB
             EffectiveDate = new DateOnly(2025, 1, 1),
             Numerator = numerator,
             Denominator = 1,
-            Source = StockSplitSource.Yahoo,
+            Source = StockSplitSource.ChartFeed,
         };
 
     [Fact]
@@ -176,7 +176,7 @@ public class NativeSplitCaptureTests(ParadeDbFixture fixture) : ParadeDbMcpTestB
             EffectiveDate = Event().EffectiveDate,
             Numerator = 20,
             Denominator = 1,
-            Source = StockSplitSource.Yahoo,
+            Source = StockSplitSource.ChartFeed,
             PriceAdjustmentAppliedTime = DateTime.UtcNow,
         };
         DbContext.AddRange(issuer, original);
@@ -209,7 +209,7 @@ public class NativeSplitCaptureTests(ParadeDbFixture fixture) : ParadeDbMcpTestB
             EffectiveDate = Event().EffectiveDate,
             Numerator = 2,
             Denominator = 1,
-            Source = StockSplitSource.Yahoo,
+            Source = StockSplitSource.ChartFeed,
             PriceAdjustmentAppliedTime = applied,
         };
         DbContext.AddRange(issuer, original);

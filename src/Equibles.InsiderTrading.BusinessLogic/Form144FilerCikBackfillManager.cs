@@ -4,6 +4,7 @@ using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.Integrations.Sec.Contracts;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Equibles.InsiderTrading.BusinessLogic;
@@ -44,18 +45,21 @@ public class Form144FilerCikBackfillManager
     private readonly ISecEdgarClient _secEdgarClient;
     private readonly ILogger<Form144FilerCikBackfillManager> _logger;
     private readonly TimeProvider _timeProvider;
+    private readonly CancellationToken _hostStopping;
 
     public Form144FilerCikBackfillManager(
         Form144FilingRepository repository,
         ISecEdgarClient secEdgarClient,
         ILogger<Form144FilerCikBackfillManager> logger,
-        TimeProvider timeProvider
+        TimeProvider timeProvider,
+        IHostApplicationLifetime hostLifetime = null
     )
     {
         _repository = repository;
         _secEdgarClient = secEdgarClient;
         _logger = logger;
         _timeProvider = timeProvider;
+        _hostStopping = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
     }
 
     /// <summary>
@@ -120,6 +124,7 @@ public class Form144FilerCikBackfillManager
                     continue;
                 }
 
+                var previousAttemptAt = filing.FilerCikBackfillAttemptedAt;
                 filing.FilerCikBackfillAttempts++;
                 filing.FilerCikBackfillAttemptedAt = _timeProvider.GetUtcNow().UtcDateTime;
 
@@ -133,6 +138,16 @@ public class Form144FilerCikBackfillManager
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
+                    await _repository.SaveChanges();
+                    _repository.ClearChangeTracker();
+                    throw;
+                }
+                catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+                {
+                    // A host stop fails every later fetch at once; counted as failures they would park
+                    // each notice on its last attempt as unavailable for good.
+                    filing.FilerCikBackfillAttempts--;
+                    filing.FilerCikBackfillAttemptedAt = previousAttemptAt;
                     await _repository.SaveChanges();
                     _repository.ClearChangeTracker();
                     throw;

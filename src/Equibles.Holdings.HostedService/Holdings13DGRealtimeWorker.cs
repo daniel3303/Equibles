@@ -35,6 +35,7 @@ public class Holdings13DGRealtimeWorker : BaseScraperWorker
     protected override string WorkerName => "13D/13G real-time ingestion";
     protected override TimeSpan SleepInterval => TimeSpan.FromHours(6);
     protected override ErrorSource ErrorSource => ErrorSource.HoldingsScraper;
+    protected override bool PacedOnStartup => false;
 
     // Stagger behind the 13F real-time worker so the two don't hit SEC's rate
     // limiter at the same instant on startup.

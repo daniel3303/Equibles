@@ -16,7 +16,7 @@ public sealed class ErrorSource
     public static readonly ErrorSource DocumentProcessor = new("DocumentProcessor");
     public static readonly ErrorSource CongressScraper = new("CongressScraper");
     public static readonly ErrorSource FredScraper = new("FredScraper");
-    public static readonly ErrorSource YahooPriceScraper = new("YahooPriceScraper");
+    public static readonly ErrorSource EquiblesPriceSync = new("EquiblesPriceSync");
     public static readonly ErrorSource CftcScraper = new("CftcScraper");
     public static readonly ErrorSource CboeScraper = new("CboeScraper");
     public static readonly ErrorSource GovernmentContractsScraper = new(
@@ -27,6 +27,7 @@ public sealed class ErrorSource
     public static readonly ErrorSource NportReprocess = new("NportReprocess");
     public static readonly ErrorSource NCenReprocess = new("NCenReprocess");
     public static readonly ErrorSource NportSweep = new("NportSweep");
+    public static readonly ErrorSource ExemptOfferingSweep = new("ExemptOfferingSweep");
     public static readonly ErrorSource NCenDataSets = new("NCenDataSets");
     public static readonly ErrorSource WebsiteDiscovery = new("WebsiteDiscovery");
     public static readonly ErrorSource FdaCatalystScraper = new("FdaCatalystScraper");
@@ -62,7 +63,7 @@ public sealed class ErrorSource
             DocumentProcessor,
             CongressScraper,
             FredScraper,
-            YahooPriceScraper,
+            EquiblesPriceSync,
             CftcScraper,
             CboeScraper,
             GovernmentContractsScraper,
@@ -71,6 +72,7 @@ public sealed class ErrorSource
             NportReprocess,
             NCenReprocess,
             NportSweep,
+            ExemptOfferingSweep,
             NCenDataSets,
             WebsiteDiscovery,
             FdaCatalystScraper,

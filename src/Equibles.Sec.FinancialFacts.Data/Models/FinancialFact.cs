@@ -79,6 +79,14 @@ public class FinancialFact
     [Column(TypeName = "numeric")]
     public decimal Value { get; set; }
 
+    /// <summary>
+    /// The reported XBRL <c>decimals</c> attribute of <see cref="Value"/>, written with it from the
+    /// same parsed fact: positive for fractional digits, negative for rounding magnitude, and
+    /// <see cref="int.MaxValue"/> for <c>INF</c>. Null when unknown: the source carries no
+    /// precision (the Company Facts API) or the row predates the column.
+    /// </summary>
+    public int? Decimals { get; set; }
+
     public int FiscalYear { get; set; }
 
     public SecFiscalPeriod FiscalPeriod { get; set; }
@@ -118,14 +126,6 @@ public class FinancialFact
     public FinancialFactSource Source { get; set; }
 
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
-
-    /// <summary>
-    /// Explicit XBRL dimensions (axis + member pairs) attached to this fact.
-    /// Empty list = consolidated / no-dimension default context, which is the
-    /// only context the SEC Company Facts API returns; dimensional rows arrive
-    /// exclusively from the iXBRL / standalone-XBRL extractor.
-    /// </summary>
-    public virtual List<FinancialFactDimension> Dimensions { get; set; } = [];
 
     /// <summary>
     /// A consolidated copy filed under another fiscal stamp, for read models that re-home a figure;

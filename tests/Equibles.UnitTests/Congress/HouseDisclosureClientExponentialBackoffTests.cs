@@ -12,7 +12,7 @@ public class HouseDisclosureClientExponentialBackoffTests
     //   • Fred        (PR #2261)
     //   • Cboe        (PR #2262)
     //   • Sec.Transient (PR #2263)
-    //   • Yahoo       (PR #2264)
+    //   • price client (PR #2264)
     //   • Senate      (PR #2283)
     // This pin closes the gap on the second congressional-trade client.
     // After this PR, every HTTP client in the codebase that owns a private

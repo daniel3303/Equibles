@@ -31,11 +31,12 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 - `GetInstitutionStyleHistory` — one filer's measured quarters, newest first (`maxPeriods`, default 8, at most 40): style, turnover and horizon bands with equity value, stock count, active share against the 13F aggregate, top-10 weight, effective positions, trailing annual turnover and value-weighted holding period, the latest quarter's reasons, the thresholds, and the CIK that filed earlier or later quarters across a CIK change. Closed quarters only.
 - `GetHolderMix` — a stock or ETF listing's 13F holders split by one `dimension` (`type`, `style`, `turnover`, `horizon`, `aum`, `client`, `pf`, `country`) over the last `maxPeriods` calendar quarters (default 4, at most 12): each bucket's share of common shares per quarter, and for the latest quarter its like-for-like change, new and exited filers and filer count, plus the active holders' like-for-like change beside the index-like books'. Read live from the 13F rows; the open quarter of a primary stock reads as the combined view.
 - `GetInstitutionSectorAllocation` — one filer's portfolio grouped by industry / sector for its latest 13F report; stocks lacking a classification collapse into an "Unclassified" row.
+- `GetInstitutionBeneficialOwnership` — one filer's Schedule 13D and 13G stakes: its latest filing on each listed security it disclosed, with event and filing dates, shares (restated onto today's split basis), percent of class, the change since its previous filing on that security, a 13D's Item 4 purpose when the deployment describes it, and a status from `Schedule13DGStatus`: current, unconfirmed (no filing in 24 months; the schedule stays in force, so the stake is kept and never assumed sold), below 5% (the final amendment that ends the filer's duty), exited (no shares) or security retired (the issuer no longer trades in the US). Current and unconfirmed stakes list by default; `includeHistory` adds the rest. A filer that files only 13D or 13G resolves like any other.
 - `GetInstitutionQuarterlyActivity` — one filer's position changes vs. the prior quarter, bucketed into Initiated / Increased / Reduced / Exited; optional `bucket` filter to a single bucket.
 - `CompareInstitutionPortfolios` — 13F portfolio overlap between two filers at their latest common `ReportDate`: Jaccard similarity, dollar-weighted overlap, and a side-by-side stock table with per-fund shares + percent of portfolio.
 - `GetInstitutionConsensusHoldings` — combined portfolio of 2-25 filers at their latest common `ReportDate`; stocks ranked by holder count then combined value, with optional `minInstitutions` floor.
 - `GetMostHeldStocks` — cross-sectional ranking of stocks by institutional 13F breadth for a quarter, ordered by filer count (default), quarter-over-quarter change in filer count (warming / cooling), or total reported value; includes Δ filers, total value, Δ value, and the stock's share of the 13F universe. `sort=conviction` and `sort=crowding` rank the primary listings of the newest closed quarter with holder signals (`HolderSignalsReader.RankQuarter`); a requested quarter not computed yet snaps to the newest one before it, with a note.
-- `GetInstitutionCloneBacktest` — backtest cloning a filer's reported 13F portfolio against a benchmark over a trailing window, rebalancing on the SEC filing lag; uses raw closing prices for each exact listing, excludes dividends, and returns price return, price CAGR, max drawdown, and price-return alpha. Returns are unavailable when a held security or benchmark crosses a captured split without a certified price basis; the requested window is not shortened to hide it.
+- `GetInstitutionCloneBacktest` — backtest cloning a filer's reported 13F portfolio against a benchmark over a trailing window, rebalancing on the SEC filing lag; uses raw closing prices for each exact listing, excludes dividends, and returns price return, price CAGR, max drawdown, and price-return alpha. Returns are unavailable when the benchmark, or holdings that together exceed 0.05% of a portfolio, cross a captured split without a certified price basis; the reply then names the stock and the split date, adds the last confirmed figures when the filer has a recent score for that window and benchmark, and never shortens the requested window to hide it. Below that the figures leave such holdings out, and the reply names them with their largest share of a portfolio.
 
 `StockOwnershipTools` (read through `StockOwnershipReader`, which `HoldingsMcpModule` registers with `AddStockOwnership`):
 
@@ -49,10 +50,11 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 
 `InsiderTradingTools`:
 
-- `GetInsiderTransactions` — recent transactions for a ticker, filterable by transaction code.
+- `GetInsiderTransactions` — recent transactions for a ticker, filterable by transaction code. Above the rows it states Buy and Sell totals over every match, not only the page: each insider's days with several prints, holdings combined, and each insider's value over all matching dates (`InsiderTransactionTotals`). A `MIC:TICKER` listing outside the US reads the insider regimes the host's `IListingInsiderSource` covers for it (`monthlyTotals` reads a regime's monthly totals instead), and is answered as uncovered where the host registers no source.
 - `GetInsiderOwnership` — current insider ownership summary for a ticker.
 - `SearchInsiders` — punctuation-independent all-whole-word search of SEC-filed owner names with a sparse any-word fallback, plus verified public-name aliases such as Jensen Huang → filed `HUANG JEN HSUN`.
 - `GetForm144ProposedSales` — recent proposed insider sales for a ticker from SEC Form 144 notices: seller, relationship to the company, shares and aggregate market value to be sold, percent of shares outstanding, approximate sale date, broker, and filer remarks such as a stated 10b5-1 plan.
+- `GetInsiderTradingPlans` — the trading plans a company's directors and officers adopted or terminated, as its 10-Q and 10-K disclose them under Regulation S-K Item 408(a): insider and title as stated, action, Rule 10b5-1 or other arrangement, adoption, termination and expiration dates, length in days, shares covered and the report's description of the terms. Read from the report's own tags by `InsiderTradingPlanWorker`.
 
 ### `mcp.AddSec()` — SEC filings
 
@@ -64,7 +66,7 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 
 - `SearchDocuments` — hybrid BM25 and semantic search across indexed SEC documents, optionally scoped by `ticker` (a bare ticker is the US listing; `MIC:TICKER`, such as `XPAR:AIR`, reads that listing's issuer); without embeddings it retains ranked BM25 results. `match: phrase` returns only excerpts containing the exact phrase.
 - `SearchDocument` — semantic or exact literal search inside a specific document.
-- `ListFilings` — list stored filings newest first, market-wide or for one company (a bare ticker or `MIC:TICKER`, whose list includes its ESEF reports), with date, document-type, and exact 8-K item-number filters. When the host registers an `IDocumentExcerptLinkBuilder`, rows add a Link column with each filing's public page.
+- `ListFilings` — list stored filings newest first, market-wide or for one company (a bare ticker or `MIC:TICKER`, whose list includes its ESEF reports and any filing registers the host's `IListingFilingSource` covers for it), with date, document-type, exact 8-K item-number, and register `query`/`regime` filters. When the host registers an `IDocumentExcerptLinkBuilder`, rows add a Link column with each filing's public page.
 
 `FailToDeliverTools`:
 
@@ -73,15 +75,21 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 `FormDTools`:
 
 - `GetFormDOfferings` — recent exempt offerings (Regulation D private placements) for a company from SEC Form D notices: offering amount, amount sold (dollar figure or `Indefinite`), minimum investment, investor count, claimed exemptions, and amendment flag.
+- `SearchFormDOfferings` — Form D offerings market-wide, including private companies and funds with no listing: the latest notice of each offering (by SEC file number), filtered by issuer name words or CIK, industry group and filing dates.
+
+`CrowdfundingTools`:
+
+- `SearchCrowdfundingOfferings` — Regulation Crowdfunding offerings market-wide, the latest C or C/A of each, filtered by issuer name or CIK, funding portal name or CIK, security type, state, target amount range and filing dates.
+- `GetCrowdfundingOfferings` — every crowdfunding notice (C, C/A, C-U, C-AR, C-TR, C-W and amendments) of one filer by CIK or ticker, or of one offering by SEC file number, newest first, with the reported financials.
 
 `NportTools`:
 
-- `GetFundsHoldingStock` — reverse lookup: the registered funds and ETFs holding a given stock, matched by CUSIP, or by ISIN for a listing outside the US (`MIC:TICKER`), against each fund series' most recent NPORT-P report (so an exited position never shows as current). Returns registrant and series, reporting period, position size, USD value, share of the fund's net assets, and payoff profile (Long/Short), largest positions first.
+- `GetFundsHoldingStock` — reverse lookup: the registered funds and ETFs holding a given stock, matched by CUSIP plus ISIN-only lines without a valid CUSIP for US listings (and by ISIN for a listing outside the US, `MIC:TICKER`), against each fund series' most recent NPORT-P report (so an exited position never shows as current). Returns registrant and series, reporting period, position size, USD value, share of the fund's net assets, and payoff profile (Long/Short), largest positions first.
 
 `FundDirectoryTools`:
 
 - `SearchFunds` — punctuation-independent all-token search of the tracked registered-fund directory by series, ticker, or registrant, with a sparse any-token fallback; verified share-class aliases such as VOO/VFIAX resolve their SEC series. Returns profile id, net assets, stored holding count, full reported count when available, and latest report date, largest first; some multi-series trust reports retain only tracked-stock positions. An empty result is a coverage result: NPORT-P covers registered management investment companies and ETFs organized as unit investment trusts, money market funds and small business investment companies do not file it, and fixed-income-only trust series can be absent because directory entry requires a tracked-stock match.
-- `GetFundProfile` — one registered fund's profile and largest stored holdings from its latest NPORT-P report, addressed by the same exact identifiers and verified aliases as `SearchFunds`; uses the directory's `LatestNportFilingId` and reads the report facts, stored count and holdings page in one database statement. Coverage is full only for equal stored/reported counts, partial for fewer stored rows, and unknown for missing or inconsistent counts.
+- `GetFundProfile` — one registered fund's profile and largest stored holdings from its latest NPORT-P report, addressed by the same exact identifiers and verified aliases as `SearchFunds`; uses the directory's `LatestNportFilingId` and reads the report facts, stored count and holdings page in one database statement. Coverage is full only for equal stored/reported counts, partial for fewer stored rows, and unknown for missing or inconsistent counts. A row the report marks as mostly securities-lending cash collateral is labelled in its category cell, and one line totals those rows over the whole stored schedule.
 
 `NCenTools`:
 
@@ -96,16 +104,16 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 
 `FinancialFactsTools`:
 
-- `GetFinancialFact` — time series for one XBRL concept (e.g. `us-gaap:Revenues`) on one ticker, with the exact period start/end and a coverage warning when the alias materially trails the company's other structured facts.
-- `CompareFinancialFact` — same concept compared across multiple tickers.
+- `GetFinancialFact` — time series for one XBRL concept (e.g. `us-gaap:Revenues`) on one ticker, with the exact period start/end and a coverage warning when the alias materially trails the company's other structured facts. A missing fourth quarter of an additive flow is the shown year less its three shown quarters, only where one concept states all four as shown, with each period's version chosen by source priority and filing vintage first (`FourthQuarterProof.Witness`, `FilingVintage`); revenue, like the other nonnegative lines, never derives below zero. A year a later annual report restates under another revenue tag shows that report's figure, only where its stored income statement presents the row as the headline and states the exact period (`LaterReportRevenue`); quarters keep the year as its own report filed it, and a line under the table names the restated years, whose quarters may not add up to them.
+- `CompareFinancialFact` — same concept compared across multiple tickers, by fiscal year or (`basis` `calendar`) lined up by calendar year. Annual revenue reads the same later-report rule as `GetFinancialFact`.
 
 `FinancialStatementTools`:
 
-- `GetFinancialStatement` — full income statement / balance sheet / cash flow for a ticker + fiscal period, anchored to one actual period end. Quarterly currency flows are discrete quarters; a missing quarter is derived only by exact subtraction of compatible cumulative facts and marked in the `Basis` column.
+- `GetFinancialStatement` — full income statement / balance sheet / cash flow for a ticker + fiscal period, anchored to one actual period end. Quarterly currency flows are discrete quarters; a missing quarter is derived only by exact subtraction of compatible cumulative facts and marked in the `Basis` column. Only an explicit `period="Q4"` offers a fourth quarter for a year with no Q4 stamp: reported fourth quarters come first (a discrete quarter filed under the year's stamp is promoted), then each additive line without one is its concept's year less its three quarters in one currency and accounting basis (`StatementFourthQuarter`); EPS, share counts and ratios need a reported quarter, and the Q4 balance sheet is the sheet stated at the year's measured end. The default period never lands on a derived fourth quarter. A figure the filing gives only outside its income statement (a note total over costs the statement states in parts) is listed last with the basis `Outside the statement`.
 
 `RevenueBreakdownTools`:
 
-- `GetRevenueBreakdown` — revenue disaggregated by business segment, geography, and product/service from the dimensional XBRL facts the issuer tags in its own filings, plus reported segment operating income and a mechanically derived same-folded-member/exact-period operating-margin table: annual fiscal years only, latest restated source values, one table per axis the company reports; missing cells are never estimated.
+- `GetRevenueBreakdown` — revenue disaggregated by business segment, geography, and product/service from the dimensional XBRL facts the issuer tags in its own filings (US GAAP or IFRS axes, amounts in the reporting currency as filed), plus reported segment operating income and a mechanically derived same-folded-member/exact-period operating-margin table: annual fiscal years only, latest restated source values, one table per axis the company reports; missing cells are never estimated.
 
 ### `mcp.AddCongress()` — congressional trading
 
@@ -120,12 +128,12 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 
 `FredTools`:
 
-- `GetEconomicIndicator` — observations for a FRED series (e.g. `DGS10`, `UNRATE`), with units, frequency, and seasonal-adjustment metadata.
+- `GetEconomicIndicator` — observations for a FRED series (e.g. `DGS10`, `UNRATE`), with units, frequency, and seasonal-adjustment metadata; `transform` `yoy` adds each observation's change from a year earlier.
 - `GetLatestEconomicIndicators` — latest snapshot across the curated macro indicators.
 - `SearchEconomicIndicators` — punctuation-independent all-token search across tracked series IDs, titles, and categories with a sparse any-token fallback, plus standard aliases such as fed funds rate, jobless claims, payrolls, yield curve, and core CPI. Each result includes seasonal adjustment, latest observation date, and exact UTC series-sync time; an empty result says only that the curated tracked set has no match.
-- `GetEconomicCalendar` — scheduled and recent US macro release dates (CPI, Employment Situation, GDP, …) and the FRED series each updates; defaults to the next 30 days.
+- `GetEconomicCalendar` — scheduled and recent US and Canadian macro release dates (CPI, Employment Situation, GDP, …), narrowed by `country` and the FRED series each updates; defaults to the next 30 days. A window past the stored dates of a High or Medium release names that release and its last stored date.
 
-### `mcp.AddStockPrices()` — Yahoo OHLCV + technical indicators
+### `mcp.AddStockPrices()` — daily OHLCV + technical indicators
 
 `StockPriceTools`:
 
@@ -135,11 +143,9 @@ never substitutes `BRK-B`; dot share-class spelling such as `BRK.A` resolves to 
 
 - `GetStockPrices` — daily OHLCV + `AdjustedClose` for a ticker over a date range.
 - `GetLatestClosingPrices` — latest close for one or more tickers.
-- `GetDividendHistory` — declared cash-dividend history by ex-date for an exact stock or ETF listing; share classes and fund series of one filer never share payments.
-- `GetStochasticOscillator` — Stochastic Oscillator (%K and %D) for a ticker over a date range.
-- `GetAverageTrueRange` — Wilder's Average True Range (ATR) volatility measure for a ticker over a date range.
-- `GetOnBalanceVolume` — On-Balance Volume (OBV) cumulative-flow indicator for a ticker over a date range.
-- `GetBollingerBands` — Bollinger Bands for a ticker over a date range: a middle SMA of close with upper and lower bands set a number of standard deviations above and below it; bands widen as volatility rises.
+- `GetDividendHistory` — declared cash-dividend history by ex-date for an exact stock or ETF listing; share classes and fund series of one filer never share payments. Where the source classifies its payments, each row names its kinds and the part that returns capital. A payment converted from the currency it was declared in shows the declared amount and the official rate in a "Converted From" column.
+- `GetTechnicalIndicators` — up to 10 technical indicators for a ticker over a date range, in one table aligned by date: `indicators` takes ids with optional parameters, such as `rsi, sma(50), macd(12,26,9), bbands(period=20,stdDev=2)`. Each indicator warms up on its own fixed span of earlier history, so a value never depends on the range's start or on the other indicators asked for; a value whose look-back crosses a captured split is left out. The catalogue lives in `TechnicalIndicatorCatalog` (`Equibles.Prices.Repositories.Technicals`). `market` (default `stock`) reads another daily market, by its name or one of its aliases, when a deployment registers an `ITechnicalIndicatorMarket` for it; this repository registers none.
+- `ListTechnicalIndicators` — every indicator `GetTechnicalIndicators` serves, with its parameters, bounds, defaults and columns.
 
 ### `mcp.AddShortData()` — FINRA + SEC FTD
 

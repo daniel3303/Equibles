@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Repositories;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService;
 using Equibles.Holdings.HostedService.Consumers;
@@ -58,6 +59,7 @@ public class StockCusipChangedConsumerMixedStateTests : IAsyncLifetime
         {
             var sut = new StockCusipChangedConsumer(
                 new HoldingsCusipRescanRepository(ctx),
+                new EquityIssuerRepository(ctx),
                 new HoldingsRescanSignal(),
                 Substitute.For<ILogger<StockCusipChangedConsumer>>()
             );

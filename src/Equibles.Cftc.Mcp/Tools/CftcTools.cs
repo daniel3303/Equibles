@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using Equibles.Cftc.Data.Models;
+using Equibles.Cftc.Mcp.Models;
 using Equibles.Cftc.Repositories;
 using Equibles.Core.Extensions;
 using Equibles.Errors.BusinessLogic;
@@ -41,22 +42,17 @@ public class CftcTools
         ReadOnly = true
     )]
     [Description(
-        "Get Commitments of Traders (COT) positioning data for a specific futures contract. "
-            + "Shows commercial and non-commercial positions over time. Values are contract "
-            + "counts from the legacy futures-only COT report (positions as of each Tuesday, "
-            + "published Friday). Use SearchCftcMarkets to find available market codes."
+        "Get Commitments of Traders (COT) positioning over time for one futures contract: commercial and non-commercial positions, in contract counts, from the legacy futures-only report (positions as of each Tuesday, published Friday). SearchCftcMarkets finds market codes."
     )]
     public Task<string> GetCftcPositioning(
         [Description(
-            "CFTC market code, common contract name, or standard futures symbol (e.g., 067651, WTI, ES, Gold futures)"
+            "CFTC market code, common contract name or futures symbol (067651, WTI, ES, Gold futures)"
         )]
             string marketCode,
-        [Description("Start date in YYYY-MM-DD format (defaults to 1 year ago)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
-            string endDate = null,
+        [Description("First day, YYYY-MM-DD (default 1 year ago)")] string startDate = null,
+        [Description("Last day, YYYY-MM-DD (default latest)")] string endDate = null,
         [Description(
-            "Maximum number of reports to return (default: 52, max: 500). When the range holds more reports the newest are kept; rows are always listed oldest to newest."
+            "Reports to return (default 52, max 500); the newest are kept, listed oldest to newest"
         )]
             int maxResults = 52
     )
@@ -91,16 +87,33 @@ public class CftcTools
                     .Take(maxResults)
                     .ToListAsync();
 
+                var rows = reports
+                    .OrderBy(r => r.ReportDate)
+                    .Select(r => new CftcReportRow(
+                        r.ReportDate,
+                        r.OpenInterest,
+                        McpFormat.WholeNumber(r.OpenInterest),
+                        r.CommLong,
+                        McpFormat.WholeNumber(r.CommLong),
+                        r.CommShort,
+                        McpFormat.WholeNumber(r.CommShort),
+                        r.NonCommLong,
+                        McpFormat.WholeNumber(r.NonCommLong),
+                        r.NonCommShort,
+                        McpFormat.WholeNumber(r.NonCommShort),
+                        r.NonCommSpreads,
+                        McpFormat.WholeNumber(r.NonCommSpreads)
+                    ))
+                    .ToList();
                 var table = MarkdownTable.Render(
-                    reports.OrderBy(r => r.ReportDate).ToList(),
+                    rows,
                     $"No COT reports found for {contract.MarketName} ({contract.MarketCode}) in the specified date range.",
                     $"{contract.MarketName} ({contract.MarketCode}) — {contract.Category.NameForHumans()}",
                     "| Date | Open Interest | Comm Long | Comm Short | Non-Comm Long | Non-Comm Short | Non-Comm Spread |",
                     "|------|--------------|-----------|------------|---------------|----------------|-----------------|",
                     r =>
-                        $"| {r.ReportDate:yyyy-MM-dd} | {McpFormat.WholeNumber(r.OpenInterest)} | {McpFormat.WholeNumber(r.CommLong)} | {McpFormat.WholeNumber(r.CommShort)} | {McpFormat.WholeNumber(r.NonCommLong)} | {McpFormat.WholeNumber(r.NonCommShort)} | {McpFormat.WholeNumber(r.NonCommSpreads)} |"
+                        $"| {r.ReportDate:yyyy-MM-dd} | {r.OpenInterestText} | {r.CommercialLongText} | {r.CommercialShortText} | {r.NonCommercialLongText} | {r.NonCommercialShortText} | {r.NonCommercialSpreadsText} |"
                 );
-
                 if (reports.Count < total)
                     table +=
                         Environment.NewLine
@@ -119,15 +132,11 @@ public class CftcTools
         ReadOnly = true
     )]
     [Description(
-        "Get the latest COT positioning snapshot across all tracked futures contracts, grouped "
-            + "by category (Agriculture, Energy, Metals, Equity Indices, Interest Rates, "
-            + "Currencies). Shows commercial and non-commercial net positions in contract "
-            + "counts from the legacy futures-only COT report (positions as of each Tuesday, "
-            + "published Friday). Each row carries the market code accepted by GetCftcPositioning."
+        "Get the latest COT positioning snapshot across all tracked futures contracts, grouped by category (Agriculture, Energy, Metals, Equity Indices, Interest Rates, Currencies): commercial and non-commercial net positions, in contract counts, from the legacy futures-only report (positions as of each Tuesday, published Friday). Each row carries the market code GetCftcPositioning takes."
     )]
     public Task<string> GetLatestCftcPositioning(
         [Description(
-            "Category filter: Agriculture, Energy, Metals, EquityIndices, InterestRates, Currencies (defaults to all)"
+            "Agriculture, Energy, Metals, EquityIndices, InterestRates or Currencies; omit for all"
         )]
             string category = null
     )
@@ -216,20 +225,14 @@ public class CftcTools
         ReadOnly = true
     )]
     [Description(
-        "Search the tracked CFTC futures contracts by name, market code, common contract name, or standard futures symbol, or omit the query "
-            + "to list every tracked contract. Coverage is a curated set of ~35 major contracts "
-            + "across Agriculture, Energy, Metals, Equity Indices, Interest Rates, and "
-            + "Currencies - markets outside this set have no COT data here. Returns matching "
-            + "contracts with their codes and categories; use this to discover market codes "
-            + "before calling GetCftcPositioning."
+        "Search the tracked CFTC futures contracts by name, market code or futures symbol, or list them all, with codes and categories for GetCftcPositioning. Covers about 35 major contracts across Agriculture, Energy, Metals, Equity Indices, Interest Rates and Currencies; other markets have no COT data here."
     )]
     public Task<string> SearchCftcMarkets(
         [Description(
-            "Search query — market code, name words, common name, or standard symbol (e.g., 'gold futures', 'WTI', 'ES', 'S&P 500', '088691'). Search requires every punctuation-independent word first and broadens to any word only when no strict row matches. Omit to list all tracked contracts."
+            "Market code, name words, common name or futures symbol ('gold futures', 'WTI', 'ES', 'S&P 500', '088691'). Every word must match; any word when none does. Omit to list all"
         )]
             string query = null,
-        [Description("Maximum number of results to return (default: 50, max: 500)")]
-            int maxResults = 50
+        [Description("Contracts to return (default 50, max 500)")] int maxResults = 50
     )
     {
         return _runner.Execute(

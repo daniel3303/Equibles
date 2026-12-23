@@ -21,7 +21,7 @@ public class StockSplitCaptureSameEventPostgresTests(ParadeDbFixture fixture)
     private static CapturedSplit At(
         DateOnly date,
         decimal denominator = 50m,
-        StockSplitSource source = StockSplitSource.Yahoo
+        StockSplitSource source = StockSplitSource.ChartFeed
     ) =>
         new()
         {

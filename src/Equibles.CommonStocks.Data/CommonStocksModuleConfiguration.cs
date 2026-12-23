@@ -14,6 +14,15 @@ public class CommonStocksModuleConfiguration : Equibles.Data.IFinancialModule
             .WithMany()
             .HasForeignKey(row => row.EquityIssuerId)
             .OnDelete(DeleteBehavior.Restrict);
+        builder.Entity<EquityIssuerCusipAlias>(alias =>
+        {
+            alias.Property(row => row.ProofKind).HasConversion<string>().HasMaxLength(32);
+            alias
+                .HasOne(row => row.Security)
+                .WithMany()
+                .HasForeignKey(row => row.EquitySecurityId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
         builder
             .Entity<EquityListingRetirementEvidence>()
             .HasOne(row => row.Issuer)
@@ -38,10 +47,57 @@ public class CommonStocksModuleConfiguration : Equibles.Data.IFinancialModule
             .WithMany()
             .HasForeignKey(row => row.EquityIssuerId)
             .OnDelete(DeleteBehavior.Restrict);
+        builder
+            .Entity<EquityIssuerSuccession>()
+            .HasOne(row => row.Issuer)
+            .WithMany()
+            .HasForeignKey(row => row.EquityIssuerId)
+            .OnDelete(DeleteBehavior.Restrict);
         builder.Entity<SecTickerDirectoryObservation>();
+        builder.Entity<SecListingEvidenceCheck>();
+        ConfigureIdentityEvidence(builder);
         ConfigureEquityIdentity(builder);
         builder.Entity<Industry>();
         builder.Entity<Sector>();
+    }
+
+    // Append-only: triggers in the migration refuse any update, delete or truncate of these tables.
+    private static void ConfigureIdentityEvidence(ModelBuilder builder)
+    {
+        builder.Entity<IdentityObservation>();
+        builder.Entity<IdentityObservationSet>();
+        builder.Entity<IdentityCapture>(capture =>
+        {
+            capture.Property(row => row.Id).ValueGeneratedNever();
+            capture
+                .HasOne(row => row.ObservationSet)
+                .WithMany()
+                .HasForeignKey(row => row.ObservationSetId)
+                .OnDelete(DeleteBehavior.Restrict);
+            capture
+                .HasOne(row => row.CorrectsCapture)
+                .WithMany()
+                .HasForeignKey(row => row.CorrectsCaptureId)
+                .OnDelete(DeleteBehavior.Restrict);
+            capture.ToTable(
+                "IdentityCapture",
+                table =>
+                {
+                    table.HasCheckConstraint(
+                        "CK_IdentityCapture_Evidence",
+                        "(\"Outcome\" = 1) = (\"ObservationSetId\" IS NOT NULL) AND (\"Outcome\" <> 1 OR \"Sha256\" IS NOT NULL)"
+                    );
+                    table.HasCheckConstraint(
+                        "CK_IdentityCapture_Availability",
+                        "(\"AvailabilityBasis\" = 2) = (\"SourceAvailableAt\" IS NOT NULL)"
+                    );
+                    table.HasCheckConstraint(
+                        "CK_IdentityCapture_Correction",
+                        "\"CorrectsCaptureId\" <> \"Id\""
+                    );
+                }
+            );
+        });
     }
 
     private static void ConfigureEquityIdentity(ModelBuilder builder)
@@ -55,6 +111,12 @@ public class CommonStocksModuleConfiguration : Equibles.Data.IFinancialModule
             .OnDelete(DeleteBehavior.Restrict);
         builder
             .Entity<IsinLegalEntityLookup>()
+            .HasOne(row => row.SourceRecord)
+            .WithMany()
+            .HasForeignKey(row => row.SourceRecordId)
+            .OnDelete(DeleteBehavior.Restrict);
+        builder
+            .Entity<IsinShareClassLookup>()
             .HasOne(row => row.SourceRecord)
             .WithMany()
             .HasForeignKey(row => row.SourceRecordId)
@@ -132,12 +194,29 @@ public class CommonStocksModuleConfiguration : Equibles.Data.IFinancialModule
                 .WithOne(row => row.Presentation)
                 .HasForeignKey<EquityIssuerPresentation>(row => row.EquityListingId)
                 .OnDelete(DeleteBehavior.Restrict);
+            presentation
+                .HasOne(row => row.PreviousListing)
+                .WithMany()
+                .HasForeignKey(row => row.PreviousEquityListingId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
         builder
             .Entity<EquityListingTickerAlias>()
             .HasOne(alias => alias.Listing)
             .WithMany(listing => listing.TickerAliases)
             .HasForeignKey(alias => alias.EquityListingId)
+            .OnDelete(DeleteBehavior.Restrict);
+        builder
+            .Entity<EquityListingSymbolStart>()
+            .HasOne(start => start.Listing)
+            .WithMany()
+            .HasForeignKey(start => start.EquityListingId)
+            .OnDelete(DeleteBehavior.Restrict);
+        builder
+            .Entity<EquityListingFormerSymbol>()
+            .HasOne(former => former.Listing)
+            .WithMany()
+            .HasForeignKey(former => former.EquityListingId)
             .OnDelete(DeleteBehavior.Restrict);
         builder.Entity<EquityListing>(listing =>
         {

@@ -3,8 +3,10 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
+using Equibles.CommonStocks.Repositories.Models;
 using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
+using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.IntegrationTests.CommonStocks;
 
@@ -73,6 +75,299 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
         paris.Error.Should().BeNull();
     }
 
+    // Callers write an over-the-counter receipt as a US ticker, so a bare ticker no US listing holds names it; a US listing of
+    // the same ticker, or two US claims on it, keeps the ticker.
+    [Fact]
+    public async Task BareTicker_NoUsListingHolds_NamesTheOverTheCounterLine()
+    {
+        Venue("RHHBY", "OTCM", "QY", "Roche Holding AG");
+        Venue("RYCEY", "OTCM", "QY", "Unverified line", EquityIdentityState.Legacy);
+        Venue("DTEGY", "OTCM", "QY", "Receipt");
+        Us("DTEGY", "Registrant");
+        Venue("NTDOY", "OTCM", "QY", "Receipt");
+        Us("NTDOY", "First US Claimant");
+        Us("NTDOY", "Second US Claimant");
+        await _dbContext.SaveChangesAsync();
+
+        foreach (var symbol in new[] { "RHHBY", " rhhby ", "OTCM:RHHBY" })
+        {
+            var receipt = await _repository.ResolveListing(symbol);
+            receipt.Stock.Name.Should().Be("Roche Holding AG");
+            EquityListingSymbol.Display(receipt.Venue).Should().Be("OTCM:RHHBY");
+            receipt.Error.Should().BeNull();
+        }
+        (await _repository.ResolveIssuerIncludingDelisted("RHHBY"))
+            .Stock.Name.Should()
+            .Be("Roche Holding AG");
+        (await _repository.ResolveListing("RYCEY"))
+            .Error.Should()
+            .Be(CommonStockRepositoryExtensions.NotFound("RYCEY"));
+        var registrant = await _repository.ResolveListing("DTEGY");
+        registrant.Stock.Name.Should().Be("Registrant");
+        registrant.Venue.Should().BeNull();
+        var ambiguous = await _repository.ResolveListing("NTDOY");
+        ambiguous.Stock.Should().BeNull();
+        ambiguous.Error.Should().NotBe(CommonStockRepositoryExtensions.NotFound("NTDOY"));
+        (
+            await _repository.NameVenueSpellingsAfterUsMiss(
+                "RHHBY",
+                CommonStockRepositoryExtensions.NotFound("RHHBY")
+            )
+        )
+            .Should()
+            .Contain("over the counter in the US 'RHHBY' is listed as OTCM:RHHBY");
+    }
+
+    // No symbol reaches a line of a market whose prices are unproven, and no reply hints at one, even where the line is
+    // stored verified; a market without a price provider (KONEX) answers as ever.
+    [Fact]
+    public async Task ResolveListing_OpensHoseAndKeepsAwaitingMarketsHidden()
+    {
+        Venue("AAA", "XIDX", "ID", "An Indonesian issuer");
+        Venue("GONE", "XIDX", "ID", "Withdrawn line").Presentation.Listing.Active = false;
+        Venue("064850", "XKON", "KR", "FnGuide");
+        Venue("VNM", "XSTC", "VN", "Vietnam Dairy Products");
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.ResolveListing("XIDX:AAA")).Stock.Should().BeNull();
+        (await _repository.ResolveListing("XIDX:AAA")).Error.Should().NotContain("Indonesian");
+        (await _repository.ResolveListingIncludingRetired("XIDX:GONE")).Stock.Should().BeNull();
+        (await _repository.FindVenuesForBareTicker("AAA")).Venues.Should().BeEmpty();
+        (await _repository.ResolveListing("XPAR:AAA")).Error.Should().NotContain("XIDX");
+        (await _repository.ResolveListing("XKON:064850")).Stock.Name.Should().Be("FnGuide");
+        (await _repository.ResolveListing("XSTC:VNM"))
+            .Stock.Name.Should()
+            .Be("Vietnam Dairy Products");
+        (await _repository.ResolveListing("VNM.VN"))
+            .Stock.Name.Should()
+            .Be("Vietnam Dairy Products");
+    }
+
+    // A short ticker abroad can be two companies, so each spelling carries its issuer; an unverified or after-hours
+    // line is never named, and any reply other than a plain US miss passes through.
+    [Fact]
+    public async Task NameVenueSpellingsAfterUsMiss_NamesEachVerifiedLineWithItsCompany()
+    {
+        Venue("BCP", "XLIS", "PT", "Banco Comercial Portugues");
+        Venue("BCP", "XBOM", "IN", "B.C. Power Controls");
+        Venue("BCP", "XAMS", "NL", "Unverified line", EquityIdentityState.Legacy);
+        Venue("UCG", "MTAH", "IT", "UniCredit after hours");
+        await _dbContext.SaveChangesAsync();
+
+        (
+            await _repository.NameVenueSpellingsAfterUsMiss(
+                "bcp",
+                CommonStockRepositoryExtensions.NotFound("bcp")
+            )
+        )
+            .Should()
+            .Be(
+                "Stock 'bcp' not found. A bare ticker reads US listings; outside the US 'bcp' is listed as "
+                    + "XBOM:BCP (B.C. Power Controls), XLIS:BCP (Banco Comercial Portugues). "
+                    + "Pass the MIC:TICKER spelling of the one you mean."
+            );
+        (
+            await _repository.NameVenueSpellingsAfterUsMiss(
+                "BCP",
+                "Listed security 'BCP' is ambiguous."
+            )
+        )
+            .Should()
+            .Be("Listed security 'BCP' is ambiguous.");
+        (await _repository.FindVenuesForBareTicker("UCG")).Venues.Should().BeEmpty();
+        (await _repository.FindVenuesForBareTicker("XLIS:BCP")).Venues.Should().BeEmpty();
+        (
+            await _repository.FindVenuesForBareTicker(
+                "BCP",
+                listing => Task.FromResult(listing.MarketIdentifierCode == "XLIS")
+            )
+        )
+            .Venues.Select(venue => venue.Symbol)
+            .Should()
+            .Equal("XLIS:BCP");
+    }
+
+    // Milan stores its lines under segment codes, and an after-hours line repeats the share's ticker.
+    [Fact]
+    public async Task OperatingOrSiblingCode_ReachesTheMarketsRegularLine()
+    {
+        Venue("UCG", "MTAA", "IT", "UniCredit");
+        Venue("UCG", "MTAH", "IT", "UniCredit after hours");
+        Venue("ALCLS", "ALXP", "FR", "Cellectis Growth");
+        Venue("SAP", "XETR", "DE", "SAP");
+        Venue("CW8", "ETFP", "IT", "Amundi MSCI World Swap UCITS ETF");
+        await _dbContext.SaveChangesAsync();
+
+        var milan = await _repository.ResolveListing("XMIL:UCG");
+        milan.Stock.Name.Should().Be("UniCredit");
+        EquityListingSymbol.Display(milan.Venue).Should().Be("MTAA:UCG");
+        // Milan's funds trade on its ETFplus segment, which the operating code reaches like any regular line.
+        EquityListingSymbol
+            .Display((await _repository.ResolveListing("XMIL:CW8")).Venue)
+            .Should()
+            .Be("ETFP:CW8");
+
+        (await _repository.ResolveListing("XPAR:ALCLS")).Stock.Name.Should().Be("Cellectis Growth");
+        (await _repository.ResolveListing("MTAH:UCG"))
+            .Stock.Name.Should()
+            .Be("UniCredit after hours");
+
+        var otherMarket = await _repository.ResolveListing("XMIL:SAP");
+        otherMarket.Stock.Should().BeNull();
+        otherMarket
+            .Error.Should()
+            .Be(
+                "Listing 'XMIL:SAP' not found. 'SAP' is listed as XETR:SAP (SAP). Pass that spelling to read it."
+            );
+    }
+
+    // A MIC:TICKER nobody holds on that exchange names where the bare ticker is listed, in the US and abroad;
+    // a ticker listed nowhere keeps the generic advice.
+    [Fact]
+    public async Task WrongExchangeCode_NamesTheListingsTheTickerHasElsewhere()
+    {
+        Us("SHEL", "Shell plc ADR");
+        Venue("SHEL", "XAMS", "NL", "Shell plc");
+        Us("AAPL", "Apple Inc.");
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.ResolveListing("XPAR:SHEL"))
+            .Error.Should()
+            .Be(
+                "Listing 'XPAR:SHEL' not found. 'SHEL' is listed in the US as SHEL (Shell plc ADR), "
+                    + "and outside the US as XAMS:SHEL (Shell plc). Pass that spelling to read it."
+            );
+        (await _repository.ResolveListing("XETR:aapl"))
+            .Error.Should()
+            .Be(
+                "Listing 'XETR:aapl' not found. 'AAPL' is listed in the US as AAPL (Apple Inc.). Pass that spelling to read it."
+            );
+        (await _repository.ResolveListing("XPAR:ZZZZ"))
+            .Error.Should()
+            .StartWith("Listing 'XPAR:ZZZZ' not found. Use a bare ticker for a US listing");
+    }
+
+    // A numeric market pads its codes, so a bare 700 names Hong Kong's 00700 but never a padded code on a market
+    // without that width; a verified alias names its listing once, under the listing's current ticker.
+    [Fact]
+    public async Task FindVenuesForBareTicker_PadsNumericCodesAndReadsVerifiedAliases()
+    {
+        Venue("00700", "XHKG", "HK", "Tencent Holdings");
+        Venue("00700", "XPAR", "FR", "Padded elsewhere");
+        Venue("00005", "XHKG", "HK", "HSBC Holdings");
+        var renamed = Venue("NEWT", "XAMS", "NL", "Renamed NV");
+        renamed.Presentation.Listing.TickerAliases.Add(
+            new EquityListingTickerAlias
+            {
+                Ticker = "OLDT",
+                Listing = renamed.Presentation.Listing,
+                EvidenceSource = "test",
+            }
+        );
+        var same = Venue("DUAL", "XAMS", "NL", "Dual NV");
+        same.Presentation.Listing.TickerAliases.Add(
+            new EquityListingTickerAlias
+            {
+                Ticker = "DUAL",
+                Listing = same.Presentation.Listing,
+                EvidenceSource = "test",
+            }
+        );
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.FindVenuesForBareTicker("700"))
+            .Venues.Select(venue => venue.Symbol)
+            .Should()
+            .Equal("XHKG:00700");
+        (await _repository.FindVenuesForBareTicker("5"))
+            .Venues.Select(venue => venue.Symbol)
+            .Should()
+            .Equal("XHKG:00005");
+        (await _repository.FindVenuesForBareTicker("oldt"))
+            .Venues.Select(venue => venue.Symbol)
+            .Should()
+            .Equal("XAMS:NEWT");
+        (await _repository.FindVenuesForBareTicker("DUAL"))
+            .Venues.Select(venue => venue.Symbol)
+            .Should()
+            .Equal("XAMS:DUAL");
+    }
+
+    // A ticker a retired US listing carried is described by where its one former issuer went; two former issuers
+    // still count as retired, and a ticker nothing retired carried describes nothing.
+    [Fact]
+    public async Task DescribeRetiredUsTicker_NamesTheRenameOrTheDelisting()
+    {
+        _dbContext.Add(
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "FL",
+                Name: "Foot Locker, Inc.",
+                Cik: "0000850209",
+                Active: false,
+                DelistedOn: new DateOnly(2025, 9, 8)
+            )
+        );
+        var meta = Us("META", "Meta Platforms, Inc.");
+        meta.Presentation.Listing.Security.Listings.Add(
+            new EquityListing
+            {
+                Security = meta.Presentation.Listing.Security,
+                EquitySecurityId = meta.Presentation.Listing.Security.Id,
+                Ticker = "FB",
+                MarketCountryCode = "US",
+                Active = false,
+            }
+        );
+        foreach (var name in new[] { "First Old Co", "Second Old Co" })
+            _dbContext.Add(
+                Equibles.TestSupport.EquityIssuerSeed.Create(
+                    Ticker: "OLD",
+                    Name: name,
+                    Cik: Random.Shared.Next(1, 9_999_999).ToString(),
+                    Active: false
+                )
+            );
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.DescribeRetiredUsTicker("fl"))
+            .Should()
+            .Be(
+                new RetiredUsTickerInfo(
+                    true,
+                    "US listing 'fl' (Foot Locker, Inc.) was delisted on 2025-09-08."
+                )
+            );
+        (await _repository.DescribeRetiredUsTicker("FB"))
+            .Should()
+            .Be(
+                new RetiredUsTickerInfo(
+                    true,
+                    "US listing 'FB' is now listed as 'META' (Meta Platforms, Inc.)."
+                )
+            );
+        (await _repository.DescribeRetiredUsTicker("OLD")).AnyRetired.Should().BeTrue();
+        (await _repository.DescribeRetiredUsTicker("ZZZZ")).Should().Be(RetiredUsTickerInfo.None);
+        (await _repository.DescribeRetiredUsTicker("XPAR:FL"))
+            .Should()
+            .Be(RetiredUsTickerInfo.None);
+    }
+
+    // A sibling segment answers only for a ticker nobody claims on the typed code.
+    [Fact]
+    public async Task RefusedClaimOrExtendedSessionCode_NeverFallsThroughToASibling()
+    {
+        Venue("TAKEN", "XPAR", "FR", "Unverified Paris line", EquityIdentityState.Legacy);
+        Venue("TAKEN", "ALXP", "FR", "Growth line");
+        Venue("ENI", "MTAA", "IT", "Eni");
+        Venue("DUP", "ALXP", "FR", "Growth duplicate");
+        Venue("DUP", "XMLI", "FR", "Access duplicate");
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.ResolveListing("XPAR:TAKEN")).Stock.Should().BeNull();
+        (await _repository.ResolveListing("MTAH:ENI")).Stock.Should().BeNull();
+        (await _repository.ResolveListing("XPAR:DUP")).Error.Should().Contain("ambiguous");
+    }
+
     [Fact]
     public async Task ProviderSuffix_ResolvesTheMarketOnlyAfterTheUsLookupMisses()
     {
@@ -88,7 +383,21 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
         usWins.Venue.Should().BeNull();
     }
 
-    // NSE spells a few companies with an ampersand; the venue symbol and the provider suffix reach it.
+    // B3's ".SA" reaches its venue listings like any other market's suffix.
+    [Fact]
+    public async Task SymbolSuffix_ReachesB3VenueListings()
+    {
+        Venue("PETR4", "BVMF", "BR", "Petrobras");
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _repository.ResolveListing("petr4.sa");
+
+        result.Stock.Name.Should().Be("Petrobras");
+        result.Venue.MarketIdentifierCode.Should().Be("BVMF");
+        (await _repository.ResolveListing("VALE3.SA")).Error.Should().Contain("not found");
+    }
+
+    // NSE spells a few companies with an ampersand; the venue symbol and the market suffix reach it.
     [Fact]
     public async Task AmpersandSpelling_ReachesTheStoredVenueTicker()
     {
@@ -195,5 +504,177 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
 
         result.Stock.Should().BeNull();
         result.Error.Should().Contain("ambiguous");
+    }
+
+    // Common caller spellings (XETRA: alias, space-separated share class, duplicate exchange suffix)
+    // resolve at the lookup layer while canonical EquityListingSymbol.TryParse stays strict.
+    [Fact]
+    public async Task CallerVenueSpellings_ResolveXetraAliasSpacedClassAndDuplicateSuffix()
+    {
+        Venue("SAP", "XETR", "DE", "SAP SE");
+        Venue("CARL-B", "XCSE", "DK", "Carlsberg B");
+        Venue("TOU", "XTSE", "CA", "Tourmaline Oil");
+        Venue("AIR", "XPAR", "FR", "Airbus");
+        await _dbContext.SaveChangesAsync();
+
+        EquityListingSymbol.TryParse("XETRA:SAP", out _, out _).Should().BeFalse();
+        EquityListingSymbol.TryParse("XCSE:CARL B", out _, out _).Should().BeFalse();
+
+        (await _repository.ResolveListing("XETRA:SAP")).Stock.Name.Should().Be("SAP SE");
+        (await _repository.ResolveListing("XETRA:SAP.DE")).Stock.Name.Should().Be("SAP SE");
+        (await _repository.ResolveListing("XCSE:CARL B")).Stock.Name.Should().Be("Carlsberg B");
+        (await _repository.ResolveListing("XTSE:TOU.TO")).Stock.Name.Should().Be("Tourmaline Oil");
+        (await _repository.ResolveListing("XPAR:AIR.PA")).Stock.Name.Should().Be("Airbus");
+        (await _repository.ResolveIssuerIncludingDelisted("XETRA:SAP"))
+            .Stock.Name.Should()
+            .Be("SAP SE");
+        (await _repository.ResolveIssuerIncludingDelisted("XTSE:TOU.TO"))
+            .Stock.Name.Should()
+            .Be("Tourmaline Oil");
+    }
+
+    // A line its exchange directory withdrew: no longer active or directory-listed, its stored history kept.
+    private EquityIssuer Withdrawn(string ticker, string mic, string country, string name)
+    {
+        var issuer = Venue(ticker, mic, country, name);
+        issuer.Presentation.Listing.Active = false;
+        issuer.Presentation.Listing.IsDirectoryListed = false;
+        return issuer;
+    }
+
+    private async Task<string[]> ReadableRetired() =>
+        [
+            .. (await _repository.GetReadableRetiredVenueListings().ToListAsync()).Select(listing =>
+                EquityListingSymbol.Display(listing)
+            ),
+        ];
+
+    [Fact]
+    public async Task WithdrawnLine_ResolvesOnlyThroughTheOptInResolution()
+    {
+        Withdrawn("ABCD", "XLON", "GB", "Withdrawn plc");
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.ResolveListing("XLON:ABCD")).Stock.Should().BeNull();
+        var retired = await _repository.ResolveListingIncludingRetired(" xlon:abcd ");
+        retired.Stock.Name.Should().Be("Withdrawn plc");
+        retired.Venue.Active.Should().BeFalse();
+        retired.Error.Should().BeNull();
+        (await ReadableRetired()).Should().Equal("XLON:ABCD");
+    }
+
+    [Fact]
+    public async Task ActiveLineOnTheSameCodeAndTicker_ShadowsTheWithdrawnLine()
+    {
+        Withdrawn("ABCD", "XLON", "GB", "Withdrawn plc");
+        Venue("ABCD", "XLON", "GB", "Current holder plc");
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.ResolveListingIncludingRetired("XLON:ABCD"))
+            .Stock.Name.Should()
+            .Be("Current holder plc");
+        (await ReadableRetired()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ActiveAliasOnTheSameCode_ShadowsTheWithdrawnLine()
+    {
+        Withdrawn("ABCD", "XLON", "GB", "Withdrawn plc");
+        var renamed = Venue("NEWC", "XLON", "GB", "Renamed plc");
+        renamed.Presentation.Listing.TickerAliases.Add(
+            new EquityListingTickerAlias
+            {
+                Ticker = "ABCD",
+                Listing = renamed.Presentation.Listing,
+                EvidenceSource = "test",
+            }
+        );
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.ResolveListingIncludingRetired("XLON:ABCD"))
+            .Stock.Name.Should()
+            .Be("Renamed plc");
+        (await ReadableRetired()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task TwoWithdrawnLinesWithOneTickerOnOneCode_ResolveToNeither()
+    {
+        Withdrawn("ABCD", "XLON", "GB", "First withdrawn plc");
+        Withdrawn("ABCD", "XLON", "GB", "Second withdrawn plc");
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _repository.ResolveListingIncludingRetired("XLON:ABCD");
+        result.Stock.Should().BeNull();
+        result.Error.Should().Contain("not found");
+        (await ReadableRetired()).Should().BeEmpty();
+    }
+
+    // A company still trading on another exchange is read there, never through a line it left.
+    [Fact]
+    public async Task IssuerStillListedElsewhere_KeepsItsWithdrawnLineUnreadable()
+    {
+        var issuer = Withdrawn("ABCD", "XLON", "GB", "Moved plc");
+        var security = issuer.Securities[0];
+        security.Listings.Add(
+            new EquityListing
+            {
+                Security = security,
+                EquitySecurityId = security.Id,
+                Ticker = "ABCD",
+                MarketCountryCode = "DE",
+                MarketIdentifierCode = "XETR",
+                IdentityState = EquityIdentityState.Verified,
+                TradingCurrency = "EUR",
+            }
+        );
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.ResolveListingIncludingRetired("XLON:ABCD")).Stock.Should().BeNull();
+        (await ReadableRetired()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task WithdrawnExchangeTradedProductOrUsLine_StaysUnreadable()
+    {
+        var fund = Withdrawn("ABCF", "XLON", "GB", "Withdrawn fund");
+        fund.Presentation.Listing.Security.SecurityType = EquitySecurityKind.ExchangeTradedFund;
+        var note = Withdrawn("ABCN", "XLON", "GB", "Withdrawn note");
+        note.Presentation.Listing.Security.SecurityType = EquitySecurityKind.ExchangeTradedNote;
+        // The seed builds a US line through the US directory, so the venue code and verification are set here.
+        var us = Withdrawn("ABCU", "XNAS", "US", "Withdrawn US line").Presentation.Listing;
+        us.MarketIdentifierCode = "XNAS";
+        us.IdentityState = EquityIdentityState.Verified;
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.ResolveListingIncludingRetired("XLON:ABCF")).Stock.Should().BeNull();
+        (await _repository.ResolveListingIncludingRetired("XLON:ABCN")).Stock.Should().BeNull();
+        (await _repository.ResolveListingIncludingRetired("XNAS:ABCU")).Stock.Should().BeNull();
+        (await ReadableRetired()).Should().BeEmpty();
+    }
+
+    // Milan stores its lines under segment codes; a caller typing the operating code reaches a withdrawn one too.
+    [Fact]
+    public async Task SiblingCodeFallback_ReachesAWithdrawnLineUnderAnotherRegularCode()
+    {
+        Withdrawn("ABCD", "MTAA", "IT", "Withdrawn SpA");
+        await _dbContext.SaveChangesAsync();
+
+        EquityListingSymbol
+            .Display((await _repository.ResolveListingIncludingRetired("XMIL:ABCD")).Venue)
+            .Should()
+            .Be("MTAA:ABCD");
+    }
+
+    [Fact]
+    public async Task BareTicker_NeverReachesAWithdrawnLine()
+    {
+        Withdrawn("ABCD", "XLON", "GB", "Withdrawn plc");
+        await _dbContext.SaveChangesAsync();
+
+        var bare = await _repository.ResolveListingIncludingRetired("ABCD");
+        bare.Stock.Should().BeNull();
+        bare.Venue.Should().BeNull();
+        (await _repository.ResolveListingIncludingRetired("ABCD.L")).Stock.Should().BeNull();
     }
 }

@@ -16,6 +16,7 @@ public static class SecDocumentEnvelopeParser
     private const string DocumentEndTag = "</DOCUMENT>";
     private const string TextStartTag = "<TEXT>";
     private const string TextEndTag = "</TEXT>";
+    private const string XbrlWrapperTag = "<XBRL>";
 
     /// <summary>
     /// The largest inline document set captured whole, matching the fact parser's envelope
@@ -94,7 +95,9 @@ public static class SecDocumentEnvelopeParser
         foreach (var block in EnumerateDocumentBlocks(envelope))
         {
             TryExtractSgmlTagValue(block, "FILENAME", out var blockFileName);
+            primaryDocumentFileName ??= blockFileName;
             TryExtractSgmlTagValue(block, "TYPE", out var blockType);
+            var isInstance = blockType.EndsWith(".INS", StringComparison.OrdinalIgnoreCase);
 
             // The filing-fee exhibit is fee metadata tagged in its own taxonomy, never the filing.
             if (
@@ -103,12 +106,19 @@ public static class SecDocumentEnvelopeParser
             )
                 continue;
 
-            // Every HTML block carrying inline markers belongs to the filing's one inline document
-            // set; a uuencoded image can spell "<ix:" by chance. The cheap pre-check on the raw
-            // block avoids materializing bodies for other exhibits.
+            // Every markup block carrying inline markers belongs to the filing's one inline
+            // document set. A uuencoded image or PDF can spell "<IX:" by chance, and taking it for
+            // inline XBRL stores the binary as the capture and hides that the filing has none. The
+            // cheap pre-check on the raw block avoids materializing bodies for other exhibits.
+            // In an instance or its companion XBRL files, ix can be an issuer taxonomy prefix. EDGAR
+            // puts the same <XBRL> wrapper around those and around an inline document, so the
+            // wrapped root element decides, never the wrapper.
             if (
-                ContainsInlineXbrl(block)
+                !isInstance
+                && ContainsInlineXbrl(block)
                 && TryExtractTextBody(block, out var inlineBody)
+                && !IsWrappedXbrlFile(inlineBody)
+                && !IsUuencoded(inlineBody)
                 && ContainsInlineXbrl(inlineBody)
             )
             {
@@ -126,8 +136,7 @@ public static class SecDocumentEnvelopeParser
             // first one in case no block carries inline XBRL.
             if (
                 standaloneBody == null
-                && !string.IsNullOrEmpty(blockType)
-                && blockType.EndsWith(".INS", StringComparison.OrdinalIgnoreCase)
+                && isInstance
                 && TryExtractTextBody(block, out var instanceBody)
             )
             {
@@ -138,9 +147,8 @@ public static class SecDocumentEnvelopeParser
 
         if (inlineDocuments.Count > 0)
         {
-            // The named primary names the capture; a filing whose PrimaryDocument is missing or
-            // doesn't match the envelope's FILENAME takes its first inline block instead of
-            // being wrongly recorded as NotPresent (terminal).
+            // The named primary (or the first SGML document when unnamed) leads if it has tags;
+            // a filing with an untagged cover takes its first tagged exhibit.
             var members = inlineDocuments.Where(document => document.IsSetMember).ToList();
             if (members.Count == 0)
                 members = [inlineDocuments[0]];
@@ -210,6 +218,54 @@ public static class SecDocumentEnvelopeParser
 
         return content.Contains("xmlns:ix=", StringComparison.OrdinalIgnoreCase)
             || content.Contains("<ix:", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // An instance, schema or linkbase inside EDGAR's <XBRL> wrapper: anything whose root element
+    // is not html, the only root an inline XBRL document can have.
+    private static bool IsWrappedXbrlFile(string body)
+    {
+        if (!body.StartsWith(XbrlWrapperTag, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var markup = body.AsSpan(XbrlWrapperTag.Length).TrimStart(" \t\r\n\uFEFF");
+        while (markup.StartsWith("<?") || markup.StartsWith("<!"))
+        {
+            var terminator =
+                markup.StartsWith("<?") ? "?>"
+                : markup.StartsWith("<!--") ? "-->"
+                : ">";
+            var end = markup.IndexOf(terminator, StringComparison.Ordinal);
+            if (end < 0)
+                return true;
+            markup = markup[(end + terminator.Length)..].TrimStart();
+        }
+
+        if (!markup.StartsWith("<"))
+            return true;
+        var name = markup[1..];
+        var nameEnd = name.IndexOfAny(" \t\r\n/>");
+        if (nameEnd >= 0)
+            name = name[..nameEnd];
+        name = name[(name.IndexOf(':') + 1)..];
+        return !name.Equals("html", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // EDGAR can nest a PDF wrapper inside TEXT before the uuencode header. The header, rather
+    // than the filename or wrapper alone, distinguishes the encoded bytes from real markup.
+    private static bool IsUuencoded(string body)
+    {
+        const string pdfWrapper = "<PDF>";
+        var encoded = body.AsSpan();
+        if (encoded.StartsWith(pdfWrapper, StringComparison.OrdinalIgnoreCase))
+            encoded = encoded[pdfWrapper.Length..].TrimStart();
+
+        if (!encoded.StartsWith("begin ", StringComparison.Ordinal))
+            return false;
+        var mode = encoded[6..];
+        var digits = 0;
+        while (digits < mode.Length && char.IsAsciiDigit(mode[digits]))
+            digits++;
+        return digits >= 3 && digits < mode.Length && mode[digits] == ' ';
     }
 
     /// <summary>

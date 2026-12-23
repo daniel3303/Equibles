@@ -33,6 +33,21 @@ public class CompanyMetadata
     /// <summary>EDGAR's state-or-country code for the business address, e.g. "CA" or "L2"; null when SEC records none.</summary>
     public string BusinessStateOrCountry { get; set; }
 
+    /// <summary>Filing date of the newest annual report (10-K, 10-KT, 20-F or 40-F) among the recent filings; null when none is listed.</summary>
+    public DateOnly? LatestAnnualReportFiledOn { get; set; }
+
+    /// <summary>The distinct period ends the annual reports among the recent filings close, newest first.</summary>
+    public List<DateOnly> AnnualReportPeriodEnds { get; set; } = [];
+
+    /// <summary>The period ends among them that an annual transition report (10-KT) closes, newest first.</summary>
+    public List<DateOnly> TransitionAnnualReportPeriodEnds { get; set; } = [];
+
+    /// <summary>The distinct period ends the quarterly reports among the recent filings close, newest first.</summary>
+    public List<DateOnly> QuarterlyReportPeriodEnds { get; set; } = [];
+
+    /// <summary>The period ends among them that a quarterly transition report (10-QT) closes, newest first.</summary>
+    public List<DateOnly> TransitionQuarterlyReportPeriodEnds { get; set; } = [];
+
     /// <summary>The file number EDGAR indexes the newest 10-K or 10-Q under, from the recent filings; null when none is listed.</summary>
     public string PeriodicReportFileNumber { get; set; }
 

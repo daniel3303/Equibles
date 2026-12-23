@@ -24,7 +24,7 @@ public class InstitutionsBacktestSeededTests
     public async Task Backtest_ValidFiler_RendersHeadingAndFilterForm()
     {
         // Seed a filer with holdings so the backtest page can load.
-        // No Yahoo price data is seeded, so the backtest will show a reason/warning
+        // No daily price data is seeded, so the backtest will show a reason/warning
         // instead of a chart — but the heading, filter form, and page structure should render.
         var stockId = Guid.NewGuid();
         var filerCik = "0001067983";

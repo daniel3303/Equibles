@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text;
+using Equibles.Integrations.Common.Csv;
 using Equibles.Integrations.Sec.FormAdv;
 
 namespace Equibles.Sec.HostedService.Services;

@@ -15,6 +15,7 @@ using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using File = Equibles.Media.Data.Models.File;
@@ -81,12 +82,13 @@ public class XbrlDocumentSetRecaptureServiceTests : IDisposable
         DateTime? capturedAt = null,
         int attempts = 0,
         string accession = Accession,
-        DateOnly? reportingDate = null
+        DateOnly? reportingDate = null,
+        string captureName = "gib-40f.htm"
     )
     {
         var file = await _fileManager.SaveInternalFile(
             GzipCompressor.Compress(Encoding.UTF8.GetBytes(Cover)),
-            "gib-40f.htm",
+            captureName,
             "gz",
             "application/gzip"
         );
@@ -168,7 +170,7 @@ public class XbrlDocumentSetRecaptureServiceTests : IDisposable
             .Be(Encoding.UTF8.GetByteCount(Cover + "\n" + Statements));
         document.XbrlFactsVersion.Should().Be(0);
         document.XbrlFactsAttempts.Should().Be(0);
-        document.XbrlCaptureAttempts.Should().Be(Document.MaxXbrlCaptureAttempts);
+        document.XbrlCaptureAttempts.Should().Be(XbrlDocumentSetRecaptureService.FinishedAttempts);
         (await _dbContext.Set<File>().AnyAsync(f => f.Id == previousFileId)).Should().BeFalse();
         (await _service.Pending().AnyAsync()).Should().BeFalse();
     }
@@ -215,8 +217,8 @@ public class XbrlDocumentSetRecaptureServiceTests : IDisposable
         var result = await _service.Recapture(batchSize: 2);
 
         result.Processed.Should().Be(2);
-        annual.XbrlCaptureAttempts.Should().Be(Document.MaxXbrlCaptureAttempts);
-        newer.XbrlCaptureAttempts.Should().Be(Document.MaxXbrlCaptureAttempts);
+        annual.XbrlCaptureAttempts.Should().Be(XbrlDocumentSetRecaptureService.FinishedAttempts);
+        newer.XbrlCaptureAttempts.Should().Be(XbrlDocumentSetRecaptureService.FinishedAttempts);
         (await _service.Pending().Select(d => d.Id).ToListAsync()).Should().Equal(older.Id);
     }
 
@@ -233,8 +235,8 @@ public class XbrlDocumentSetRecaptureServiceTests : IDisposable
 
         await _service.Recapture(batchSize: 2);
 
-        newest.XbrlCaptureAttempts.Should().Be(Document.MaxXbrlCaptureAttempts);
-        newer.XbrlCaptureAttempts.Should().Be(Document.MaxXbrlCaptureAttempts);
+        newest.XbrlCaptureAttempts.Should().Be(XbrlDocumentSetRecaptureService.FinishedAttempts);
+        newer.XbrlCaptureAttempts.Should().Be(XbrlDocumentSetRecaptureService.FinishedAttempts);
         (await _service.Pending().Select(d => d.Id).ToListAsync())
             .Should()
             .BeEquivalentTo([older.Id, oldest.Id]);
@@ -315,6 +317,76 @@ public class XbrlDocumentSetRecaptureServiceTests : IDisposable
         (await service.Pending().Select(d => d.Id).ToListAsync()).Should().Equal(document.Id);
     }
 
+    // A worker restart cancelled every EDGAR read of a replay batch at once and parked seven
+    // annual-report PDFs as inline XBRL on their last attempt.
+    [Fact]
+    public async Task Recapture_HostStopping_SpendsNoAttemptAndEndsTheBatch()
+    {
+        const int attempts = XbrlDocumentSetRecaptureService.MisreadAttemptCeiling + 1;
+        var first = await Seed(
+            DocumentType.AnnualReportToHolders,
+            attempts: attempts,
+            captureName: "first_ars.pdf"
+        );
+        var second = await Seed(
+            DocumentType.AnnualReportToHolders,
+            attempts: attempts,
+            captureName: "second_ars.pdf"
+        );
+        using var stopping = new CancellationTokenSource();
+        await stopping.CancelAsync();
+        var lifetime = Substitute.For<IHostApplicationLifetime>();
+        lifetime.ApplicationStopping.Returns(stopping.Token);
+        var service = new XbrlDocumentSetRecaptureService(
+            new DocumentRepository(_dbContext),
+            new FinancialFactRepository(_dbContext),
+            _secEdgarClient,
+            _fileManager,
+            Substitute.For<ILogger<XbrlDocumentSetRecaptureService>>(),
+            lifetime
+        );
+        _secEdgarClient
+            .GetDocumentContent(Accession, _issuer.Cik, Arg.Any<CancellationToken>())
+            .Returns<Task<string>>(_ => throw new TaskCanceledException());
+
+        var act = () => service.Recapture(batchSize: 10);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        var stored = await _dbContext
+            .Set<Document>()
+            .AsNoTracking()
+            .Where(d => d.Id == first.Id || d.Id == second.Id)
+            .ToListAsync();
+        stored.Should().OnlyContain(d => d.XbrlCaptureAttempts == attempts);
+        await _secEdgarClient
+            .Received(1)
+            .GetDocumentContent(Accession, _issuer.Cik, Arg.Any<CancellationToken>());
+        (await service.MisreadPending().Select(d => d.Id).ToListAsync())
+            .Should()
+            .BeEquivalentTo([first.Id, second.Id]);
+    }
+
+    // The issuer took a new CIK after this filing; EDGAR serves it only under the one that
+    // filed it, which the stored address names.
+    [Fact]
+    public async Task Recapture_FilingStoredUnderAnEarlierCik_IsFetchedUnderTheCikOfItsAddress()
+    {
+        var document = await Seed(DocumentType.FortyF);
+        _issuer.Cik = "2136387";
+        await _dbContext.SaveChangesAsync();
+        _secEdgarClient
+            .GetDocumentContent(Accession, "1061574", Arg.Any<CancellationToken>())
+            .Returns(Submission(Cover, Statements));
+        _secEdgarClient
+            .GetDocumentContent(Accession, "2136387", Arg.Any<CancellationToken>())
+            .Returns<Task<string>>(_ => throw new HttpRequestException("404 (Not Found)"));
+
+        var result = await _service.Recapture(batchSize: 10);
+
+        result.Grown.Should().Be(1);
+        result.Failed.Should().Be(0);
+    }
+
     [Fact]
     public async Task Recapture_NoStoredAccession_ReadsTheSourceUrlAccessionAndKeepsIt()
     {
@@ -327,5 +399,74 @@ public class XbrlDocumentSetRecaptureServiceTests : IDisposable
 
         result.Grown.Should().Be(1);
         document.AccessionNumber.Should().Be(Accession);
+    }
+
+    // A 6-K whose only "<IX:" sits in a uuencoded image kept the image as its inline capture, and
+    // the document-set re-read had already spent the shared attempt ceiling on it.
+    private const string ImageSpellingIx =
+        "begin 644 presentationinvestorrela013.jpg\n"
+        + "M2UANWN-]O%Q&&6/[P7H\"00#C^Z* /5\"0H))  Y)-<IX:\\8IKWB'7=/9[5([*\n"
+        + "`\nend";
+
+    private static string SubmissionWithImage() =>
+        "<SEC-DOCUMENT>\n"
+        + "<DOCUMENT>\n<TYPE>6-K\n<SEQUENCE>1\n<FILENAME>form6-k.htm\n<TEXT>\n<html><body>Form 6-K</body></html>\n</TEXT>\n</DOCUMENT>\n"
+        + $"<DOCUMENT>\n<TYPE>GRAPHIC\n<SEQUENCE>2\n<FILENAME>presentationinvestorrela013.jpg\n<TEXT>\n{ImageSpellingIx}\n</TEXT>\n</DOCUMENT>\n"
+        + "</SEC-DOCUMENT>";
+
+    [Fact]
+    public async Task Recapture_ImageTakenForInlineXbrl_MarksTheFilingAsCarryingNone()
+    {
+        var document = await Seed(
+            DocumentType.SixK,
+            factUnit: "EUR",
+            attempts: Document.MaxXbrlCaptureAttempts,
+            captureName: "presentationinvestorrela013.jpg"
+        );
+        var binaryFileId = document.XbrlContentId;
+        _secEdgarClient
+            .GetDocumentContent(Accession, _issuer.Cik, Arg.Any<CancellationToken>())
+            .Returns(SubmissionWithImage());
+
+        var result = await _service.Recapture(batchSize: 10);
+
+        result.Absent.Should().Be(1);
+        var stored = await _dbContext
+            .Set<Document>()
+            .AsNoTracking()
+            .SingleAsync(d => d.Id == document.Id);
+        stored.XbrlStatus.Should().Be(XbrlCaptureStatus.NotPresent);
+        stored.XbrlType.Should().BeNull();
+        stored.XbrlContentId.Should().BeNull();
+        stored.XbrlUncompressedSize.Should().BeNull();
+        (await _dbContext.Set<File>().AnyAsync(f => f.Id == binaryFileId)).Should().BeFalse();
+        (await _service.MisreadPending().AnyAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Recapture_ImageTakenForInlineXbrl_RetriesAFailedReadAboveTheSpentCeiling()
+    {
+        var document = await Seed(
+            DocumentType.SixK,
+            factUnit: "EUR",
+            attempts: Document.MaxXbrlCaptureAttempts,
+            captureName: "presentationinvestorrela013.jpg"
+        );
+        _secEdgarClient
+            .GetDocumentContent(Accession, _issuer.Cik, Arg.Any<CancellationToken>())
+            .Returns<Task<string>>(_ => throw new HttpRequestException("EDGAR unavailable"));
+
+        var result = await _service.Recapture(batchSize: 10);
+
+        result.Failed.Should().Be(1);
+        var stored = await _dbContext
+            .Set<Document>()
+            .AsNoTracking()
+            .SingleAsync(d => d.Id == document.Id);
+        stored.XbrlStatus.Should().Be(XbrlCaptureStatus.Captured);
+        stored.XbrlCaptureAttempts.Should().Be(Document.MaxXbrlCaptureAttempts + 1);
+        (await _service.MisreadPending().Select(d => d.Id).ToListAsync())
+            .Should()
+            .Equal(document.Id);
     }
 }

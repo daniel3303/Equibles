@@ -17,9 +17,9 @@ using Equibles.InsiderTrading.Data;
 using Equibles.Media.Data;
 using Equibles.Messaging;
 using Equibles.ParadeDB.EntityFrameworkCore;
+using Equibles.Prices.Data;
 using Equibles.Sec.Data;
 using Equibles.Sec.FinancialFacts.Data;
-using Equibles.Yahoo.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -182,7 +182,8 @@ public class ParadeDbFixture : IAsyncLifetime
             new CongressModuleConfiguration(),
             new FinraModuleConfiguration(),
             new FredModuleConfiguration(),
-            new YahooModuleConfiguration(),
+            new PricesModuleConfiguration(),
+            new Equibles.EquiblesApi.Data.EquiblesApiModuleConfiguration(),
             new CftcModuleConfiguration(),
             new CboeModuleConfiguration(),
             new FdaCatalystsModuleConfiguration(),
@@ -221,6 +222,20 @@ public class ParadeDbFixture : IAsyncLifetime
             connection,
             () => _respawner.ResetAsync(connection)
         );
+        // TRUNCATE keeps planner statistics, so one test's ANALYZE would steer a later test's
+        // plans; clearing them gives every test a never-analyzed database.
+        await using (
+            var clearStatistics = new NpgsqlCommand(
+                """
+                DELETE FROM pg_statistic
+                WHERE starelid IN (
+                    SELECT oid FROM pg_class WHERE relnamespace = 'public'::regnamespace
+                );
+                """,
+                connection
+            )
+        )
+            await clearStatistics.ExecuteNonQueryAsync();
         InstitutionalHoldingRepository.ResetProcessWideCaches();
     }
 }

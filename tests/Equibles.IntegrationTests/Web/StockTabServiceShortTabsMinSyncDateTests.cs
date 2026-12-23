@@ -15,14 +15,14 @@ using Equibles.InsiderTrading.Data;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.Data;
+using Equibles.Prices.Data;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
 using Equibles.Web.Services;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Repositories;
 using Microsoft.Extensions.Options;
 
 namespace Equibles.IntegrationTests.Web;
@@ -51,7 +51,7 @@ public class StockTabServiceShortTabsMinSyncDateTests : IDisposable
             new CorporateActionsModuleConfiguration(),
             new InsiderTradingModuleConfiguration(),
             new CongressModuleConfiguration(),
-            new YahooModuleConfiguration()
+            new PricesModuleConfiguration()
         );
 
         _stock = Equibles.TestSupport.EquityIssuerSeed.Create(

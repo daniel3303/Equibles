@@ -84,7 +84,7 @@ public class RevenueBreakdownToolsSegmentOperatingIncomeTests : ParadeDbMcpTestB
 
         result.Should().Contain("**Segment operating income**");
         result.Should().Contain("**Segment operating margin** (%)");
-        result.Should().Contain("| Americas Segment | 34 |");
+        result.Should().Contain("| Americas Segment | 34.0 |");
         result.Should().Contain("same folded raw member QName and exact period match");
         result.Should().Contain("Total operating income (consolidated)");
         // The profit total must never be presented as revenue.
@@ -248,11 +248,7 @@ public class RevenueBreakdownToolsSegmentOperatingIncomeTests : ParadeDbMcpTestB
 
         var result = await Sut().GetRevenueBreakdown("NVDA");
 
-        result.Should().Contain("**Segment operating income**");
-        result.Should().Contain("Singapore");
-        result.Should().Contain("$11,000,000,000");
-        result.Should().Contain("$8,000,000,000");
-        result.Should().Contain("$2,000,000,000");
+        RevenueBreakdownToolBaseline.AssertOutput("income-and-margin", result);
     }
 
     [Fact]
@@ -339,7 +335,7 @@ public class RevenueBreakdownToolsSegmentOperatingIncomeTests : ParadeDbMcpTestB
         ];
 
         marginSection.Should().Contain("| Component | 2023-12-31 | 2024-12-31 |");
-        marginSection.Should().Contain("| Data Center | 25 | 25 |");
+        marginSection.Should().Contain("| Data Center | 25.0 | 25.0 |");
         marginSection.Should().NotContain("| Datacenter |");
     }
 
@@ -413,17 +409,8 @@ public class RevenueBreakdownToolsSegmentOperatingIncomeTests : ParadeDbMcpTestB
             Form = DocumentType.TenK,
             FiledDate = new DateOnly(fy + filedYearOffset, 2, 1),
             AccessionNumber = $"acc-{Guid.NewGuid():N}"[..20],
-            DimensionsKey = DimensionsKeyOf(dimensions),
+            DimensionsKey = Equibles.TestSupport.FinancialDimensionSeed.Key(DbContext, dimensions),
         };
-        foreach (var (axis, member) in dimensions)
-            fact.Dimensions.Add(
-                new FinancialFactDimension
-                {
-                    FinancialFactId = fact.Id,
-                    Axis = axis,
-                    Member = member,
-                }
-            );
         DbContext.Set<FinancialFact>().Add(fact);
     }
 
@@ -451,33 +438,8 @@ public class RevenueBreakdownToolsSegmentOperatingIncomeTests : ParadeDbMcpTestB
             Form = DocumentType.TenK,
             FiledDate = periodEnd.AddDays(45),
             AccessionNumber = $"acc-{Guid.NewGuid():N}"[..20],
-            DimensionsKey = DimensionsKeyOf(dimensions),
+            DimensionsKey = Equibles.TestSupport.FinancialDimensionSeed.Key(DbContext, dimensions),
         };
-        foreach (var (axis, member) in dimensions)
-            fact.Dimensions.Add(
-                new FinancialFactDimension
-                {
-                    FinancialFactId = fact.Id,
-                    Axis = axis,
-                    Member = member,
-                }
-            );
         DbContext.Set<FinancialFact>().Add(fact);
-    }
-
-    private static string DimensionsKeyOf((string Axis, string Member)[] dimensions)
-    {
-        if (dimensions.Length == 0)
-            return "";
-        var canonical = string.Join(
-            "|",
-            dimensions
-                .OrderBy(d => d.Axis)
-                .ThenBy(d => d.Member)
-                .Select(d => $"{d.Axis}={d.Member}")
-        );
-        return Convert
-            .ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)))
-            .ToLowerInvariant();
     }
 }

@@ -3,6 +3,8 @@ using Equibles.CommonStocks.BusinessLogic.Websites;
 using Equibles.CommonStocks.HostedService.Services;
 using Equibles.Integrations.Wikidata;
 using Equibles.Integrations.Wikidata.Contracts;
+using Equibles.Integrations.Wikidata.Models;
+using Equibles.UnitTests.Integrations;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using Xunit;
@@ -14,10 +16,66 @@ namespace Equibles.UnitTests.CommonStocks;
 /// and by LEI for the CIK-less issuers that carry one, and maps the answers back
 /// to stock ids; stocks with neither key are skipped without a query, and an
 /// empty batch never hits the client. A Wikidata outage surfaces as the discovery
-/// lane's transient <c>WebsiteSourceUnavailableException</c>.
+/// lane's transient <c>WebsiteSourceUnavailableException</c>. Its re-check moves only a stored
+/// site Wikidata lists as another country's variant of the company's own.
 /// </summary>
 public class WikidataWebsiteSourceTests
 {
+    private static Dictionary<string, OfficialWebsites> Answer(string key, string website) =>
+        new() { [key] = OfficialWebsites.From([(website, null)]) };
+
+    private static IWikidataClient EquinorClient()
+    {
+        var client = Substitute.For<IWikidataClient>();
+        client
+            .GetOfficialWebsitesByCik(
+                Arg.Any<IReadOnlyCollection<string>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new Dictionary<string, OfficialWebsites>
+                {
+                    ["1140625"] = OfficialWebsites.From(RecordedWikidataWebsites.Equinor),
+                }
+            );
+        return client;
+    }
+
+    [Fact]
+    public async Task FindReplacements_StoredLocalisedVariant_MovesToTheCompanysOwnSite()
+    {
+        var stock = new WebsiteSourceStock(
+            Guid.NewGuid(),
+            "EQNR",
+            "1140625",
+            Website: "https://equinor.ar"
+        );
+
+        var result = await new WikidataWebsiteSource(EquinorClient()).FindReplacements(
+            [stock],
+            CancellationToken.None
+        );
+
+        result.Should().ContainSingle().Which.Value.Should().Be("https://equinor.com");
+    }
+
+    [Theory]
+    [InlineData("https://www.equinor.com")]
+    [InlineData("https://equinor.ar/en")]
+    [InlineData("https://equinorstorage.de")]
+    [InlineData("https://www.equinor-energy.com")]
+    public async Task FindReplacements_SiteListedInEnglishOrNotListed_Stays(string stored)
+    {
+        var stock = new WebsiteSourceStock(Guid.NewGuid(), "EQNR", "1140625", Website: stored);
+
+        var result = await new WikidataWebsiteSource(EquinorClient()).FindReplacements(
+            [stock],
+            CancellationToken.None
+        );
+
+        result.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task WikidataOutage_SurfacesAsSourceUnavailable()
     {
@@ -51,7 +109,7 @@ public class WikidataWebsiteSourceTests
                 Arg.Is<IReadOnlyCollection<string>>(c => c.Contains("320193")),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(new Dictionary<string, string> { ["320193"] = "https://apple.com/" });
+            .Returns(Answer("320193", "https://apple.com/"));
 
         var result = await new WikidataWebsiteSource(client).FindWebsites(
             [withAnswer, withoutAnswer],
@@ -78,7 +136,7 @@ public class WikidataWebsiteSourceTests
                 Arg.Any<IReadOnlyCollection<string>>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(new Dictionary<string, string> { ["1652044"] = "https://abc.xyz/" });
+            .Returns(Answer("1652044", "https://abc.xyz/"));
 
         var result = await new WikidataWebsiteSource(client).FindWebsites(
             [classA, classC],
@@ -133,12 +191,7 @@ public class WikidataWebsiteSourceTests
                 Arg.Is<IReadOnlyCollection<string>>(c => c.Contains("R0MUWSFPU8MPRO8K5P83")),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(
-                new Dictionary<string, string>
-                {
-                    ["R0MUWSFPU8MPRO8K5P83"] = "https://group.bnpparibas",
-                }
-            );
+            .Returns(Answer("R0MUWSFPU8MPRO8K5P83", "https://group.bnpparibas"));
 
         var result = await new WikidataWebsiteSource(client).FindWebsites(
             [paris],
@@ -183,18 +236,13 @@ public class WikidataWebsiteSourceTests
                 Arg.Any<IReadOnlyCollection<string>>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(new Dictionary<string, string> { ["320193"] = "https://apple.com/" });
+            .Returns(Answer("320193", "https://apple.com/"));
         client
             .GetOfficialWebsitesByLei(
                 Arg.Any<IReadOnlyCollection<string>>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(
-                new Dictionary<string, string>
-                {
-                    ["R0MUWSFPU8MPRO8K5P83"] = "https://group.bnpparibas",
-                }
-            );
+            .Returns(Answer("R0MUWSFPU8MPRO8K5P83", "https://group.bnpparibas"));
 
         var result = await new WikidataWebsiteSource(client).FindWebsites(
             [registrant, venueOnly],

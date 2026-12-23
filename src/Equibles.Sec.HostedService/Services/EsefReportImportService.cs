@@ -8,6 +8,7 @@ using Equibles.Sec.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
+using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Contracts;
 using Equibles.Sec.HostedService.Models;
@@ -28,22 +29,25 @@ namespace Equibles.Sec.HostedService.Services;
 public class EsefReportImportService(
     XbrlFilingsClient client,
     EquityIssuerRepository issuerRepository,
+    FinancialFactRepository factRepository,
     DocumentRepository documentRepository,
     EsefOversizedReportRepository oversizedRepository,
     IDocumentPersistenceService documentPersistence,
     EquityIdentityManager identityManager,
     ISecDocumentHtmlNormalizer normalizer,
     ISecDocumentHtmlToMarkdownConverter converter,
+    EsefVisualReportText visualReports,
     IOptions<EsefReportScraperOptions> options,
     ILogger<EsefReportImportService> logger
 ) : IImporter
 {
-    // The index serves a hundred rows a page, which is what its own examples use.
-    internal const int IndexPageSize = 100;
+    // The host takes about as long over a thousand rows as over a hundred, so a large page makes the walk ten times
+    // shorter: fewer requests to it, and less to lose when a connection or the process stops midway.
+    internal const int IndexPageSize = 1_000;
 
     // A guard on the enumeration rather than a budget: the whole corpus was 25,912 filings when this was
     // written, so a pass that keeps asking for pages past this is reading something other than that index.
-    internal const int MaxIndexPages = 2_000;
+    internal const int MaxIndexPages = 200;
 
     /// <summary>
     /// The largest report this lane stores, equal to the extraction sweep's own parse ceiling: past it a
@@ -197,28 +201,57 @@ public class EsefReportImportService(
     }
 
     /// <summary>
-    /// The issuers this lane may capture for: a legal entity identifier to match the index on, and no CIK.
-    /// The current directory also carries US listings; those are left to the SEC lane by the CIK rule, and
-    /// one whose CIK is not yet resolved is admitted here but matches nothing in a European index. An issuer that also files with the SEC is left to that lane, whose facts a later-filed
-    /// European report would otherwise supersede on the readers' filed-date tie-break.
+    /// The issuers this lane may capture for: a legal entity identifier to match the index on, and no figures
+    /// the SEC lane supplied. A CIK alone governs nothing: a registration that never filed statements, such as an
+    /// over-the-counter line's, leaves the European report as the company's one source. An issuer whose CIK did
+    /// supply figures is left to that lane, whose facts a later-filed European report would otherwise supersede on
+    /// the readers' filed-date tie-break.
     /// </summary>
-    private async Task<Dictionary<string, EsefCandidateIssuer>> LoadCandidateIssuers(
+    internal async Task<Dictionary<string, EsefCandidateIssuer>> LoadCandidateIssuers(
         CancellationToken cancellationToken
     )
     {
+        var facts = factRepository.GetAll();
         var rows = await issuerRepository
             .GetCurrentDirectory()
-            .Where(issuer => issuer.Cik == null && issuer.LegalEntityIdentifier != null)
-            .Select(issuer => new EsefCandidateIssuer(
+            .Where(issuer =>
+                issuer.LegalEntityIdentifier != null
+                && (
+                    issuer.Cik == null
+                    || !facts.Any(fact =>
+                        fact.EquityIssuerId == issuer.Id
+                        && fact.Form != DocumentType.EsefAnnualReport
+                        && fact.Form != DocumentType.EsefReport
+                    )
+                )
+            )
+            .Select(issuer => new
+            {
                 issuer.Id,
                 issuer.LegalEntityIdentifier,
-                issuer.Presentation.Listing.MarketCountryCode
-            ))
+                issuer.Cik,
+                Presented = issuer.Presentation.Listing.MarketCountryCode,
+                PresentedOnVenue = issuer.Presentation.Listing.MarketIdentifierCode != null,
+                // A CIK holder presents its US line, which no European index files under; an issuer without a CIK
+                // keeps the country it presents, so the filing it already stored stays the one picked.
+                Venue = issuer
+                    .Securities.SelectMany(security => security.Listings)
+                    .Where(listing => listing.Active && listing.MarketIdentifierCode != null)
+                    .OrderBy(listing => listing.MarketCountryCode)
+                    .Select(listing => listing.MarketCountryCode)
+                    .FirstOrDefault(),
+            })
             .ToListAsync(cancellationToken);
         var issuers = new Dictionary<string, EsefCandidateIssuer>(StringComparer.OrdinalIgnoreCase);
-        foreach (var row in rows)
+        // Two records of one legal entity are a duplicate the issuer queue resolves; until then the one without a
+        // CIK keeps the reports, as before.
+        foreach (var row in rows.OrderBy(row => row.Cik == null))
         {
-            issuers[row.LegalEntityIdentifier] = row;
+            issuers[row.LegalEntityIdentifier] = new EsefCandidateIssuer(
+                row.Id,
+                row.LegalEntityIdentifier,
+                row.Cik == null || row.PresentedOnVenue ? row.Presented : row.Venue ?? row.Presented
+            );
         }
         return issuers;
     }
@@ -281,7 +314,9 @@ public class EsefReportImportService(
     /// <summary>
     /// Reads the whole index rather than the countries our markets sit in, because a filing's country is
     /// where the report was filed and an issuer may file outside the country it is listed in. Only rows
-    /// matching an issuer we hold are kept, so the corpus is read once and carried small.
+    /// matching an issuer we hold are kept, so the corpus is read once and carried small. A page that cannot be
+    /// read fails the pass: a partial index would pass off an older report as the issuer's latest, and its
+    /// period as the fiscal year end, or another country's filing as its only one.
     /// </summary>
     private async Task<Dictionary<string, List<XbrlFiling>>> ReadCorpus(
         IReadOnlyCollection<string> leis,
@@ -413,6 +448,35 @@ public class EsefReportImportService(
                 normalizer,
                 converter
             );
+            // Reports before 2022 tag no notes, so their prose is only in the visual report this JSON
+            // was taken in place of.
+            if (
+                content.Length == 0
+                && filing.ReportUrl != null
+                && filing.ReportUrl != captureAddress
+            )
+            {
+                try
+                {
+                    content = await visualReports.FromReportAddress(
+                        candidate.LegalEntityIdentifier,
+                        periodEnd,
+                        filing.ReportUrl,
+                        cancellationToken
+                    );
+                }
+                // A visual report naming another issuer or period does not unmake the JSON's facts, so
+                // the report is still stored; a transient failure leaves the filing for the next pass.
+                catch (InvalidDataException exception)
+                {
+                    logger.LogWarning(
+                        exception,
+                        "The European ESEF report {Reference} is stored without text: its visual report "
+                            + "does not match it.",
+                        reference
+                    );
+                }
+            }
         }
         else
         {

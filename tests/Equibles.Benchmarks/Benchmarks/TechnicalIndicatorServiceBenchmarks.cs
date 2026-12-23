@@ -1,5 +1,5 @@
 using BenchmarkDotNet.Attributes;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Repositories;
 
 namespace Equibles.Benchmarks.Benchmarks;
 

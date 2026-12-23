@@ -46,12 +46,18 @@ public class TickerMapService
             )
         );
 
-        return await query.ToDictionaryAsync(
-            s => s.Presentation.Listing.Ticker,
-            s => s.Id,
-            comparer ?? StringComparer.OrdinalIgnoreCase,
-            cancellationToken
-        );
+        var rows = await query
+            .Select(s => new { Ticker = s.Presentation.Listing.Ticker, s.Id })
+            .ToListAsync(cancellationToken);
+        // Two active issuers claiming one ticker fail closed, as in BuildListed: materialising
+        // straight into a dictionary threw on the duplicate key and halted every lane that maps.
+        return rows.GroupBy(row => row.Ticker, comparer ?? StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Select(row => row.Id).Distinct().Count() == 1)
+            .ToDictionary(
+                group => group.Key,
+                group => group.First().Id,
+                comparer ?? StringComparer.OrdinalIgnoreCase
+            );
     }
 
     /// <summary>
@@ -178,6 +184,79 @@ public class TickerMapService
                         $"No native identity for {row.Value.CommonStockId}/{row.Value.ListedTicker}."
                     ),
             comparer ?? StringComparer.OrdinalIgnoreCase
+        );
+    }
+
+    /// <summary>
+    /// Every current US primary, reference and secondary line with no ticker filter, and the
+    /// secondary lines among them: each symbol's holder today, whatever subset an import syncs.
+    /// </summary>
+    public async Task<(
+        Dictionary<string, EquityListingReference> Lines,
+        Dictionary<string, EquityListingReference> Secondary
+    )> BuildUnfilteredNativeListed(
+        CancellationToken cancellationToken,
+        StringComparer comparer = null
+    )
+    {
+        var lines = await BuildNativeListed([], cancellationToken, comparer);
+        var secondary = await BuildSecondaryNativeListed(
+            lines.Keys,
+            [],
+            cancellationToken,
+            comparer
+        );
+        foreach (var (ticker, listing) in secondary)
+            lines.TryAdd(ticker, listing);
+        return (lines, secondary);
+    }
+
+    /// <summary>
+    /// The recorded first dates each symbol names its listing; a map built from today's tickers
+    /// admits a listing on an earlier date only through <see cref="ListingSymbolStarts.Admitted"/>.
+    /// </summary>
+    public async Task<ListingSymbolStarts> LoadSymbolStarts(CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var repository = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
+        return new ListingSymbolStarts(
+            await repository.GetSymbolStarts().AsNoTracking().ToListAsync(cancellationToken)
+        );
+    }
+
+    /// <summary>
+    /// The recorded spans each former symbol named its listing; a map built from today's tickers
+    /// files a former symbol's rows only through the <see cref="ListingFormerSymbols"/> overlay.
+    /// </summary>
+    public async Task<ListingFormerSymbols> LoadFormerSymbols(CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var repository = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
+        return new ListingFormerSymbols(
+            await repository.GetFormerSymbols().AsNoTracking().ToListAsync(cancellationToken)
+        );
+    }
+
+    /// <summary>
+    /// The other directory-listed US lines of current filers, per
+    /// <see cref="SecondaryListingClaims"/>; <paramref name="claimedTickers"/> are the keys the
+    /// caller's map already holds.
+    /// </summary>
+    public async Task<Dictionary<string, EquityListingReference>> BuildSecondaryNativeListed(
+        ICollection<string> claimedTickers,
+        List<string> tickersToSync,
+        CancellationToken cancellationToken,
+        StringComparer comparer = null
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        return await SecondaryListingClaims.Build(
+            scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>(),
+            scope.ServiceProvider.GetRequiredService<EquityListingRepository>(),
+            claimedTickers,
+            tickersToSync,
+            comparer ?? StringComparer.OrdinalIgnoreCase,
+            cancellationToken
         );
     }
 }

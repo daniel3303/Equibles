@@ -39,6 +39,8 @@ public class InsiderFilingReprocessWorker : BaseScraperWorker
     // other SEC scrapers starting at the same time.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(5);
 
+    protected override bool SkipStartupCycleWhenFresh => true;
+
     private readonly WorkerOptions _workerOptions;
 
     public InsiderFilingReprocessWorker(

@@ -153,6 +153,79 @@ public class FinancialFactSeriesShaperPickPerDateTests
         FinancialFactSeriesShaper.PickPerDate([point, span], Priority).Should().Equal(point);
     }
 
+    // Ingersoll Rand's 2021 10-K tags LongTermDebt for 31 December 2021 at 2,778.1M USD and, for one loan, 590.6M EUR.
+    // The rest of its series is in USD, so that date is too, in whatever order the rows come.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PickPerDate_OneFilingInTwoCurrencies_TakesTheSeriesOwn(bool loanFirst)
+    {
+        var year = Debt(2021, "USD", 2_778.1m);
+        var loan = Debt(2021, "EUR", 590.6m);
+        FinancialFact[] date = loanFirst ? [loan, year] : [year, loan];
+
+        FinancialFactSeriesShaper
+            .PickPerDate([.. date, Debt(2020, "USD", 3_859.1m)], Priority)
+            .Single(f => f.PeriodEnd == year.PeriodEnd)
+            .Should()
+            .BeSameAs(year);
+    }
+
+    // Made up: a 2024 report in dollars translates its newest year to euros. Its prior year is in dollars only, so that
+    // is its currency, even where the filer's later reports are all in euros. With nothing else to tell the two apart
+    // the first by name answers, in any order.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PickBestFact_OneFilingInTwoCurrencies_TakesTheFilingsOwn(bool translationFirst)
+    {
+        var dollars = Year(Debt(2024, "USD", 700m));
+        var euros = Year(Debt(2024, "EUR", 600m));
+        FinancialFact[] bucket = translationFirst ? [euros, dollars] : [dollars, euros];
+
+        FinancialFact Pick(params FinancialFact[] history) =>
+            FinancialFactSeriesShaper.PickBestFact(
+                bucket,
+                Priority,
+                corroborationContext: history.Length == 0 ? null : [.. bucket, .. history]
+            );
+
+        var priorYear = Year(Debt(2023, "USD", 500m));
+        priorYear.AccessionNumber = dollars.AccessionNumber;
+        FinancialFact[] laterReports =
+        [
+            Year(Debt(2025, "EUR", 610m)),
+            Year(Debt(2026, "EUR", 620m)),
+            Year(Debt(2027, "EUR", 630m)),
+        ];
+
+        Pick([priorYear, .. laterReports]).Should().BeSameAs(dollars);
+        Pick(laterReports).Should().BeSameAs(euros);
+        Pick().Should().BeSameAs(euros);
+    }
+
+    private static FinancialFact Debt(int year, string unit, decimal millions)
+    {
+        var fact = Count(
+            Sheet,
+            new DateOnly(year, 12, 31),
+            year,
+            SecFiscalPeriod.FullYear,
+            millions * 1_000_000m,
+            $"{year + 1}-02-25",
+            $"fy{year}"
+        );
+        fact.Unit = unit;
+        return fact;
+    }
+
+    private static FinancialFact Year(FinancialFact fact)
+    {
+        fact.PeriodType = FactPeriodType.Duration;
+        fact.PeriodStart = new DateOnly(fact.FiscalYear, 1, 1);
+        return fact;
+    }
+
     private static FinancialFact Count(
         Guid conceptId,
         DateOnly asOf,

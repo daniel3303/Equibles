@@ -6,6 +6,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <None Update="Mcp/Fixtures/RevenueBreakdown/*" CopyToOutputDirectory="PreserveNewest" />
     <Content
       Include="../Equibles.UnitTests/TestAssets/Holdings/13f-zero-position-submission.txt"
       Link="TestAssets/Holdings/13f-zero-position-submission.txt"
@@ -27,18 +28,13 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
-      Include="../Equibles.UnitTests/TestAssets/Yahoo/RecycledSymbols/*.json"
-      Link="TestAssets/Yahoo/RecycledSymbols/%(Filename)%(Extension)"
-      CopyToOutputDirectory="PreserveNewest"
-    />
-    <Content
-      Include="../Equibles.UnitTests/TestAssets/Yahoo/RevisedSplits/*.json"
-      Link="TestAssets/Yahoo/RevisedSplits/%(Filename)%(Extension)"
-      CopyToOutputDirectory="PreserveNewest"
-    />
-    <Content
-      Include="../Equibles.UnitTests/TestAssets/Holdings13DG/sc13ga-morgan-stanley-x0202.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13d-multiple-type-codes.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13ga-vanguard-nvidia.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13ga-vanguard-nvidia-exit.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13g-allspring-innospec.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13ga-allspring-innospec.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/*.txt;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13ga-fmr-iperionx-ordinary-shares.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13da-vnet-class-a-ordinary-shares.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13da-pimco-municipal-preferred.xml"
+      Include="../Equibles.UnitTests/TestAssets/Holdings13DG/sc13ga-morgan-stanley-x0202.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13d-multiple-type-codes.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13ga-vanguard-nvidia.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13ga-vanguard-nvidia-exit.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13g-allspring-innospec.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13ga-allspring-innospec.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/*.txt;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13ga-fmr-iperionx-ordinary-shares.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13da-vnet-class-a-ordinary-shares.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13da-pimco-municipal-preferred.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13da-twoseas-aomc.xml;../Equibles.UnitTests/TestAssets/Holdings13DG/sc13ga-greywolf-aomc.xml"
       Link="TestAssets/Holdings13DG/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/Sec/8k-cover-rename-aomc.htm"
+      Link="TestAssets/Sec/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
@@ -46,10 +42,70 @@
       Link="TestAssets/Congress/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />
+    <Content
+      Include="../Equibles.UnitTests/Fred/Fixtures/ecb-exr-*.json"
+      Link="Fred/Fixtures/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/Fred/Fixtures/bcrp-*.json"
+      Link="Fred/Fixtures/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/Fred/Fixtures/us-schedule-*"
+      Link="Fred/Fixtures/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/Sec/Fixtures/*-bitgo-*.json"
+      Link="Sec/Fixtures/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/Sec/Fixtures/*-universe-pharmaceuticals-*.json;../Equibles.UnitTests/Sec/Fixtures/filing-xbrl-trx-gold-*.json;../Equibles.UnitTests/Sec/Fixtures/*-aios-tech-*.json;../Equibles.UnitTests/Sec/Fixtures/companyfacts-hill-rom-balance-sheet.json;../Equibles.UnitTests/Sec/Fixtures/companyfacts-solitron-balance-sheet.json;../Equibles.UnitTests/Sec/Fixtures/reported-income-statement-broadcom-*.json"
+      Link="Sec/Fixtures/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
   <ItemGroup>
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/ReportedStatements/Presented/*.json"
+      Link="TestAssets/ReportedStatements/Presented/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/Sec/CombinedCovers/*.gz"
+      Link="TestAssets/Sec/CombinedCovers/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/Sec/AttachedRights/*.gz"
+      Link="TestAssets/Sec/AttachedRights/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/Sec/Nport/*.txt"
+      Link="TestAssets/Sec/Nport/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/Sec/Crowdfunding/*"
+      Link="TestAssets/Sec/Crowdfunding/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/Sec/FormD/*.txt"
+      Link="TestAssets/Sec/FormD/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/Sec/DailyIndex/*.gz"
+      Link="TestAssets/Sec/DailyIndex/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
     <Content
       Include="../Equibles.UnitTests/TestAssets/Esef/dila-tff-2026.xhtml"
       Link="TestAssets/Esef/dila-tff-2026.xhtml"
@@ -58,6 +114,21 @@
     <Content
       Include="../Equibles.UnitTests/TestAssets/Esef/ctt-2022-json-excerpt.json"
       Link="TestAssets/Esef/ctt-2022-json-excerpt.json"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/Esef/legrand-2025-json-excerpt.json"
+      Link="TestAssets/Esef/legrand-2025-json-excerpt.json"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/Esef/wolterskluwer-2025-json-excerpt.json"
+      Link="TestAssets/Esef/wolterskluwer-2025-json-excerpt.json"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/Esef/legrand-2025-taxonomy/**/*"
+      Link="TestAssets/Esef/legrand-2025-taxonomy/%(RecursiveDir)%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
@@ -81,8 +152,28 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
+      Include="../Equibles.UnitTests/TestAssets/InsiderTrading/RepeatedReports/*.xml"
+      Link="TestAssets/InsiderTrading/RepeatedReports/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/TestAssets/EquityMarkets/Firds/*.xml"
       Link="TestAssets/EquityMarkets/Firds/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/EquityMarkets/NasdaqNordic/notice.*.html"
+      Link="TestAssets/EquityMarkets/NasdaqNordic/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/Euronext/Etfs/**/*"
+      Link="TestAssets/Euronext/Etfs/%(RecursiveDir)%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/EquityMarkets/Lse/latest.json;../Equibles.UnitTests/TestAssets/EquityMarkets/Lse/instrument-list.etfs.trimmed.xlsx;../Equibles.UnitTests/TestAssets/EquityMarkets/Lse/instrument-list.etcs-etns.trimmed.xlsx"
+      Link="TestAssets/EquityMarkets/Lse/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
@@ -152,15 +243,15 @@
     <ProjectReference Include="..\..\src\Equibles.Integrations.Fred\Equibles.Integrations.Fred.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Integrations.Sec\Equibles.Integrations.Sec.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Integrations.Finra\Equibles.Integrations.Finra.csproj" />
-    <ProjectReference Include="..\..\src\Equibles.Integrations.Yahoo\Equibles.Integrations.Yahoo.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Worker\Equibles.Worker.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Web\Equibles.Web.csproj" />
-    <ProjectReference Include="..\..\src\Equibles.Yahoo.Data\Equibles.Yahoo.Data.csproj" />
-    <ProjectReference Include="..\..\src\Equibles.Yahoo.Repositories\Equibles.Yahoo.Repositories.csproj" />
-    <ProjectReference Include="..\..\src\Equibles.Yahoo.HostedService\Equibles.Yahoo.HostedService.csproj" />
+    <ProjectReference Include="..\..\src\Equibles.Prices.Data\Equibles.Prices.Data.csproj" />
+    <ProjectReference Include="..\..\src\Equibles.EquiblesApi.HostedService\Equibles.EquiblesApi.HostedService.csproj" />
+    <ProjectReference Include="..\..\src\Equibles.Prices.Repositories\Equibles.Prices.Repositories.csproj" />
     <ProjectReference Include="..\..\src\Equibles.EquityMarkets.Data\Equibles.EquityMarkets.Data.csproj" />
     <ProjectReference Include="..\..\src\Equibles.EquityMarkets.Repositories\Equibles.EquityMarkets.Repositories.csproj" />
     <ProjectReference Include="..\..\src\Equibles.EquityMarkets.BusinessLogic\Equibles.EquityMarkets.BusinessLogic.csproj" />
+    <ProjectReference Include="..\..\src\Equibles.EquityMarkets.HostedService\Equibles.EquityMarkets.HostedService.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Integrations.Esma\Equibles.Integrations.Esma.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Finra.Data\Equibles.Finra.Data.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Finra.Repositories\Equibles.Finra.Repositories.csproj" />
@@ -175,7 +266,7 @@
     <ProjectReference Include="..\..\src\Equibles.Sec.FinancialFacts.Mcp\Equibles.Sec.FinancialFacts.Mcp.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Congress.Mcp\Equibles.Congress.Mcp.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Finra.Mcp\Equibles.Finra.Mcp.csproj" />
-    <ProjectReference Include="..\..\src\Equibles.Yahoo.Mcp\Equibles.Yahoo.Mcp.csproj" />
+    <ProjectReference Include="..\..\src\Equibles.Prices.Mcp\Equibles.Prices.Mcp.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Cboe.Mcp\Equibles.Cboe.Mcp.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Cftc.Mcp\Equibles.Cftc.Mcp.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Cftc.Data\Equibles.Cftc.Data.csproj" />
@@ -194,8 +285,15 @@
     <ProjectReference Include="..\..\src\Equibles.Messaging\Equibles.Messaging.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../Shared/FakeObjectStore.cs" Link="Helpers/FakeObjectStore.cs" />
     <Compile Include="../Shared/NativeListingSeed.cs" Link="Helpers/NativeListingSeed.cs" />
     <Compile Include="../Shared/EquityIssuerSeed.cs" Link="Helpers/EquityIssuerSeed.cs" />
+    <Compile Include="../Shared/CareTrustRelease.cs" Link="Helpers/CareTrustRelease.cs" />
+    <Compile Include="../Shared/YearEndReleases.cs" Link="Helpers/YearEndReleases.cs" />
+    <Compile
+      Include="../Shared/FinancialDimensionSeed.cs"
+      Link="Helpers/FinancialDimensionSeed.cs"
+    />
     <Compile
       Include="../Shared/ImmutableEvidenceTestReset.cs"
       Link="Helpers/ImmutableEvidenceTestReset.cs"

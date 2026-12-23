@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.Data;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data;
@@ -12,6 +13,7 @@ using Equibles.Holdings.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Mcp.Tools;
 using Equibles.Holdings.Repositories;
+using Equibles.Mcp.Contracts;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -148,6 +150,62 @@ public class InstitutionalHoldingsToolsGetTopHoldersExcludes13DGTests
             index += needle.Length;
         }
         return count;
+    }
+
+    // A former ticker of a company that trades under another one now reads the company's holders, under its current
+    // ticker, led by the note the host's retired-ticker source gives; a ticker that trades never reaches the source.
+    [Fact]
+    public async Task GetTopHolders_FormerTicker_ReadsTheCompanyLedByTheHostNote()
+    {
+        await using var db = NewDb();
+        EquityIssuer renamed = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "NEWT",
+            Name: "Renamed Corp."
+        );
+        var former = UsEquityDirectory.GetOrAddListing(renamed, "OLDT");
+        former.Active = false;
+        var holder = new InstitutionalHolder { Cik = "0000000001", Name = "FIRST HOLDER LLC" };
+        db.AddRange(renamed, holder);
+        db.Add(
+            MakeHolding(
+                holder,
+                renamed,
+                new DateOnly(2026, 3, 31),
+                FilingType.Form13F,
+                InvestmentDiscretion.Sole,
+                shares: 1_234_567,
+                value: 12_345_670,
+                accession: "13f-hr"
+            )
+        );
+        await db.SaveChangesAsync();
+        var source = Substitute.For<IRetiredTickerSource>();
+        source
+            .Resolve("OLDT", RetiredTickerRead.Company)
+            .Returns(
+                new RetiredTickerMatch(renamed, former, "NEWT", "Note: 'OLDT' is a former ticker.")
+            );
+        var sut = new InstitutionalHoldingsTools(
+            new InstitutionalHoldingRepository(db),
+            new InstitutionalHolderRepository(db),
+            new EquityIssuerRepository(db),
+            new StockSplitRepository(db),
+            new StockCombinedQuarterService(
+                new InstitutionalHoldingRepository(db),
+                new StockSplitRepository(db)
+            ),
+            new ErrorManager(new ErrorRepository(db)),
+            Substitute.For<ILogger<InstitutionalHoldingsTools>>(),
+            retiredTickers: source
+        );
+
+        var former13F = await sut.GetTopHolders("OLDT");
+        var current = await sut.GetTopHolders("NEWT");
+
+        former13F.Should().StartWith("Note: 'OLDT' is a former ticker.").And.Contain("1,234,567");
+        current.Should().NotContain("former ticker").And.Contain("1,234,567");
+        await source.Received(1).Resolve("OLDT", RetiredTickerRead.Company);
+        await source.DidNotReceive().Resolve("NEWT", Arg.Any<RetiredTickerRead>());
     }
 
     private static InstitutionalHolding MakeHolding(

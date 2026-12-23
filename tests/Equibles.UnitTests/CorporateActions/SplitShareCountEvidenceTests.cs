@@ -18,7 +18,7 @@ public class SplitShareCountEvidenceTests
         decimal numerator,
         decimal denominator,
         Guid? listingId = null,
-        StockSplitSource source = StockSplitSource.Yahoo
+        StockSplitSource source = StockSplitSource.ChartFeed
     ) =>
         new()
         {

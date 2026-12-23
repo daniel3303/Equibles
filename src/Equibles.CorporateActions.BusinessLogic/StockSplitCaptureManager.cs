@@ -19,6 +19,9 @@ namespace Equibles.CorporateActions.BusinessLogic;
 // source series clears PriceAdjustmentAppliedTime for another reconciliation. A caller holding a
 // source's complete report also lets that source retire its own rows on dates it moved away from,
 // including a definition whose ratio it revised.
+// Called inside an open transaction on the same context, a capture joins it: nothing is visible until
+// the caller commits, and a refused capture writes nothing and leaves the transaction to the caller,
+// who uses ReadCommitted and takes the directory lock before any issuer lock, as a capture does.
 [Service]
 public class StockSplitCaptureManager
 {
@@ -105,6 +108,24 @@ public class StockSplitCaptureManager
             expectedDelistedOn
         );
 
+    // A listing the install's directory retired, read once more for its last splits: matched by its id, whatever
+    // delisting date the directory recorded (none, when the SEC directory dropped it).
+    public Task<int> CaptureForRetiredListing(
+        Guid equityIssuerId,
+        Guid equityListingId,
+        string sourceTicker,
+        IReadOnlyCollection<CapturedSplit> splits,
+        CancellationToken cancellationToken = default
+    ) =>
+        CaptureListing(
+            equityIssuerId,
+            equityListingId,
+            sourceTicker,
+            splits,
+            cancellationToken,
+            retired: true
+        );
+
     private async Task<int> CaptureListing(
         Guid commonStockId,
         Guid? listingId,
@@ -114,16 +135,19 @@ public class StockSplitCaptureManager
         DateOnly? expectedDelistedOn = null,
         EquityListingSourceBinding expectedSourceBinding = null,
         DateOnly? reportedFrom = null,
-        bool captureReported = true
+        bool captureReported = true,
+        bool retired = false
     )
     {
         if (splits == null || splits.Count == 0)
             return 0;
 
-        await using var transaction = await _splitRepository.CreateTransaction(
-            IsolationLevel.ReadCommitted,
-            cancellationToken
-        );
+        await using var transaction = _splitRepository.HasActiveTransaction()
+            ? null
+            : await _splitRepository.CreateTransaction(
+                IsolationLevel.ReadCommitted,
+                cancellationToken
+            );
         await _stockRepository.BeginDirectoryIdentityWrite(cancellationToken);
         EquityIssuer stock = await _stockRepository.GetForUpdate(commonStockId, cancellationToken);
         var requestedTicker = TickerNormalizer.NormalizeListed(listedTicker);
@@ -134,7 +158,7 @@ public class StockSplitCaptureManager
                     (
                         expectedDelistedOn.HasValue
                             ? !listing.Active && listing.DelistedOn == expectedDelistedOn
-                            : listing.Active
+                            : listing.Active != retired
                     )
                     && listing.Ticker == requestedTicker
                     && (
@@ -149,7 +173,8 @@ public class StockSplitCaptureManager
         var listing = candidates.Count == 1 ? candidates[0] : null;
         if (listing == null)
         {
-            await transaction.RollbackAsync(cancellationToken);
+            if (transaction != null)
+                await transaction.RollbackAsync(cancellationToken);
             return 0;
         }
 
@@ -162,7 +187,8 @@ public class StockSplitCaptureManager
                 .AnyAsync(cancellationToken)
         )
         {
-            await transaction.RollbackAsync(cancellationToken);
+            if (transaction != null)
+                await transaction.RollbackAsync(cancellationToken);
             return 0;
         }
 
@@ -179,7 +205,8 @@ public class StockSplitCaptureManager
             )
         )
         {
-            await transaction.RollbackAsync(cancellationToken);
+            if (transaction != null)
+                await transaction.RollbackAsync(cancellationToken);
             return 0;
         }
 
@@ -265,14 +292,18 @@ public class StockSplitCaptureManager
         if (changes > 0)
             await _splitRepository.SaveChanges();
 
-        await transaction.CommitAsync(cancellationToken);
+        if (transaction != null)
+            await transaction.CommitAsync(cancellationToken);
         return changes;
     }
 
     // One stored row per event: the highest-precedence source owns the date, and among equal
     // sources the later date wins because the earlier one is the announcement (Jan 1 is never
     // a trading day, the split moved to Jan 2). That order is a fixed point, so re-serving the
-    // same two events writes nothing and never flaps the price-adjustment marker.
+    // same two events writes nothing and never flaps the price-adjustment marker. Another source's
+    // row of a sizable ratio is the same event over the wider cross-source window too (RUSHA's
+    // 3:2 charted on 11 August beside the feed's 1 September), so a stale lower-source date can
+    // never stand beside the executed one.
     private bool CollapseSameEvent(
         List<StockSplit> existing,
         EquityListing listing,
@@ -283,10 +314,21 @@ public class StockSplitCaptureManager
         var sameEvent = existing
             .Where(action =>
                 action.EquityListingId == listing.Id
-                && action.Numerator == split.Numerator
-                && action.Denominator == split.Denominator
-                && Math.Abs(action.EffectiveDate.DayNumber - split.EffectiveDate.DayNumber)
-                    <= SplitEvents.SameEventWindowDays
+                // By value: a row another source spelled 1:1.5 is the event this one calls 2:3.
+                && SplitEvents.IsSameRatio(
+                    action.Numerator,
+                    action.Denominator,
+                    split.Numerator,
+                    split.Denominator
+                )
+                && SplitEvents.IsSameEvent(
+                    action.EffectiveDate,
+                    action.Source,
+                    split.EffectiveDate,
+                    split.Source,
+                    split.Numerator,
+                    split.Denominator
+                )
             )
             .OrderByDescending(action => action.Source)
             .ThenByDescending(action => action.EffectiveDate)
@@ -329,7 +371,7 @@ public class StockSplitCaptureManager
     }
 
     // A lower-precedence source can keep serving a definition the higher source has revised:
-    // Yahoo's chart still lists MGN's withdrawn 1:40 nine days before the feed's 1:30. Inside the
+    // one price feed's chart still listed MGN's withdrawn 1:40 nine days before another feed's 1:30. Inside the
     // same-event window a different ratio moving the share count the same way is that event's
     // stale definition, so it is not captured as a second split. Rows already stored are left to
     // their own source.

@@ -13,5 +13,7 @@ internal record struct ParsedContext(
     string ConsolidatedCik = null,
     // The same unqualified-context identity under the ISO 17442 scheme a European report states instead of a
     // CIK. It sits beside the CIK rather than generalising it, so the SEC path is byte-identical.
-    string ConsolidatedLei = null
+    string ConsolidatedLei = null,
+    // The SEC-scheme entity CIK of any context, dimensioned or not; ConsolidatedCik is set only unqualified.
+    string FilerCik = null
 );

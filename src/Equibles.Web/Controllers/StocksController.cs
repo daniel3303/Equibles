@@ -300,7 +300,7 @@ public class StocksController : BaseController
             return stock;
 
         // U.S. class-share symbols are commonly entered with dot notation while the
-        // authoritative stored/Yahoo spelling uses a dash (BRK.A -> BRK-A).
+        // authoritative stored spelling uses a dash (BRK.A -> BRK-A).
         return await _commonStockRepository.GetUsByTicker(normalizedTicker.Replace('.', '-'));
     }
 

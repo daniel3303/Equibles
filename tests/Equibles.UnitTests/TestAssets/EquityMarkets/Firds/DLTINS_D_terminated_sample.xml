@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?> <BizData xsi:schemaLocation="urn:iso:std:iso:20022:tech:xsd:head.003.001.01 head.003.001.01.xsd" xmlns="urn:iso:std:iso:20022:tech:xsd:head.003.001.01" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><Hdr><AppHdr xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="urn:iso:std:iso:20022:tech:xsd:head.001.001.01" xsi:schemaLocation="urn:iso:std:iso:20022:tech:xsd:head.001.001.01 head.001.001.01_ESMAUG_1.0.0.xsd"> <Fr> <OrgId> <Id> <OrgId> <Othr> <Id>EU</Id> </Othr> </OrgId> </Id> </OrgId> </Fr> <To> <OrgId> <Id> <OrgId> <Othr> <Id>Public</Id> </Othr> </OrgId> </Id> </OrgId> </To> <BizMsgIdr>DLTINS_20261208_02of02</BizMsgIdr> <MsgDefIdr>auth.036.001.03</MsgDefIdr> <CreDt>2026-12-08T06:24:54Z</CreDt> </AppHdr></Hdr><Pyld><Document xsi:schemaLocation="urn:iso:std:iso:20022:tech:xsd:auth.036.001.03 auth.036.001.03_ESMAUG_DLTINS_1.2.0.xsd" xmlns="urn:iso:std:iso:20022:tech:xsd:auth.036.001.03" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><FinInstrmRptgRefDataDltaRpt><RptHdr><RptgNtty><NtlCmptntAuthrty>EU</NtlCmptntAuthrty></RptgNtty><RptgPrd><Dt>2026-12-08</Dt></RptgPrd></RptHdr><FinInstrm>
+    <TermntdRcrd>
+        <FinInstrmGnlAttrbts>
+            <Id>XS2836701123</Id>
+            <FullNm>GRANITESHARES FINANCIAL PLC GRANITESHARES 3X SHORT SQUARE DAILY ETP</FullNm>
+            <ShrtNm>GRANITESHARES F/ZERO CPNUT 20720112</ShrtNm>
+            <ClssfctnTp>DEXYRX</ClssfctnTp>
+            <NtnlCcy>GBP</NtnlCcy>
+            <CmmdtyDerivInd>false</CmmdtyDerivInd>
+        </FinInstrmGnlAttrbts>
+        <Issr>635400MFOIY6BX1JUC92</Issr>
+        <TradgVnRltdAttrbts>
+            <Id>XLON</Id>
+            <IssrReq>true</IssrReq>
+            <AdmssnApprvlDtByIssr>2024-06-14T00:00:00Z</AdmssnApprvlDtByIssr>
+            <ReqForAdmssnDt>2024-06-14T00:00:00Z</ReqForAdmssnDt>
+            <FrstTradDt>2024-06-17T00:00:00Z</FrstTradDt>
+            <TermntnDt>2026-12-04T23:59:00Z</TermntnDt>
+        </TradgVnRltdAttrbts>
+        <DebtInstrmAttrbts>
+            <TtlIssdNmnlAmt Ccy="GBP">35000</TtlIssdNmnlAmt>
+            <MtrtyDt>2072-01-12Z</MtrtyDt>
+            <NmnlValPerUnit Ccy="GBP">100</NmnlValPerUnit>
+            <IntrstRate>
+                <Fxd>0</Fxd>
+            </IntrstRate>
+        </DebtInstrmAttrbts>
+        <DerivInstrmAttrbts>
+            <UndrlygInstrm>
+                <Sngl>
+                    <ISIN>US8522341036</ISIN>
+                </Sngl>
+            </UndrlygInstrm>
+        </DerivInstrmAttrbts>
+        <TechAttrbts>
+            <RlvntCmptntAuthrty>GB</RlvntCmptntAuthrty>
+            <PblctnPrd>
+                <FrDt>2026-12-08Z</FrDt>
+            </PblctnPrd>
+            <NvrPblshd>false</NvrPblshd>
+            <RlvntTradgVn>XLON</RlvntTradgVn>
+        </TechAttrbts>
+    </TermntdRcrd>
+</FinInstrm>
+
+</FinInstrmRptgRefDataDltaRpt></Document></Pyld></BizData>

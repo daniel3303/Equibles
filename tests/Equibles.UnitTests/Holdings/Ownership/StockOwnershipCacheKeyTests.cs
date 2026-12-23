@@ -1,27 +1,23 @@
 using System.Globalization;
 using Equibles.Holdings.BusinessLogic.Models;
 using Equibles.Holdings.BusinessLogic.Ownership;
-using Equibles.Holdings.Repositories.Models;
 
 namespace Equibles.UnitTests.Holdings.Ownership;
 
 public class StockOwnershipCacheKeyTests
 {
-    [Fact]
-    public void CacheKey_IsTheSameUnderEveryCulture()
+    private static readonly Guid StockId = Guid.Parse("8f1b6c33-7c5e-4a55-9a43-0c6f2f0a1d11");
+
+    private static readonly StockQuarterAnchor Anchor = new()
     {
-        var stockId = Guid.Parse("8f1b6c33-7c5e-4a55-9a43-0c6f2f0a1d11");
-        var anchor = new StockQuarterAnchor
-        {
-            ReportDate = new DateOnly(2026, 6, 30),
-            PreviousReportDate = new DateOnly(2026, 3, 31),
-            FilingWindowOpen = true,
-        };
-        var snapshot = new HoldingsSnapshotState(
-            false,
-            new DateTime(2026, 8, 14, 3, 4, 5, DateTimeKind.Utc)
-        );
-        var links = new DateTime(2026, 8, 13, 22, 0, 0, DateTimeKind.Utc);
+        ReportDate = new DateOnly(2026, 6, 30),
+        PreviousReportDate = new DateOnly(2026, 3, 31),
+        FilingWindowOpen = true,
+    };
+
+    [Fact]
+    public void SlotKey_IsTheSameUnderEveryCulture()
+    {
         var previous = CultureInfo.CurrentCulture;
         try
         {
@@ -29,12 +25,12 @@ public class StockOwnershipCacheKeyTests
                 .Select(name =>
                 {
                     CultureInfo.CurrentCulture = new CultureInfo(name);
-                    return StockOwnershipReader.CacheKey(stockId, "NVDA", anchor, snapshot, links);
+                    return StockOwnershipReader.SlotKey(StockId, "NVDA", Anchor);
                 })
                 .ToList();
 
             keys.Distinct().Should().ContainSingle();
-            keys[0].Should().Contain("2026-06-30").And.Contain("2026-08-14T03:04:05");
+            keys[0].Should().Contain("2026-06-30").And.Contain("2026-03-31");
         }
         finally
         {
@@ -42,53 +38,21 @@ public class StockOwnershipCacheKeyTests
         }
     }
 
+    // One slot per listing and presented quarters: another listing or quarter is another slot.
     [Fact]
-    public void CacheKey_ChangesWhenTheLinksOrSnapshotRefresh()
+    public void SlotKey_ChangesWithTheListingAndTheQuarters()
     {
-        var anchor = new StockQuarterAnchor { ReportDate = new DateOnly(2026, 6, 30) };
-        var stockId = Guid.NewGuid();
-        var snapshot = new HoldingsSnapshotState(false, new DateTime(2026, 8, 14));
+        var key = StockOwnershipReader.SlotKey(StockId, "NVDA", Anchor);
 
-        var key = StockOwnershipReader.CacheKey(
-            stockId,
-            "NVDA",
-            anchor,
-            snapshot,
-            new DateTime(2026, 8, 1)
-        );
-
+        key.Should().NotBe(StockOwnershipReader.SlotKey(StockId, "NVDA-B", Anchor));
         key.Should()
             .NotBe(
-                StockOwnershipReader.CacheKey(
-                    stockId,
+                StockOwnershipReader.SlotKey(
+                    StockId,
                     "NVDA",
-                    anchor,
-                    snapshot,
-                    new DateTime(2026, 8, 2)
+                    new StockQuarterAnchor { ReportDate = new DateOnly(2026, 9, 30) }
                 )
             );
-        key.Should()
-            .NotBe(
-                StockOwnershipReader.CacheKey(
-                    stockId,
-                    "NVDA",
-                    anchor,
-                    snapshot with
-                    {
-                        ComputedAt = new DateTime(2026, 8, 15),
-                    },
-                    new DateTime(2026, 8, 1)
-                )
-            );
-        key.Should()
-            .NotBe(
-                StockOwnershipReader.CacheKey(
-                    stockId,
-                    "NVDA-B",
-                    anchor,
-                    snapshot,
-                    new DateTime(2026, 8, 1)
-                )
-            );
+        key.Should().NotBe(StockOwnershipReader.SlotKey(StockId, "NVDA", null));
     }
 }

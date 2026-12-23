@@ -1,10 +1,16 @@
+using Equibles.CommonStocks.Data.Models;
+using Equibles.Core.Identity;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.EquityMarkets.Data.Models;
+using Equibles.Integrations.Gleif.Models;
 
 namespace Equibles.EquityMarkets.BusinessLogic.Directory;
 
 // Decides whether a directory row is the market's own listing of a share rather than a secondary quotation of one
-// whose home is elsewhere, so every issuer gets one primary listing.
+// whose home is elsewhere, so every issuer gets one primary listing. A secondary quotation is admitted only when the
+// company itself requested the line on the market (IsRequestedLine): beside a line of the same share the store holds on
+// another market, or, for a share no catalog market homes (IsUnhomedRequestedLine), while the store holds the company on
+// no other market. The importer checks the store, since this class never reads it.
 public static class EquityMarketDirectoryGate
 {
     // FIRDS must record the ISIN as a live share on one of the market's venues. A directory that states the primary
@@ -38,6 +44,134 @@ public static class EquityMarketDirectoryGate
                 || requestedHere
             );
     }
+
+    // A share line the company itself requested on this market, wherever the share's home is: STMicroelectronics in Paris
+    // beside Milan, say. Only the market's own register speaks for the request, and a null flag is no request, so a line
+    // admitted without the issuer's consent (open-market inclusion) never passes.
+    public static bool IsRequestedLine(
+        EquityMarket market,
+        EquityMarketDirectoryRow row,
+        FirdsInstrumentRecord firds,
+        IReadOnlyCollection<FirdsInstrumentRecord> lines
+    )
+    {
+        ArgumentNullException.ThrowIfNull(market);
+        ArgumentNullException.ThrowIfNull(row);
+        return lines != null
+            && firds?.Isin is { Length: >= 2 } isin
+            && isin == row.Isin
+            && market.IsFirdsVenue(firds.Mic)
+            && market.Contains(row.MarketIdentifierCode)
+            && lines.Any(line =>
+                line.Isin == isin
+                && line.Authority == market.FirdsAuthority
+                && market.IsFirdsVenue(line.Mic)
+                && line.IssuerRequested == true
+            );
+    }
+
+    // A requested line of a share whose issuing country the register can home and that no other catalog market homes: a
+    // Swiss company's line on Xetra, say. A share the directory states another catalog market's venue as primary market of
+    // never passes, unless that market allows requested lines elsewhere. The caller admits it only while the store holds
+    // the company on no other market that refuses it.
+    public static bool IsUnhomedRequestedLine(
+        EquityMarket market,
+        EquityMarketDirectoryRow row,
+        FirdsInstrumentRecord firds,
+        IReadOnlyCollection<FirdsInstrumentRecord> lines
+    )
+    {
+        if (
+            !IsRequestedLine(market, row, firds, lines)
+            || EquityMarketCatalog.IssuingCountriesHomedOutsideFirds.Contains(
+                row.Isin[..2],
+                StringComparer.Ordinal
+            )
+        )
+            return false;
+        var isin = row.Isin;
+        var others = EquityMarketCatalog.All.Where(other => other.Code != market.Code).ToList();
+        // A staged home directory cannot take a requested line's existing route while its own is hidden.
+        var homedByRegister = others.Any(other =>
+            !other.AwaitsPrices
+            && other.FirdsAuthority != null
+            && IsHomedByRelevantVenue(other, isin, lines)
+        );
+        var statedPrimaryElsewhere =
+            row.StatedPrimaryMarketIdentifierCode is { } primary
+            && others.Any(other =>
+                !other.AllowsRequestedLinesElsewhere && other.IsHomeVenue(primary)
+            );
+        return !homedByRegister && !statedPrimaryElsewhere;
+    }
+
+    // An exchange-traded product trades as one security on many venues, each line in its own currency, and an investor
+    // holds one line, so every venue line FIRDS records as a live product on the market is admitted; there is no home.
+    // A line FIRDS records as live debt is admitted only where the exchange itself lists it as a commodity or note.
+    public static bool IsExchangeTradedProductLine(
+        EquityMarket market,
+        EquityMarketDirectoryRow row,
+        FirdsInstrumentRecord firds
+    )
+    {
+        ArgumentNullException.ThrowIfNull(market);
+        ArgumentNullException.ThrowIfNull(row);
+        return firds != null
+            && firds.Isin == row.Isin
+            && market.IsFirdsVenue(firds.Mic)
+            && market.Contains(row.MarketIdentifierCode)
+            && ProductKind(row, firds.Cfi) != null;
+    }
+
+    // The security kind of a product line, from the CFI FIRDS states; a debt CFI (D) is a note only beside the exchange's
+    // own statement that the line is an exchange-traded commodity or note. Null for anything else.
+    public static EquitySecurityKind? ProductKind(EquityMarketDirectoryRow row, string cfi) =>
+        cfi is not { Length: 6 } ? null
+        : cfi.StartsWith("CE", StringComparison.Ordinal) ? EquitySecurityKind.ExchangeTradedFund
+        : cfi.StartsWith("EY", StringComparison.Ordinal) ? EquitySecurityKind.ExchangeTradedNote
+        : cfi[0] == 'D' && row?.ListedAsCommodityOrNote == true
+            ? EquitySecurityKind.ExchangeTradedNote
+        : null;
+
+    // GLEIF maps an ISIN to whoever registered it with the numbering agency: for a receipt a registrar keeps, that is
+    // the registrar, while the venue's register names the company. The entity is taken for a registrar only on the
+    // register's own word: GLEIF's whole ISIN list for it is known, every ISIN of the list the register holds is a
+    // receipt its relevant venue files under another issuer, those issuers are at least two, this line's own is among
+    // them, and the company it names issues no other receipt, which a depositary named in its place would.
+    public static bool IsReceiptKeptByARegistrar(
+        FirdsInstrumentRecord firds,
+        GleifIssuerIdentity registered,
+        IReadOnlyCollection<FirdsInstrumentRecord> registeredLines,
+        IReadOnlyCollection<string> issuerReceipts
+    ) =>
+        firds != null
+        && registered?.LegalEntityIdentifier != null
+        && registeredLines != null
+        && issuerReceipts != null
+        && ShareKind(firds.Cfi) == EquitySecurityKind.DepositaryReceipt
+        && InternationalSecurityIdentifiers.IsValidLei(firds.Lei)
+        && registered.LegalEntityIdentifier != firds.Lei
+        && registered.RelatedIsinCount == registered.RelatedIsins.Count
+        && registeredLines.Any(line => line.Isin == firds.Isin && line.Lei == firds.Lei)
+        && registeredLines.All(line =>
+            line.Authority == firds.Authority
+            && registered.RelatedIsins.Contains(line.Isin)
+            && line.Mic == line.RelevantTradingVenue
+            && ShareKind(line.Cfi) == EquitySecurityKind.DepositaryReceipt
+            && line.Lei != null
+            && line.Lei != registered.LegalEntityIdentifier
+        )
+        && registeredLines.GroupBy(line => line.Isin).All(lines => lines.Count() == 1)
+        && registeredLines.Select(line => line.Lei).Distinct(StringComparer.Ordinal).Count() >= 2
+        && issuerReceipts.Contains(firds.Isin)
+        && issuerReceipts.All(isin => isin == firds.Isin);
+
+    // The security kind FIRDS states for a line admitted as a share: a depositary receipt (CFI ED) is recorded as one,
+    // since a receipt is never an ordinary share; null leaves any other class as the directory finds it.
+    public static EquitySecurityKind? ShareKind(string cfi) =>
+        cfi is { Length: 6 } && cfi.StartsWith("ED", StringComparison.Ordinal)
+            ? EquitySecurityKind.DepositaryReceipt
+            : null;
 
     // FIRDS can name as relevant venue one the issuer never sought, such as a venue that traded a new or transferred
     // ISIN first. A line sought on this market is then the home, provided every line the issuer sought is on this
@@ -78,6 +212,7 @@ public static class EquityMarketDirectoryGate
             return false;
         return !EquityMarketCatalog.All.Any(other =>
             other.Code != market.Code
+            && !other.AwaitsPrices
             && other.FirdsAuthority != null
             && IsHomedByRelevantVenue(other, isin, lines)
         );

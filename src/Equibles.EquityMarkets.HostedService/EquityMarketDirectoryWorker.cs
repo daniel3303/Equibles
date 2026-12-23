@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.BusinessLogic.Directory;
 using Equibles.EquityMarkets.BusinessLogic.Directory;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.EquityMarkets.Data.Models;
@@ -11,6 +12,7 @@ namespace Equibles.EquityMarkets.HostedService;
 public class EquityMarketDirectoryWorker(
     IServiceScopeFactory scopeFactory,
     IOptions<EquityMarketsScraperOptions> options,
+    EquityMarketPassGate gate,
     ILogger<EquityMarketDirectoryWorker> logger
 ) : BackgroundService
 {
@@ -66,10 +68,16 @@ public class EquityMarketDirectoryWorker(
                 Math.Max(1, options.Value.DirectoryRetryIntervalMinutes)
             );
             var now = DateTime.UtcNow;
+            var importer =
+                scope.ServiceProvider.GetRequiredService<EquityMarketDirectoryImporter>();
             due = [];
             foreach (var market in EquityMarketCatalog.All)
             {
-                if (market.DirectorySource == null)
+                if (
+                    market.DirectorySource == null
+                    || market.DirectorySource == EquityMarketCatalog.RegisterDirectorySource
+                        && !importer.HasDirectorySource(market)
+                )
                     continue;
                 var row = await registrations.GetByCode(market.Code, stoppingToken);
                 if (
@@ -93,6 +101,45 @@ public class EquityMarketDirectoryWorker(
             stoppingToken.ThrowIfCancellationRequested();
             var market = EquityMarketCatalog.TryGet(row.Code);
             await RunMarket(market, row.DirectoryRefreshRequestedAt, stoppingToken);
+            await ReconcilePresentations(market, stoppingToken);
+        }
+    }
+
+    // After each pass, a company left presented by a line that cannot present it moves to one that can, one presented by a
+    // preferred share moves to its ordinary share where the market says so, and one whose line
+    // trades far less than another line of its market moves to that line; a failure here never marks the market's pass
+    // failed, and the next pass retries it.
+    private async Task ReconcilePresentations(EquityMarket market, CancellationToken stoppingToken)
+    {
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var moved = await scope
+                .ServiceProvider.GetRequiredService<EquityPresentationReconciler>()
+                .Reconcile(
+                    EquityMarketCatalog.ExtendedSessionCodes,
+                    EquityMarketCatalog.MarketCurrencies,
+                    EquityMarketCatalog.OrdinaryPresentedCodes,
+                    stoppingToken
+                );
+            if (moved > 0)
+                logger.LogInformation(
+                    "Moved {Count} company presentations off lines that cannot present them, preferred shares beside their ordinary share or lines that trade far less than another line after the {Market} pass",
+                    moved,
+                    market.Code
+                );
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            logger.LogError(
+                exception,
+                "Presentation reconciliation after the {Market} pass failed; presentations are unchanged",
+                market.Code
+            );
         }
     }
 
@@ -145,12 +192,46 @@ public class EquityMarketDirectoryWorker(
         bool succeeded
     ) => succeeded && requestedNow == requestedBefore;
 
+    // Products run after the market's shares on the same cadence; a failed product pass is logged and never marks the
+    // share pass failed, since the two lists are reconciled apart.
+    private async Task ImportProducts(
+        EquityMarketDirectoryImporter importer,
+        EquityMarket market,
+        CancellationToken stoppingToken
+    )
+    {
+        try
+        {
+            var products = await importer.ImportExchangeTradedProducts(market, stoppingToken);
+            if (products.Error != null)
+                logger.LogWarning(
+                    "{Market} exchange-traded product pass skipped: {Error}",
+                    market.Code,
+                    products.Error
+                );
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            logger.LogError(
+                exception,
+                "{Market} exchange-traded product refresh failed; retained product listings are unchanged",
+                market.Code
+            );
+        }
+    }
+
     private async Task RunMarket(
         EquityMarket market,
         DateTime? requestedAt,
         CancellationToken stoppingToken
     )
     {
+        // Held until the outcome is on the row, which is what tells a pass standing in for the list whether it may write.
+        using var turn = await gate.Enter(market.Code, stoppingToken);
         _lastAttempt[market.Code] = DateTime.UtcNow;
         EquityMarketDirectoryImportResult result;
         try
@@ -159,6 +240,8 @@ public class EquityMarketDirectoryWorker(
             var importer =
                 scope.ServiceProvider.GetRequiredService<EquityMarketDirectoryImporter>();
             result = await importer.Import(market, stoppingToken);
+            if (result.Error == null && importer.HasProductSource(market))
+                await ImportProducts(importer, market, stoppingToken);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {

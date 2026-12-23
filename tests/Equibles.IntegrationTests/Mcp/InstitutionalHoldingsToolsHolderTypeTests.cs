@@ -51,9 +51,11 @@ public class InstitutionalHoldingsToolsHolderTypeTests : ParadeDbMcpTestBase
         var refused = await Sut(verify).GetTopHolders("AAPL", holderTypes: ["hedge"]);
 
         all.Should()
-            .Contain("| 1 | Adviser Capital | Common | 6,000 | 0.6 | 60.00% | Registered adviser |")
-            .And.Contain("| Trust Bank | Common | 3,000 | 0.3 | 30.00% | Bank |")
-            .And.Contain("| New Filer LLC | Common | 1,000 | 0.1 | 10.00% | — |");
+            .Contain(
+                "| 1 | Adviser Capital | 1 | Common | 6,000 | 0.6 | 60.00% | Registered adviser |"
+            )
+            .And.Contain("| Trust Bank | 2 | Common | 3,000 | 0.3 | 30.00% | Bank |")
+            .And.Contain("| New Filer LLC | 3 | Common | 1,000 | 0.1 | 10.00% | — |");
         banks
             .Should()
             .Contain("Showing rows 1-2 of 2 from holder type bank, unk, across 2 institutions.")

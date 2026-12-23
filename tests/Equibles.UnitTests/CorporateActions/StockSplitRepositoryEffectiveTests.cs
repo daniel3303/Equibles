@@ -45,7 +45,7 @@ public class StockSplitRepositoryEffectiveTests
             EffectiveDate = effectiveDate,
             Numerator = 10,
             Denominator = 1,
-            Source = StockSplitSource.Yahoo,
+            Source = StockSplitSource.ChartFeed,
         };
 
     [Fact]

@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.EquityMarkets.Data.Catalog;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.CommonStocks.BusinessLogic.Directory;
@@ -94,6 +95,18 @@ internal sealed class EquityDirectoryInstrumentIdentity(
         return security;
     }
 
+    // Both state a quotation unit and the two differ.
+    internal static bool QuotedInAnotherUnit(
+        EquityListing listing,
+        EquityDirectoryListingInput input
+    ) =>
+        listing.TradingCurrency != null
+            && input.TradingCurrency != null
+            && listing.TradingCurrency != input.TradingCurrency
+        || listing.QuoteUnitMultiplier != null
+            && input.QuoteUnitMultiplier != null
+            && listing.QuoteUnitMultiplier != input.QuoteUnitMultiplier;
+
     public EquityListing Listing(EquitySecurity security)
     {
         if (listingIdentifier != null)
@@ -101,8 +114,11 @@ internal sealed class EquityDirectoryInstrumentIdentity(
             var bound = listingIdentifier.Listing;
             if (
                 bound.EquitySecurityId != security.Id
-                || bound.MarketIdentifierCode != input.MarketIdentifierCode
-                || bound.DelistedOn != null
+                || (
+                    bound.MarketIdentifierCode != input.MarketIdentifierCode
+                    && !MayMoveRegisterListing(bound)
+                )
+                || bound.DelistedOn != null && !RegisterLed
             )
                 throw new InvalidDataException(
                     "Directory listing identifier conflicts with its security or venue history."
@@ -112,9 +128,16 @@ internal sealed class EquityDirectoryInstrumentIdentity(
         var candidates = security
             .Listings.Where(row => row.MarketIdentifierCode == input.MarketIdentifierCode)
             .Where(row =>
-                row.Active || input.DirectorySnapshotId.HasValue && row.DelistedOn == null
+                input.DelistedOn is { } delistedOn
+                    // A retired line is the venue's one line of the share not yet delisted otherwise.
+                    ? row.Active || row.DelistedOn == null || row.DelistedOn == delistedOn
+                    : row.Active
+                        || (input.DirectorySnapshotId.HasValue || input.RejoinsWithdrawnLine)
+                            && row.DelistedOn == null
             )
             .Where(row => input.SourceListingIdentifier == null || row.Ticker == input.Ticker)
+            // A line the venue quotes in another unit is another line: prices in two units never share one history.
+            .Where(row => !QuotedInAnotherUnit(row, input))
             .ToList();
         if (candidates.Count > 1)
             throw new InvalidDataException(
@@ -135,8 +158,15 @@ internal sealed class EquityDirectoryInstrumentIdentity(
             return true;
         if (proven != null && proven.Id != security.Id)
             return true;
-        // A proven share recorded without an ISIN takes a stated one only when that ISIN embeds its own CUSIP.
-        if (proven != null && security.Isin == null && input.Isin != null && !EmbedsCusip(security))
+        // A proven share recorded without an ISIN takes a stated one only when nothing recorded can contradict it: the
+        // share records no CUSIP either, or the ISIN embeds its CUSIP.
+        if (
+            proven != null
+            && security.Isin == null
+            && security.Cusip != null
+            && input.Isin != null
+            && !EmbedsCusip(security)
+        )
             return true;
         return security.Isin != null
             && input.Isin != null
@@ -146,17 +176,35 @@ internal sealed class EquityDirectoryInstrumentIdentity(
 
     // ISO 6166 embeds the national CUSIP only in US and CA ISINs.
     private bool EmbedsCusip(EquitySecurity security) =>
-        security.Cusip != null
-        && (
+        (
             input.Isin.StartsWith("US", StringComparison.Ordinal)
             || input.Isin.StartsWith("CA", StringComparison.Ordinal)
         )
         && input.Isin.Substring(2, 9) == security.Cusip;
 
-    // Only a security bound to this venue code may take the code's reissued ISIN.
+    // Only a security bound to this venue code may take the code's reissued ISIN: one under the same issuer number, or
+    // one the source itself proved replaced the recorded number.
     private bool Reissued(EquitySecurity security) =>
-        securityIdentifier?.Security == security
-        && EquityDirectoryIsinReissue.Proves(security.Isin, input.Isin);
+        !RegisterLed
+        && securityIdentifier?.Security == security
+        && (
+            EquityDirectoryIsinReissue.Proves(security.Isin, input.Isin)
+            || input.IsinSupersedesRecorded
+                && security.Isin != null
+                && input.Isin != null
+                && security.Isin != input.Isin
+        );
+
+    private bool RegisterLed => input.Source == EquityMarketCatalog.RegisterDirectorySource;
+
+    private bool MayMoveRegisterListing(EquityListing bound) =>
+        RegisterLed
+        && bound.Ticker == input.Ticker
+        && EquityMarketCatalog.ByMarketIdentifierCode(bound.MarketIdentifierCode) is { } market
+        && market.Contains(input.MarketIdentifierCode)
+        && !bound.SourceIdentifiers.Any(claim =>
+            claim.IsDirectoryListed && claim.Source != input.Source
+        );
 
     public void Bind(EquityIssuerRepository repository, EquityListing listing, Guid recordId)
     {

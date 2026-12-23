@@ -1,0 +1,246 @@
+{
+ "cik": 1603993,
+ "accession": "0001213900-26-101658",
+ "form": "6-K",
+ "filed": "2026-09-21",
+ "facts": [
+  {
+   "taxonomy": "us-gaap",
+   "tag": "AccountsPayableCurrent",
+   "unit": "USD",
+   "date": "2026-06-30",
+   "value": 200000
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "AccountsReceivableNetCurrent",
+   "unit": "USD",
+   "date": "2025-12-31",
+   "value": 1580000
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "AccountsReceivableNetCurrent",
+   "unit": "USD",
+   "date": "2026-06-30",
+   "value": 120000
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "Assets",
+   "unit": "USD",
+   "date": "2025-12-31",
+   "value": 5097687
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "Assets",
+   "unit": "USD",
+   "date": "2026-06-30",
+   "value": 29806544
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "AssetsCurrent",
+   "unit": "USD",
+   "date": "2025-12-31",
+   "value": 5043604
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "AssetsCurrent",
+   "unit": "USD",
+   "date": "2026-06-30",
+   "value": 29757961
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "CashAndCashEquivalentsAtCarryingValue",
+   "unit": "USD",
+   "date": "2025-12-31",
+   "value": 1410674
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "CashAndCashEquivalentsAtCarryingValue",
+   "unit": "USD",
+   "date": "2026-06-30",
+   "value": 283402
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+   "unit": "USD",
+   "date": "2024-12-31",
+   "value": 45021759
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+   "unit": "USD",
+   "date": "2025-06-30",
+   "value": 10079125
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+   "unit": "USD",
+   "date": "2025-12-31",
+   "value": 1410674
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+   "unit": "USD",
+   "date": "2026-06-30",
+   "value": 283402
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "FiniteLivedIntangibleAssetsNet",
+   "unit": "USD",
+   "date": "2026-06-30",
+   "value": 48583
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "IntangibleAssetsNetExcludingGoodwill",
+   "unit": "USD",
+   "date": "2025-12-31",
+   "value": 54083
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "IntangibleAssetsNetExcludingGoodwill",
+   "unit": "USD",
+   "date": "2026-06-30",
+   "value": 48583
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "Liabilities",
+   "unit": "USD",
+   "date": "2025-12-31",
+   "value": 411332
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "Liabilities",
+   "unit": "USD",
+   "date": "2026-06-30",
+   "value": 330678
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "LiabilitiesAndStockholdersEquity",
+   "unit": "USD",
+   "date": "2025-12-31",
+   "value": 5097687
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "LiabilitiesAndStockholdersEquity",
+   "unit": "USD",
+   "date": "2026-06-30",
+   "value": 29806544
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "LiabilitiesCurrent",
+   "unit": "USD",
+   "date": "2025-12-31",
+   "value": 411332
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "LiabilitiesCurrent",
+   "unit": "USD",
+   "date": "2026-06-30",
+   "value": 330678
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "LongTermDebt",
+   "unit": "USD",
+   "date": "2026-06-30",
+   "value": 5300000
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "RetainedEarningsAccumulatedDeficit",
+   "unit": "USD",
+   "date": "2025-12-31",
+   "value": -135161786
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "RetainedEarningsAccumulatedDeficit",
+   "unit": "USD",
+   "date": "2026-06-30",
+   "value": -135841792
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "ShortTermInvestments",
+   "unit": "USD",
+   "date": "2025-12-31",
+   "value": 2930
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "ShortTermInvestments",
+   "unit": "USD",
+   "date": "2026-06-30",
+   "value": 462900
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "StockholdersEquity",
+   "unit": "USD",
+   "date": "2025-12-31",
+   "value": 4686355
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "StockholdersEquity",
+   "unit": "USD",
+   "date": "2026-06-30",
+   "value": 29475866
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+   "unit": "USD",
+   "date": "2024-12-31",
+   "value": 211129110
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+   "unit": "USD",
+   "date": "2025-06-30",
+   "value": 147267443
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+   "unit": "USD",
+   "date": "2025-12-31",
+   "value": 4686355
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+   "unit": "USD",
+   "date": "2026-06-30",
+   "value": 29475866
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "TreasuryStockCommonValue",
+   "unit": "USD",
+   "date": "2025-12-31",
+   "value": 1469517
+  }
+ ]
+}

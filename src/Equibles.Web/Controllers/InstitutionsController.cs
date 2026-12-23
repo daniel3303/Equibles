@@ -18,11 +18,13 @@ public class InstitutionsController : BaseController
     private const string ScoreBenchmark = FundScoringManager.DefaultBenchmark;
 
     private readonly InstitutionalHolderRepository _holderRepository;
+    private readonly FundScoreRepository _fundScoreRepository;
     private readonly EquiblesFinancialDbContext _dbContext;
     private readonly SmartMoneyIndexManager _smartMoneyIndexManager;
 
     public InstitutionsController(
         InstitutionalHolderRepository holderRepository,
+        FundScoreRepository fundScoreRepository,
         EquiblesFinancialDbContext dbContext,
         SmartMoneyIndexManager smartMoneyIndexManager,
         ILogger<InstitutionsController> logger
@@ -30,6 +32,7 @@ public class InstitutionsController : BaseController
         : base(logger)
     {
         _holderRepository = holderRepository;
+        _fundScoreRepository = fundScoreRepository;
         _dbContext = dbContext;
         _smartMoneyIndexManager = smartMoneyIndexManager;
     }
@@ -54,15 +57,13 @@ public class InstitutionsController : BaseController
 
         const int pageSize = 50;
 
-        // When a filing type is selected, every per-filer aggregate (latest
-        // report date, position count, book value) is computed from only that
-        // type's holdings, so the table reflects e.g. a filer's 13D book rather
-        // than its 13F book.
-        var holdingsBase = _dbContext.Set<InstitutionalHolding>().AsQueryable();
-        if (filingType.HasValue)
-        {
-            holdingsBase = holdingsBase.Where(h => h.FilingType == filingType.Value);
-        }
+        // Every per-filer aggregate (latest report date, position count, book value) comes from
+        // one filing type's holdings: the selected type, or the 13F book when none is selected.
+        // Mixed, a later 13D/G event date would stand in for the filer's whole 13F book.
+        var bookType = filingType ?? FilingType.Form13F;
+        var holdingsBase = _dbContext
+            .Set<InstitutionalHolding>()
+            .Where(h => h.FilingType == bookType);
 
         var latestReportDate = await holdingsBase.Select(h => (DateOnly?)h.ReportDate).MaxAsync();
 
@@ -148,13 +149,7 @@ public class InstitutionsController : BaseController
         // subquery. The unique index makes it 1:0..1; a missing score reads as null. Kept as a
         // subquery (not a second GroupJoin) so it composes onto the aggregate join above without
         // an untranslatable join-of-a-join.
-        var scoresQuery = _dbContext
-            .Set<FundScore>()
-            .Where(s =>
-                s.WindowYears == ScoreWindowYears
-                && s.BenchmarkTicker == ScoreBenchmark
-                && s.CalculationVersion == FundScore.CurrentCalculationVersion
-            );
+        var scoresQuery = _fundScoreRepository.GetCurrent(ScoreWindowYears, ScoreBenchmark);
 
         var ordered = sort switch
         {

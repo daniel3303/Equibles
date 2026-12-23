@@ -2,9 +2,9 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Mcp.Tools;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Mcp.Tools;
+using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
 
@@ -147,7 +147,7 @@ public class StockPriceToolsSecondaryTickerTests : ParadeDbMcpTestBase
                     EffectiveDate = new DateOnly(2026, 1, 2),
                     Numerator = 2m,
                     Denominator = 1m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         await DbContext.SaveChangesAsync();
@@ -193,7 +193,7 @@ public class StockPriceToolsSecondaryTickerTests : ParadeDbMcpTestBase
                     EffectiveDate = new DateOnly(2026, 1, 2),
                     Numerator = 2m,
                     Denominator = 1m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         await DbContext.SaveChangesAsync();
@@ -239,7 +239,7 @@ public class StockPriceToolsSecondaryTickerTests : ParadeDbMcpTestBase
                     EffectiveDate = new DateOnly(2026, 1, 2),
                     Numerator = 2m,
                     Denominator = 1m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         await DbContext.SaveChangesAsync();
@@ -316,12 +316,12 @@ public class StockPriceToolsSecondaryTickerTests : ParadeDbMcpTestBase
     }
 
     [Fact]
-    public async Task GetBollingerBands_ASecondarySymbol_UsesTheSecondarySeries()
+    public async Task GetTechnicalIndicators_ASecondarySymbol_UsesTheSecondarySeries()
     {
         EquityIssuer stock = await SeedBerkshire();
 
         // Every indicator shares one resolution path, so none can drift back to primary bars.
-        var result = await Sut().GetBollingerBands("BRK-A");
+        var result = await Sut().GetTechnicalIndicators("BRK-A", "bbands(2)");
 
         result.Should().Contain("for BRK-A:");
         result

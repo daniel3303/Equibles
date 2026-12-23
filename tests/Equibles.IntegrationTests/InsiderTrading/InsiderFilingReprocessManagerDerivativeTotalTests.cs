@@ -1,5 +1,6 @@
 using System.Text;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
 using Equibles.InsiderTrading.BusinessLogic;
 using Equibles.InsiderTrading.Data.Models;
@@ -7,8 +8,8 @@ using Equibles.InsiderTrading.Repositories;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 using NSubstitute;
 using Xunit;
 using File = Equibles.Media.Data.Models.File;
@@ -151,6 +152,7 @@ public class InsiderFilingReprocessManagerDerivativeTotalTests : ParadeDbMcpTest
             new InsiderFilingRepository(runCtx),
             new EquityDailyStockPriceRepository(runCtx),
             new StockSplitRepository(runCtx),
+            new EquityIssuerRepository(runCtx),
             new InsiderTransactionPriceValidator(),
             Substitute.For<ISecEdgarClient>(),
             InsiderReprocessTestSupport.NewFileManager(),

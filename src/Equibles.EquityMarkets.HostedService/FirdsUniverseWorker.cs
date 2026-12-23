@@ -11,6 +11,7 @@ public class FirdsUniverseWorker : BaseScraperWorker
     protected override string WorkerName => "FIRDS universe scraper";
     protected override TimeSpan SleepInterval { get; }
     protected override ErrorSource ErrorSource => ErrorSource.EquityMarketsScraper;
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public FirdsUniverseWorker(
         ILogger<FirdsUniverseWorker> logger,

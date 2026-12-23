@@ -27,9 +27,9 @@ public static class StatementLineFacts
         );
     }
 
-    // The longest span a discrete fiscal quarter can cover — 13 weeks on a
-    // 4-4-5 calendar plus the occasional 14-week quarter, with headroom.
-    private const int MaxDiscreteQuarterDays = 100;
+    // The longest span a discrete fiscal quarter can cover, a 16- or 17-week quarter included;
+    // at 100 days Kroger's reported 111-day first quarter showed no line items at all.
+    private const int MaxDiscreteQuarterDays = FiscalPeriodSpanDays.MaxQuarter;
 
     // The shortest span a fiscal year can cover — 52 weeks on a 52/53-week
     // calendar, with headroom for short transition years.
@@ -200,10 +200,13 @@ public static class StatementLineFacts
     /// always qualify), then the candidate ending latest so a comparative
     /// column never stands in for the current one, then a canonical periodic
     /// source and the latest restatement among same-ending candidates (#1546).
+    /// <paramref name="units"/> are those of the whole statement, which settle a line
+    /// one filing states in two currencies.
     /// </summary>
     public static FinancialFact PickCurrentlyReported(
         IEnumerable<FinancialFact> facts,
-        SecFiscalPeriod fiscalPeriod
+        SecFiscalPeriod fiscalPeriod,
+        SeriesUnits units = null
     )
     {
         var candidates = facts.ToList();
@@ -241,7 +244,7 @@ public static class StatementLineFacts
 
         // A quarterly filing can recast the same balance date. Annual-form preference
         // applies to measured yearly flows, not to a point-in-time balance.
-        return candidates
+        var ranked = candidates
             .OrderByDescending(f => f.PeriodEnd)
             .ThenBy(f =>
                 f.PeriodStart == f.PeriodEnd
@@ -249,8 +252,8 @@ public static class StatementLineFacts
                     : FinancialFactSourcePriority.StatementRank(f.Form, fiscalPeriod)
             )
             .ThenByDescending(f => f.FiledDate)
-            .ThenByDescending(f => f.AccessionNumber)
-            .FirstOrDefault();
+            .ThenByDescending(f => f.AccessionNumber);
+        return (units ?? new SeriesUnits(candidates)).Settle(ranked).FirstOrDefault();
     }
 
     /// <summary>
@@ -263,9 +266,15 @@ public static class StatementLineFacts
         SecFiscalPeriod fiscalPeriod
     )
     {
-        return facts
+        var statement = facts.ToList();
+        var units = new SeriesUnits(statement);
+        return statement
             .GroupBy(f => f.FinancialConceptId)
-            .Select(g => new { ConceptId = g.Key, Fact = PickCurrentlyReported(g, fiscalPeriod) })
+            .Select(g => new
+            {
+                ConceptId = g.Key,
+                Fact = PickCurrentlyReported(g, fiscalPeriod, units),
+            })
             .Where(x => x.Fact != null)
             .ToDictionary(x => x.ConceptId, x => x.Fact!);
     }
@@ -335,7 +344,9 @@ public static class StatementLineFacts
     /// revenue line reads a bank's net interest plus noninterest income where revenue is missing
     /// or partial (<see cref="BankTopLine.PickForPeriod"/>); that sum has no concept variant. A
     /// gross profit holding the period's operating income reads Revenue − Cost of Revenue
-    /// (<see cref="MistaggedGrossProfitReplacement"/>). <paramref name="operatingCostsClaimant"/>
+    /// (<see cref="MistaggedGrossProfitReplacement"/>). The depreciation-and-amortization line
+    /// reads the stand-in the caller folded in, the sum of its two parts or the line that includes
+    /// impairment, where no concept states the period (<see cref="DepreciationTotal.ForStatement"/>). <paramref name="operatingCostsClaimant"/>
     /// is the line the issuer's operating costs continue (<see cref="OperatingCostsContinuation"/>):
     /// that line reads the operating costs where it has no fact, and their own line is omitted.
     /// <paramref name="derivedOperatingIncomeRounding"/> is
@@ -373,13 +384,36 @@ public static class StatementLineFacts
                     is { } replaced
                 ? (picked.Concept, replaced)
                 : picked;
+        if (picked.Fact == null && DepreciationTotal.IsFamily(line.Concepts))
+            foreach (var standInId in DepreciationTotal.StandInConceptIds)
+                if (factByConceptId.TryGetValue(standInId, out var standIn))
+                    return (null, standIn);
+        // A line with an anchored stand-in reads the one the caller folded in where none of its concepts states the
+        // period (AnchoredStandIn.ForStatement), the first definition's in fold order.
+        if (picked.Fact == null)
+            foreach (var anchoredStandIn in AnchoredStandIns.ForAll(line.Concepts))
+                if (factByConceptId.TryGetValue(anchoredStandIn.ConceptId, out var anchored))
+                    return (null, anchored);
+        // A statement holds a continuing operations' figure only where its filing proves it the
+        // whole (ContinuingOperationsEps.ForStatement), and the diluted EPS line reads it there.
+        if (picked.Fact == null && ContinuingOperationsEps.IsFamily(line.Concepts))
+        {
+            var continuing = PickVariant(
+                [ContinuingOperationsEps.ContinuingRef],
+                conceptIdByKey,
+                factByConceptId
+            );
+            if (continuing.Fact != null)
+                return continuing;
+        }
         if (line.Alias != BankTopLine.RevenueAlias)
             return picked;
 
         var topLine = BankTopLine.PickForPeriod(
             picked.Fact,
             PickAliasFact(BankTopLine.NetInterestIncomeAlias, conceptIdByKey, factByConceptId),
-            PickAliasFact(BankTopLine.NoninterestIncomeAlias, conceptIdByKey, factByConceptId)
+            PickAliasFact(BankTopLine.NoninterestIncomeAlias, conceptIdByKey, factByConceptId),
+            PickAliasFact(BankTopLine.InterestExpenseAlias, conceptIdByKey, factByConceptId)
         );
         return ReferenceEquals(topLine, picked.Fact) ? picked : (null, topLine);
     }

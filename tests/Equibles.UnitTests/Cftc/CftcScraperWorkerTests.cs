@@ -70,7 +70,7 @@ public class CftcScraperWorkerTests
     public void WorkerName_IsCftcScraper()
     {
         // Tenth and final WorkerName pin in the natural-extension family (CBOE,
-        // Holdings, SEC filing, FTD, Document processor, FRED, Yahoo price,
+        // Holdings, SEC filing, FTD, Document processor, FRED, daily price,
         // FINRA, Congressional trade, and now CFTC). Every BaseScraperWorker
         // subclass in src/ now has its operator-visible name pinned. WorkerName
         // flows into BaseScraperWorker's structured log scope and shows up in

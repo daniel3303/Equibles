@@ -175,6 +175,27 @@ public class HoldingsScraperWorkerApplyPendingCusipRescanTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Apply_KeepsTheRescanCatchUpRow()
+    {
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            seed.AddRange(
+                new ProcessedDataSet { FileName = ProcessedDataSet.RescanPendingFileName },
+                new ProcessedDataSet { FileName = ProcessedDataSet.RescanCatchUpFileName },
+                new ProcessedDataSet { FileName = "01mar2025-31may2025_form13f.zip" }
+            );
+            await seed.SaveChangesAsync();
+        }
+
+        await BuildWorker().ApplyPendingCusipRescan(CancellationToken.None);
+
+        await using var verify = _fixture.CreateDbContext();
+        var names = await verify.Set<ProcessedDataSet>().Select(row => row.FileName).ToListAsync();
+        names.Should().Contain(ProcessedDataSet.RescanCatchUpFileName);
+        names.Should().NotContain("01mar2025-31may2025_form13f.zip");
+    }
+
+    [Fact]
     public async Task Apply_NoSentinel_IsNoOp()
     {
         await using (var seed = _fixture.CreateDbContext())

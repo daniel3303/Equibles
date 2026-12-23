@@ -1,0 +1,211 @@
+{
+ "cik": 1173643,
+ "accession": "0001171843-26-007750",
+ "form": "40-F",
+ "filed": "2026-11-30",
+ "facts": [
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "Assets",
+   "unit": "USD",
+   "date": "2025-08-31",
+   "value": 117252000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "Assets",
+   "unit": "USD",
+   "date": "2026-08-31",
+   "value": 192998000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "Borrowings",
+   "unit": "USD",
+   "date": "2026-08-31",
+   "value": 416000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "CashAndCashEquivalents",
+   "unit": "USD",
+   "date": "2024-08-31",
+   "value": 8331000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "CashAndCashEquivalents",
+   "unit": "USD",
+   "date": "2025-08-31",
+   "value": 7770000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "CashAndCashEquivalents",
+   "unit": "USD",
+   "date": "2026-08-31",
+   "value": 29339000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "CurrentAssets",
+   "unit": "USD",
+   "date": "2025-08-31",
+   "value": 25843000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "CurrentAssets",
+   "unit": "USD",
+   "date": "2026-08-31",
+   "value": 72743000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "CurrentLiabilities",
+   "unit": "USD",
+   "date": "2025-08-31",
+   "value": 24537000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "CurrentLiabilities",
+   "unit": "USD",
+   "date": "2026-08-31",
+   "value": 38752000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "CurrentPortionOfLongtermBorrowings",
+   "unit": "USD",
+   "date": "2026-08-31",
+   "value": 416
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "Equity",
+   "unit": "USD",
+   "date": "2025-08-31",
+   "value": 74288000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "Equity",
+   "unit": "USD",
+   "date": "2026-08-31",
+   "value": 129023000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "EquityAndLiabilities",
+   "unit": "USD",
+   "date": "2025-08-31",
+   "value": 117252000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "EquityAndLiabilities",
+   "unit": "USD",
+   "date": "2026-08-31",
+   "value": 192998000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "EquityAttributableToOwnersOfParent",
+   "unit": "USD",
+   "date": "2025-08-31",
+   "value": 57273000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "EquityAttributableToOwnersOfParent",
+   "unit": "USD",
+   "date": "2026-08-31",
+   "value": 91967000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "Inventories",
+   "unit": "USD",
+   "date": "2025-08-31",
+   "value": 13018000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "Inventories",
+   "unit": "USD",
+   "date": "2026-08-31",
+   "value": 22458000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "Liabilities",
+   "unit": "USD",
+   "date": "2025-08-31",
+   "value": 42964000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "Liabilities",
+   "unit": "USD",
+   "date": "2026-08-31",
+   "value": 63975000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "PropertyPlantAndEquipment",
+   "unit": "USD",
+   "date": "2025-08-31",
+   "value": 87493000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "PropertyPlantAndEquipment",
+   "unit": "USD",
+   "date": "2026-08-31",
+   "value": 119822000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "RetainedEarnings",
+   "unit": "USD",
+   "date": "2025-08-31",
+   "value": -121206000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "RetainedEarnings",
+   "unit": "USD",
+   "date": "2026-08-31",
+   "value": -136535000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "RightofuseAssets",
+   "unit": "USD",
+   "date": "2025-08-31",
+   "value": 4200000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "RightofuseAssets",
+   "unit": "USD",
+   "date": "2026-08-31",
+   "value": 4000000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "TradeAndOtherCurrentReceivables",
+   "unit": "USD",
+   "date": "2025-08-31",
+   "value": 4200000
+  },
+  {
+   "taxonomy": "ifrs-full",
+   "tag": "TradeAndOtherCurrentReceivables",
+   "unit": "USD",
+   "date": "2026-08-31",
+   "value": 400000
+  }
+ ]
+}

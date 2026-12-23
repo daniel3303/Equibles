@@ -1,5 +1,6 @@
 using System.Reflection;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Configuration;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
@@ -10,9 +11,9 @@ using Equibles.InsiderTrading.Repositories;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.IntegrationTests.InsiderTrading;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.HostedService;
 using Equibles.Sec.Repositories;
-using Equibles.Yahoo.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -43,6 +44,7 @@ public class InsiderFilingReprocessWorkerOneShotTests : ParadeDbMcpTestBase
         services.AddScoped<InsiderFilingRepository>();
         services.AddScoped<EquityDailyStockPriceRepository>();
         services.AddScoped<StockSplitRepository>();
+        services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<BackfillStateRepository>();
         services.AddScoped<InsiderMisrepairedPriceSweep>();
         services.AddScoped<InsiderFilingReprocessManager>();

@@ -14,4 +14,22 @@ public class BacktestPosition
     public long Value { get; set; }
 
     public bool IsOption { get; set; }
+
+    /// <summary>
+    /// Set by the price loader when the exact listing has no usable close on the day this snapshot
+    /// is bought (a delisted company the price source no longer serves, or a line priced only from
+    /// a later date). The clone cannot hold it, so it is left out of the weights and counted as
+    /// untracked in <see cref="BacktestCoverage"/>, exactly like an option leg.
+    /// </summary>
+    public bool Unpriced { get; set; }
+
+    /// <summary>
+    /// Set only on the copies a partial run simulates: the price history does not confirm a split
+    /// this portfolio would cross, so the rest is bought without the holding. Coverage counts it
+    /// as untracked, and <see cref="BacktestResult.LeftOut"/> names it.
+    /// </summary>
+    public bool LeftOut { get; set; }
+
+    /// <summary>A long position the clone can buy: not an option, valued, priced, and not left out.</summary>
+    public bool IsCloneable => !IsOption && !Unpriced && !LeftOut && Value > 0;
 }

@@ -3,11 +3,12 @@ using Equibles.CommonStocks.BusinessLogic.Merge;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
+using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Prices.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
-using Equibles.Yahoo.Data.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.IntegrationTests.CommonStocks;
@@ -25,6 +26,7 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
     private const string SuccessorCik = "0002152623";
     private const string OldCusip = "63938C108";
     private const string NewCusip = "63938D106";
+    private const string ShellRetiredCusip = "63938C900";
     private const string NewIsin = "US63938D1063";
     private static readonly DateOnly Day1 = new(2026, 10, 27);
     private static readonly DateOnly Day2 = new(2026, 10, 28);
@@ -41,8 +43,26 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
         Guid Evidence
     );
 
-    private EquityIssuerMergeManager Manager() =>
-        new(DbContext, new EquityIssuerRepository(DbContext), []);
+    private EquityIssuerMergeManager Manager(IEquityListingFoldGuard guard = null) =>
+        new(DbContext, new EquityIssuerRepository(DbContext), [], guard == null ? null : [guard]);
+
+    // Records what it was asked, and whether the merge's transaction was open then.
+    private sealed class RecordingGuard(EquiblesFinancialDbContext context, params string[] holds)
+        : IEquityListingFoldGuard
+    {
+        public List<EquityListingFold> Asked { get; } = [];
+        public bool AskedInsideTheMerge { get; private set; }
+
+        public Task<IReadOnlyList<string>> Holds(
+            IReadOnlyList<EquityListingFold> folds,
+            CancellationToken cancellationToken
+        )
+        {
+            Asked.AddRange(folds);
+            AskedInsideTheMerge = context.Database.CurrentTransaction != null;
+            return Task.FromResult<IReadOnlyList<string>>(holds);
+        }
+    }
 
     private static EquityIssuerMergeRequest Request(
         Pair pair,
@@ -88,7 +108,7 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
             Currency = currency,
             ExDate = exDate,
             AmountPerShare = amount,
-            Source = CashDividendSource.Yahoo,
+            Source = CashDividendSource.ChartFeed,
         };
 
     // The predecessor's listing is a legacy row (no venue code, old CUSIP, no ISIN); the shell's came
@@ -146,7 +166,21 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
                 SourceRecordId = evidence.Id,
             },
             // A filing already cited the new CUSIP, which import resolution aliased to the predecessor.
-            new EquityIssuerCusipAlias { EquityIssuerId = predecessor.Id, Cusip = NewCusip }
+            new EquityIssuerCusipAlias { EquityIssuerId = predecessor.Id, Cusip = NewCusip },
+            // An older number of the shell's own share.
+            new EquityIssuerCusipAlias
+            {
+                EquityIssuerId = shell.Id,
+                Cusip = ShellRetiredCusip,
+                EquitySecurityId = shellSecurity,
+            },
+            new FailToDeliverCusipSpan
+            {
+                Cusip = OldCusip,
+                Symbol = Ticker,
+                FirstSettledOn = Day1,
+                LastSettledOn = Day2,
+            }
         );
 
         var concept = new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = "Revenues" };
@@ -279,15 +313,23 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
         (await DbContext.Set<EquitySecuritySourceIdentifier>().SingleAsync())
             .EquitySecurityId.Should()
             .Be(pair.PredecessorSecurity);
-        (
-            await DbContext
-                .Set<EquityIssuerCusipAlias>()
-                .Where(row => row.EquityIssuerId == issuer.Id)
-                .Select(row => row.Cusip)
-                .ToListAsync()
-        )
+        var aliases = await DbContext
+            .Set<EquityIssuerCusipAlias>()
+            .Where(row => row.EquityIssuerId == issuer.Id)
+            .ToDictionaryAsync(row => row.Cusip);
+        aliases
+            .Keys.Should()
+            .BeEquivalentTo(
+                [OldCusip, ShellRetiredCusip],
+                "filings keep citing the old CUSIPs, and the new one is no alias"
+            );
+        aliases
+            .Values.Should()
+            .OnlyContain(row => row.EquitySecurityId == pair.PredecessorSecurity);
+        (aliases[OldCusip].FirstSettledOn, aliases[OldCusip].LastSettledOn)
             .Should()
-            .Equal([OldCusip], "filings keep citing the old CUSIP, and the new one is no alias");
+            .Be((Day1, Day2));
+        aliases[OldCusip].RuleVersion.Should().BeNull("the merge does not judge the number");
 
         var prices = await DbContext
             .Set<EquityDailyStockPrice>()
@@ -342,6 +384,50 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
                 && change.Moved == 1
                 && change.DroppedDuplicates == 2
             );
+    }
+
+    // A guard keeps the two listings apart: nothing moves, and the merge is held rather than refused for good.
+    [Fact]
+    public async Task AGuardHoldsTheFold_NothingMovesAndTheMergeIsHeld()
+    {
+        var pair = await SeedSplitPair();
+        var guard = new RecordingGuard(DbContext, "Both listings must stay apart for now.");
+
+        var report = await Manager(guard).Merge(Request(pair));
+
+        report.Executed.Should().BeFalse();
+        report.Held.Should().BeTrue();
+        report.Refusals.Should().Equal("Both listings must stay apart for now.");
+        guard
+            .Asked.Should()
+            .Equal(new EquityListingFold(pair.ShellListing, pair.PredecessorListing, Ticker));
+        guard.AskedInsideTheMerge.Should().BeTrue();
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<EquityListing>().AnyAsync(row => row.Id == pair.ShellListing))
+            .Should()
+            .BeTrue();
+        (await DbContext.Set<EquityIssuer>().SingleAsync(row => row.Id == pair.Predecessor))
+            .Cik.Should()
+            .Be(PredecessorCik);
+        (await DbContext.Set<EquityIssuerMerge>().AnyAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task AGuardWithNoReason_LetsTheFoldThrough()
+    {
+        var pair = await SeedSplitPair();
+        var guard = new RecordingGuard(DbContext);
+
+        var report = await Manager(guard).Merge(Request(pair));
+
+        report.Refusals.Should().BeEmpty();
+        report.Executed.Should().BeTrue();
+        report.Held.Should().BeFalse();
+        guard.Asked.Should().ContainSingle();
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<EquityListing>().AnyAsync(row => row.Id == pair.ShellListing))
+            .Should()
+            .BeFalse();
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using Equibles.Fred.Data;
 using Equibles.Fred.Data.Models;
 
 namespace Equibles.Fred.HostedService.Services;
@@ -8,16 +9,15 @@ namespace Equibles.Fred.HostedService.Services;
 // Curated rather than swept: FRED publishes around 800,000 series and almost all of them are a
 // county-level or vintage-specific slice nobody asks for. The list below is the set a reader
 // (or a model answering about the US economy) actually names, chosen against FRED's own
-// popularity score with a floor of 50, plus official series consumed by a product calculation,
-// and it deliberately fills out the families already here
-// rather than opening new ones. Two series that cleared the floor are excluded on purpose:
-// USSLIND stopped updating in April 2020, and FPCPITOTLZGUSA is an annual World Bank restatement
-// of CPI that lags the series we already carry. A frozen series is worse than a missing one; it
-// renders a current-looking page over a stale number, which is the same trap STLFSI2 sprang.
+// popularity score with a floor of 50, plus official series consumed by a product calculation.
+// It fills out the families already here before opening new ones. Two series that cleared the
+// floor are excluded on purpose: USSLIND stopped updating in April 2020, and FPCPITOTLZGUSA is an
+// annual World Bank restatement of CPI that lags the series we already carry. A frozen series is
+// worse than a missing one; it renders a current-looking page over a stale number, which is the
+// same trap STLFSI2 sprang.
 public static class CuratedSeriesRegistry
 {
-    public static readonly IReadOnlyList<CuratedSeries> Series =
-    [
+    public static readonly IReadOnlyList<CuratedSeries> Series = WithDollarRates([
         // Interest Rates
         new("FEDFUNDS", FredSeriesCategory.InterestRates),
         new("EFFR", FredSeriesCategory.InterestRates),
@@ -35,7 +35,7 @@ public static class CuratedSeriesRegistry
         new("T10Y3M", FredSeriesCategory.YieldSpreads),
         // Corporate Bond Spreads
         new("BAMLH0A0HYM2", FredSeriesCategory.CorporateBondSpreads),
-        new("BAMLC0A0CM", FredSeriesCategory.CorporateBondSpreads),
+        new("BAMLC0A0CM", FredSeriesCategory.CorporateBondSpreads) { CheckEveryWeekday = true },
         new("AAA", FredSeriesCategory.CorporateBondSpreads),
         new("BAA", FredSeriesCategory.CorporateBondSpreads),
         // Inflation
@@ -70,8 +70,27 @@ public static class CuratedSeriesRegistry
         new("DEXUSEU", FredSeriesCategory.ExchangeRates),
         // Market
         new("SP500", FredSeriesCategory.Market),
-        new("VIXCLS", FredSeriesCategory.Market),
-        new("NFCI", FredSeriesCategory.Market),
+        new("VIXCLS", FredSeriesCategory.Market) { CheckEveryWeekday = true },
+        new("NFCI", FredSeriesCategory.Market)
+        {
+            CheckEveryWeekday = true,
+            RefreshFullHistory = true,
+        },
+        new("NFCIRISK", FredSeriesCategory.Market)
+        {
+            CheckEveryWeekday = true,
+            RefreshFullHistory = true,
+        },
+        new("NFCICREDIT", FredSeriesCategory.Market)
+        {
+            CheckEveryWeekday = true,
+            RefreshFullHistory = true,
+        },
+        new("NFCILEVERAGE", FredSeriesCategory.Market)
+        {
+            CheckEveryWeekday = true,
+            RefreshFullHistory = true,
+        },
         // STLFSI4 supersedes the discontinued STLFSI2 (frozen at 2022-01-07), whose
         // stale value polluted the "current macro conditions" snapshot.
         new("STLFSI4", FredSeriesCategory.Market),
@@ -90,12 +109,12 @@ public static class CuratedSeriesRegistry
         new("DGS7", FredSeriesCategory.InterestRates),
         // The rating buckets under the aggregate high-yield and investment-grade spreads: BB, B
         // and CCC separate a risk-on rally from a genuine credit event, which BAMLH0A0HYM2 alone cannot.
-        new("BAMLC0A4CBBB", FredSeriesCategory.CorporateBondSpreads),
-        new("BAMLH0A3HYC", FredSeriesCategory.CorporateBondSpreads),
+        new("BAMLC0A4CBBB", FredSeriesCategory.CorporateBondSpreads) { CheckEveryWeekday = true },
+        new("BAMLH0A3HYC", FredSeriesCategory.CorporateBondSpreads) { CheckEveryWeekday = true },
         new("DBAA", FredSeriesCategory.CorporateBondSpreads),
-        new("BAMLH0A1HYBB", FredSeriesCategory.CorporateBondSpreads),
+        new("BAMLH0A1HYBB", FredSeriesCategory.CorporateBondSpreads) { CheckEveryWeekday = true },
         new("DAAA", FredSeriesCategory.CorporateBondSpreads),
-        new("BAMLH0A2HYB", FredSeriesCategory.CorporateBondSpreads),
+        new("BAMLH0A2HYB", FredSeriesCategory.CorporateBondSpreads) { CheckEveryWeekday = true },
         new("BAMLC0A1CAAAEY", FredSeriesCategory.CorporateBondSpreads),
         // The unadjusted CPI everyone quotes, the PCE price level, the market-implied and survey
         // expectation measures, and the three component indices (food, shelter, energy) that
@@ -170,7 +189,202 @@ public static class CuratedSeriesRegistry
         new("DJIA", FredSeriesCategory.Market),
         new("NASDAQ100", FredSeriesCategory.Market),
         new("ANFCI", FredSeriesCategory.Market),
-    ];
+        // Federal debt and deficits: the debt stock, its share of GDP, the part held outside the
+        // government, and the deficit by year, as a share of GDP and by month.
+        new("GFDEBTN", FredSeriesCategory.GovernmentFinance),
+        new("GFDEGDQ188S", FredSeriesCategory.GovernmentFinance),
+        new("FYGFDPUN", FredSeriesCategory.GovernmentFinance),
+        new("FYFSD", FredSeriesCategory.GovernmentFinance),
+        new("FYFSGDA188S", FredSeriesCategory.GovernmentFinance),
+        new("MTSDS133FMS", FredSeriesCategory.GovernmentFinance),
+        // Canada. FRED's own Canadian CPI and policy-rate series stopped updating (2025 and 2023),
+        // so those come from Statistics Canada and the Bank of Canada; FRED keeps the two Canadian
+        // series it still carries current.
+        new("IR3TIB01CAM156N", FredSeriesCategory.InterestRates, "CA"),
+        new("QCAR628BIS", FredSeriesCategory.Housing, "CA"),
+        Canadian(
+            "BOC-V39079",
+            IndicatorSource.BankOfCanada,
+            "V39079",
+            "Bank of Canada Target for the Overnight Rate",
+            FredSeriesCategory.InterestRates,
+            "D",
+            "Percent",
+            "NSA",
+            "https://www.bankofcanada.ca/core-functions/monetary-policy/key-interest-rate/"
+        ),
+        Canadian(
+            "BOC-AVG.INTWO",
+            IndicatorSource.BankOfCanada,
+            "AVG.INTWO",
+            "Canadian Overnight Repo Rate Average (CORRA)",
+            FredSeriesCategory.InterestRates,
+            "D",
+            "Percent",
+            "NSA",
+            "https://www.bankofcanada.ca/rates/interest-rates/corra/"
+        ),
+        Canadian(
+            "BOC-BD.CDN.2YR.DQ.YLD",
+            IndicatorSource.BankOfCanada,
+            "BD.CDN.2YR.DQ.YLD",
+            "Government of Canada Benchmark Bond Yield, 2-Year",
+            FredSeriesCategory.InterestRates,
+            "D",
+            "Percent",
+            "NSA",
+            "https://www.bankofcanada.ca/rates/interest-rates/canadian-bonds/"
+        ),
+        Canadian(
+            "BOC-BD.CDN.10YR.DQ.YLD",
+            IndicatorSource.BankOfCanada,
+            "BD.CDN.10YR.DQ.YLD",
+            "Government of Canada Benchmark Bond Yield, 10-Year",
+            FredSeriesCategory.InterestRates,
+            "D",
+            "Percent",
+            "NSA",
+            "https://www.bankofcanada.ca/rates/interest-rates/canadian-bonds/"
+        ),
+        Canadian(
+            "STATCAN-V41690973",
+            IndicatorSource.StatisticsCanada,
+            "41690973",
+            "Consumer Price Index: All Items for Canada",
+            FredSeriesCategory.Inflation,
+            "M",
+            "Index 2002=100",
+            "NSA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=1810000401"
+        ),
+        Canadian(
+            "STATCAN-V41690914",
+            IndicatorSource.StatisticsCanada,
+            "41690914",
+            "Consumer Price Index: All Items for Canada, Seasonally Adjusted",
+            FredSeriesCategory.Inflation,
+            "M",
+            "Index 2002=100",
+            "SA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=1810000601"
+        ),
+        Canadian(
+            "STATCAN-V108785715",
+            IndicatorSource.StatisticsCanada,
+            "108785715",
+            "Core Inflation for Canada: CPI-trim",
+            FredSeriesCategory.Inflation,
+            "M",
+            "Percent Change from Year Ago",
+            "NSA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=1810025601"
+        ),
+        Canadian(
+            "STATCAN-V108785714",
+            IndicatorSource.StatisticsCanada,
+            "108785714",
+            "Core Inflation for Canada: CPI-median",
+            FredSeriesCategory.Inflation,
+            "M",
+            "Percent Change from Year Ago",
+            "NSA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=1810025601"
+        ),
+        Canadian(
+            "STATCAN-V2062815",
+            IndicatorSource.StatisticsCanada,
+            "2062815",
+            "Unemployment Rate for Canada, 15 Years and Over",
+            FredSeriesCategory.Employment,
+            "M",
+            "Percent",
+            "SA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=1410028701"
+        ),
+        Canadian(
+            "STATCAN-V2062811",
+            IndicatorSource.StatisticsCanada,
+            "2062811",
+            "Employment for Canada, 15 Years and Over",
+            FredSeriesCategory.Employment,
+            "M",
+            "Thousands of Persons",
+            "SA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=1410028701"
+        ),
+        Canadian(
+            "STATCAN-V65201210",
+            IndicatorSource.StatisticsCanada,
+            "65201210",
+            "Real Gross Domestic Product for Canada, All Industries (Monthly)",
+            FredSeriesCategory.GdpAndOutput,
+            "M",
+            "Millions of Chained 2017 Canadian Dollars",
+            "SAAR",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=3610043401"
+        ),
+        Canadian(
+            "STATCAN-V62305752",
+            IndicatorSource.StatisticsCanada,
+            "62305752",
+            "Real Gross Domestic Product for Canada (Quarterly)",
+            FredSeriesCategory.GdpAndOutput,
+            "Q",
+            "Millions of Chained 2017 Canadian Dollars",
+            "SAAR",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=3610010401"
+        ),
+    ]);
+
+    private static CuratedSeries Canadian(
+        string seriesId,
+        IndicatorSource source,
+        string sourceKey,
+        string title,
+        FredSeriesCategory category,
+        string frequency,
+        string units,
+        string seasonalAdjustment,
+        string sourceUrl
+    ) =>
+        new(seriesId, category, "CA", source)
+        {
+            SourceKey = sourceKey,
+            Title = title,
+            Frequency = frequency,
+            Units = units,
+            SeasonalAdjustment = seasonalAdjustment,
+            SourceUrl = sourceUrl,
+        };
+
+    // Every rate UsdExchangeRates names is imported too, so a currency it converts never lacks observations.
+    private static IReadOnlyList<CuratedSeries> WithDollarRates(
+        IReadOnlyList<CuratedSeries> listed
+    ) =>
+        [
+            .. listed,
+            .. UsdExchangeRates
+                .SeriesByCurrency.Values.Select(rate => rate.SeriesId)
+                .Except(listed.Select(series => series.SeriesId))
+                .Select(seriesId => new CuratedSeries(seriesId, FredSeriesCategory.ExchangeRates)),
+        ];
 }
 
-public record CuratedSeries(string SeriesId, FredSeriesCategory Category);
+// A series outside FRED states its own title, frequency, units and page, since its publisher's
+// metadata does not follow FRED's vocabulary.
+public record CuratedSeries(
+    string SeriesId,
+    FredSeriesCategory Category,
+    string CountryCode = "US",
+    IndicatorSource Source = IndicatorSource.Fred
+)
+{
+    public bool CheckEveryWeekday { get; init; }
+    public bool RefreshFullHistory { get; init; }
+    public string SourceKey { get; init; }
+    public string Title { get; init; }
+    public string Frequency { get; init; }
+    public string Units { get; init; }
+    public string SeasonalAdjustment { get; init; }
+    public string SourceUrl { get; init; }
+}

@@ -32,4 +32,49 @@ public class DelayedTradeScraperOptions
 
     /// <summary>Count a repeated trade identifier once; off by default because it holds every identifier of a session in memory.</summary>
     public bool DetectDuplicateTradeIds { get; set; }
+
+    /// <summary>Cadence of the intraday poll for a venue that publishes each session as many parts, one a minute.</summary>
+    public int PartPollMinutes { get; set; } = 2;
+
+    /// <summary>A venue publishing parts is polled from this long before the open, so the night's parts are read before the first trade.</summary>
+    public int PartLeadMinutes { get; set; } = 120;
+
+    /// <summary>The most parts one intraday poll reads; a longer backlog is read over the next polls.</summary>
+    public int MaxPartsPerPoll { get; set; } = 60;
+
+    /// <summary>Parts read this far past the closing auction's end complete the session; Xetra's trade-at-close prints at the closing price for ten minutes after its auction.</summary>
+    public int PartCompletionMinutes { get; set; } = 10;
+
+    /// <summary>Polls in which a part fails while the part after it reads, before the intraday read gives the part up; the settle still reads the session whole or not at all.</summary>
+    public int MaxPartAttempts { get; set; } = 3;
+
+    /// <summary>Where the parts read intraday are kept until their session settles; the system temp directory when unset.</summary>
+    public string PartCacheDirectory { get; set; }
+
+    /// <summary>Cadence of the session-results repair of a market whose catalog entry names a session-results source.</summary>
+    public int SessionResultsPassMinutes { get; set; } = 15;
+
+    /// <summary>A session is compared with the venue's results this many days after its date, so the daily price feed's own later answers come first.</summary>
+    public int SessionResultsSettleDays { get; set; } = 3;
+
+    /// <summary>How far back the session-results repair reaches, in days before the local date.</summary>
+    public int SessionResultsHorizonDays { get; set; } = 120;
+
+    /// <summary>The most session dates one repair pass asks for, oldest first; zero disables the repair.</summary>
+    public int SessionResultsSessionsPerPass { get; set; } = 10;
+
+    /// <summary>Pause between two session-results requests of one pass.</summary>
+    public int SessionResultsRequestDelaySeconds { get; set; } = 5;
+
+    /// <summary>Cadence of the retired-line pass of a market whose catalog entry names a retired-line source.</summary>
+    public int RetiredLinesPassMinutes { get; set; } = 60;
+
+    /// <summary>The most retired lines one pass reads (each costs a session table or a few, one history page and one GLEIF lookup); zero disables the pass.</summary>
+    public int RetiredLinesPerPass { get; set; } = 4;
+
+    /// <summary>Pause between two venue requests of one retired-line pass.</summary>
+    public int RetiredLinesRequestDelaySeconds { get; set; } = 5;
+
+    /// <summary>How many days before its termination date a retired line's last session table is looked for, to read the venue's short name.</summary>
+    public int RetiredLineNameLookbackDays { get; set; } = 10;
 }

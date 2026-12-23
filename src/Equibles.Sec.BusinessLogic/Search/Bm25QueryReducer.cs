@@ -97,5 +97,7 @@ internal static class Bm25QueryReducer
         );
     }
 
+    public static bool IsStopWord(string word) => StopWords.Contains(word);
+
     private static bool IsSpecific(string term) => term.Any(char.IsDigit) || term.Any(char.IsUpper);
 }

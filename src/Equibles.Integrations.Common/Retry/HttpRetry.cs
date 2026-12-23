@@ -11,7 +11,7 @@ public static class HttpRetry
     // successful response is returned undisposed for the caller to read; responses
     // from retried attempts are disposed here. Only a 429 pauses the shared limiter
     // (a 5xx is not a rate-limit signal). Clients that layer auth refresh,
-    // Retry-After, or transient-network handling on top (FINRA, Yahoo, SEC) keep
+    // Retry-After, or transient-network handling on top (FINRA, SEC) keep
     // their own loops.
     public static async Task<HttpResponseMessage> Send(
         Func<Task<HttpResponseMessage>> send,

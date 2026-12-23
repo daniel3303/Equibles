@@ -56,6 +56,7 @@ public class EconomicDataController : BaseController
                             Frequency = ExpandFrequency(s.Frequency),
                             LatestValue = latest?.Value,
                             LatestDate = latest?.Date,
+                            Discontinued = s.Discontinued,
                         };
                     })
                     .ToList(),
@@ -93,6 +94,9 @@ public class EconomicDataController : BaseController
             Frequency = ExpandFrequency(series.Frequency),
             Units = series.Units,
             SeasonalAdjustment = series.SeasonalAdjustment,
+            SourceName = series.Source.NameForHumans(),
+            Discontinued = series.Discontinued,
+            SourceUrl = series.SourceUrl ?? $"https://fred.stlouisfed.org/series/{series.SeriesId}",
             Observations = observations,
         };
 
@@ -116,7 +120,7 @@ public class EconomicDataController : BaseController
 
         ViewData["Title"] = $"{series.SeriesId} — {series.Title}";
         ViewData["Description"] =
-            $"{series.Title} ({series.SeriesId}) — {series.Units}. FRED economic data.";
+            $"{series.Title} ({series.SeriesId}) — {series.Units}. {viewModel.SourceName} economic data.";
         return View(viewModel);
     }
 

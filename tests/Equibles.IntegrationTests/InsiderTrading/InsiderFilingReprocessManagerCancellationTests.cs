@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
 using Equibles.InsiderTrading.BusinessLogic;
 using Equibles.InsiderTrading.Data.Models;
@@ -6,7 +7,7 @@ using Equibles.InsiderTrading.Repositories;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
 using NSubstitute;
 using Xunit;
@@ -121,6 +122,7 @@ public class InsiderFilingReprocessManagerCancellationTests : ParadeDbMcpTestBas
             new InsiderFilingRepository(runCtx),
             new EquityDailyStockPriceRepository(runCtx),
             new StockSplitRepository(runCtx),
+            new EquityIssuerRepository(runCtx),
             new InsiderTransactionPriceValidator(),
             edgar,
             fileManager,

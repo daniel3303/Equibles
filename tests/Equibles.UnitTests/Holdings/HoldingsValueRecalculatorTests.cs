@@ -14,7 +14,7 @@ namespace Equibles.UnitTests.Holdings;
 
 /// <summary>
 /// HoldingsValueRecalculator is the second-chance resolver for InstitutionalHolding rows
-/// imported without a Yahoo close price (ValuePending=true). The HoldingsScraperWorker
+/// imported without a stored close price (ValuePending=true). The HoldingsScraperWorker
 /// invokes it at the tail of every 24-hour cycle, so its behaviour decides whether
 /// stale-priced 13F rows ever heal or sit pending forever. The class is heavily
 /// DI-coupled (per-call CreateScope, EF DbContext per scope, IStockPriceProvider).
@@ -32,7 +32,7 @@ public class HoldingsValueRecalculatorTests
         // the first run, so this branch fires on every steady-state cycle.
         // A regression that dropped the `if (pendingPairs.Count == 0) return;`
         // guard would forward an empty request list to IStockPriceProvider on
-        // every cycle. Today that's a wasted Yahoo round-trip; tomorrow when the
+        // every cycle. Today that's a wasted price-feed round-trip; tomorrow when the
         // provider switches to a paid Alpha-Vantage / Polygon backend it's a wasted
         // quota call per worker per day. Pin both signals: no provider call AND no
         // observable change to existing non-pending holdings.
@@ -52,10 +52,10 @@ public class HoldingsValueRecalculatorTests
     public async Task Recalculate_PriceFoundForPendingHolding_SetsValueAndClearsPending()
     {
         // Pin the happy-path resolution flow — the whole reason this class exists.
-        // 13F filings land on a quarterly cadence and Yahoo's adjusted-close
+        // 13F filings land on a quarterly cadence and the price feed's adjusted-close
         // history sometimes trails the SEC release by a day or two on illiquid
         // tickers. Holdings imported with ValuePending=true rely on this method
-        // to recompute Value once Yahoo catches up, AND to propagate the same
+        // to recompute Value once the price feed catches up, AND to propagate the same
         // close price into every owned HoldingManagerEntry (multi-manager
         // filings). A regression that updated holding.Value but forgot the
         // entry.Value loop would silently leave per-manager attribution rows
@@ -107,7 +107,7 @@ public class HoldingsValueRecalculatorTests
     public async Task Recalculate_UnresolvedAndAnchorInsideBackoffWindow_DoesNotBumpRetryCount()
     {
         // Pin the backoff-window respect on the unresolved-retry pass. The
-        // RetryDelays schedule (1d, 7d, 30d) exists because Yahoo's
+        // RetryDelays schedule (1d, 7d, 30d) exists because the price feed's
         // adjusted-close history backfills on an unpredictable lag — pounding
         // it daily for a price that simply isn't published yet is wasted quota
         // AND wasted DB writes (every retry increments ValueRetryCount + sets
@@ -157,8 +157,8 @@ public class HoldingsValueRecalculatorTests
     {
         // Pin the give-up condition: ValueRetryCount > MaxRetries(=3) → ValuePending=false.
         // This is the terminal state of the retry ladder — without it, holdings whose
-        // Yahoo price NEVER lands (delisted ticker, name change with broken CUSIP map,
-        // OTC issue without a Yahoo feed) would loop ValuePending=true forever, dragging
+        // daily price NEVER lands (delisted ticker, name change with broken CUSIP map,
+        // OTC issue without a price feed) would loop ValuePending=true forever, dragging
         // every nightly Recalculate run through a request set that grows unboundedly
         // across quarters. The 30-day delay on RetryDelays[2] caps the worst-case wait at
         // ~68 days (1 + 7 + 30 to the last rung, then its 30) before the row resolves to "give up", which

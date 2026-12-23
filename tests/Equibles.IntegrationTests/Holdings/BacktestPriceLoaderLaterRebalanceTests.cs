@@ -8,9 +8,9 @@ using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Models;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 
 namespace Equibles.IntegrationTests.Holdings;
 
@@ -23,14 +23,14 @@ public class BacktestPriceLoaderLaterRebalanceTests : IDisposable
         _dbContext = TestDbContextFactory.Create(
             new CorporateActionsModuleConfiguration(),
             new CommonStocksModuleConfiguration(),
-            new YahooModuleConfiguration()
+            new PricesModuleConfiguration()
         );
     }
 
     public void Dispose() => _dbContext.Dispose();
 
     [Fact]
-    public async Task RunBacktest_LaterRebalanceIntroducesUnpricedSecondaryListing_ReturnsUnavailable()
+    public async Task RunBacktest_LaterRebalanceHoldsOnlyAnUnpricedSecondaryListing_ReturnsUnavailable()
     {
         var firstReportDate = new DateOnly(2025, 3, 31);
         var secondReportDate = new DateOnly(2025, 6, 30);
@@ -73,6 +73,8 @@ public class BacktestPriceLoaderLaterRebalanceTests : IDisposable
             to
         );
 
+        // The sibling class never borrows the primary's price, and a quarter with nothing to buy
+        // is never simulated as cash.
         result.Points.Should().BeEmpty();
         result.Reason.Should().Contain("rebalance").And.Contain("exact-listing price");
     }

@@ -28,10 +28,32 @@ internal class CurrencyConsolidationStep : IHtmlNormalizationStep
         RegexOptions.Compiled | RegexOptions.IgnoreCase
     );
 
+    private static readonly Regex PrefixedFigureRegex = new(
+        @"^\(?[-−–]?\d[\d,.]*\)?%?$",
+        RegexOptions.Compiled
+    );
+
     private static readonly Regex UsDollarRegex = new(
         @"\bUS\$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase
     );
+
+    // "$" is the sign of every dollar and "¥" of the yen and the yuan, so a table that shows only
+    // the sign is noted by the sign; the currency's name needs the table's own words.
+    private static readonly Dictionary<string, (string Sign, Regex Named)> SharedSigns = new()
+    {
+        ["USD"] = (
+            "dollars ($)",
+            new Regex(
+                @"\bUS\$|\bUSD\b|\bU\.?S\.?\s+dollars?\b|\bUnited\s+States\s+dollars?\b",
+                RegexOptions.Compiled | RegexOptions.IgnoreCase
+            )
+        ),
+        ["JPY"] = (
+            "yen or yuan (¥)",
+            new Regex(@"\bJPY\b|\byen\b", RegexOptions.Compiled | RegexOptions.IgnoreCase)
+        ),
+    };
 
     public void Execute(IHtmlDocument doc)
     {
@@ -41,10 +63,15 @@ internal class CurrencyConsolidationStep : IHtmlNormalizationStep
 
         foreach (var table in tables)
         {
+            // Read before the consolidation removes the sign cells.
+            var cellTexts = table
+                .QuerySelectorAll("td, th")
+                .Select(cell => cell.TextContent)
+                .ToList();
             var detectedCurrency = ConsolidateCurrencyColumns(table);
             if (detectedCurrency != null)
             {
-                AddCurrencyNote(table, detectedCurrency, doc);
+                AddCurrencyNote(table, CurrencyNoteName(detectedCurrency, cellTexts), doc);
             }
         }
     }
@@ -92,19 +119,21 @@ internal class CurrencyConsolidationStep : IHtmlNormalizationStep
             if (colIndex >= cells.Count || (colIndex + 1) >= cells.Count)
                 continue;
 
-            var currentCell = cells[colIndex].TextContent.Trim();
+            var currentCell = HtmlElementExtensions.TrimBlank(cells[colIndex].TextContent);
             if (IsEmptyCell(currentCell))
                 continue;
 
-            var detectedCurrency = DetectCurrency(currentCell);
-            var nextCell = cells[colIndex + 1].TextContent.Trim();
+            // Words that mention a currency ("net of $437 issuance cost", "Amount (US$)") are a
+            // label, never a currency column's sign: they neither qualify the column nor name it.
+            var detectedCurrency = IsCurrencyMark(currentCell) ? DetectCurrency(currentCell) : null;
+            var nextCell = HtmlElementExtensions.TrimBlank(cells[colIndex + 1].TextContent);
             if (detectedCurrency == null)
             {
                 // A raw symbol that was deliberately rejected by DetectCurrency is a foreign
                 // prefixed symbol such as C$ or A$. Treat it as conflicting currency evidence:
                 // shifting it as a Workiva header would later strip the symbol and mislabel the
                 // whole table as USD.
-                if (ContainsAnyCurrencySymbol(currentCell))
+                if (DetectCurrency(currentCell) == null && ContainsAnyCurrencySymbol(currentCell))
                     return false;
 
                 // Workiva colspans put both leading headers and values from symbol-less rows in
@@ -131,10 +160,15 @@ internal class CurrencyConsolidationStep : IHtmlNormalizationStep
         return remainder.Length == 0 || CurrencyScaleRegex.IsMatch(remainder);
     }
 
-    private bool IsEmptyCell(string cellText)
-    {
-        return string.IsNullOrWhiteSpace(cellText) || cellText == "\u00A0";
-    }
+    // A currency column's sign: the sign alone (or with its scale) or a figure it prefixes ("$100").
+    private bool IsCurrencyMark(string text) =>
+        DetectCurrency(text) != null
+        && (
+            IsStandaloneCurrencyCell(text)
+            || PrefixedFigureRegex.IsMatch(RemoveCurrencySymbols(text).Replace(" ", ""))
+        );
+
+    private bool IsEmptyCell(string cellText) => HtmlElementExtensions.IsBlankText(cellText);
 
     private string DetectCurrency(string text)
     {
@@ -202,9 +236,12 @@ internal class CurrencyConsolidationStep : IHtmlNormalizationStep
                     continue;
 
                 var currentCell = cells[colIndex];
-                var currentText = currentCell.TextContent.Trim();
+                var currentText = HtmlElementExtensions.TrimBlank(currentCell.TextContent);
 
-                var cleanTitle = RemoveCurrencySymbols(currentText);
+                // Only a sign is dropped; a label or header moves across with its words intact.
+                var cleanTitle = IsCurrencyMark(currentText)
+                    ? RemoveCurrencySymbols(currentText)
+                    : currentText;
                 if (cleanTitle.Length > 0 && (colIndex + 1) >= cells.Count)
                     continue;
 
@@ -232,12 +269,17 @@ internal class CurrencyConsolidationStep : IHtmlNormalizationStep
         return text.Trim();
     }
 
-    private void AddCurrencyNote(IElement table, string currencyCode, IHtmlDocument doc)
+    private string CurrencyNoteName(string currencyCode, List<string> cellTexts) =>
+        SharedSigns.TryGetValue(currencyCode, out var shared)
+        && !cellTexts.Any(text => shared.Named.IsMatch(text))
+            ? shared.Sign
+            : GetCurrencyName(currencyCode);
+
+    private void AddCurrencyNote(IElement table, string currencyName, IHtmlDocument doc)
     {
         if (table.ParentElement == null)
             return;
 
-        var currencyName = GetCurrencyName(currencyCode);
         var p = doc.CreateElement("p");
         var em = doc.CreateElement("em");
         em.TextContent = $"All values are in {currencyName}.";

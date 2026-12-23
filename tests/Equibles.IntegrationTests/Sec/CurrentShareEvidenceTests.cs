@@ -89,4 +89,78 @@ public class CurrentShareEvidenceTests(ParadeDbFixture fixture) : ParadeDbMcpTes
         Assert.Equal(new DateOnly(invalidYear, 4, 1), rejected.PeriodEnd);
         Assert.Equal(200, rejected.Value);
     }
+
+    // Sibannac's 10-Q put its 60M authorized shares on the cover beside the 17.5M outstanding on its
+    // balance sheet; its later 10-K/A repeats an older, right count.
+    [Theory]
+    [InlineData(60_000_000, 17_527_194)]
+    [InlineData(100_000_000, 60_000_000)]
+    public async Task ACoverCountEqualToTheAuthorizedSharesReplacesNoAmendment(
+        long authorized,
+        long expected
+    )
+    {
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "SNNC",
+            Name: "Sibannac",
+            Cik: "0001313938"
+        );
+        var cover = Concept(FactTaxonomy.Dei, "EntityCommonStockSharesOutstanding");
+        DbContext.AddRange(
+            stock,
+            Count(cover, 60_000_000, new(2017, 9, 27), new(2017, 12, 11), DocumentType.TenQ),
+            Count(
+                Concept(FactTaxonomy.UsGaap, "CommonStockSharesAuthorized"),
+                authorized,
+                new(2017, 2, 28),
+                new(2017, 12, 11),
+                DocumentType.TenQ
+            ),
+            Count(
+                Concept(FactTaxonomy.UsGaap, "CommonStockSharesOutstanding"),
+                17_527_194,
+                new(2017, 2, 28),
+                new(2017, 12, 11),
+                DocumentType.TenQ
+            ),
+            Count(cover, 17_527_194, new(2016, 8, 31), new(2019, 2, 4), DocumentType.TenKa)
+        );
+        await DbContext.SaveChangesAsync();
+
+        var provider = new SharesOutstandingProvider(
+            new FinancialFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            new StockSplitRepository(DbContext)
+        );
+        Assert.Equal(expected, await provider.GetReportedSharesOutstanding(stock));
+
+        static FinancialConcept Concept(FactTaxonomy taxonomy, string tag) =>
+            new()
+            {
+                Taxonomy = taxonomy,
+                Tag = tag,
+                Label = tag,
+            };
+        FinancialFact Count(
+            FinancialConcept concept,
+            long value,
+            DateOnly asOf,
+            DateOnly filed,
+            DocumentType form
+        ) =>
+            new()
+            {
+                EquityIssuerId = stock.Id,
+                FinancialConcept = concept,
+                Value = value,
+                Unit = "shares",
+                PeriodType = FactPeriodType.Instant,
+                PeriodStart = asOf,
+                PeriodEnd = asOf,
+                FiledDate = filed,
+                Form = form,
+                AccessionNumber = filed.ToString("yyyyMMdd"),
+                DimensionsKey = "",
+            };
+    }
 }

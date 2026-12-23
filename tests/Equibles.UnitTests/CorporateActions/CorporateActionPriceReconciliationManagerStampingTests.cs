@@ -70,7 +70,7 @@ public class CorporateActionPriceReconciliationManagerStampingTests
             EffectiveDate = effectiveDate,
             Numerator = 2m,
             Denominator = 1m,
-            Source = StockSplitSource.Yahoo,
+            Source = StockSplitSource.ChartFeed,
         };
 
     private static CashDividend PendingDividend(
@@ -84,7 +84,7 @@ public class CorporateActionPriceReconciliationManagerStampingTests
             ExDate = exDate,
             AmountPerShare = amount,
             Currency = "USD",
-            Source = CashDividendSource.Yahoo,
+            Source = CashDividendSource.ChartFeed,
         };
 
     private static CapturedDividend PriceSeriesDividend(DateOnly exDate, decimal amount) =>
@@ -93,7 +93,7 @@ public class CorporateActionPriceReconciliationManagerStampingTests
             ExDate = exDate,
             AmountPerShare = amount,
             Currency = "USD",
-            Source = CashDividendSource.Yahoo,
+            Source = CashDividendSource.ChartFeed,
         };
 
     // These fixtures explicitly represent known primary payments and named split observations.
@@ -654,5 +654,461 @@ public class CorporateActionPriceReconciliationManagerStampingTests
 
         stamped.Should().Be(1);
         split.PriceAdjustmentAppliedTime.Should().NotBeNull();
+    }
+
+    // A row whose payment the provider's history serves on a recorded alternate ex-date, a few
+    // days off its own: the declaration it keeps, as reconciliation left it after retiring the copy.
+    private static CashDividend AliasedDividend(
+        Guid stockId,
+        DateOnly exDate,
+        DateOnly alias,
+        decimal amount = 0.25m
+    )
+    {
+        var dividend = PendingDividend(stockId, exDate, amount);
+        dividend.Source = CashDividendSource.External;
+        dividend.RecordDate = exDate.AddDays(1);
+        dividend.PaymentDate = exDate.AddDays(14);
+        dividend.SupersededPriceExDate = alias;
+        return dividend;
+    }
+
+    private static PendingPriceReconciliationSeries Series(EquityIssuer stock) =>
+        new(stock.Id, "AAPL", [], [], stock.Presentation.EquityListingId);
+
+    [Theory]
+    [InlineData("2025-05-23", "2025-05-20", "7.00")]
+    [InlineData("2025-06-17", "2025-06-16", "1.35")]
+    public async Task StampApplied_PaymentServedOnRecordedAlias_StampsHeldAmountAndKeepsTheRow(
+        string exDateText,
+        string aliasText,
+        string amountText
+    )
+    {
+        await using var db = NewDb();
+        var stockId = Guid.NewGuid();
+        var exDate = DateOnly.Parse(exDateText);
+        var alias = DateOnly.Parse(aliasText);
+        var amount = decimal.Parse(amountText, System.Globalization.CultureInfo.InvariantCulture);
+        db.Add(Stock(stockId));
+        var dividend = AliasedDividend(stockId, exDate, alias, amount);
+        db.Add(dividend);
+        await SaveFixture(db);
+
+        var manager = NewManager(db);
+        var selected = (await manager.SelectPendingSeries(50, SettledBefore)).Series.Single();
+        var appliedTime = new DateTime(2026, 8, 10, 12, 0, 0, DateTimeKind.Utc);
+
+        var stamped = await manager.StampApplied(
+            selected,
+            [PriceSeriesDividend(alias, amount)],
+            SettledBefore,
+            appliedTime,
+            servedThrough: SettledBefore.AddDays(-1)
+        );
+
+        stamped.Should().Be(1);
+        dividend.PriceAdjustmentAppliedAmountPerShare.Should().Be(amount);
+        dividend.PriceAdjustmentAppliedTime.Should().Be(appliedTime);
+        dividend.PriceAdjustmentUnservedTime.Should().BeNull();
+        dividend.ExDate.Should().Be(exDate);
+        dividend.SupersededPriceExDate.Should().Be(alias);
+        dividend.Source.Should().Be(CashDividendSource.External);
+        (await db.Set<CashDividend>().CountAsync()).Should().Be(1);
+        (await manager.SelectPendingSeries(50, SettledBefore)).Series.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task StampApplied_AliasAmountRoundedByTheProvider_StampsHeldAmount()
+    {
+        await using var db = NewDb();
+        var stock = Stock(Guid.NewGuid());
+        var dividend = AliasedDividend(
+            stock.Id,
+            new DateOnly(2025, 5, 23),
+            new DateOnly(2025, 5, 20),
+            0.4125m
+        );
+        db.AddRange(stock, dividend);
+        await SaveFixture(db);
+
+        var stamped = await NewManager(db)
+            .StampApplied(
+                Series(stock),
+                [PriceSeriesDividend(new DateOnly(2025, 5, 20), 0.413m)],
+                SettledBefore,
+                DateTime.UtcNow
+            );
+
+        stamped.Should().Be(1);
+        dividend.PriceAdjustmentAppliedAmountPerShare.Should().Be(0.4125m);
+    }
+
+    [Fact]
+    public async Task StampApplied_AliasDateServedAsTwoPayments_StampsTheirSum()
+    {
+        await using var db = NewDb();
+        var stock = Stock(Guid.NewGuid());
+        var alias = new DateOnly(2025, 5, 20);
+        var dividend = AliasedDividend(stock.Id, new DateOnly(2025, 5, 23), alias, 0.25m);
+        db.AddRange(stock, dividend);
+        await SaveFixture(db);
+
+        var stamped = await NewManager(db)
+            .StampApplied(
+                Series(stock),
+                [PriceSeriesDividend(alias, 0.20m), PriceSeriesDividend(alias, 0.05m)],
+                SettledBefore,
+                DateTime.UtcNow
+            );
+
+        stamped.Should().Be(1);
+        dividend.PriceAdjustmentAppliedAmountPerShare.Should().Be(0.25m);
+    }
+
+    [Fact]
+    public async Task StampApplied_AliasStampReplayed_ChangesNothingTheSecondTime()
+    {
+        await using var db = NewDb();
+        var stock = Stock(Guid.NewGuid());
+        var alias = new DateOnly(2025, 5, 20);
+        var dividend = AliasedDividend(stock.Id, new DateOnly(2025, 5, 23), alias);
+        db.AddRange(stock, dividend);
+        await SaveFixture(db);
+        var manager = NewManager(db);
+        var firstTime = new DateTime(2026, 8, 10, 12, 0, 0, DateTimeKind.Utc);
+
+        var first = await manager.StampApplied(
+            Series(stock),
+            [PriceSeriesDividend(alias, 0.25m)],
+            SettledBefore,
+            firstTime
+        );
+        var second = await manager.StampApplied(
+            Series(stock),
+            [PriceSeriesDividend(alias, 0.25m)],
+            SettledBefore,
+            firstTime.AddDays(1)
+        );
+
+        first.Should().Be(1);
+        second.Should().Be(0);
+        dividend.PriceAdjustmentAppliedTime.Should().Be(firstTime);
+        (await db.Set<CashDividend>().CountAsync()).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task StampApplied_AlreadyUnservedAliasedRow_IsStampedAndCleared()
+    {
+        await using var db = NewDb();
+        var stock = Stock(Guid.NewGuid());
+        var alias = new DateOnly(2025, 5, 20);
+        var dividend = AliasedDividend(stock.Id, new DateOnly(2025, 5, 23), alias);
+        dividend.PriceAdjustmentUnservedTime = new DateTime(2026, 8, 1, 0, 0, 0, DateTimeKind.Utc);
+        db.AddRange(stock, dividend);
+        await SaveFixture(db);
+
+        var stamped = await NewManager(db)
+            .StampApplied(
+                Series(stock),
+                [PriceSeriesDividend(alias, 0.25m)],
+                SettledBefore,
+                DateTime.UtcNow,
+                servedThrough: SettledBefore.AddDays(-1)
+            );
+
+        stamped.Should().Be(1);
+        dividend.PriceAdjustmentAppliedAmountPerShare.Should().Be(0.25m);
+        dividend.PriceAdjustmentUnservedTime.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task StampApplied_AliasedRowAmountRestatedAfterSelection_RemainsPending()
+    {
+        await using var db = NewDb();
+        var stock = Stock(Guid.NewGuid());
+        var alias = new DateOnly(2025, 5, 20);
+        var dividend = AliasedDividend(stock.Id, new DateOnly(2025, 5, 23), alias);
+        db.AddRange(stock, dividend);
+        await SaveFixture(db);
+        var manager = NewManager(db);
+        var selected = (await manager.SelectPendingSeries(50, SettledBefore)).Series.Single();
+        dividend.AmountPerShare = 0.30m;
+        await SaveFixture(db);
+
+        var stamped = await manager.StampApplied(
+            selected,
+            [PriceSeriesDividend(alias, 0.25m)],
+            SettledBefore,
+            DateTime.UtcNow
+        );
+
+        stamped.Should().Be(0);
+        dividend.PriceAdjustmentAppliedTime.Should().BeNull();
+    }
+
+    // The snapshot carries the alias, so a row whose alias moved during the fetch cannot inherit an
+    // unserved verdict from the response that was read for the old one.
+    [Fact]
+    public async Task StampApplied_AliasChangedAfterSelection_NeitherStampedNorMarkedUnserved()
+    {
+        await using var db = NewDb();
+        var stock = Stock(Guid.NewGuid());
+        var alias = new DateOnly(2025, 5, 20);
+        var dividend = AliasedDividend(stock.Id, new DateOnly(2025, 5, 23), alias);
+        db.AddRange(stock, dividend);
+        await SaveFixture(db);
+        var manager = NewManager(db);
+        var selected = (await manager.SelectPendingSeries(50, SettledBefore)).Series.Single();
+        dividend.SupersededPriceExDate = new DateOnly(2025, 5, 21);
+        await SaveFixture(db);
+
+        var stamped = await manager.StampApplied(
+            selected,
+            [PriceSeriesDividend(new DateOnly(2025, 5, 19), 0.25m)],
+            SettledBefore,
+            DateTime.UtcNow,
+            servedThrough: SettledBefore.AddDays(-1)
+        );
+
+        stamped.Should().Be(0);
+        dividend.PriceAdjustmentAppliedTime.Should().BeNull();
+        dividend.PriceAdjustmentUnservedTime.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task StampApplied_AliasServedInAnotherCurrency_RemainsPending()
+    {
+        await using var db = NewDb();
+        var stock = Stock(Guid.NewGuid());
+        var alias = new DateOnly(2025, 5, 20);
+        var dividend = AliasedDividend(stock.Id, new DateOnly(2025, 5, 23), alias);
+        db.AddRange(stock, dividend);
+        await SaveFixture(db);
+        var response = PriceSeriesDividend(alias, 0.25m);
+        response.Currency = "EUR";
+
+        var stamped = await NewManager(db)
+            .StampApplied(Series(stock), [response], SettledBefore, DateTime.UtcNow);
+
+        stamped.Should().Be(0);
+        dividend.PriceAdjustmentAppliedTime.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task StampApplied_ConvertedAliasedRow_RemainsPending()
+    {
+        await using var db = NewDb();
+        var stock = Stock(Guid.NewGuid());
+        var alias = new DateOnly(2025, 5, 20);
+        var dividend = AliasedDividend(stock.Id, new DateOnly(2025, 5, 23), alias);
+        dividend.ConvertedFromCurrency = "CAD";
+        dividend.ConvertedFromAmountPerShare = 0.34m;
+        dividend.ConversionRate = 0.7353m;
+        dividend.ConversionRateDate = new DateOnly(2025, 5, 22);
+        db.AddRange(stock, dividend);
+        await SaveFixture(db);
+
+        var stamped = await NewManager(db)
+            .StampApplied(
+                Series(stock),
+                [PriceSeriesDividend(alias, 0.25m)],
+                SettledBefore,
+                DateTime.UtcNow
+            );
+
+        stamped.Should().Be(0);
+        dividend.PriceAdjustmentAppliedTime.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task StampApplied_AliasedRowOnAnotherListing_RemainsPending()
+    {
+        await using var db = NewDb();
+        var stock = Stock(Guid.NewGuid(), "AAPL", ["AAPLB"]);
+        var alias = new DateOnly(2025, 5, 20);
+        var dividend = AliasedDividend(stock.Id, new DateOnly(2025, 5, 23), alias);
+        db.AddRange(stock, dividend);
+        await SaveFixture(db);
+        var other = stock
+            .Securities.SelectMany(security => security.Listings)
+            .Single(listing => listing.Ticker == "AAPLB");
+        dividend.Listing = other;
+        dividend.EquityListingId = other.Id;
+        await db.SaveChangesAsync();
+
+        var stamped = await NewManager(db)
+            .StampApplied(
+                Series(stock),
+                [PriceSeriesDividend(alias, 0.25m)],
+                SettledBefore,
+                DateTime.UtcNow
+            );
+
+        stamped.Should().Be(0);
+        dividend.PriceAdjustmentAppliedTime.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task StampApplied_TwoRowsClaimOneAlias_StampsNeither()
+    {
+        await using var db = NewDb();
+        var stock = Stock(Guid.NewGuid());
+        var alias = new DateOnly(2025, 5, 20);
+        var first = AliasedDividend(stock.Id, new DateOnly(2025, 5, 21), alias);
+        var second = AliasedDividend(stock.Id, new DateOnly(2025, 5, 22), alias);
+        db.AddRange(stock, first, second);
+        await SaveFixture(db);
+
+        var stamped = await NewManager(db)
+            .StampApplied(
+                Series(stock),
+                [PriceSeriesDividend(alias, 0.25m)],
+                SettledBefore,
+                DateTime.UtcNow
+            );
+
+        stamped.Should().Be(0);
+        first.PriceAdjustmentAppliedTime.Should().BeNull();
+        second.PriceAdjustmentAppliedTime.Should().BeNull();
+    }
+
+    // A daily payer's payment on the alias date is that day's own row: it is never consumed twice.
+    [Fact]
+    public async Task StampApplied_AliasDateIsAnotherRowsExDate_StampsOnlyThatRow()
+    {
+        await using var db = NewDb();
+        var stock = Stock(Guid.NewGuid());
+        var alias = new DateOnly(2025, 5, 20);
+        var owner = PendingDividend(stock.Id, alias, 0.25m);
+        var aliased = AliasedDividend(stock.Id, new DateOnly(2025, 5, 23), alias);
+        db.AddRange(stock, owner, aliased);
+        await SaveFixture(db);
+
+        var stamped = await NewManager(db)
+            .StampApplied(
+                Series(stock),
+                [PriceSeriesDividend(alias, 0.25m)],
+                SettledBefore,
+                DateTime.UtcNow
+            );
+
+        stamped.Should().Be(1);
+        owner.PriceAdjustmentAppliedTime.Should().NotBeNull();
+        aliased.PriceAdjustmentAppliedTime.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task StampApplied_PaymentsOnBothOwnAndAliasDates_MatchesTheOwnDate()
+    {
+        await using var db = NewDb();
+        var stock = Stock(Guid.NewGuid());
+        var exDate = new DateOnly(2025, 5, 23);
+        var alias = new DateOnly(2025, 5, 20);
+        var dividend = AliasedDividend(stock.Id, exDate, alias, 0.25m);
+        db.AddRange(stock, dividend);
+        await SaveFixture(db);
+
+        var stamped = await NewManager(db)
+            .StampApplied(
+                Series(stock),
+                [PriceSeriesDividend(alias, 0.2501m), PriceSeriesDividend(exDate, 0.25m)],
+                SettledBefore,
+                DateTime.UtcNow
+            );
+
+        stamped.Should().Be(1);
+        dividend.PriceAdjustmentAppliedAmountPerShare.Should().Be(0.25m);
+    }
+
+    [Fact]
+    public async Task StampApplied_ConflictingPaymentOnTheOwnDate_IgnoresTheAlias()
+    {
+        await using var db = NewDb();
+        var stock = Stock(Guid.NewGuid());
+        var exDate = new DateOnly(2025, 5, 23);
+        var alias = new DateOnly(2025, 5, 20);
+        var dividend = AliasedDividend(stock.Id, exDate, alias, 0.25m);
+        db.AddRange(stock, dividend);
+        await SaveFixture(db);
+
+        var stamped = await NewManager(db)
+            .StampApplied(
+                Series(stock),
+                [PriceSeriesDividend(alias, 0.25m), PriceSeriesDividend(exDate, 0.40m)],
+                SettledBefore,
+                DateTime.UtcNow
+            );
+
+        stamped.Should().Be(0);
+        dividend.PriceAdjustmentAppliedTime.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task StampApplied_AliasedRowOwnDateNotSettled_RemainsPending()
+    {
+        await using var db = NewDb();
+        var stock = Stock(Guid.NewGuid());
+        var alias = SettledBefore.AddDays(-2);
+        var dividend = AliasedDividend(stock.Id, SettledBefore, alias);
+        db.AddRange(stock, dividend);
+        await SaveFixture(db);
+
+        var stamped = await NewManager(db)
+            .StampApplied(
+                Series(stock),
+                [PriceSeriesDividend(alias, 0.25m)],
+                SettledBefore,
+                DateTime.UtcNow
+            );
+
+        stamped.Should().Be(0);
+        dividend.PriceAdjustmentAppliedTime.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task StampApplied_AliasDateNotSettled_RemainsPending()
+    {
+        await using var db = NewDb();
+        var stock = Stock(Guid.NewGuid());
+        var dividend = AliasedDividend(
+            stock.Id,
+            SettledBefore.AddDays(-1),
+            SettledBefore.AddDays(1)
+        );
+        db.AddRange(stock, dividend);
+        await SaveFixture(db);
+
+        var stamped = await NewManager(db)
+            .StampApplied(
+                Series(stock),
+                [PriceSeriesDividend(SettledBefore.AddDays(1), 0.25m)],
+                SettledBefore,
+                DateTime.UtcNow
+            );
+
+        stamped.Should().Be(0);
+        dividend.PriceAdjustmentAppliedTime.Should().BeNull();
+    }
+
+    // Only an undated price-feed observation can be the copy the alias recorded; a dated
+    // declaration on that day is another payment.
+    [Fact]
+    public async Task StampApplied_AliasDateServedAsDatedDeclaration_RemainsPending()
+    {
+        await using var db = NewDb();
+        var stock = Stock(Guid.NewGuid());
+        var alias = new DateOnly(2025, 5, 20);
+        var dividend = AliasedDividend(stock.Id, new DateOnly(2025, 5, 23), alias);
+        db.AddRange(stock, dividend);
+        await SaveFixture(db);
+        var response = PriceSeriesDividend(alias, 0.25m);
+        response.RecordDate = alias.AddDays(1);
+
+        var stamped = await NewManager(db)
+            .StampApplied(Series(stock), [response], SettledBefore, DateTime.UtcNow);
+
+        stamped.Should().Be(0);
+        dividend.PriceAdjustmentAppliedTime.Should().BeNull();
     }
 }

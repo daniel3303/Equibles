@@ -1,7 +1,9 @@
 using Equibles.Fred.Data.Models;
+using Equibles.Fred.Mcp.Captures;
 using Equibles.Fred.Mcp.Tools;
 using Equibles.Fred.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Mcp;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -142,8 +144,9 @@ public class FredToolsTests : ParadeDbMcpTestBase
         result.Should().Contain("Frequency: Monthly");
         result.Should().Contain("| Date | Value |");
         result.Should().Contain("2025-01-01");
-        result.Should().Contain(4.33m.ToString("G"));
-        result.Should().Contain(4.50m.ToString("G"));
+        result.Should().Contain("| 4.33 |");
+        // A stored scale never reaches the text: 4.50 reads 4.5, as a revised 3.6300000000 reads 3.63.
+        result.Should().Contain("| 4.5 |");
     }
 
     [Fact]
@@ -174,6 +177,50 @@ public class FredToolsTests : ParadeDbMcpTestBase
         result.Should().NotContain("2025-01-01");
         result.Should().NotContain("2025-06-01");
         result.Should().NotContain("2025-09-01");
+    }
+
+    [Fact]
+    public async Task GetEconomicIndicator_RangeStartingBeforeStoredCoverage_SaysWhereCoverageBegins()
+    {
+        _fedFundsSeries.ObservationStart = new DateOnly(1954, 7, 1);
+        await DbContext.SaveChangesAsync();
+
+        var cut = await Sut().GetEconomicIndicator("FEDFUNDS", "2019-07-01", "2025-03-31");
+        var inside = await Sut().GetEconomicIndicator("FEDFUNDS", "2025-01-01", "2025-03-31");
+
+        cut.Should()
+            .Contain(
+                "Stored coverage for FEDFUNDS begins 2025-01-01 (the series itself starts 1954-07-01); the requested range starts earlier"
+            );
+        inside.Should().NotContain("Stored coverage");
+    }
+
+    [Fact]
+    public async Task GetEconomicIndicator_RowsDatedAfterToday_AreNamedAsProjections()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        DbContext
+            .Set<FredObservation>()
+            .Add(
+                new FredObservation
+                {
+                    FredSeriesId = _gdpSeries.Id,
+                    Date = today.AddYears(2),
+                    Value = 31000.0m,
+                }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var ahead = await Sut()
+            .GetEconomicIndicator("GDP", "2025-01-01", $"{today.AddYears(3):yyyy-MM-dd}");
+        var measured = await Sut().GetEconomicIndicator("GDP", "2025-01-01", "2025-12-31");
+
+        ahead
+            .Should()
+            .Contain(
+                $"1 of these rows are dated after {today:yyyy-MM-dd}: the publisher's projections"
+            );
+        measured.Should().NotContain("projections");
     }
 
     [Fact]
@@ -340,6 +387,132 @@ public class FredToolsTests : ParadeDbMcpTestBase
         result.Should().NotContain("CPIAUCSL");
     }
 
+    // A snapshot reads one country: Canada's policy rate never appears among US conditions, and
+    // country=CA reads only Canadian series, each naming its publisher.
+    [Fact]
+    public async Task GetLatestEconomicIndicators_ReadsOneCountryAtATime()
+    {
+        var policyRate = new FredSeries
+        {
+            SeriesId = "BOC-V39079",
+            Title = "Bank of Canada Target for the Overnight Rate",
+            Category = FredSeriesCategory.InterestRates,
+            Frequency = "D",
+            Units = "Percent",
+            CountryCode = "CA",
+            Source = IndicatorSource.BankOfCanada,
+            SourceKey = "V39079",
+        };
+        DbContext.Set<FredSeries>().Add(policyRate);
+        DbContext
+            .Set<FredObservation>()
+            .Add(
+                new FredObservation
+                {
+                    FredSeriesId = policyRate.Id,
+                    Date = new DateOnly(2026, 10, 30),
+                    Value = 2.50m,
+                }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var us = await Sut().GetLatestEconomicIndicators();
+        var canada = await Sut().GetLatestEconomicIndicators(country: "ca");
+        var history = await Sut().GetEconomicIndicator("BOC-V39079", "2026-10-01", "2026-10-31");
+
+        us.Should().Contain("FEDFUNDS").And.NotContain("BOC-V39079");
+        canada
+            .Should()
+            .Contain("Latest Economic Indicators (CA):")
+            .And.Contain("BOC-V39079")
+            .And.NotContain("FEDFUNDS");
+        history.Should().Contain("Country: CA | Source: Bank of Canada");
+        (await Sut().GetLatestEconomicIndicators(country: "XX")).Should().Contain("country");
+    }
+
+    // The euro area reads the ECB's rates; one the ECB stopped setting keeps its history but never reads as current.
+    [Fact]
+    public async Task GetLatestEconomicIndicators_LeavesOutASeriesItsPublisherNoLongerUpdates()
+    {
+        FredSeries EuroRate(string currency, bool discontinued, DateOnly end, decimal value)
+        {
+            var series = new FredSeries
+            {
+                SeriesId = $"ECB-EXR.D.{currency}.EUR.SP00.A",
+                Title = $"{currency} per euro (ECB reference exchange rate)",
+                Category = FredSeriesCategory.ExchangeRates,
+                Frequency = "D",
+                Units = $"{currency} per euro",
+                CountryCode = "EZ",
+                Source = IndicatorSource.Ecb,
+                SourceKey = $"EXR.D.{currency}.EUR.SP00.A",
+                ObservationEnd = end,
+                Discontinued = discontinued,
+            };
+            DbContext.Set<FredSeries>().Add(series);
+            DbContext
+                .Set<FredObservation>()
+                .Add(
+                    new FredObservation
+                    {
+                        FredSeriesId = series.Id,
+                        Date = end,
+                        Value = value,
+                    }
+                );
+            return series;
+        }
+        EuroRate("PLN", false, new DateOnly(2026, 12, 4), 4.449m);
+        EuroRate("RUB", true, new DateOnly(2022, 3, 1), 117.201m);
+        await DbContext.SaveChangesAsync();
+
+        var euroArea = await Sut().GetLatestEconomicIndicators(country: "ez");
+        var history = await Sut()
+            .GetEconomicIndicator("ECB-EXR.D.RUB.EUR.SP00.A", "2022-02-01", "2022-03-31");
+        var search = await Sut().SearchEconomicIndicators("RUB");
+
+        euroArea
+            .Should()
+            .Contain("ECB-EXR.D.PLN.EUR.SP00.A")
+            .And.NotContain("ECB-EXR.D.RUB.EUR.SP00.A")
+            .And.Contain("1 series their publisher no longer updates are left out");
+        history
+            .Should()
+            .Contain("Country: EZ | Source: European Central Bank")
+            .And.Contain(
+                "European Central Bank no longer updates ECB-EXR.D.RUB.EUR.SP00.A; its last observation is 2022-03-01."
+            );
+        search.Should().Contain("2022-03-01 (no longer updated)");
+    }
+
+    // Every euro-area rate here has stopped, so the empty snapshot says why instead of reading as no data at all.
+    [Fact]
+    public async Task GetLatestEconomicIndicators_SaysWhenEveryRateInScopeHasStopped()
+    {
+        DbContext
+            .Set<FredSeries>()
+            .Add(
+                new FredSeries
+                {
+                    SeriesId = "ECB-EXR.D.RUB.EUR.SP00.A",
+                    Title = "Russian rouble per euro (ECB reference exchange rate)",
+                    Category = FredSeriesCategory.ExchangeRates,
+                    CountryCode = "EZ",
+                    Source = IndicatorSource.Ecb,
+                    SourceKey = "EXR.D.RUB.EUR.SP00.A",
+                    Discontinued = true,
+                }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var euroArea = await Sut().GetLatestEconomicIndicators(country: "ez");
+
+        euroArea
+            .Should()
+            .Contain("1 series their publisher no longer updates are left out")
+            .And.NotContain("No economic indicator series found");
+    }
+
     [Fact]
     public async Task GetLatestEconomicIndicators_EmptyDatabase_ReturnsNoSeriesMessage()
     {
@@ -398,10 +571,14 @@ public class FredToolsTests : ParadeDbMcpTestBase
 
         result
             .Should()
-            .Contain("| Series | Title | Latest Date | Value | Previous | Change | Units |");
+            .Contain(
+                "| Series | Title | Latest Date | Value | Previous | Previous Date | Change | Units | Frequency |"
+            );
         result
             .Should()
-            .Contain("|--------|-------|-------------|-------|----------|--------|-------|");
+            .Contain(
+                "|--------|-------|-------------|-------|----------|---------------|--------|-------|-----------|"
+            );
     }
 
     [Fact]
@@ -410,8 +587,7 @@ public class FredToolsTests : ParadeDbMcpTestBase
         var result = await Sut().GetLatestEconomicIndicators();
 
         // FEDFUNDS: latest 4.00 (2025-09-01), previous 4.25 (2025-06-01) → -0.25.
-        result.Should().Contain("-0.25");
-        result.Should().Contain("4.25");
+        result.Should().Contain("| 2025-09-01 | 4 | 4.25 | 2025-06-01 | -0.25 |");
         // GDP: latest 28800 (2025-04-01), previous 28500 → positive change carries a sign.
         result.Should().Contain("+300");
     }
@@ -427,6 +603,32 @@ public class FredToolsTests : ParadeDbMcpTestBase
     }
 
     // ── SearchEconomicIndicators ───────────────────────────────────────
+
+    // A capped search fills with US series before Canadian ones: BOC-V39079 sorts ahead of
+    // FEDFUNDS by id, and would otherwise push a US rate out of a one-row answer.
+    [Fact]
+    public async Task SearchEconomicIndicators_ListsUsSeriesBeforeCanadianOnes()
+    {
+        DbContext
+            .Set<FredSeries>()
+            .Add(
+                new FredSeries
+                {
+                    SeriesId = "BOC-V39079",
+                    Title = "Bank of Canada Target for the Overnight Rate",
+                    Category = FredSeriesCategory.InterestRates,
+                    Units = "Percent",
+                    CountryCode = "CA",
+                    Source = IndicatorSource.BankOfCanada,
+                    SourceKey = "V39079",
+                }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().SearchEconomicIndicators("interest rates", maxResults: 1);
+
+        result.Should().Contain("FEDFUNDS").And.NotContain("BOC-V39079");
+    }
 
     [Fact]
     public async Task SearchEconomicIndicators_MatchesBySeriesId_ReturnsResults()
@@ -463,7 +665,9 @@ public class FredToolsTests : ParadeDbMcpTestBase
 
         result
             .Should()
-            .Contain("No match for 'zzzznonexistent' in the tracked, curated ~40-series");
+            .Contain(
+                "No match for 'zzzznonexistent' in the tracked, curated US, Canadian and euro-area macro set"
+            );
         result.Should().Contain("zzzznonexistent");
         result
             .Should()
@@ -570,5 +774,128 @@ public class FredToolsTests : ParadeDbMcpTestBase
 
         result.Should().Contain("FEDFUNDS");
         result.Should().Contain("CPIAUCSL");
+    }
+
+    // ── Card captures ──────────────────────────────────────────────────
+
+    // A card beside the answer gets the observations the answer kept, oldest first, and the cut in a reader's words.
+    [Fact]
+    public async Task GetEconomicIndicator_RecordsTheObservationsItListed()
+    {
+        using var scope = McpResultCapture.Begin();
+        await Sut().GetEconomicIndicator("FEDFUNDS", "2025-01-01", "2025-12-31", maxResults: 2);
+
+        var capture = scope.Get<EconomicIndicatorCapture>();
+        capture.Series.SeriesId.Should().Be("FEDFUNDS");
+        capture
+            .Observations.Select(o => o.Date)
+            .Should()
+            .Equal(new DateOnly(2025, 6, 1), new DateOnly(2025, 9, 1));
+        capture.TotalInRange.Should().Be(5);
+        capture.Notes.Should().Equal("Showing the newest 2 of 5 observations in the range.");
+    }
+
+    // ── Change from a year earlier ─────────────────────────────────────
+
+    private async Task AddYearEarlier(FredSeries series, string date, decimal value)
+    {
+        DbContext
+            .Set<FredObservation>()
+            .Add(
+                new FredObservation
+                {
+                    FredSeriesId = series.Id,
+                    Date = DateOnly.Parse(date),
+                    Value = value,
+                }
+            );
+        await DbContext.SaveChangesAsync();
+    }
+
+    // "How has inflation moved": CPI is an index, so its change from a year earlier is a percent change.
+    [Fact]
+    public async Task GetEconomicIndicator_YearOverYearOfAnIndex_PrintsThePercentChange()
+    {
+        await AddYearEarlier(_cpiSeries, "2024-03-01", 312.230m);
+        using var scope = McpResultCapture.Begin();
+
+        var result = await Sut()
+            .GetEconomicIndicator("CPIAUCSL", "2025-02-01", "2025-03-31", transform: "yoy");
+
+        result.Should().Contain("Change from a year earlier, in percent");
+        result.Should().Contain("| 2025-03-01 | 317 | 312.23 | 1.53 |");
+        result.Should().Contain("| 2025-02-01 | 316.2 | N/A | N/A |");
+        result.Should().Contain("1 of these observations has no stored observation a year earlier");
+        // The year-earlier rows are bases, not part of the range or its cut.
+        result.Should().NotContain("Showing the newest");
+        var capture = scope.Get<EconomicIndicatorCapture>();
+        capture.TotalInRange.Should().Be(2);
+        capture.YearAgoChanges.Should().Equal(null, 1.53m);
+        capture.ChangeInPoints.Should().BeFalse();
+    }
+
+    // A rate is already in percent: its change from a year earlier is in percentage points.
+    [Fact]
+    public async Task GetEconomicIndicator_YearOverYearOfARate_PrintsPercentagePoints()
+    {
+        await AddYearEarlier(_fedFundsSeries, "2024-09-01", 5.13m);
+        using var scope = McpResultCapture.Begin();
+
+        var result = await Sut()
+            .GetEconomicIndicator("FEDFUNDS", "2025-09-01", "2025-09-30", transform: "yoy");
+
+        result.Should().Contain("Change from a year earlier, in percentage points");
+        result.Should().Contain("| 2025-09-01 | 4 | 5.13 | -1.13 |");
+        scope.Get<EconomicIndicatorCapture>().ChangeInPoints.Should().BeTrue();
+    }
+
+    // A weekly series compares the same weekday 52 weeks back (364 days), a day after the same date a year earlier;
+    // the newest week must still find its base.
+    [Fact]
+    public async Task GetEconomicIndicator_YearOverYearOfAWeeklySeries_FindsTheNewestWeeksBase()
+    {
+        var mortgage = new FredSeries
+        {
+            SeriesId = "MORTGAGE30US",
+            Title = "30-Year Fixed Rate Mortgage Average in the United States",
+            Category = FredSeriesCategory.InterestRates,
+            Frequency = "W",
+            Units = "Percent",
+            SeasonalAdjustment = "Not Seasonally Adjusted",
+        };
+        DbContext.Set<FredSeries>().Add(mortgage);
+        await DbContext.SaveChangesAsync();
+        await AddYearEarlier(mortgage, "2024-11-14", 6.78m);
+        await AddYearEarlier(mortgage, "2024-11-21", 6.84m);
+        await AddYearEarlier(mortgage, "2025-11-13", 6.24m);
+        await AddYearEarlier(mortgage, "2025-11-20", 6.26m);
+        using var scope = McpResultCapture.Begin();
+
+        var result = await Sut()
+            .GetEconomicIndicator("MORTGAGE30US", "2025-11-13", "2025-11-20", transform: "yoy");
+
+        result.Should().Contain("| 2025-11-20 | 6.26 | 6.84 | -0.58 |");
+        result.Should().Contain("| 2025-11-13 | 6.24 | 6.78 | -0.54 |");
+        result.Should().NotContain("no stored observation a year earlier");
+        scope.Get<EconomicIndicatorCapture>().YearAgoChanges.Should().Equal(-0.54m, -0.58m);
+    }
+
+    [Fact]
+    public async Task GetEconomicIndicator_YearOverYearOfASeriesAlreadyAChange_IsRefused()
+    {
+        _gdpSeries.Units = "Percent Change from Preceding Period";
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetEconomicIndicator("GDP", transform: "yoy");
+
+        result.Should().Contain("is already stated as a change");
+    }
+
+    [Fact]
+    public async Task GetEconomicIndicator_UnknownTransform_NamesTheArgument()
+    {
+        var result = await Sut().GetEconomicIndicator("CPIAUCSL", transform: "mom");
+
+        result.Should().Contain("transform");
     }
 }

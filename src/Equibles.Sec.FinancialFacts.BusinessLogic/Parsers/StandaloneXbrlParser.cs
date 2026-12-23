@@ -60,6 +60,7 @@ public class StandaloneXbrlParser
         if (string.IsNullOrWhiteSpace(xml))
             return [];
 
+        xml = UnwrapInstance(xml);
         try
         {
             if (!TryReadContextsAndUnits(xml, out var contexts, out var units))
@@ -76,14 +77,8 @@ public class StandaloneXbrlParser
     {
         if (string.IsNullOrWhiteSpace(xml))
             return [];
-        // Stored SEC TEXT bodies retain this SGML wrapper around the XML instance.
-        xml = xml.Trim();
-        if (
-            xml.StartsWith("<XBRL>", StringComparison.Ordinal)
-            && xml.EndsWith("</XBRL>", StringComparison.Ordinal)
-        )
-            xml = xml[6..^7].Trim();
 
+        xml = UnwrapInstance(xml);
         var observations = new List<ParsedFiscalYearEnd>();
         try
         {
@@ -143,6 +138,20 @@ public class StandaloneXbrlParser
     // XElement - that keeps the existing LINQ-to-XML logic byte-identical
     // instead of re-deriving it, and the element is released on the next
     // iteration. Facts are the many, repeated part and are never materialised.
+
+    // The one way an instance is opened: a stored SEC TEXT body keeps the SGML <XBRL> wrapper around
+    // the XML, whose inner declaration no XML reader accepts.
+    private static string UnwrapInstance(string xml)
+    {
+        var body = xml.AsSpan().Trim();
+        if (
+            body.StartsWith("<XBRL>", StringComparison.Ordinal)
+            && body.EndsWith("</XBRL>", StringComparison.Ordinal)
+        )
+            body = body[6..^7].Trim();
+        // One copy at most: an instance can run to tens of millions of characters.
+        return body.Length == xml.Length ? xml : body.ToString();
+    }
 
     private static XmlReader CreateReader(string xml) =>
         XmlReader.Create(
