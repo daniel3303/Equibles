@@ -322,6 +322,9 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<bool?>("FilesAsCoRegistrant")
+                        .HasColumnType("boolean");
+
                     b.Property<int?>("FiscalYearEndDay")
                         .HasColumnType("integer");
 
@@ -9271,6 +9274,13 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<bool?>("IsShellCompany")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("RegistrantMember")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<int>("RegistrantRole")
+                        .HasColumnType("integer");
 
                     b.HasKey("Id");
 

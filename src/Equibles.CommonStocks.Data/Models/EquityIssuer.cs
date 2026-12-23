@@ -96,6 +96,12 @@ public class EquityIssuer
     [MaxLength(32)]
     public string PeriodicReportFileNumber { get; set; }
 
+    /// <summary>
+    /// True while the issuer's newest periodic report is one another company files for both of them, so the count
+    /// and the figures that report states untagged are that company's. Null until a report's cover shows it.
+    /// </summary>
+    public bool? FilesAsCoRegistrant { get; set; }
+
     // Newest Form N-54A (election to be regulated as a business development company) and
     // N-54C (withdrawal of that election) seen in the filing index. Never cleared when an
     // old election leaves EDGAR's recent-filings list.

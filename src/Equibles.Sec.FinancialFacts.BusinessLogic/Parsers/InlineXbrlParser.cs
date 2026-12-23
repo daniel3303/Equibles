@@ -136,6 +136,7 @@ public partial class InlineXbrlParser
             Facts = facts,
             CoverListings = ExtractCoverListings(document, contexts, namespaces, registrants),
             CoverRegistrants = registrants.ToSet(),
+            Registrants = registrants.Filing,
             FiscalYearEnds = ExtractFiscalYearEnds(document, contexts, namespaces),
             RegistrantCovers = ExtractRegistrantCovers(document, contexts, namespaces),
             CoverNameChanges = ExtractCoverNameChanges(document, contexts, namespaces),
@@ -780,7 +781,16 @@ public partial class InlineXbrlParser
                     .Where(cik => cik != null)
             );
         var filerCik = filerCiks.Count == 1 ? filerCiks.Single() : null;
-        var registrants = new CoverRegistrants { FilerCik = filerCik };
+        var registrants = new CoverRegistrants
+        {
+            FilerCik = filerCik,
+            Filing = CoverRegistrants.BuildFiling(
+                filerCik,
+                filerFileNumbers,
+                memberCiks,
+                memberFileNumbers
+            ),
+        };
         var statedByMembers = memberCiks
             .Values.SelectMany(ciks => ciks)
             .GroupBy(cik => cik, StringComparer.Ordinal)

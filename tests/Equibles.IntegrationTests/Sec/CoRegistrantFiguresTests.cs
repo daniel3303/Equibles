@@ -1,0 +1,426 @@
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.CorporateActions.Repositories;
+using Equibles.Data;
+using Equibles.Errors.BusinessLogic;
+using Equibles.Integrations.Sec.Contracts;
+using Equibles.Integrations.Sec.Models.Responses;
+using Equibles.IntegrationTests.Helpers;
+using Equibles.Media.BusinessLogic;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.HostedService.Services;
+using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.Repositories;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using NSubstitute;
+using Xunit;
+using File = Equibles.Media.Data.Models.File;
+
+namespace Equibles.IntegrationTests.Sec;
+
+/// <summary>
+/// A 10-Q that CMS Energy files for itself and Consumers Energy (0000811156-26-000032, unchanged in
+/// TestAssets/Sec/CombinedCovers), stored under each: every company ends with its own figures,
+/// whatever Company Facts lists them under and whichever copy or lane runs first.
+/// </summary>
+[Collection(ParadeDbCollection.Name)]
+public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
+{
+    private const string Accession = "0000811156-26-000032";
+    private const decimal ParentAssets = 41_683_000_000m;
+    private const decimal OwnAssets = 39_204_000_000m;
+    private const long ParentShares = 306_000_000;
+    private static readonly DateOnly Filed = new(2026, 10, 27);
+    private static readonly DateOnly ReportDate = new(2026, 9, 30);
+
+    private readonly List<EquiblesFinancialDbContext> _contexts = [];
+
+    public Task InitializeAsync() => fixture.ResetAsync();
+
+    public Task DisposeAsync()
+    {
+        foreach (var context in _contexts)
+            context.Dispose();
+        return Task.CompletedTask;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Extract_SharedFiling_LeavesEachCompanyItsOwnFigures(bool subsidiaryFirst)
+    {
+        var (parent, subsidiary) = await SeedCompanies();
+        var parentCopy = await SeedCopy(parent);
+        var subsidiaryCopy = await SeedCopy(subsidiary);
+        // What production held: Company Facts listed the parent's totals under the subsidiary's CIK.
+        await Import(subsidiary, ParentFigures());
+        (await Assets(subsidiary)).Should().BeEmpty("the shared cover has not been read yet");
+        await SeedFact(subsidiary, subsidiaryCopy, FinancialFactSource.CompanyFacts, ParentAssets);
+        await SeedFact(parent, parentCopy, FinancialFactSource.CompanyFacts, ParentAssets);
+
+        foreach (
+            var copy in subsidiaryFirst
+                ? new[] { subsidiaryCopy, parentCopy }
+                : [parentCopy, subsidiaryCopy]
+        )
+            await Extract(copy);
+
+        (await Assets(subsidiary)).Should().Equal((OwnAssets, FinancialFactSource.FilingXbrl));
+        (await Assets(parent)).Should().Equal((ParentAssets, FinancialFactSource.CompanyFacts));
+        await using var db = fixture.CreateDbContext();
+        var legalEntities = await db.Set<FinancialFact>()
+            .Where(fact => fact.EquityIssuerId == subsidiary)
+            .Where(fact =>
+                db.Set<FinancialDimensionSetMember>()
+                    .Any(member =>
+                        member.DimensionSetKey == fact.DimensionsKey
+                        && member.Axis == "dei:LegalEntityAxis"
+                    )
+            )
+            .CountAsync();
+        legalEntities.Should().Be(0);
+        (
+            await db.Set<IssuerCoverStatement>()
+                .Where(row => row.EquityIssuerId == subsidiary)
+                .Select(row => new { row.RegistrantRole, row.RegistrantMember })
+                .SingleAsync()
+        )
+            .Should()
+            .Be(
+                new
+                {
+                    RegistrantRole = FilingRegistrantRole.CoRegistrant,
+                    RegistrantMember = "cms:ConsumersEnergyCompanyMember",
+                }
+            );
+        (await FilesAsCoRegistrant(subsidiary)).Should().BeTrue();
+        (await FilesAsCoRegistrant(parent)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ExtractAndImport_Again_ChangeNothing()
+    {
+        var (parent, subsidiary) = await SeedCompanies();
+        var parentCopy = await SeedCopy(parent);
+        var subsidiaryCopy = await SeedCopy(subsidiary);
+        await Extract(parentCopy);
+        await Extract(subsidiaryCopy);
+        var first = await Snapshot(subsidiary);
+        first.Should().NotBeEmpty();
+
+        // The import names the accession, which would otherwise count as Company Facts superseding the fills.
+        await Import(subsidiary, ParentFigures());
+        await Extract(subsidiaryCopy);
+        await Import(subsidiary, ParentFigures());
+
+        (await Snapshot(subsidiary)).Should().Equal(first);
+    }
+
+    [Fact]
+    public async Task Extract_WithoutItsOwnBalanceSheetAtTheReportDate_StoresNothing()
+    {
+        var (parent, subsidiary) = await SeedCompanies();
+        await SeedCopy(parent);
+        var subsidiaryCopy = await SeedCopy(subsidiary, reportDate: ReportDate.AddDays(1));
+        await SeedFact(subsidiary, subsidiaryCopy, FinancialFactSource.CompanyFacts, ParentAssets);
+
+        await Extract(subsidiaryCopy);
+
+        (await Snapshot(subsidiary)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Import_CompanyWithoutACopyOfItsOwn_RefusesWhatTheFilersCoverSettles()
+    {
+        var (parent, subsidiary) = await SeedCompanies();
+        var parentCopy = await SeedCopy(parent);
+        await SeedFact(subsidiary, null, FinancialFactSource.CompanyFacts, ParentAssets);
+
+        await Import(subsidiary, ParentFigures());
+        (await Assets(subsidiary)).Should().HaveCount(1, "an unread cover changes nothing stored");
+
+        await Extract(parentCopy);
+        await Import(subsidiary, ParentFigures());
+        (await Assets(subsidiary)).Should().BeEmpty();
+
+        await Import(parent, ParentFigures());
+        (await Assets(parent)).Should().Equal((ParentAssets, FinancialFactSource.CompanyFacts));
+    }
+
+    [Theory]
+    [InlineData(ListedSecurityType.Unknown, 0, 0)]
+    [InlineData(ListedSecurityType.CommonShares, 84_108_789, 0)]
+    public async Task Import_CoRegistrantsLine_KeepsACountOnlyUnderItsOwnCommonTitle(
+        ListedSecurityType title,
+        long shares,
+        double marketCap
+    )
+    {
+        // The line starts with the parent's count and a market cap built on it.
+        var (parent, subsidiary) = await SeedCompanies(title);
+        await SeedCopy(parent);
+        await Extract(await SeedCopy(subsidiary));
+
+        await Import(subsidiary, ParentFigures());
+
+        await using var db = fixture.CreateDbContext();
+        var line = await db.Set<EquitySecurity>()
+            .Where(security => security.EquityIssuerId == subsidiary)
+            .Select(security => new { security.SharesOutstanding, security.MarketCapitalization })
+            .SingleAsync();
+        line.Should().Be(new { SharesOutstanding = shares, MarketCapitalization = marketCap });
+    }
+
+    private async Task<(Guid Parent, Guid Subsidiary)> SeedCompanies(
+        ListedSecurityType subsidiaryTitle = ListedSecurityType.Unknown
+    )
+    {
+        EquityIssuer parent = TestSupport.EquityIssuerSeed.Create(
+            Ticker: "CMS",
+            Name: "CMS Energy",
+            Cik: "811156",
+            FiscalYearEndMonth: 12,
+            FiscalYearEndDay: 31
+        );
+        EquityIssuer subsidiary = TestSupport.EquityIssuerSeed.Create(
+            Ticker: "CMS-PB",
+            Name: "Consumers Energy",
+            Cik: "201533",
+            FiscalYearEndMonth: 12,
+            FiscalYearEndDay: 31,
+            SharesOutStanding: ParentShares,
+            MarketCapitalization: 1_000,
+            ListedSecurityType: subsidiaryTitle
+        );
+        await using var db = fixture.CreateDbContext();
+        db.AddRange(parent, subsidiary);
+        await db.SaveChangesAsync();
+        return (parent.Id, subsidiary.Id);
+    }
+
+    private async Task<Guid> SeedCopy(Guid issuerId, DateOnly? reportDate = null)
+    {
+        var envelope = await System.IO.File.ReadAllBytesAsync(
+            Path.Combine("TestAssets", "Sec", "CombinedCovers", "cms-10q-2026-09-30.htm.gz")
+        );
+        var document = new Document
+        {
+            EquityIssuerId = issuerId,
+            Content = Stored("primary-doc", [0x20]),
+            DocumentType = DocumentType.TenQ,
+            ReportingDate = Filed,
+            ReportingForDate = reportDate ?? ReportDate,
+            AccessionNumber = Accession,
+            XbrlStatus = XbrlCaptureStatus.Captured,
+            XbrlType = XbrlType.InlineIxbrl,
+            XbrlContent = Stored("xbrl-envelope", envelope),
+            XbrlFactsVersion = XbrlFactExtractionService.RegistrantReplayVersion - 1,
+        };
+        await using var db = fixture.CreateDbContext();
+        db.Add(document);
+        await db.SaveChangesAsync();
+        return document.Id;
+    }
+
+    private static File Stored(string name, byte[] bytes) =>
+        new()
+        {
+            Name = name,
+            Extension = "gz",
+            ContentType = "application/gzip",
+            Size = bytes.Length,
+            FileContent = new Equibles.Media.Data.Models.FileContent { Bytes = bytes },
+        };
+
+    private async Task SeedFact(
+        Guid issuerId,
+        Guid? documentId,
+        FinancialFactSource source,
+        decimal value
+    )
+    {
+        await using var db = fixture.CreateDbContext();
+        var concept = await db.Set<FinancialConcept>()
+            .FirstOrDefaultAsync(row => row.Taxonomy == FactTaxonomy.UsGaap && row.Tag == "Assets");
+        if (concept == null)
+            db.Add(
+                concept = new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = "Assets" }
+            );
+        db.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = issuerId,
+                FinancialConcept = concept,
+                DocumentId = documentId,
+                Unit = "USD",
+                PeriodType = FactPeriodType.Instant,
+                PeriodStart = ReportDate,
+                PeriodEnd = ReportDate,
+                Value = value,
+                FiscalYear = 2026,
+                FiscalPeriod = SecFiscalPeriod.Q3,
+                Form = DocumentType.TenQ,
+                FiledDate = Filed,
+                AccessionNumber = Accession,
+                Source = source,
+            }
+        );
+        await db.SaveChangesAsync();
+    }
+
+    private static CompanyFactsResponse ParentFigures()
+    {
+        CompanyFactConcept Concept(string unit, decimal value) =>
+            new()
+            {
+                Label = "Label",
+                Units = new()
+                {
+                    [unit] =
+                    [
+                        new CompanyFactValue
+                        {
+                            End = ReportDate,
+                            Val = value,
+                            Accn = Accession,
+                            Fy = 2026,
+                            Fp = "Q3",
+                            Form = "10-Q",
+                            Filed = Filed,
+                        },
+                    ],
+                },
+            };
+        return new CompanyFactsResponse
+        {
+            Facts = new()
+            {
+                ["us-gaap"] = new() { ["Assets"] = Concept("USD", ParentAssets) },
+                ["dei"] = new()
+                {
+                    ["EntityCommonStockSharesOutstanding"] = Concept("shares", ParentShares),
+                },
+            },
+        };
+    }
+
+    // The import reserves an hour before its next attempt only while one is unfinished, so every call here runs.
+    private async Task Import(Guid issuerId, CompanyFactsResponse response)
+    {
+        var client = Substitute.For<ISecEdgarClient>();
+        client.GetCompanyFacts(Arg.Any<string>()).Returns(response);
+        await using var db = fixture.CreateDbContext();
+        var issuer = await db.Set<EquityIssuer>().SingleAsync(row => row.Id == issuerId);
+        await new FinancialFactsImportService(
+            Scopes(),
+            client,
+            Substitute.For<ILogger<FinancialFactsImportService>>(),
+            Substitute.For<ErrorReporter>(
+                Substitute.For<IServiceScopeFactory>(),
+                Substitute.For<ILogger<ErrorReporter>>()
+            )
+        ).Import(issuer, CancellationToken.None);
+    }
+
+    private async Task Extract(Guid documentId)
+    {
+        await using var db = fixture.CreateDbContext();
+        var document = await db.Set<Document>().SingleAsync(row => row.Id == documentId);
+        var files = Substitute.For<IFileManager>();
+        files.GetContent(Arg.Any<File>()).Returns(call => ((File)call[0]).FileContent.Bytes);
+        await new XbrlFactExtractionService(
+            Scopes(),
+            new InlineXbrlParser(),
+            new StandaloneXbrlParser(),
+            files,
+            Substitute.For<ILogger<XbrlFactExtractionService>>()
+        ).Extract(document, CancellationToken.None);
+        document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        await db.SaveChangesAsync();
+    }
+
+    private async Task<List<(decimal, FinancialFactSource)>> Assets(Guid issuerId)
+    {
+        await using var db = fixture.CreateDbContext();
+        return (
+            await db.Set<FinancialFact>()
+                .Where(fact =>
+                    fact.EquityIssuerId == issuerId
+                    && fact.DimensionsKey == ""
+                    && fact.PeriodEnd == ReportDate
+                    && fact.FinancialConcept.Tag == "Assets"
+                )
+                .Select(fact => new { fact.Value, fact.Source })
+                .ToListAsync()
+        )
+            .Select(fact => (fact.Value, fact.Source))
+            .ToList();
+    }
+
+    private async Task<List<(Guid, decimal, FinancialFactSource)>> Snapshot(Guid issuerId)
+    {
+        await using var db = fixture.CreateDbContext();
+        return (
+            await db.Set<FinancialFact>()
+                .Where(fact => fact.EquityIssuerId == issuerId)
+                .OrderBy(fact => fact.Id)
+                .Select(fact => new
+                {
+                    fact.Id,
+                    fact.Value,
+                    fact.Source,
+                })
+                .ToListAsync()
+        ).Select(fact => (fact.Id, fact.Value, fact.Source)).ToList();
+    }
+
+    private async Task<bool?> FilesAsCoRegistrant(Guid issuerId)
+    {
+        await using var db = fixture.CreateDbContext();
+        return await db.Set<EquityIssuer>()
+            .Where(row => row.Id == issuerId)
+            .Select(row => row.FilesAsCoRegistrant)
+            .SingleAsync();
+    }
+
+    private IServiceScopeFactory Scopes()
+    {
+        var factory = Substitute.For<IServiceScopeFactory>();
+        factory
+            .CreateScope()
+            .Returns(_ =>
+            {
+                var db = fixture.CreateDbContext();
+                _contexts.Add(db);
+                var services = Substitute.For<IServiceProvider>();
+                void Add<T>(T service) => services.GetService(typeof(T)).Returns(service);
+                Add(db);
+                Add(new FinancialConceptRepository(db));
+                Add(new FinancialFactsSyncStatusRepository(db));
+                Add(new DocumentRepository(db));
+                Add(new EquityIssuerRepository(db));
+                Add(new EquityIssuerTickerEvidenceRepository(db));
+                Add(new IssuerSecurityRegistrationRepository(db));
+                Add(new SecTickerDirectoryObservationRepository(db));
+                Add(new IssuerCoverStatementRepository(db));
+                Add<ISharesOutstandingProvider>(
+                    new SharesOutstandingProvider(
+                        new FinancialFactRepository(db),
+                        new FinancialConceptRepository(db),
+                        new StockSplitRepository(db),
+                        equityIssuerRepository: new EquityIssuerRepository(db)
+                    )
+                );
+                var scope = Substitute.For<IServiceScope>();
+                scope.ServiceProvider.Returns(services);
+                return scope;
+            });
+        return factory;
+    }
+}

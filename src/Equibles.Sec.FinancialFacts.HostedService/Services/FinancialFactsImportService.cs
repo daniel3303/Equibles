@@ -48,6 +48,7 @@ public class FinancialFactsImportService
     private readonly int _insertBatchSize;
     private readonly FinancialFactsImportAttempts _attempts;
     private readonly BalanceSheetRefusalGate _refusalGate;
+    private readonly CompanyFactsOwnership _ownership;
 
     public FinancialFactsImportService(
         IServiceScopeFactory scopeFactory,
@@ -68,6 +69,7 @@ public class FinancialFactsImportService
                 NullLogger<BalanceSheetRefusalGate>.Instance,
                 timeProvider
             );
+        _ownership = new CompanyFactsOwnership(scopeFactory);
         _attempts = new FinancialFactsImportAttempts(
             scopeFactory,
             timeProvider ?? TimeProvider.System
@@ -166,6 +168,12 @@ public class FinancialFactsImportService
         if (claim == null)
             return;
         var attemptId = claim.Value;
+
+        // Ahead of every reader below: a refused filing's figures are another company's, so they are no evidence for
+        // this one's calendar, fiscal naming or share count either.
+        var ownership = await _ownership.Withhold(stock, responses, cancellationToken);
+        await RemoveRefusedFacts(stock, ownership.Refused, cancellationToken);
+        await ClearBorrowedShareCounts(stock, cancellationToken);
 
         var annualSpanValues = responses
             .SelectMany(response => response.Facts.Values)
@@ -278,6 +286,53 @@ public class FinancialFactsImportService
         );
     }
 
+    private async Task RemoveRefusedFacts(
+        EquityIssuer stock,
+        IReadOnlyCollection<string> refused,
+        CancellationToken cancellationToken
+    )
+    {
+        if (refused.Count == 0)
+            return;
+        await using var hold = await _refusalGate.Hold(stock.Id, cancellationToken);
+        var removed = await _ownership.RemoveRefused(stock, refused, cancellationToken);
+        if (removed > 0)
+            _logger.LogWarning(
+                "Removed {Count} Company Facts rows of filings another company files for {Ticker} (CIK {Cik})",
+                removed,
+                stock.Presentation?.Listing?.Ticker,
+                stock.Cik
+            );
+    }
+
+    // A company that reports inside its parent's filing lists preferred or debt, and what those lines hold as a share
+    // count is the parent's common, or its own, which its parent owns. UpdateSharesOutstanding only ever replaces a
+    // count, so the borrowed one and the market cap built on it are cleared here.
+    private async Task ClearBorrowedShareCounts(
+        EquityIssuer stock,
+        CancellationToken cancellationToken
+    )
+    {
+        if (stock.FilesAsCoRegistrant != true)
+            return;
+        using var scope = _scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        await dbContext
+            .Set<EquitySecurity>()
+            .Where(security =>
+                security.EquityIssuerId == stock.Id
+                && security.RegistrationType != ListedSecurityType.CommonShares
+                && (security.SharesOutstanding != 0 || security.MarketCapitalization != 0)
+            )
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetProperty(security => security.SharesOutstanding, 0)
+                        .SetProperty(security => security.MarketCapitalization, 0),
+                cancellationToken
+            );
+    }
+
     // Stores how the company names its fiscal year (FiscalYearNaming), read from the annual
     // reports in the payload. A payload without one says nothing, so a stored naming stands;
     // reports that contradict each other clear it, and readers then print the stored year.
@@ -360,8 +415,8 @@ public class FinancialFactsImportService
         if (stock.Presentation?.Listing is not { MarketCountryCode: "US", Active: true })
             return;
         // The cover-page count is the common's; it never belongs on a listed note, preferred,
-        // warrant or right.
-        if (stock.Presentation.Listing.Security.RegistrationType.IsNonEquity())
+        // warrant or right, nor on an untitled line of a company that reports inside its parent's filing.
+        if (stock.Presentation.Listing.Security.HasNoShareCount(stock))
             return;
         using var scope = _scopeFactory.CreateScope();
         var sharesProvider = scope.ServiceProvider.GetRequiredService<ISharesOutstandingProvider>();

@@ -393,7 +393,9 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         if (_currentEvidenceByStock.TryGetValue(cacheKey, out var cached))
             return cached;
 
-        var fact = await ResolveCurrentSharesFact(stock, cancellationToken);
+        var fact = await PresentsBorrowedCount(stock, cancellationToken)
+            ? null
+            : await ResolveCurrentSharesFact(stock, cancellationToken);
         if (fact == null)
         {
             _currentEvidenceByStock[cacheKey] = null;
@@ -416,6 +418,24 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         return evidence;
     }
 
+    // A company that reports inside its parent's filing states a count of common its parent holds; the line it lists
+    // is that common only when a 12(b) title of its own says so.
+    private async Task<bool> PresentsBorrowedCount(
+        EquityIssuer stock,
+        CancellationToken cancellationToken
+    ) =>
+        stock.FilesAsCoRegistrant == true
+        && _equityIssuerRepository != null
+        && !await _equityIssuerRepository
+            .GetAll()
+            .AnyAsync(
+                issuer =>
+                    issuer.Id == stock.Id
+                    && issuer.Presentation.Listing.Security.RegistrationType
+                        == ListedSecurityType.CommonShares,
+                cancellationToken
+            );
+
     public async Task<Dictionary<Guid, CurrentSharesOutstanding>> GetPostClosingShareCounts(
         IReadOnlyCollection<Guid> issuerIds,
         CancellationToken cancellationToken = default
@@ -434,7 +454,14 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         var issuers = await _equityIssuerRepository
             .GetAll()
             .AsNoTracking()
-            .Where(issuer => distinctIds.Contains(issuer.Id))
+            .Where(issuer =>
+                distinctIds.Contains(issuer.Id)
+                && (
+                    issuer.FilesAsCoRegistrant != true
+                    || issuer.Presentation.Listing.Security.RegistrationType
+                        == ListedSecurityType.CommonShares
+                )
+            )
             .Select(issuer => new
             {
                 issuer.Id,
@@ -513,7 +540,9 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         CancellationToken cancellationToken = default
     )
     {
-        var fact = await ResolveCurrentSharesFact(stock, cancellationToken);
+        var fact = await PresentsBorrowedCount(stock, cancellationToken)
+            ? null
+            : await ResolveCurrentSharesFact(stock, cancellationToken);
         if (fact == null)
             return null;
 

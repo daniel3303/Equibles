@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Xml;
 using System.Xml.Linq;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Core.AutoWiring;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 
@@ -114,9 +115,7 @@ public class StandaloneXbrlParser
         {
             if (
                 element.Name.LocalName != "CurrentFiscalYearEndDate"
-                || !Uri.TryCreate(element.Name.NamespaceName, UriKind.Absolute, out var ns)
-                || ns.Host != "xbrl.sec.gov"
-                || !ns.AbsolutePath.StartsWith("/dei/", StringComparison.Ordinal)
+                || !IsSecDeiNamespace(element.Name.NamespaceName)
                 || (string)element.Attribute(XsiNil) is "true" or "1"
                 || !contexts.TryGetValue(
                     (string)element.Attribute("contextRef") ?? "",
@@ -138,6 +137,59 @@ public class StandaloneXbrlParser
         }
         return observations;
     }
+
+    /// <summary>
+    /// The registrants the instance's <c>dei:EntityCentralIndexKey</c> and <c>dei:EntityFileNumber</c> facts name:
+    /// the filer on the contexts without a segment, each co-registrant under its legal-entity member.
+    /// </summary>
+    public FilingRegistrants ParseRegistrants(string xml)
+    {
+        var root = string.IsNullOrWhiteSpace(xml) ? null : LoadInstance(xml);
+        if (root == null)
+            return new FilingRegistrants();
+        var contexts = BuildContextMap(root);
+        var filerCiks = new HashSet<string>(StringComparer.Ordinal);
+        var filerFileNumbers = new HashSet<string>(StringComparer.Ordinal);
+        var memberCiks = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var memberFileNumbers = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var element in root.Elements())
+        {
+            var isCik = element.Name.LocalName == "EntityCentralIndexKey";
+            if (
+                (!isCik && element.Name.LocalName != "EntityFileNumber")
+                || !IsSecDeiNamespace(element.Name.NamespaceName)
+                || (string)element.Attribute(XsiNil) is "true" or "1"
+                || !contexts.TryGetValue(
+                    (string)element.Attribute("contextRef") ?? "",
+                    out var context
+                )
+            )
+                continue;
+            var value = isCik ? CikNormalizer.Canonicalize(element.Value) : element.Value.Trim();
+            if (string.IsNullOrEmpty(value))
+                continue;
+            if (context.Dimensions.Count == 0)
+                (isCik ? filerCiks : filerFileNumbers).Add(value);
+            else if (context.Dimensions is [{ Axis: "dei:LegalEntityAxis" } entity])
+            {
+                var values = isCik ? memberCiks : memberFileNumbers;
+                if (!values.TryGetValue(entity.Member, out var stated))
+                    values[entity.Member] = stated = new HashSet<string>(StringComparer.Ordinal);
+                stated.Add(value);
+            }
+        }
+        return CoverRegistrants.BuildFiling(
+            filerCiks.Count == 1 ? filerCiks.Single() : null,
+            filerFileNumbers,
+            memberCiks,
+            memberFileNumbers
+        );
+    }
+
+    private static bool IsSecDeiNamespace(string namespaceName) =>
+        Uri.TryCreate(namespaceName, UriKind.Absolute, out var ns)
+        && ns.Host == "xbrl.sec.gov"
+        && ns.AbsolutePath.StartsWith("/dei/", StringComparison.Ordinal);
 
     private static Dictionary<string, ParsedContext> BuildContextMap(XElement root)
     {

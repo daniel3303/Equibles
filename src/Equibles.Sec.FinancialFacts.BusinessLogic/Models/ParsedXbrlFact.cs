@@ -75,4 +75,27 @@ public class ParsedXbrlFact
 
     /// <summary>True when <see cref="Unit"/> is not the filed one (<c>PerShareCurrency</c>).</summary>
     public bool HasRestatedUnit { get; init; }
+
+    /// <summary>The same fact read under other dimensions, by the entity its new context speaks for.</summary>
+    public ParsedXbrlFact WithDimensions(
+        List<ParsedXbrlDimension> dimensions,
+        string consolidatedCik
+    ) =>
+        new()
+        {
+            ConsolidatedCik = consolidatedCik,
+            ConsolidatedLei = ConsolidatedLei,
+            Taxonomy = Taxonomy,
+            Tag = Tag,
+            Namespace = Namespace,
+            Unit = Unit,
+            Value = Value,
+            IsInstant = IsInstant,
+            PeriodStart = PeriodStart,
+            PeriodEnd = PeriodEnd,
+            Dimensions = dimensions,
+            Decimals = Decimals,
+            ChosenAmongRoundings = ChosenAmongRoundings,
+            HasRestatedUnit = HasRestatedUnit,
+        };
 }

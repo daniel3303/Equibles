@@ -23,6 +23,38 @@ internal sealed class CoverRegistrants
     /// <summary>The file numbers of the co-registrant members the cover names by file number only.</summary>
     public HashSet<string> FileNumbersWithoutCik { get; init; } = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Every member the cover describes with the identifiers it states for it, the ones <see cref="Members"/> leaves
+    /// out because they restate the filer's CIK included.
+    /// </summary>
+    public FilingRegistrants Filing { get; init; } = new();
+
+    internal static FilingRegistrants BuildFiling(
+        string filerCik,
+        HashSet<string> filerFileNumbers,
+        Dictionary<string, HashSet<string>> memberCiks,
+        Dictionary<string, HashSet<string>> memberFileNumbers
+    ) =>
+        new()
+        {
+            FilerCik = filerCik,
+            Members = memberCiks
+                .Keys.Union(memberFileNumbers.Keys)
+                .Order(StringComparer.Ordinal)
+                .Select(member => new FilingRegistrantMember
+                {
+                    Member = member,
+                    Ciks = (memberCiks.GetValueOrDefault(member) ?? [])
+                        .Order(StringComparer.Ordinal)
+                        .ToList(),
+                    FileNumbers = (memberFileNumbers.GetValueOrDefault(member) ?? [])
+                        .Except(filerFileNumbers)
+                        .Order(StringComparer.Ordinal)
+                        .ToList(),
+                })
+                .ToList(),
+        };
+
     public CoverRegistrantSet ToSet() =>
         new()
         {

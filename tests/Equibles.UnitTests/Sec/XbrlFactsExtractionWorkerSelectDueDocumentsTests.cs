@@ -200,6 +200,45 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             .BeEmpty();
     }
 
+    // Every periodic report several issuers store re-reads once so each keeps its own figures, also one an earlier
+    // version gave up on; a filing stored once, a current report or a copy read at that version stays put.
+    [Theory]
+    [InlineData(XbrlFactExtractionService.RegistrantReplayVersion - 1, "TenQ", true, 0, true)]
+    [InlineData(
+        XbrlFactExtractionService.RegistrantReplayVersion - 1,
+        "TenKa",
+        true,
+        Document.MaxXbrlFactsAttempts,
+        true
+    )]
+    [InlineData(XbrlFactExtractionService.RegistrantReplayVersion - 1, "TenQ", false, 0, false)]
+    [InlineData(XbrlFactExtractionService.RegistrantReplayVersion - 1, "EightK", true, 0, false)]
+    [InlineData(XbrlFactExtractionService.RegistrantReplayVersion, "TenQ", true, 0, false)]
+    public void SelectDueDocuments_SharedPeriodicReport_IsReplayedForItsRegistrants(
+        int version,
+        string form,
+        bool storedByAnotherIssuer,
+        int attempts,
+        bool due
+    )
+    {
+        var copy = Filing(version, form, "2021-03-01");
+        copy.AccessionNumber = "0000827052-21-000015";
+        copy.XbrlFactsAttempts = attempts;
+        var other = Filing(XbrlFactExtractionService.CurrentVersion, form, "2021-03-01");
+        other.EquityIssuerId = Guid.NewGuid();
+        other.AccessionNumber = storedByAnotherIssuer ? copy.AccessionNumber : "another";
+
+        XbrlFactsExtractionWorker
+            .SelectDueDocuments(
+                new[] { copy, other }.AsQueryable(),
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+                Array.Empty<IssuerSecurityRegistration>().AsQueryable()
+            )
+            .Should()
+            .HaveCount(due ? 1 : 0);
+    }
+
     // Recent inline Form 8-K / 8-K/A filings replay once for cover-page rename extraction; older
     // 8-Ks and other forms stay out of the bounded window.
     [Theory]

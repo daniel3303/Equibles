@@ -164,6 +164,12 @@ public class ShortSqueezeScoreManager
     /// </summary>
     public static readonly Expression<Func<EquityIssuer, bool>> SqueezeCandidateListing = s =>
         !NonEquityListingTypes.Contains(s.Presentation.Listing.Security.RegistrationType)
+        // An untitled line of a company that reports inside its parent's filing is no common either
+        // (ListedSecurityTypeExtensions.HasNoShareCount).
+        && !(
+            s.FilesAsCoRegistrant == true
+            && s.Presentation.Listing.Security.RegistrationType != ListedSecurityType.CommonShares
+        )
         && !(
             s.Presentation.Listing.Security.RegistrationType == ListedSecurityType.Units
             && s.Sic == CommodityTrustSic

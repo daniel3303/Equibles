@@ -13,6 +13,9 @@ public class InlineXbrlParseResult
 
     /// <summary>The registrants the cover names.</summary>
     public CoverRegistrantSet CoverRegistrants { get; set; } = new();
+
+    /// <summary>Which registrant each part of the filing speaks for (<see cref="RegistrantOwnership"/>).</summary>
+    public FilingRegistrants Registrants { get; set; } = new();
     public List<ParsedRegistrantCover> RegistrantCovers { get; set; } = [];
     public List<ParsedCoverNameChange> CoverNameChanges { get; set; } = [];
 }

@@ -287,6 +287,28 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     && other.EquityIssuerId != d.EquityIssuerId
                 )
             )
+            // A periodic report several issuers store re-reads once so each keeps only its own figures, also where an
+            // earlier version gave up on it.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.RegistrantReplayVersion
+                && (
+                    d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                    || d.XbrlFactsAttemptVersion < XbrlFactExtractionService.RegistrantReplayVersion
+                )
+                && d.AccessionNumber != null
+                // XbrlFactExtractionService.DomesticPeriodicForms, spelled out for EF.
+                && (
+                    d.DocumentType == DocumentType.TenQ
+                    || d.DocumentType == DocumentType.TenQa
+                    || d.DocumentType == DocumentType.TenK
+                    || d.DocumentType == DocumentType.TenKa
+                )
+                && documents.Any(other =>
+                    other.AccessionNumber != null
+                    && other.AccessionNumber == d.AccessionNumber
+                    && other.EquityIssuerId != d.EquityIssuerId
+                )
+            )
             || (
                 d.XbrlFactsVersion < XbrlFactExtractionService.PeriodicReplayVersion
                 && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
