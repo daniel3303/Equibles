@@ -41,34 +41,23 @@ public class OverTheCounterLineStarts
     )
     {
         var codes = EquityMarketCatalog.UsOverTheCounterCodes;
-        var lines = (
-            await _listings
-                .GetAll()
-                .AsNoTracking()
-                .Where(listing =>
-                    codes.Contains(listing.MarketIdentifierCode)
-                    && listing.Ticker != null
-                    && listing.Security.Isin != null
-                    && (listingIds.Length == 0 || listingIds.Contains(listing.Id))
-                )
-                .Select(listing => new
-                {
-                    listing.Id,
-                    listing.Ticker,
-                    listing.Security.Isin,
-                })
-                .ToListAsync(cancellationToken)
-        )
-            .Select(line =>
-                (
-                    line.Id,
-                    Symbol: FailToDeliverCusipSpan.SymbolKey(line.Ticker),
-                    Cusip: InternationalSecurityIdentifiers.EmbeddedCusip(line.Isin)
-                )
+        var lines = await _listings
+            .GetAll()
+            .AsNoTracking()
+            .Where(listing =>
+                codes.Contains(listing.MarketIdentifierCode)
+                && listing.Ticker != null
+                && listing.Security.Isin != null
+                && (listingIds.Length == 0 || listingIds.Contains(listing.Id))
             )
-            .Where(line => line.Cusip != null)
-            .ToList();
-        var symbols = lines.Select(line => line.Symbol).Distinct().ToList();
+            .Select(listing => new
+            {
+                listing.Id,
+                listing.Ticker,
+                listing.Security.Isin,
+            })
+            .ToListAsync(cancellationToken);
+        var symbols = lines.ConvertAll(line => FailToDeliverCusipSpan.SymbolKey(line.Ticker));
         var settled = (
             await _spans
                 .GetAll()
@@ -80,7 +69,11 @@ public class OverTheCounterLineStarts
         var starts = new Dictionary<Guid, DateOnly>();
         foreach (var line in lines)
         {
-            if (Start(line.Cusip, settled[line.Symbol].ToList()) is { } start)
+            var cusip = InternationalSecurityIdentifiers.EmbeddedCusip(line.Isin);
+            if (cusip == null)
+                continue;
+            var spans = settled[FailToDeliverCusipSpan.SymbolKey(line.Ticker)].ToList();
+            if (Start(cusip, spans) is { } start)
                 starts[line.Id] = start;
         }
         return starts;

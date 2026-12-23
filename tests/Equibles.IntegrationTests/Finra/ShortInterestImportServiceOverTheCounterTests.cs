@@ -31,9 +31,7 @@ namespace Equibles.IntegrationTests.Finra;
 public class ShortInterestImportServiceOverTheCounterTests : ParadeDbMcpTestBase
 {
     // Past the correction lookback, so the import asks FINRA only for what a date lacks.
-    private static readonly DateOnly Older = DateOnly
-        .FromDateTime(DateTime.UtcNow)
-        .AddDays(-60);
+    private static readonly DateOnly Older = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-60);
 
     private int _cik;
 

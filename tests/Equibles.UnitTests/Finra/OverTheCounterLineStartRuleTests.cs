@@ -20,9 +20,7 @@ public class OverTheCounterLineStartRuleTests
     [InlineData(0)]
     [InlineData(40)]
     public void Start_AnIdentifierStillSettlingOnOrAfterTheFirstDay_MovesPastItsLastDay(int days) =>
-        Start(Other(First.AddYears(-3), First.AddDays(days)))
-            .Should()
-            .Be(First.AddDays(days + 1));
+        Start(Other(First.AddYears(-3), First.AddDays(days))).Should().Be(First.AddDays(days + 1));
 
     [Theory]
     [InlineData(0)]
@@ -31,13 +29,13 @@ public class OverTheCounterLineStartRuleTests
         Start(Other(First.AddYears(1), Last.AddDays(days))).Should().BeNull();
 
     [Fact]
-    public void Start_SeveralOtherIdentifiers_TheLastOneDecides() =>
-        Start(
-                Other(First.AddYears(-3), First.AddDays(9)),
-                Other(First.AddYears(-2), First.AddDays(3))
-            )
-            .Should()
-            .Be(First.AddDays(10));
+    public void Start_SeveralOtherIdentifiers_TheLastOneDecides()
+    {
+        var later = Other(First.AddYears(-3), First.AddDays(9));
+        var earlier = Other(First.AddYears(-2), First.AddDays(3));
+
+        Start(later, earlier).Should().Be(First.AddDays(10));
+    }
 
     [Fact]
     public void Start_NoSpanOfItsOwn_IsNone() =>

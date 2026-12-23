@@ -2197,9 +2197,7 @@ public class FtdImportService
             )
                 continue;
 
-            var presentationSymbol = FailToDeliverCusipSpan.SymbolKey(
-                candidate.PresentationTicker
-            );
+            var presentationSymbol = FailToDeliverCusipSpan.SymbolKey(candidate.PresentationTicker);
             var cusipSpans = spansByCusip[candidate.Cusip].ToList();
             var presentationSpan = cusipSpans.FirstOrDefault(span =>
                 span.Symbol == presentationSymbol
