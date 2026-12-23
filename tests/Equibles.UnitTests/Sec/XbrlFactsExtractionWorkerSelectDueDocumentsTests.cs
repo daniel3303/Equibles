@@ -1,4 +1,5 @@
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
@@ -308,7 +309,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             .BeEmpty();
     }
 
-    // The filing behind a stored 12(b) row naming a right re-reads once, whatever its form or age; one behind any
+    // The filing behind a stored 12(b) row naming a right, or titled just "Common", re-reads once, whatever its form or age; one behind any
     // other title, or stored for another issuer, stays put.
     [Theory]
     [InlineData(
@@ -330,7 +331,12 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         true,
         false
     )]
-    public void SelectDueDocuments_FilingBehindAStoredRightTitle_IsReplayed(
+    [InlineData(BareCommonTitle.ReadInFullVersion - 1, "Common", true, true)]
+    [InlineData(BareCommonTitle.ReadInFullVersion - 1, "COMMON", true, true)]
+    [InlineData(BareCommonTitle.ReadInFullVersion - 1, "Common Units", true, false)]
+    [InlineData(BareCommonTitle.ReadInFullVersion - 1, "Common", false, false)]
+    [InlineData(BareCommonTitle.ReadInFullVersion, "Common", true, false)]
+    public void SelectDueDocuments_FilingBehindAStoredTitleToReadAgain_IsReplayed(
         int version,
         string title,
         bool ofTheSameIssuer,

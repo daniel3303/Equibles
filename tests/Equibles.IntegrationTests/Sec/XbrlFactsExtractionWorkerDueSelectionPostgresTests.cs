@@ -102,17 +102,19 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
             .BeEquivalentTo([annual.Id, interim.Id, esef.Id, esefInterim.Id]);
     }
 
-    // The title test translates, and picks an 8-K no other replay reaches while its neighbours stay put.
+    // The title tests translate, and pick 8-Ks no other replay reaches while their neighbours stay put.
     [Fact]
-    public async Task SelectDueDocuments_FilingBehindAStoredRightTitle_IsDue()
+    public async Task SelectDueDocuments_FilingBehindAStoredTitleToReadAgain_IsDue()
     {
         var right = await SeedCapturedFiling("RIGHT", "0000000009-26-000001");
         var share = await SeedCapturedFiling("SHARE", "0000000010-26-000001");
+        var common = await SeedCapturedFiling("PLAIN", "0000000011-26-000001");
         foreach (
             var (document, title) in new[]
             {
                 (right, "Rights to Purchase Preferred Stock"),
                 (share, "Common Stock"),
+                (common, "COMMON"),
             }
         )
         {
@@ -136,7 +138,7 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
             DbContext.Set<IssuerSecurityRegistration>()
         );
 
-        (await due.Select(d => d.Id).ToListAsync()).Should().Equal(right.Id);
+        (await due.Select(d => d.Id).ToListAsync()).Should().BeEquivalentTo([right.Id, common.Id]);
     }
 
     [Fact]

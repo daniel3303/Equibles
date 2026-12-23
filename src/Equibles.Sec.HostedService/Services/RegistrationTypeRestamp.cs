@@ -1,5 +1,7 @@
 using Equibles.CommonStocks.Data.Models;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.HostedService.Services;
@@ -25,14 +27,32 @@ public static class RegistrationTypeRestamp
                 security.Id,
                 security.RegistrationTitle,
                 security.RegistrationType,
+                security.EquityIssuerId,
             })
             .ToListAsync(cancellationToken);
+
+        // The title "Common" is a share only when it is the whole of what was filed, so a row an earlier
+        // extraction stored waits until its filing has been read again.
+        var readInFull = (
+            await BareCommonTitle
+                .ReadInFull(
+                    dbContext.Set<IssuerSecurityRegistration>().AsNoTracking(),
+                    dbContext.Set<Document>()
+                )
+                .Select(row => row.EquityIssuerId)
+                .ToListAsync(cancellationToken)
+        ).ToHashSet();
 
         var restamped = 0;
         foreach (var row in stored)
         {
             var classified = ListedSecurityClassifier.Classify(row.RegistrationTitle);
             if (classified == row.RegistrationType)
+                continue;
+            if (
+                BareCommonTitle.Is(row.RegistrationTitle)
+                && !readInFull.Contains(row.EquityIssuerId)
+            )
                 continue;
             // Conditioned on the values just read, so a filing extracted meanwhile keeps its own stamp.
             restamped += await securities

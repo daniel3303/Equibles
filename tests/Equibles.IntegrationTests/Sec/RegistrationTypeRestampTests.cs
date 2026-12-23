@@ -1,5 +1,8 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.HostedService.Services;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
@@ -10,7 +13,7 @@ namespace Equibles.IntegrationTests.Sec;
 /// A stored filed type is written only when a new filing is extracted, so an issuer that stopped
 /// filing keeps whatever the classifier said years ago. Pins that the re-stamp brings such rows to
 /// the current classification (an exchange-traded note stored as Other becomes debt, a share filed
-/// as "Common" becomes common shares) and leaves rows that already agree untouched.
+/// as "Common" becomes common shares once its filing was read in full) and leaves rows that already agree untouched.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
@@ -45,7 +48,15 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
             Ticker: "NOTE",
             ListedSecurityType: ListedSecurityType.Other
         );
-        DbContext.AddRange(note, common, plainlyTitled, untitled);
+        var notReadInFull = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "3",
+            Ticker: "PART",
+            ListedSecurityType: ListedSecurityType.Other,
+            ListedSecurityTitle: "Common"
+        );
+        DbContext.AddRange(note, common, plainlyTitled, untitled, notReadInFull);
+        SeedCommonCover(plainlyTitled, "PFS", BareCommonTitle.ReadInFullVersion);
+        SeedCommonCover(notReadInFull, "PART", BareCommonTitle.ReadInFullVersion - 1);
         await DbContext.SaveChangesAsync();
 
         (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(2);
@@ -63,5 +74,36 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
         types[common.Id].Should().Be(ListedSecurityType.CommonShares);
         types[plainlyTitled.Id].Should().Be(ListedSecurityType.CommonShares);
         types[untitled.Id].Should().Be(ListedSecurityType.Other);
+        types[notReadInFull.Id].Should().Be(ListedSecurityType.Other);
+    }
+
+    private void SeedCommonCover(EquityIssuer issuer, string symbol, int version)
+    {
+        var filing = new Document
+        {
+            EquityIssuerId = issuer.Id,
+            Content = new Equibles.Media.Data.Models.File
+            {
+                Name = "filing",
+                Extension = "txt",
+                ContentType = "text/plain",
+            },
+            DocumentType = DocumentType.EightK,
+            ReportingDate = new DateOnly(2026, 4, 15),
+            ReportingForDate = new DateOnly(2026, 4, 15),
+            AccessionNumber = $"{issuer.Cik}-26-1",
+            XbrlFactsVersion = version,
+        };
+        DbContext.Add(filing);
+        DbContext.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = issuer.Id,
+                TradingSymbol = symbol,
+                Title = "Common",
+                AccessionNumber = filing.AccessionNumber,
+                FiledDate = filing.ReportingDate,
+            }
+        );
     }
 }

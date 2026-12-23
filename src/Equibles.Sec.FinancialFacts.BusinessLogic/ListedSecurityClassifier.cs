@@ -193,9 +193,8 @@ public static class ListedSecurityClassifier
         if (string.IsNullOrWhiteSpace(securityTitle))
             return ListedSecurityType.Unknown;
 
-        // Some companies file their common stock under this one word. The whole title must be it: "Class A Common" or
-        // "Common (…)" leaves open what the listed security is, so those stay with the rules below.
-        if (securityTitle.Trim().Equals("Common", StringComparison.OrdinalIgnoreCase))
+        // Some companies file their common stock under this one word; any longer title stays with the rules below.
+        if (BareCommonTitle.Is(securityTitle))
             return ListedSecurityType.CommonShares;
 
         var title = WithoutRiderTails(Parenthetical.Replace(securityTitle, " "));

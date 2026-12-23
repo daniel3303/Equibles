@@ -13,6 +13,12 @@ public class ParsedSecurityListing
     public string ExchangeName { get; set; }
 
     /// <summary>
+    /// True when the filing starts a title for the row but its continuation cannot be followed to the end.
+    /// <see cref="Title"/> is then null: the part found could name another kind of security.
+    /// </summary>
+    public bool IsTitleIncomplete { get; set; }
+
+    /// <summary>
     /// The CIK the row's context names as its entity, or null when the context is missing, repeated
     /// or not under the SEC scheme. A combined filing names the filer CIK on every context.
     /// </summary>

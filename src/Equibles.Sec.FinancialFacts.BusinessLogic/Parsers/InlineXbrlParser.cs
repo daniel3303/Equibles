@@ -124,21 +124,39 @@ public partial class InlineXbrlParser
         var units = BuildUnitMap(document);
         var namespaces = BuildNamespaceMap(document);
 
+        var continuations = new ContinuationReader(document);
+
         var facts = new List<ParsedXbrlFact>();
         foreach (var element in FindByLocalName(document, NonFractionLocalName))
         {
             if (TryParseFact(element, contexts, units, namespaces, out var fact))
                 facts.Add(fact);
         }
-        var registrants = ReadCoverRegistrants(document, contexts, namespaces);
+        var registrants = ReadCoverRegistrants(document, contexts, namespaces, continuations);
         return new InlineXbrlParseResult
         {
             Facts = facts,
-            CoverListings = ExtractCoverListings(document, contexts, namespaces, registrants),
+            CoverListings = ExtractCoverListings(
+                document,
+                contexts,
+                namespaces,
+                registrants,
+                continuations
+            ),
             CoverRegistrants = registrants.ToSet(),
-            FiscalYearEnds = ExtractFiscalYearEnds(document, contexts, namespaces),
-            RegistrantCovers = ExtractRegistrantCovers(document, contexts, namespaces),
-            CoverNameChanges = ExtractCoverNameChanges(document, contexts, namespaces),
+            FiscalYearEnds = ExtractFiscalYearEnds(document, contexts, namespaces, continuations),
+            RegistrantCovers = ExtractRegistrantCovers(
+                document,
+                contexts,
+                namespaces,
+                continuations
+            ),
+            CoverNameChanges = ExtractCoverNameChanges(
+                document,
+                contexts,
+                namespaces,
+                continuations
+            ),
         };
     }
 
@@ -150,7 +168,8 @@ public partial class InlineXbrlParser
     private static List<ParsedRegistrantCover> ExtractRegistrantCovers(
         IDocument document,
         Dictionary<string, ParsedContext> contexts,
-        Dictionary<string, string> namespaces
+        Dictionary<string, string> namespaces,
+        ContinuationReader continuations
     )
     {
         var fileNumbers = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
@@ -179,7 +198,7 @@ public partial class InlineXbrlParser
 
             if (parts[1] == EntityFileNumberName)
             {
-                var fileNumber = CollapseWhitespace(element.TextContent);
+                var fileNumber = continuations.ReadValue(element);
                 if (fileNumber == null)
                     continue;
                 if (!fileNumbers.TryGetValue(cik, out var numbers))
@@ -219,7 +238,8 @@ public partial class InlineXbrlParser
     private static List<ParsedCoverNameChange> ExtractCoverNameChanges(
         IDocument document,
         Dictionary<string, ParsedContext> contexts,
-        Dictionary<string, string> namespaces
+        Dictionary<string, string> namespaces,
+        ContinuationReader continuations
     )
     {
         var nameElements = new List<(IElement Element, string LocalName, ParsedContext Context)>();
@@ -263,7 +283,12 @@ public partial class InlineXbrlParser
         foreach (var (element, localName, context) in nameElements)
         {
             var cik = context.ConsolidatedCik;
-            var resolved = ResolveDisplayedCoverName(element, hiddenDisplayById, out var ambiguous);
+            var resolved = ResolveDisplayedCoverName(
+                element,
+                hiddenDisplayById,
+                continuations,
+                out var ambiguous
+            );
             var target = localName == EntityRegistrantName ? registrantsByCik : formersByCik;
             if (!target.TryGetValue(cik, out var accumulator))
                 target[cik] = accumulator = new CoverNameAccumulator();
@@ -310,6 +335,7 @@ public partial class InlineXbrlParser
     private static string ResolveDisplayedCoverName(
         IElement element,
         Dictionary<string, List<string>> hiddenDisplayById,
+        ContinuationReader continuations,
         out bool ambiguous
     )
     {
@@ -339,7 +365,7 @@ public partial class InlineXbrlParser
                     return distinctByKey.Values.Single();
             }
         }
-        return CollapseWhitespace(element.TextContent);
+        return continuations.ReadValue(element);
     }
 
     private static Dictionary<string, List<string>> BuildHiddenDisplayMap(IDocument document) =>
@@ -486,7 +512,8 @@ public partial class InlineXbrlParser
     private static List<ParsedFiscalYearEnd> ExtractFiscalYearEnds(
         IDocument document,
         Dictionary<string, ParsedContext> contexts,
-        Dictionary<string, string> namespaces
+        Dictionary<string, string> namespaces,
+        ContinuationReader continuations
     )
     {
         var observations = new List<ParsedFiscalYearEnd>();
@@ -529,7 +556,7 @@ public partial class InlineXbrlParser
                 continue;
             if (
                 !FiscalYearEndValueParser.TryParse(
-                    element.TextContent,
+                    continuations.ReadValue(element),
                     out var date,
                     formatParts?.Last(),
                     formatParts?.Length == 2 ? ResolveNamespace(element, formatParts[0]) : null
@@ -558,7 +585,8 @@ public partial class InlineXbrlParser
     /// the table's rows. The resolved context only names whose security a row is
     /// (its entity CIK and any legal-entity member); a row whose context is
     /// missing still becomes a listing. Only groups that carry a title become
-    /// listings; a repeated rendering of the same fact in a context keeps the
+    /// listings, one whose title breaks off (<see cref="ParsedSecurityListing.IsTitleIncomplete"/>)
+    /// without it; a repeated rendering of the same fact in a context keeps the
     /// first non-empty value. The one row read without tags is the share a tagged
     /// right is attached to (<see cref="UntaggedShareRow"/>).
     /// </summary>
@@ -566,12 +594,14 @@ public partial class InlineXbrlParser
         IDocument document,
         Dictionary<string, ParsedContext> contexts,
         Dictionary<string, string> namespaces,
-        CoverRegistrants registrants
+        CoverRegistrants registrants,
+        ContinuationReader continuations
     )
     {
         var byContext = new Dictionary<string, ParsedSecurityListing>(StringComparer.Ordinal);
         var contextOrder = new List<string>();
         var titleElements = new Dictionary<ParsedSecurityListing, IElement>();
+        var broken = new HashSet<(ParsedSecurityListing Listing, string Name)>();
 
         foreach (var element in FindByLocalName(document, NonNumericLocalName))
         {
@@ -602,8 +632,8 @@ public partial class InlineXbrlParser
             if (string.IsNullOrEmpty(contextRef))
                 continue;
 
-            var text = CollapseWhitespace(element.TextContent);
-            if (string.IsNullOrEmpty(text))
+            var text = continuations.ReadValue(element, out var isBroken);
+            if (text == null && !isBroken)
                 continue;
 
             if (!byContext.TryGetValue(contextRef, out var listing))
@@ -615,9 +645,15 @@ public partial class InlineXbrlParser
                 contextOrder.Add(contextRef);
             }
 
-            if (isTitle)
+            // The first rendering decides the value, so one that breaks off is not replaced by a later one,
+            // which may belong to another row the filer tagged in the same context.
+            if (isBroken)
+                broken.Add((listing, name.ToLowerInvariant()));
+            if (broken.Contains((listing, name.ToLowerInvariant())))
+                listing.IsTitleIncomplete |= isTitle && listing.Title == null;
+            else if (isTitle)
             {
-                listing.Title ??= text;
+                listing.Title ??= WithUntaggedWords(element, text);
                 titleElements.TryAdd(listing, element);
             }
             else if (isSymbol)
@@ -635,6 +671,9 @@ public partial class InlineXbrlParser
             .Where(share => share != null)
             .ToList();
         listings.AddRange(untaggedShares);
+        listings.AddRange(
+            contextOrder.Select(id => byContext[id]).Where(listing => listing.IsTitleIncomplete)
+        );
         return listings;
     }
 
@@ -727,7 +766,8 @@ public partial class InlineXbrlParser
     private static CoverRegistrants ReadCoverRegistrants(
         IDocument document,
         Dictionary<string, ParsedContext> contexts,
-        Dictionary<string, string> namespaces
+        Dictionary<string, string> namespaces,
+        ContinuationReader continuations
     )
     {
         var filerCiks = new HashSet<string>(StringComparer.Ordinal);
@@ -749,7 +789,7 @@ public partial class InlineXbrlParser
             if (contextRef == null || !contexts.TryGetValue(contextRef, out var context))
                 continue;
             var isCik = parts[1] == EntityCentralIndexKeyName;
-            var value = CollapseWhitespace(element.TextContent);
+            var value = continuations.ReadValue(element);
             if (isCik)
                 value = CikNormalizer.Canonicalize(value);
             if (value == null)

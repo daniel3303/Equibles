@@ -343,6 +343,19 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     && r.Title.ToLower().Contains("right")
                 )
             )
+            // The filing behind a stored 12(b) row titled just "Common" re-reads once: the word is a share only
+            // when nothing follows it, and an earlier version may have stored the start of a longer title.
+            || (
+                d.XbrlFactsVersion < BareCommonTitle.ReadInFullVersion
+                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && d.AccessionNumber != null
+                && registrations.Any(r =>
+                    r.AccessionNumber != null
+                    && r.AccessionNumber == d.AccessionNumber
+                    && r.EquityIssuerId == d.EquityIssuerId
+                    && r.Title.Trim().ToLower() == "common"
+                )
+            )
             || checkpoints.Any(s =>
                 s.EquityIssuerId == d.EquityIssuerId
                 && s.CalendarEvidenceFingerprint != null

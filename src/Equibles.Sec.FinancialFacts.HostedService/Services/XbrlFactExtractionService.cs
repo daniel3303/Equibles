@@ -104,7 +104,10 @@ public class XbrlFactExtractionService
     // captured periodic financial report, ESEF reports annual or not included (PrecisionReplayVersion).
     // Version 18: a right registered under a share's own symbol no longer names that share's line (AttachedRight).
     // The replay is every filing a stored 12(b) row naming a right was read from (RightTitleReplayVersion).
-    public const int CurrentVersion = 18;
+    // Version 21: a cover title split over continuation fragments, or tagged at its first word only, is read to
+    // its end. The replay is every filing a stored 12(b) row titled just "Common" was read from
+    // (BareCommonTitle). Versions 19 and 20 are left to other changes.
+    public const int CurrentVersion = BareCommonTitle.ReadInFullVersion;
 
     /// <summary>The version the filings behind stored 12(b) rows naming a right were last re-read at.</summary>
     public const int RightTitleReplayVersion = 18;
@@ -1032,7 +1035,14 @@ public class XbrlFactExtractionService
                 && !string.IsNullOrWhiteSpace(listing.Title)
             )
             .ToList();
-        if (titled.Count == 0)
+        // The filing names these symbols but its title for them breaks off, so a row an earlier version stored
+        // from it may hold the first part alone and is withdrawn below.
+        var untitledSymbols = listings
+            .Where(listing => listing.IsTitleIncomplete)
+            .Select(listing => NormalizeTradingSymbol(listing.TradingSymbol))
+            .Where(symbol => symbol != null)
+            .ToList();
+        if (titled.Count == 0 && untitledSymbols.Count == 0)
             return;
 
         using var scope = _scopeFactory.CreateScope();
@@ -1082,7 +1092,9 @@ public class XbrlFactExtractionService
             await evidenceRepository
                 .GetAll()
                 .Where(row =>
-                    row.SourceDocumentId == document.Id && !ownSymbols.Contains(row.Ticker)
+                    row.SourceDocumentId == document.Id
+                    && !ownSymbols.Contains(row.Ticker)
+                    && !untitledSymbols.Contains(row.Ticker)
                 )
                 .ToListAsync(cancellationToken)
         );
@@ -1162,10 +1174,26 @@ public class XbrlFactExtractionService
             row.FiledDate = document.ReportingDate;
         }
 
-        // Apply a filed classification only to the explicitly selected native security.
+        // Apply a filed classification only to the explicitly selected native security. A row another filing
+        // stated as just "Common" counts only once that filing has been read in full.
         var primaryListing = issuer.Presentation?.Listing;
         var tickerSymbol = NormalizeTradingSymbol(primaryListing?.Ticker);
-        if (tickerSymbol != null && existingBySymbol.TryGetValue(tickerSymbol, out var tickerRow))
+        if (
+            tickerSymbol != null
+            && existingBySymbol.TryGetValue(tickerSymbol, out var tickerRow)
+            && (
+                tickerRow.AccessionNumber == document.AccessionNumber
+                || !BareCommonTitle.Is(tickerRow.Title)
+                || await BareCommonTitle
+                    .ReadInFull(
+                        listedRepository.GetByIssuerId(issuer.Id),
+                        scope
+                            .ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
+                            .Set<Document>()
+                    )
+                    .AnyAsync(row => row.TradingSymbol == tickerSymbol, cancellationToken)
+            )
+        )
         {
             primaryListing.Security.RegistrationType = ListedSecurityClassifier.Classify(
                 tickerRow.Title
