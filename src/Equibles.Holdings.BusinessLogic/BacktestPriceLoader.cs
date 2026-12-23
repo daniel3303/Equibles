@@ -103,7 +103,7 @@ public class BacktestPriceLoader
             .ToListAsync(cancellationToken);
         var splitsByIssuer = new IssuerSplitIndex(splits);
 
-        var splitDatesByListing = new Dictionary<ListingKey, DateOnly[]>();
+        var uncertifiedSplits = new Dictionary<ListingKey, BacktestBlockingSplit[]>();
         foreach (var key in listingKeys)
         {
             var scoped = CertifiedSplitBasis.RemainingBoundaries(
@@ -113,10 +113,9 @@ public class BacktestPriceLoader
                 ),
                 key.ListedTicker
             );
-            splitDatesByListing[key] = scoped
-                .Select(split => split.EffectiveDate)
+            uncertifiedSplits[key] = scoped
+                .Select(split => new BacktestBlockingSplit(key.ListedTicker, split.EffectiveDate))
                 .Distinct()
-                .Order()
                 .ToArray();
         }
 
@@ -168,7 +167,7 @@ public class BacktestPriceLoader
             var closes = BacktestListingCloses.Create(
                 segments.ToList(),
                 to,
-                splitDatesByListing[segments.Key]
+                uncertifiedSplits[segments.Key]
             );
             if (closes != null)
                 closesByListing[segments.Key] = closes;

@@ -1,4 +1,5 @@
 using Equibles.Holdings.Repositories;
+using Equibles.Holdings.Repositories.Models;
 
 namespace Equibles.UnitTests.Holdings;
 
@@ -7,5 +8,7 @@ internal sealed class ConstantPriceSeries(decimal? price) : IBacktestPriceSeries
 {
     public decimal? PriceOn(DateOnly date) => price;
 
-    public bool AreComparable(DateOnly earlier, DateOnly later) => true;
+    public DateOnly? CloseDateOn(DateOnly date) => price == null ? null : date;
+
+    public IEnumerable<BacktestBlockingSplit> UncertifiedSplits(DateOnly from, DateOnly to) => [];
 }
