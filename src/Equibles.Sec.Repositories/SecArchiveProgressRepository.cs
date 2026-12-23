@@ -74,6 +74,28 @@ public class SecArchiveProgressRepository(EquiblesFinancialDbContext dbContext)
             : await GetAll().AsNoTracking().SingleOrDefaultAsync(r => r.LeaseToken == lease, token);
     }
 
+    /// <summary>
+    /// Makes a settled selection work again, due at once. Call it in the transaction that claimed
+    /// the row, so a worker that dies right after leaves work another one picks up, never a
+    /// settled phase over an unfinished listing.
+    /// </summary>
+    public Task<bool> Reopen(
+        Guid lease,
+        string checkpoint,
+        int gaps,
+        DateTime now,
+        CancellationToken token
+    ) =>
+        Write(
+            lease,
+            set =>
+                set.SetProperty(row => row.Checkpoint, checkpoint)
+                    .SetProperty(row => row.UnresolvedCount, gaps)
+                    .SetProperty(row => row.Phase, SecArchivePhase.Enumerating)
+                    .SetProperty(row => row.NextAttemptAt, now),
+            token
+        );
+
     /// <summary>Saves the checkpoint and extends the lease.</summary>
     public Task<bool> SaveCheckpoint(
         Guid lease,

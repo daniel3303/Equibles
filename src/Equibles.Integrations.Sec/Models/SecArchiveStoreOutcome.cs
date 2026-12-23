@@ -24,4 +24,10 @@ public enum SecArchiveStoreOutcome
     /// <summary>The header is malformed or disagrees with the listing, or the submission yields no text.</summary>
     InvalidContent,
     RetryableFailure,
+
+    /// <summary>
+    /// The content is held, but the stored item codes do not meet the selection's restriction, so a
+    /// reader that filters on them would never see it. Owner, content and codes are left as they are.
+    /// </summary>
+    ItemsDisagree,
 }

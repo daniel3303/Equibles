@@ -12,6 +12,12 @@ public interface ISecArchiveWorkSignal
     /// <summary>Every company the cycle first discovered has had its fresh pass.</summary>
     void CompleteInitialFreshPass();
 
+    /// <summary>
+    /// False until the first <see cref="CompleteInitialFreshPass"/>. A host that runs neither the
+    /// filing scraper nor makes that call itself never admits archive work.
+    /// </summary>
+    bool IsInitialized { get; }
+
     /// <summary>Holds archive work back while later fresh filings are looked for and read.</summary>
     IDisposable EnterFreshWork();
 

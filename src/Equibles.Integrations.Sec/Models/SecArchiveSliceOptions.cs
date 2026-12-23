@@ -14,7 +14,10 @@ public sealed record SecArchiveSliceOptions
     /// </summary>
     public int MaxDecodedBytes { get; init; } = 64 * 1024 * 1024;
 
-    /// <summary>Submissions index and archive page requests, counted apart from documents.</summary>
+    /// <summary>
+    /// Submissions index and archive page requests, retries included, counted apart from documents.
+    /// At least one per CIK.
+    /// </summary>
     public int MaxListingRequests { get; init; } = 16;
 
     /// <summary>

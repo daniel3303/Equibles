@@ -453,6 +453,15 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         }
     }
 
+    private void ForgetCachedSubmissions()
+    {
+        lock (_submissionsCacheLock)
+        {
+            _submissionsCache = new();
+            _submissionsCacheMainUrl = null;
+        }
+    }
+
     // Returns any submissions artifact (main JSON or a paginated archive page)
     // within the current company scope, fetching and caching on first use.
     private async Task<string> GetCachedSubmissionsArtifact(

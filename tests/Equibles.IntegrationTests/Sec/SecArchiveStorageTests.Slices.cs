@@ -10,6 +10,8 @@ using Equibles.Sec.HostedService.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using NSubstitute;
 using Xunit;
 using static Equibles.Integrations.Sec.Models.SecArchiveCheckpoint;
 using static Equibles.Sec.HostedService.Models.SecArchiveSliceResult;
@@ -369,6 +371,301 @@ public partial class SecArchiveStorageTests
         (await Progress()).Checkpoint.Should().Be(recorded);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunSlice_FilingKnownByAssociation_SettlesWithoutVerified(bool besideHeld)
+    {
+        await SeedIssuer();
+        CaptureSends();
+        Filing[] rows = [new(First, Body: AssociationBody), new(Second)];
+        using var handler = new ArchiveHttp(besideHeld ? rows : rows[..1]);
+        await using var provider = Services(handler);
+
+        await RunSlice(provider, Slice);
+        await ChunkEverything();
+        await MakeDue();
+        var result = await RunSlice(provider, Slice);
+
+        result.Phase.Should().Be(SecArchivePhase.EnumeratedWithGaps);
+        result.NextAttemptAt.Should().BeNull();
+        result.Storage.AssociationOnlyAccessions.Should().Equal(First);
+        result.Storage.UnresolvedAccessions.Should().BeEmpty();
+        var progress = await Progress();
+        progress.LastVerifiedAt.Should().BeNull();
+        (progress.AssociationOnlyCount, progress.UnresolvedCount).Should().Be((1, 0));
+        progress.VerifiedCount.Should().Be(besideHeld ? 1 : 0);
+    }
+
+    [Fact]
+    public async Task RunSlice_StoppedBetweenPartyInserts_StillFindsTheFilerNamedLast()
+    {
+        await SeedIssuer();
+        CaptureSends();
+        var body = Submission()
+            .Replace(
+                "<FILER>",
+                $"<SUBJECT-COMPANY>\n<CIK>{ArchiveCik}\n</SUBJECT-COMPANY>\n<FILER>"
+            );
+        using var handler = new ArchiveHttp([new(First, Body: body)]);
+        await using var provider = Services(handler, new SecondPartyInsertFailure());
+        var request = Slice with
+        {
+            Options = Slice.Options with { Retry = new() { FirstDelay = TimeSpan.Zero } },
+        };
+
+        (await RunSlice(provider, request)).Phase.Should().Be(SecArchivePhase.RetryDue);
+        (await Gaps()).Should().Equal((First, ResolutionReason.RetryableFailure));
+        (await DbContext.Set<SecSubmissionParty>().AnyAsync()).Should().BeFalse();
+
+        await MakeDue();
+        var result = await RunSlice(provider, request);
+
+        result.Storage.StoredAccessions.Should().Equal(First);
+        result.Storage.AssociationOnlyAccessions.Should().BeEmpty();
+        (
+            await DbContext
+                .Set<SecSubmissionParty>()
+                .OrderBy(party => party.BlockOrdinal)
+                .Select(party => party.Role)
+                .ToListAsync()
+        )
+            .Should()
+            .Equal(SecSubmissionPartyRole.SubjectCompany, SecSubmissionPartyRole.Filer);
+    }
+
+    [Fact]
+    public async Task RunSlice_ProcessDiesInAReopenedSlice_AnotherWorkerFinishesTheListing()
+    {
+        await SeedIssuer();
+        CaptureSends();
+        using var handler = new ArchiveHttp([new(First)]);
+        await using var provider = Services(handler);
+        await RunSlice(provider, Slice);
+        await ChunkEverything();
+        await MakeDue();
+        (await RunSlice(provider, Slice)).Phase.Should().Be(SecArchivePhase.Verified);
+        var verifiedAt = (await Progress()).LastVerifiedAt;
+
+        // It dies while the fresh listing is on its way: no later write to the progress row lands.
+        var requests = handler.ListingRequests;
+        await using (
+            var dying = Services(
+                handler,
+                new ProgressWriteFailure(() => handler.ListingRequests > requests)
+            )
+        )
+        {
+            var death = () => RunSlice(dying, Slice with { Reopen = true });
+            await death.Should().ThrowAsync<InvalidOperationException>();
+        }
+        var left = await Progress();
+        left.Phase.Should().Be(SecArchivePhase.Enumerating);
+        left.NextAttemptAt.Should().NotBeNull();
+
+        await ExpireLease();
+        var finished = await RunSlice(provider, Slice);
+
+        finished.Enumeration.ListingRequests.Should().Be(1);
+        finished.Phase.Should().Be(SecArchivePhase.Verified);
+        (await Progress()).LastVerifiedAt.Should().BeAfter(verifiedAt.Value);
+        handler.Documents.Should().Equal(First);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("{\"Version\":0}")]
+    [InlineData("{\"Version\":1,\"Checkpoint\":{\"HasFreshListing\":false}}")]
+    public async Task RunSlice_SettledPhaseWithoutItsProof_ReadsTheListingAgain(string checkpoint)
+    {
+        await SeedIssuer();
+        CaptureSends();
+        using var handler = new ArchiveHttp([new(First)]);
+        await using var provider = Services(handler);
+        await RunSlice(provider, Slice);
+        await ChunkEverything();
+        await MakeDue();
+        await RunSlice(provider, Slice);
+        await DbContext
+            .Set<SecArchiveProgress>()
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(row => row.Checkpoint, checkpoint)
+                    .SetProperty(row => row.NextAttemptAt, PriorSync)
+            );
+
+        var result = await RunSlice(provider, Slice);
+
+        result.Enumeration.Should().NotBeNull();
+        result.Phase.Should().Be(SecArchivePhase.Verified);
+        result.Storage.StoredAccessions.Should().Equal(First);
+        handler.Documents.Should().Equal(First);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("7.01")]
+    public async Task RunSlice_StoredItemsMissTheSelection_IsAGapUntilTheyAgree(string stored)
+    {
+        var issuer = await SeedIssuer();
+        CaptureSends();
+        await SeedExisting(
+            issuer.Id,
+            First,
+            $"https://www.sec.gov/Archives/edgar/data/1234567/{First}.txt"
+        );
+        Task SetItems(string items) =>
+            DbContext
+                .Set<Document>()
+                .ExecuteUpdateAsync(set => set.SetProperty(row => row.Items, items));
+        await SetItems(stored);
+        await ChunkEverything();
+        using var handler = new ArchiveHttp([new(First)]);
+        await using var provider = Services(handler);
+        var request = Slice with
+        {
+            Selection = Selection with
+            {
+                RequiredItemsByForm = new Dictionary<string, IReadOnlyCollection<string>>
+                {
+                    ["8-K"] = ["2.02"],
+                },
+            },
+        };
+
+        var disagreeing = await RunSlice(provider, request);
+
+        disagreeing.Phase.Should().Be(SecArchivePhase.EnumeratedWithGaps);
+        disagreeing.NextAttemptAt.Should().NotBeNull();
+        disagreeing.Storage.StoredAccessions.Should().BeEmpty();
+        disagreeing.Storage.UnresolvedAccessions.Should().Equal(First);
+        disagreeing.Storage.ItemsDisagreeAccessions.Should().Equal(First);
+        (await Gaps()).Should().Equal((First, ResolutionReason.ItemsDisagree));
+        handler.Documents.Should().BeEmpty();
+        var kept = await DbContext
+            .Set<Document>()
+            .AsNoTracking()
+            .Include(d => d.Content.FileContent)
+            .SingleAsync();
+        (kept.EquityIssuerId, kept.Items).Should().Be((issuer.Id, stored));
+        Encoding.UTF8.GetString(kept.Content.FileContent.Bytes).Should().Be("Existing filing");
+
+        var requests = handler.ListingRequests;
+        await SetItems("2.02,9.01");
+        await MakeDue();
+        (await RunSlice(provider, request)).Phase.Should().Be(SecArchivePhase.Verified);
+        (await Gaps()).Should().BeEmpty();
+        handler.ListingRequests.Should().Be(requests);
+    }
+
+    [Fact]
+    public async Task RunSlice_LiveWorkNeverLeavesRoom_ReturnsAndSaysWhetherTheSignalWasEverOpen()
+    {
+        using var handler = new ArchiveHttp([new(First)]);
+        await using var provider = Services(handler);
+        await using var scope = provider.CreateAsyncScope();
+        var storage = scope.ServiceProvider.GetRequiredService<SecArchiveStorage>();
+        var request = Slice with { LongestPause = TimeSpan.FromMilliseconds(200) };
+        Task<SecArchiveSliceResult> Run() =>
+            storage.RunSlice(request).WaitAsync(TimeSpan.FromSeconds(20));
+
+        (await Run()).Status.Should().Be(SliceStatus.NotInitialized);
+
+        var signal = provider.GetRequiredService<ISecArchiveWorkSignal>();
+        signal.CompleteInitialFreshPass();
+        using (signal.EnterFreshWork())
+            (await Run()).Status.Should().Be(SliceStatus.Yielded);
+        handler.ListingRequests.Should().Be(0);
+        (await DbContext.Set<SecArchiveProgress>().AnyAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task RunSlice_HostStopsWithoutTheCallersToken_FreesTheClaimAndRecordsNoFailure()
+    {
+        await SeedIssuer();
+        CaptureSends();
+        using var stopping = new CancellationTokenSource();
+        var host = Substitute.For<IHostApplicationLifetime>();
+        host.ApplicationStopping.Returns(stopping.Token);
+        using var handler = new ArchiveHttp([new(First)]) { OnListing = stopping.Cancel };
+        await using var provider = Services(
+            handler,
+            configure: services => services.AddSingleton(host)
+        );
+
+        var stopped = () => RunSlice(provider, Slice);
+        await stopped.Should().ThrowAsync<OperationCanceledException>();
+
+        var progress = await Progress();
+        progress.ConsecutiveFailures.Should().Be(0);
+        progress.Phase.Should().Be(SecArchivePhase.Enumerating);
+        progress.LeaseToken.Should().BeNull();
+        progress.NextAttemptAt.Should().BeOnOrBefore(DateTime.UtcNow);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunSlice_FirstNotificationStaysPending_ReachesTheNextAndComesBack(bool locked)
+    {
+        await SeedIssuer();
+        HashSet<string> failing = [First, Second];
+        var sends = CaptureSends(message =>
+            failing.Contains(message.AccessionNumber)
+                ? throw new InvalidOperationException("Simulated lost send")
+                : Task.CompletedTask
+        );
+        using var handler = new ArchiveHttp([new(First), new(Second)]);
+        await using var provider = Services(handler);
+        var request = Slice with { MaxNotifications = 1 };
+        await RunSlice(provider, request);
+        await ChunkEverything();
+        failing = locked ? [] : [First];
+
+        async Task<SecArchiveSliceResult> Next()
+        {
+            await MakeDue();
+            sends.Clear();
+            return await RunSlice(provider, request);
+        }
+
+        await using (var other = Fixture.CreateDbContext())
+        {
+            await using var holding = await other.Database.BeginTransactionAsync();
+            if (locked)
+            {
+                await other.Database.ExecuteSqlAsync(
+                    $"""
+                    SELECT 1 FROM "SecArchiveDocument" WHERE "AccessionNumber" = {First} FOR UPDATE
+                    """
+                );
+            }
+
+            // Three slices are more than one pass over two rows, wherever the first one left off.
+            var sent = 0;
+            for (var slice = 0; slice < 3; slice++)
+                sent += (await Next()).Notifications.Sent;
+            sent.Should().Be(1);
+            (
+                await DbContext
+                    .Set<SecArchiveDocument>()
+                    .AsNoTracking()
+                    .SingleAsync(row => row.SentAt == null)
+            )
+                .AccessionNumber.Should()
+                .Be(First);
+            (await Progress()).NextAttemptAt.Should().NotBeNull();
+        }
+
+        failing = [];
+        for (var slice = 0; slice < 2; slice++)
+            await Next();
+        (await DbContext.Set<SecArchiveDocument>().AsNoTracking().AnyAsync(r => r.SentAt == null))
+            .Should()
+            .BeFalse();
+        (await Next()).NextAttemptAt.Should().BeNull();
+        (await Progress()).Phase.Should().Be(SecArchivePhase.Verified);
+    }
+
     private static async Task<SecArchiveSliceResult> RunSlice(
         ServiceProvider provider,
         SecArchiveSliceRequest request
@@ -411,6 +708,21 @@ public partial class SecArchiveStorageTests
         DbContext
             .Set<Document>()
             .ExecuteUpdateAsync(set => set.SetProperty(row => row.ChunkedAt, DateTime.UtcNow));
+
+    private sealed class SecondPartyInsertFailure : DbCommandInterceptor
+    {
+        private int _inserts;
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        ) =>
+            command.CommandText.StartsWith("INSERT INTO \"SecSubmissionParty\"") && ++_inserts == 2
+                ? throw new InvalidOperationException("Simulated crash")
+                : ValueTask.FromResult(result);
+    }
 
     private sealed class ProgressWriteFailure(Func<bool> fails) : DbCommandInterceptor
     {

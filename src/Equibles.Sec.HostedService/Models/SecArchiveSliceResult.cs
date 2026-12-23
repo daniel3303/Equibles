@@ -16,6 +16,12 @@ public sealed record SecArchiveSliceResult(SecArchiveSliceResult.SliceStatus Sta
         /// <summary>Live work owns the issuer or kept the slice waiting too long.</summary>
         Yielded,
 
+        /// <summary>
+        /// No first fresh pass was reported within the longest pause: the scraper is still in it, or
+        /// the host has none and must call <c>ISecArchiveWorkSignal.CompleteInitialFreshPass</c>.
+        /// </summary>
+        NotInitialized,
+
         /// <summary>The claim ran out and another worker took the selection over.</summary>
         LeaseLost,
 

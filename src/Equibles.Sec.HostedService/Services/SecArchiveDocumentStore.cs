@@ -36,26 +36,49 @@ internal sealed class SecArchiveDocumentStore(
         IEnumerable<SecArchiveListingEntry> entries,
         IReadOnlySet<string> selectedCiks,
         CancellationToken token
-    ) => (await FindHeld(entries, selectedCiks, token)).Keys.ToHashSet(StringComparer.Ordinal);
+    ) =>
+        (await FindHeld(entries, selectedCiks, null, token)).Keys.ToHashSet(StringComparer.Ordinal);
 
-    /// <summary>The accessions whose content is held, each with whether its text is chunked.</summary>
-    internal async Task<IReadOnlyDictionary<string, bool>> FindHeld(
+    /// <summary>
+    /// The accessions whose content is held. <paramref name="selection"/>, when given, also judges
+    /// each one's stored item codes the way it judged the listing's.
+    /// </summary>
+    internal async Task<IReadOnlyDictionary<string, SecArchiveHeldFiling>> FindHeld(
         IEnumerable<SecArchiveListingEntry> entries,
         IReadOnlySet<string> selectedCiks,
+        SecArchiveSelection selection,
         CancellationToken token
     )
     {
         token.ThrowIfCancellationRequested();
         var candidates = await ResolveIssuers(selectedCiks, token);
-        var verified = new Dictionary<string, bool>(StringComparer.Ordinal);
+        var verified = new Dictionary<string, SecArchiveHeldFiling>(StringComparer.Ordinal);
         foreach (var batch in entries.Chunk(128))
         {
             var matches = await FindDocuments(batch, candidates, token);
             foreach (var (accession, document) in matches)
             {
                 token.ThrowIfCancellationRequested();
-                if (!verified.ContainsKey(accession) && await HasContent(document, token))
-                    verified.Add(accession, document.IsChunked);
+                var agrees =
+                    selection == null
+                    || selection.Matches(
+                        new(
+                            accession,
+                            document.Date,
+                            null,
+                            document.Type.DisplayName,
+                            null,
+                            null,
+                            document.Items,
+                            null,
+                            null
+                        )
+                    ) == SecArchiveMatch.Selected;
+                // Of two copies the one a filtered reader can see is the one that counts.
+                if (verified.TryGetValue(accession, out var known) && (known.ItemsAgree || !agrees))
+                    continue;
+                if (await HasContent(document, token))
+                    verified[accession] = new(document.IsChunked, agrees);
             }
         }
 
@@ -75,14 +98,15 @@ internal sealed class SecArchiveDocumentStore(
         foreach (var batch in entries.Chunk(128))
         {
             var keyed = batch
-                .Select(entry => (Entry: entry, Key: GetFilingKey(entry)))
-                .Where(row => row.Key != null)
+                .SelectMany(entry =>
+                    GetFilingKey(entry) is { } key ? new[] { (Entry: entry, Key: key) } : []
+                )
                 .ToArray();
             if (keyed.Length == 0)
                 continue;
             var evidence = (
                 await parties
-                    .GetByAccessions(keyed.Select(row => row.Key.Value.Accession).ToArray())
+                    .GetByAccessions(keyed.Select(row => row.Key.Accession).ToArray())
                     .AsNoTracking()
                     .Select(party => new
                     {
@@ -94,23 +118,29 @@ internal sealed class SecArchiveDocumentStore(
                     })
                     .ToListAsync(token)
             ).ToLookup(party => party.AccessionNumber, StringComparer.Ordinal);
-            foreach (var (entry, key) in keyed)
+
+            bool IsAssociated(SecArchiveListingEntry entry, FilingKey key)
             {
                 var ciks = Locators(entry)
                     .Select(SecArchiveStorage.CanonicalFilerCik)
                     .Where(cik => cik != null && selectedCiks.Contains(cik))
                     .ToHashSet(StringComparer.Ordinal);
-                var roles = evidence[key.Value.Accession]
+                var roles = evidence[key.Accession]
                     .Where(party =>
                         ciks.Contains(party.Cik)
-                        && party.FilingDate == key.Value.Date
+                        && party.FilingDate == key.Date
                         && party.Form == entry.Filing.Form
                     )
                     .Select(party => party.Role)
                     .ToArray();
-                if (roles.Length > 0 && !roles.Contains(SecSubmissionPartyRole.Filer))
-                    associated.Add(key.Value.Accession);
+                return roles.Length > 0 && !roles.Contains(SecSubmissionPartyRole.Filer);
             }
+
+            associated.UnionWith(
+                keyed
+                    .Where(row => IsAssociated(row.Entry, row.Key))
+                    .Select(row => row.Key.Accession)
+            );
         }
         return associated;
     }
@@ -272,10 +302,9 @@ internal sealed class SecArchiveDocumentStore(
         var digest = Convert.ToHexStringLower(
             SHA256.HashData(Encoding.UTF8.GetBytes(SecSubmissionFilers.HeaderOf(submission)))
         );
-        foreach (var party in header.Parties)
-        {
-            await parties.Record(
-                new()
+        await parties.Record(
+            header
+                .Parties.Select(party => new SecSubmissionParty
                 {
                     AccessionNumber = accession,
                     Role = party.Role,
@@ -287,10 +316,10 @@ internal sealed class SecArchiveDocumentStore(
                     Form = entry.Filing.Form,
                     HeaderSource = ToFilingData(entry, date, accession).DocumentUrl,
                     EvidenceDigest = digest,
-                },
-                token
-            );
-        }
+                })
+                .ToArray(),
+            token
+        );
     }
 
     private static string Shorten(string value, int length) =>
@@ -433,6 +462,7 @@ internal sealed class SecArchiveDocumentStore(
                             && d.Content.Size > 0
                             && d.Content.FileContent.Bytes.Length == d.Content.Size,
                         d.ChunkedAt != null,
+                        d.Items,
                         a
                     )
             )
@@ -559,6 +589,7 @@ internal sealed class SecArchiveDocumentStore(
         File Content,
         bool HasDatabaseContent,
         bool IsChunked,
+        string Items,
         SecArchiveDocument Archive
     );
 }

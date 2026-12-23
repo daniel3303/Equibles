@@ -284,6 +284,186 @@ public class SecEdgarClientArchiveSliceTests
         storage.Stored.Should().Equal(Second, First, Third);
     }
 
+    // First loses its item codes' doubt and is excluded, Second gains the item, and Third, still
+    // undecided, leaves the listing: only that last one is unaccounted for.
+    [Fact]
+    public async Task ArchiveSlice_FreshListingDecidesTheItems_KeepsOnlyTheGapThatDisappeared()
+    {
+        using var handler = new Handler
+        {
+            Respond = request =>
+                request.Filename != IndexFile ? Document()
+                : request.Fresh
+                    ? Json(
+                        Index(
+                            Cik,
+                            [
+                                new(First, "2024-01-10", "8-K", Items: "9.01"),
+                                new(Second, "2024-02-10", "8-K", Items: "5.02"),
+                            ]
+                        )
+                    )
+                : Json(
+                    Index(
+                        Cik,
+                        [
+                            new(First, "2024-01-10", "8-K"),
+                            new(Second, "2024-02-10", "8-K", Items: "9.01"),
+                            new(Third, "2024-03-10", "8-K"),
+                        ]
+                    )
+                ),
+        };
+        var storage = new Storage();
+
+        var first = await BuildClient(handler)
+            .EnumerateArchiveSlice(ItemSelection, Wide, new(), storage);
+        first.Result.Status.Should().Be(Outcome.ListingChanged);
+        var second = await BuildClient(handler)
+            .EnumerateArchiveSlice(ItemSelection, Wide, storage.Restart(), storage);
+
+        storage.Stored.Should().Equal(Second);
+        storage
+            .Saved.Gaps()
+            .Select(gap => (gap.Accession, gap.Reason))
+            .Should()
+            .Equal((Third, ResolutionReason.UnknownItems));
+        storage.Saved.MissingAccessions.Should().Equal(Third);
+        second.Result.ListingIssues.Should().ContainSingle().Which.Should().Contain(Third);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.TooManyRequests, 0)]
+    [InlineData(HttpStatusCode.Forbidden, 0)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, 2)]
+    public async Task ArchiveSlice_ListingRetryAtTheCeiling_DefersWithItsBackoff(
+        HttpStatusCode status,
+        int retryAfter
+    )
+    {
+        var failing = true;
+        using var handler = new Handler
+        {
+            Respond = request =>
+            {
+                if (request.Filename != IndexFile)
+                    return Document();
+                if (!request.Fresh || !failing)
+                    return Json(Index(Cik, [new(First, "2024-02-10")]));
+                failing = false;
+                return new(status)
+                {
+                    Content = new StringContent("Request Rate Threshold Exceeded"),
+                    Headers = { RetryAfter = new(TimeSpan.FromSeconds(retryAfter)) },
+                };
+            },
+        };
+        var storage = new Storage();
+        var options = Wide with { MaxListingRequests = 2 };
+
+        var run = await BuildClient(handler)
+            .EnumerateArchiveSlice(Selection, options, new(), storage);
+
+        handler.Requests.Count(request => request.Filename == IndexFile).Should().Be(2);
+        run.ListingRequests.Should().Be(2);
+        run.Result.Status.Should().Be(Outcome.ListingDeferred);
+        run.RetryAfter.Should().Be(TimeSpan.FromSeconds(retryAfter));
+
+        var next = await BuildClient(handler)
+            .EnumerateArchiveSlice(Selection, options, storage.Restart(), storage);
+        next.Result.Status.Should().Be(Outcome.Complete);
+        next.RetryAfter.Should().BeNull();
+        storage.Stored.Should().Equal(First);
+    }
+
+    [Fact]
+    public async Task ArchiveSlice_PageGoneAtTheCeiling_ReadsTheNewDirectoryInTheNextSlice()
+    {
+        var recut = false;
+        using var handler = new Handler
+        {
+            Respond = request =>
+            {
+                switch (request.Filename)
+                {
+                    case IndexFile:
+                        return Json(
+                            Index(
+                                Cik,
+                                [],
+                                [new(recut ? PageTwo : PageOne, "2024-01-01", "2024-03-31")]
+                            )
+                        );
+                    case PageOne:
+                        recut = true;
+                        return new(HttpStatusCode.NotFound);
+                    case PageTwo:
+                        return Json(Columns([new(First, "2024-02-10")]));
+                    default:
+                        return Document();
+                }
+            },
+        };
+        var client = BuildClient(handler);
+        var storage = new Storage();
+        var options = Wide with { MaxListingRequests = 2 };
+
+        var run = await client.EnumerateArchiveSlice(Selection, options, new(), storage);
+        run.Result.Status.Should().Be(Outcome.ListingDeferred);
+        handler.Requests.Select(request => request.Filename).Should().Equal(IndexFile, PageOne);
+
+        // The same client still holds the old directory in memory, and must not answer with it.
+        await client.EnumerateArchiveSlice(Selection, options, storage.Restart(), storage);
+        handler
+            .Requests.Skip(2)
+            .Select(request => request.Filename)
+            .Should()
+            .Equal(IndexFile, PageTwo, First + ".txt");
+        storage.Stored.Should().Equal(First);
+    }
+
+    // Live work fills the shared limiter's window, so both slices are waiting for it when it frees
+    // several slots at once.
+    [Fact]
+    public async Task ArchiveSlice_TwoReleasedByTheSharedLimiter_StillStartApart()
+    {
+        var clock = Stopwatch.StartNew();
+        var sent = new List<TimeSpan>();
+        using var handler = new Handler
+        {
+            Respond = request =>
+            {
+                if (request.Filename.StartsWith("live"))
+                    return Document();
+                lock (sent)
+                    sent.Add(clock.Elapsed);
+                return request.Filename == IndexFile
+                    ? Json(Index(Cik, [new(First, "2024-02-10")]))
+                    : Document();
+            },
+        };
+        var live = BuildClient(handler);
+        await Task.WhenAll(
+            Enumerable
+                .Range(0, 5)
+                .Select(index => live.GetDocumentFileBytes("1", "0-0-0", $"live{index}"))
+        );
+
+        await Task.WhenAll(
+            Enumerable
+                .Range(0, 2)
+                .Select(_ =>
+                    BuildClient(handler, archiveRate: "4", maxOutstanding: "2")
+                        .EnumerateArchiveSlice(Selection, Wide, new(), new Storage())
+                )
+        );
+
+        sent.Zip(sent.Skip(1), (one, next) => next - one)
+            .Should()
+            .HaveCount(5)
+            .And.OnlyContain(gap => gap > TimeSpan.FromMilliseconds(200));
+    }
+
     // Live requests start before the slice and again inside each of its responses, enough to fill two
     // of the limiter's windows of five. So some are waiting whenever the slice asks, its retry and
     // the asset its storage fetches included, and the last one leaves no slot free beside it.
@@ -518,7 +698,8 @@ public class SecEdgarClientArchiveSliceTests
     private static SecEdgarClient BuildClient(
         HttpMessageHandler handler,
         IHostApplicationLifetime host = null,
-        string archiveRate = "1000"
+        string archiveRate = "1000",
+        string maxOutstanding = null
     ) =>
         new(
             new HttpClient(handler, disposeHandler: false),
@@ -529,6 +710,7 @@ public class SecEdgarClientArchiveSliceTests
                     {
                         ["Sec:RateLimitPauseSeconds"] = "0",
                         ["Sec:ArchiveRequestsPerSecond"] = archiveRate,
+                        ["Sec:ArchiveMaxOutstandingRequests"] = maxOutstanding,
                     }
                 )
                 .Build(),

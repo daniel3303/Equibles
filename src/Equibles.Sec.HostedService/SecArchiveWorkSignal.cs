@@ -13,13 +13,20 @@ public sealed class SecArchiveWorkSignal : ISecArchiveWorkSignal
     private readonly Dictionary<string, int> _claims = new(StringComparer.Ordinal);
     private readonly HashSet<SecArchiveWorkPermit> _permits = [];
     private bool _discovered;
+    private volatile bool _isInitialized;
     private int _freshWork;
     private TaskCompletionSource _available = NewWait();
     private CancellationTokenSource _turn;
 
     public void BeginDiscovery() => Change(() => _discovered = false);
 
-    public void CompleteInitialFreshPass() => Change(() => _discovered = true);
+    public void CompleteInitialFreshPass()
+    {
+        _isInitialized = true;
+        Change(() => _discovered = true);
+    }
+
+    public bool IsInitialized => _isInitialized;
 
     public IDisposable EnterFreshWork()
     {
@@ -47,10 +54,9 @@ public sealed class SecArchiveWorkSignal : ISecArchiveWorkSignal
             lock (_lock)
             {
                 foreach (var cik in claimed)
-                {
-                    if (--_claims[cik] == 0)
-                        _claims.Remove(cik);
-                }
+                    _claims[cik]--;
+                foreach (var cik in claimed.Where(cik => _claims[cik] == 0))
+                    _claims.Remove(cik);
             }
         });
     }

@@ -1,3 +1,4 @@
+using System.Data;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Integrations.Sec;
 using Equibles.Integrations.Sec.Contracts;
@@ -33,6 +34,7 @@ public sealed partial class SecArchiveStorage
         ArgumentException.ThrowIfNullOrWhiteSpace(request.SelectionKey);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(request.MaxNotifications);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(request.LeaseDuration, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfLessThan(request.LongestPause, TimeSpan.Zero);
         var selection = request.Selection.Normalize();
         if (selection.Ciks.Count != 1)
             throw new ArgumentException("A slice selection has exactly one CIK", nameof(request));
@@ -41,18 +43,40 @@ public sealed partial class SecArchiveStorage
 
         await using var scope = scopes.CreateAsyncScope();
         var services = scope.ServiceProvider;
+        // A shutdown the caller's token does not carry is still a stop, not a failed slice.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(
+            token,
+            services.GetService<IHostApplicationLifetime>()?.ApplicationStopping
+                ?? CancellationToken.None
+        );
+        token = stop.Token;
         var signal = services.GetRequiredService<ISecArchiveWorkSignal>();
-        await signal.WaitUntilAvailableAsync(token);
+        if (!await WaitUntilAvailable(signal, request.LongestPause, token))
+        {
+            if (signal.IsInitialized)
+                return new(SliceStatus.Yielded);
+            services
+                .GetRequiredService<ILogger<SecArchiveStorage>>()
+                .LogWarning(
+                    "SEC archive slice {CallerScope}/{SelectionKey} waited {Pause} and no fresh filing pass has completed since the process started. A host without the filing scraper must call {Method} itself",
+                    request.CallerScope,
+                    request.SelectionKey,
+                    request.LongestPause,
+                    $"{nameof(ISecArchiveWorkSignal)}.{nameof(ISecArchiveWorkSignal.CompleteInitialFreshPass)}()"
+                );
+            return new(SliceStatus.NotInitialized);
+        }
         using var permit = signal.TryEnterArchive(selection.Ciks.Single(), request.LongestPause);
         if (permit == null)
             return new(SliceStatus.Yielded);
 
         var progress = services.GetRequiredService<SecArchiveProgressRepository>();
-        var claim = await Claim(progress, request, selection, token);
+        var lease = Guid.NewGuid();
+        var claim = await Claim(progress, request, selection, lease, token);
         if (claim == null)
             return new(SliceStatus.NotClaimed);
 
-        var slice = new Slice(this, progress, claim, request with { Selection = selection });
+        var slice = new Slice(this, progress, claim, lease, request with { Selection = selection });
         try
         {
             return await slice.Run(
@@ -70,7 +94,7 @@ public sealed partial class SecArchiveStorage
             await slice.Free();
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not LeaseLostException)
         {
             services
                 .GetRequiredService<ILogger<SecArchiveStorage>>()
@@ -84,10 +108,30 @@ public sealed partial class SecArchiveStorage
         }
     }
 
+    private static async Task<bool> WaitUntilAvailable(
+        ISecArchiveWorkSignal signal,
+        TimeSpan longest,
+        CancellationToken token
+    )
+    {
+        using var pause = CancellationTokenSource.CreateLinkedTokenSource(token);
+        pause.CancelAfter(longest);
+        try
+        {
+            await signal.WaitUntilAvailableAsync(pause.Token);
+            return true;
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
     private static async Task<SecArchiveProgress> Claim(
         SecArchiveProgressRepository progress,
         SecArchiveSliceRequest request,
         SecArchiveSelection selection,
+        Guid lease,
         CancellationToken token
     )
     {
@@ -102,16 +146,25 @@ public sealed partial class SecArchiveStorage
             FiledThrough = selection.FiledThrough,
         };
         var now = DateTime.UtcNow;
+        await using var transaction = await progress.CreateTransaction(
+            IsolationLevel.ReadCommitted,
+            token
+        );
         var claim = await progress.TryClaim(
             row,
-            Guid.NewGuid(),
+            lease,
             now,
             now + request.LeaseDuration,
             request.Reopen,
             token
         );
         if (claim != null)
+        {
+            await StartAgain(progress, claim, lease, request.Reopen, now, token);
+            await transaction.CommitAsync(token);
             return claim;
+        }
+        await transaction.CommitAsync(token);
 
         var recorded = await progress
             .GetAll()
@@ -127,6 +180,64 @@ public sealed partial class SecArchiveStorage
             );
     }
 
+    /// <summary>
+    /// Puts a settled selection back to work when asked to, or when its checkpoint cannot prove the
+    /// finished listing the phase stands for.
+    /// </summary>
+    private static async Task StartAgain(
+        SecArchiveProgressRepository progress,
+        SecArchiveProgress claim,
+        Guid lease,
+        bool reopen,
+        DateTime now,
+        CancellationToken token
+    )
+    {
+        var checkpoint = SecArchiveCheckpointSerializer.Deserialize(claim.Checkpoint);
+        var unproven =
+            IsSettled(claim.Phase)
+            && checkpoint is not { HasFreshListing: true, PartialListing: null };
+        if (!reopen && !unproven)
+            return;
+
+        // A new pass over the notifications starts with it.
+        var again = Reopen(checkpoint);
+        claim.Checkpoint = again == null ? null : SecArchiveCheckpointSerializer.Serialize(again);
+        claim.UnresolvedCount = again?.Gaps().Count() ?? 0;
+        claim.Phase = SecArchivePhase.Enumerating;
+        claim.NextAttemptAt = now;
+        await progress.Reopen(lease, claim.Checkpoint, claim.UnresolvedCount, now, token);
+    }
+
+    private static bool IsSettled(SecArchivePhase phase) =>
+        phase
+            is SecArchivePhase.EnumeratedWithGaps
+                or SecArchivePhase.AwaitingChunks
+                or SecArchivePhase.Verified;
+
+    // Gaps judged by size stay: a larger budget reopens them by itself. The rest may have
+    // been answered since, by a new issuer or a served document.
+    private static SecArchiveCheckpoint Reopen(SecArchiveCheckpoint saved) =>
+        saved == null
+            ? null
+            : saved with
+            {
+                Resolutions = saved
+                    .Resolutions.Where(row =>
+                        row.Reason
+                            is not (
+                                ResolutionReason.DocumentMissing
+                                or ResolutionReason.OwnershipConflict
+                                or ResolutionReason.UnresolvedIssuer
+                                or ResolutionReason.HeldWithoutContent
+                                or ResolutionReason.InvalidContent
+                                or ResolutionReason.RetryableFailure
+                            )
+                    )
+                    .ToArray(),
+                MissingLocators = [],
+            };
+
     private sealed class LeaseLostException()
         : Exception("Another worker has claimed the SEC archive selection");
 
@@ -135,22 +246,18 @@ public sealed partial class SecArchiveStorage
         SecArchiveStorage storage,
         SecArchiveProgressRepository progress,
         SecArchiveProgress claim,
+        Guid lease,
         SecArchiveSliceRequest request
     ) : ISecArchiveSliceStorage
     {
-        private readonly Guid _lease = claim.LeaseToken.Value;
         private readonly HashSet<string> _ciks = request
             .Selection.Ciks.Select(RequireFilerCik)
             .ToHashSet(StringComparer.Ordinal);
         private int _gaps = claim.UnresolvedCount;
 
         // A listing already verified is only looked at again, without a request, until reopened.
-        private readonly bool _settled =
-            !request.Reopen
-            && claim.Phase
-                is SecArchivePhase.EnumeratedWithGaps
-                    or SecArchivePhase.AwaitingChunks
-                    or SecArchivePhase.Verified;
+        private readonly bool _settled = IsSettled(claim.Phase);
+        private string _replayAfter;
 
         public async Task<SecArchiveSliceResult> Run(
             ISecEdgarArchiveSliceEnumerator enumerator,
@@ -158,8 +265,12 @@ public sealed partial class SecArchiveStorage
             CancellationToken token
         )
         {
-            var saved = SecArchiveCheckpointSerializer.Deserialize(claim.Checkpoint);
-            var state = new SecArchiveResumeState(request.Reopen ? Reopen(saved) : saved);
+            var saved = SecArchiveCheckpointSerializer.Deserialize(
+                claim.Checkpoint,
+                out var replayAfter
+            );
+            _replayAfter = replayAfter;
+            var state = new SecArchiveResumeState(saved);
             var enumeration = _settled
                 ? null
                 : await enumerator.EnumerateArchiveSlice(
@@ -173,7 +284,7 @@ public sealed partial class SecArchiveStorage
                     token
                 );
             var checkpoint = state.GetCheckpoint();
-            var notifications = await Replay(checkpoint, token);
+            var (notifications, replayDue) = await Replay(checkpoint, token);
 
             var listed =
                 _settled
@@ -181,17 +292,32 @@ public sealed partial class SecArchiveStorage
             var verification = listed
                 ? await storage.VerifyStorage(request.Selection, checkpoint, token)
                 : null;
-            var (phase, next) = listed
-                ? Conclude(checkpoint, verification, notifications)
-                : (SecArchivePhase.Enumerating, DateTime.UtcNow);
+            var agreed = AcceptCorrectedItems(checkpoint, verification);
+            if (agreed != checkpoint || _replayAfter != replayAfter)
+                await SaveCheckpoint(agreed, token);
+
             var yielded = enumeration?.Result.Status == Outcome.Yielded;
-            await Release(
-                phase,
-                next,
-                yielded ? claim.ConsecutiveFailures : 0,
-                verification,
-                token
-            );
+            var failures = yielded ? claim.ConsecutiveFailures : 0;
+            SecArchivePhase phase;
+            DateTime? next;
+            if (listed)
+            {
+                (phase, next) = Conclude(agreed, verification, replayDue);
+            }
+            else if (enumeration.RetryAfter is { } wait)
+            {
+                failures = claim.ConsecutiveFailures + 1;
+                var delay = request.Options.Retry.DelayAfter(failures);
+                (phase, next) = (
+                    SecArchivePhase.RetryDue,
+                    DateTime.UtcNow + (wait > delay ? wait : delay)
+                );
+            }
+            else
+            {
+                (phase, next) = (SecArchivePhase.Enumerating, DateTime.UtcNow);
+            }
+            await Release(phase, next, failures, verification, token);
             return new(yielded ? SliceStatus.Yielded : SliceStatus.Advanced)
             {
                 Phase = phase,
@@ -209,9 +335,13 @@ public sealed partial class SecArchiveStorage
         {
             await using var scope = storage.NewScope();
             var store = scope.ServiceProvider.GetRequiredService<SecArchiveDocumentStore>();
-            var known = (await store.FindStored(entries, _ciks, token)).ToDictionary(
-                accession => accession,
-                _ => SecArchiveStoreOutcome.AlreadyHeld,
+            var held = await store.FindHeld(entries, _ciks, request.Selection, token);
+            var known = held.ToDictionary(
+                row => row.Key,
+                row =>
+                    row.Value.ItemsAgree
+                        ? SecArchiveStoreOutcome.AlreadyHeld
+                        : SecArchiveStoreOutcome.ItemsDisagree,
                 StringComparer.Ordinal
             );
             foreach (var accession in await store.FindAssociated(entries, _ciks, token))
@@ -234,7 +364,11 @@ public sealed partial class SecArchiveStorage
                     recordParties: true,
                     token
                 );
-                return result.Outcome;
+                if (result.Outcome != SecArchiveStoreOutcome.AlreadyHeld)
+                    return result.Outcome;
+                // Live work stored it meanwhile, with the item codes it knew.
+                var known = await FindKnown([entry], token);
+                return known.Values.Append(result.Outcome).First();
             }
             catch (Exception ex) when (!token.IsCancellationRequested)
             {
@@ -252,14 +386,14 @@ public sealed partial class SecArchiveStorage
 
         public async Task SaveCheckpoint(SecArchiveCheckpoint checkpoint, CancellationToken token)
         {
-            var text = SecArchiveCheckpointSerializer.Serialize(checkpoint);
+            var text = SecArchiveCheckpointSerializer.Serialize(checkpoint, _replayAfter);
             var gaps = checkpoint.Gaps().Count();
             var now = DateTime.UtcNow;
             var expires = now + request.LeaseDuration;
             RequireLease(
                 gaps == _gaps
-                    ? await progress.SaveCheckpoint(_lease, text, now, expires, token)
-                    : await progress.RecordGap(_lease, text, gaps, now, expires, token)
+                    ? await progress.SaveCheckpoint(lease, text, now, expires, token)
+                    : await progress.RecordGap(lease, text, gaps, now, expires, token)
             );
             _gaps = gaps;
         }
@@ -267,7 +401,7 @@ public sealed partial class SecArchiveStorage
         /// <summary>Frees the claim of a slice that was stopped, with the work still due.</summary>
         public Task Free() =>
             progress.ReleaseClaim(
-                _lease,
+                lease,
                 _settled ? claim.Phase : SecArchivePhase.Enumerating,
                 DateTime.UtcNow,
                 claim.ConsecutiveFailures,
@@ -281,7 +415,7 @@ public sealed partial class SecArchiveStorage
             var next = DateTime.UtcNow + request.Options.Retry.DelayAfter(failures);
             var phase = _settled ? claim.Phase : SecArchivePhase.RetryDue;
             return await progress.ReleaseClaim(
-                _lease,
+                lease,
                 phase,
                 next,
                 failures,
@@ -292,47 +426,73 @@ public sealed partial class SecArchiveStorage
                 : new(SliceStatus.LeaseLost);
         }
 
-        // Gaps judged by size stay: a larger budget reopens them by itself. The rest may have
-        // been answered since, by a new issuer or a served document.
-        private static SecArchiveCheckpoint Reopen(SecArchiveCheckpoint saved) =>
-            saved == null
-                ? null
-                : saved with
-                {
-                    Resolutions = saved
-                        .Resolutions.Where(row =>
-                            row.Reason
-                                is not (
-                                    ResolutionReason.DocumentMissing
-                                    or ResolutionReason.OwnershipConflict
-                                    or ResolutionReason.UnresolvedIssuer
-                                    or ResolutionReason.HeldWithoutContent
-                                    or ResolutionReason.InvalidContent
-                                    or ResolutionReason.RetryableFailure
-                                )
-                        )
-                        .ToArray(),
-                    MissingLocators = [],
-                };
-
-        private Task<SecArchiveReplayResult> Replay(
+        /// <summary>
+        /// Tries the next pending notifications of the held filings. Each slice goes on where the
+        /// last one stopped, so one that keeps failing or is locked cannot hold back the rest; what
+        /// a whole pass leaves pending is due again after the first retry delay.
+        /// </summary>
+        private async Task<(SecArchiveReplayResult Result, DateTime? Due)> Replay(
             SecArchiveCheckpoint checkpoint,
             CancellationToken token
         )
         {
             var held = checkpoint
                 .Resolutions.Where(row =>
-                    row.Reason is ResolutionReason.Stored or ResolutionReason.AlreadyHeld
+                    row.Reason
+                        is ResolutionReason.Stored
+                            or ResolutionReason.AlreadyHeld
+                            or ResolutionReason.ItemsDisagree
                 )
                 .Select(row => row.Accession)
                 .ToArray();
-            return storage.Resend(request.Selection, request.MaxNotifications, held, token);
+            var result = await storage.Sender.ReplayPending(
+                request.Selection,
+                request.MaxNotifications,
+                held,
+                _replayAfter,
+                token
+            );
+            if (result.Examined == request.MaxNotifications)
+            {
+                _replayAfter = result.LastExaminedAccession;
+                return (result, DateTime.UtcNow);
+            }
+            _replayAfter = null;
+            return await storage.Sender.HasPending(request.Selection, held, token)
+                ? (result, DateTime.UtcNow + request.Options.Retry.FirstDelay)
+                : (result, null);
+        }
+
+        // The stored codes were corrected since, so the gap they were is closed.
+        private static SecArchiveCheckpoint AcceptCorrectedItems(
+            SecArchiveCheckpoint checkpoint,
+            SecArchiveStorageVerification verification
+        )
+        {
+            var stored = (verification?.StoredAccessions ?? []).ToHashSet(StringComparer.Ordinal);
+            bool IsCorrected(Resolution row) =>
+                row.Reason == ResolutionReason.ItemsDisagree && stored.Contains(row.Accession);
+            return checkpoint.Resolutions.Any(IsCorrected)
+                ? checkpoint with
+                {
+                    Resolutions = checkpoint
+                        .Resolutions.Select(row =>
+                            IsCorrected(row)
+                                ? row with
+                                {
+                                    Reason = ResolutionReason.AlreadyHeld,
+                                }
+                                : row
+                        )
+                        .ToArray(),
+                }
+                : checkpoint;
         }
 
         private (SecArchivePhase Phase, DateTime? Next) Conclude(
             SecArchiveCheckpoint checkpoint,
             SecArchiveStorageVerification verification,
-            SecArchiveReplayResult notifications
+            DateTime? replayDue
         )
         {
             var now = DateTime.UtcNow;
@@ -358,12 +518,18 @@ public sealed partial class SecArchiveStorage
 
             var awaitsChunks = verification.AwaitingChunksAccessions.Count > 0;
             DateTime? next = awaitsChunks ? now + request.ChunkCheckDelay : null;
-            if (notifications.Failed > 0)
-                next = Earlier(next, now + request.Options.Retry.FirstDelay);
-            else if (notifications.Examined == request.MaxNotifications)
-                next = now;
+            // Another worker may complete the stored codes; looking costs no SEC request.
+            if (verification.ItemsDisagreeAccessions.Count > 0)
+                next = Earlier(next, now + request.Options.Retry.LongestDelay);
+            if (replayDue is { } due)
+                next = Earlier(next, due);
 
-            if (verification.UnresolvedAccessions.Count > 0 || checkpoint.ListingIssues.Count > 0)
+            // An association is explained, but it is still a selected filing nobody holds.
+            if (
+                verification.UnresolvedAccessions.Count > 0
+                || verification.AssociationOnlyAccessions.Count > 0
+                || checkpoint.ListingIssues.Count > 0
+            )
                 return (SecArchivePhase.EnumeratedWithGaps, next);
             return (awaitsChunks ? SecArchivePhase.AwaitingChunks : SecArchivePhase.Verified, next);
         }
@@ -390,10 +556,10 @@ public sealed partial class SecArchiveStorage
                         verification.AwaitingChunksAccessions.Count
                     );
             if (phase == SecArchivePhase.Verified)
-                RequireLease(await progress.MarkVerified(_lease, coverage, DateTime.UtcNow, token));
+                RequireLease(await progress.MarkVerified(lease, coverage, DateTime.UtcNow, token));
             RequireLease(
                 await progress.ReleaseClaim(
-                    _lease,
+                    lease,
                     phase,
                     next,
                     consecutiveFailures,
@@ -412,10 +578,5 @@ public sealed partial class SecArchiveStorage
 
     private AsyncServiceScope NewScope() => scopes.CreateAsyncScope();
 
-    private Task<SecArchiveReplayResult> Resend(
-        SecArchiveSelection selection,
-        int limit,
-        string[] accessions,
-        CancellationToken token
-    ) => sender.ReplayPending(selection, limit, accessions, null, token);
+    private SecArchiveMessageSender Sender => sender;
 }

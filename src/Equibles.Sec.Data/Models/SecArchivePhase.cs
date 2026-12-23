@@ -11,6 +11,10 @@ public enum SecArchivePhase
     [Display(Name = "Retry due")]
     RetryDue,
 
+    /// <summary>
+    /// The listing is verified, and some selected filing's content is not held: a gap, or a filing
+    /// known by association alone.
+    /// </summary>
     [Display(Name = "Enumerated with gaps")]
     EnumeratedWithGaps,
 

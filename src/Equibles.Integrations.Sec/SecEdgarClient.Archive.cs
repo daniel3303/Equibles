@@ -110,6 +110,12 @@ public partial class SecEdgarClient
         ArgumentNullException.ThrowIfNull(storage);
         selection = selection.Normalize();
         var budget = options.CreateBudget();
+        // A directory has one index per CIK and is not saved part of the way.
+        if (options.MaxListingRequests < selection.Ciks.Count)
+            throw new ArgumentException(
+                "A slice needs at least one listing request per CIK",
+                nameof(options)
+            );
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             _hostStopping
@@ -119,6 +125,7 @@ public partial class SecEdgarClient
         state.Begin(selection);
         var lane = new ArchiveRequestLane(
             options.Gate,
+            options.MaxListingRequests,
             _archiveRequestsPerSecond,
             _archiveMaxOutstanding
         );
@@ -132,6 +139,7 @@ public partial class SecEdgarClient
                 Slice = new(options, lane, storage.SaveCheckpoint),
             };
             SecArchiveRunResult result;
+            TimeSpan? retryAfter = null;
             try
             {
                 result = await RunArchive(run);
@@ -140,6 +148,11 @@ public partial class SecEdgarClient
             {
                 result = WithArchiveIssues(new(Outcome.Yielded), run);
             }
+            catch (ArchiveListingSpentException ex)
+            {
+                retryAfter = ex.RetryAfter;
+                result = WithArchiveIssues(new(Outcome.ListingDeferred), run);
+            }
 
             await run.SaveCheckpoint();
             return new(
@@ -147,7 +160,10 @@ public partial class SecEdgarClient
                 options.MaxDocuments - budget.RemainingDocuments,
                 options.MaxDecodedBytes - budget.RemainingBytes,
                 lane.ListingRequests
-            );
+            )
+            {
+                RetryAfter = retryAfter,
+            };
         }
         finally
         {
@@ -163,7 +179,7 @@ public partial class SecEdgarClient
         Func<SecArchiveCheckpoint, CancellationToken, Task> Save
     )
     {
-        public bool ListingSpent => Lane.ListingRequests >= Options.MaxListingRequests;
+        public bool ListingSpent => Lane.RemainingListingRequests <= 0;
     }
 
     /// <summary>What one enumeration works on. <see cref="Slice"/> is null for a whole run.</summary>
@@ -198,6 +214,9 @@ public partial class SecEdgarClient
             var match = Selection.Matches(row.Filing);
             return Slice == null ? match != SecArchiveMatch.OutsideWindow : !IsExcluded(match);
         }
+
+        public bool CanReadDirectory =>
+            Slice == null || Slice.Lane.RemainingListingRequests >= Selection.Ciks.Count;
 
         public Task SaveCheckpoint() =>
             Slice?.Save(State.GetCheckpoint(), Token) ?? Task.CompletedTask;
@@ -269,7 +288,7 @@ public partial class SecEdgarClient
 
         if (fresh == null)
         {
-            if (run.Slice?.ListingSpent == true)
+            if (!run.CanReadDirectory)
                 return WithArchiveIssues(new(Outcome.ListingDeferred), run);
             fresh = await ReadArchiveDirectory(selection, fresh: true, token);
             await run.SaveListing(fresh, verifying: true);
@@ -370,6 +389,16 @@ public partial class SecEdgarClient
             {
                 RememberArchiveScan(run, scan);
                 _archiveScans.Remove(state);
+                scan = null;
+                if (run.Slice != null)
+                {
+                    // The directory that named the page is out of date, for a later slice too.
+                    state.PartialListing = null;
+                    ForgetCachedSubmissions();
+                    await run.SaveCheckpoint();
+                    if (!run.CanReadDirectory)
+                        throw new ArchiveListingSpentException(TimeSpan.Zero);
+                }
                 scan = await Start(refresh: true);
                 (stop, _) = await DrainArchiveScan(run, scan, refreshOnMissingPage: false);
             }
@@ -377,7 +406,8 @@ public partial class SecEdgarClient
         }
         finally
         {
-            RememberArchiveScan(run, scan);
+            if (scan != null)
+                RememberArchiveScan(run, scan);
         }
     }
 
@@ -453,10 +483,7 @@ public partial class SecEdgarClient
         {
             if (known != null && known.TryGetValue(accession, out var outcome))
             {
-                var reason =
-                    outcome == SecArchiveStoreOutcome.AssociationOnly
-                        ? ResolutionReason.AssociationOnly
-                        : ResolutionReason.AlreadyHeld;
+                var reason = ToResolution(outcome);
                 if (resolution?.Reason != reason)
                     step = ArchiveRowStep.Recorded;
                 resolution = new(accession, reason, row);
@@ -464,7 +491,9 @@ public partial class SecEdgarClient
             }
             else if (
                 IsHeldOrTombstoned(resolution)
-                || resolution?.Reason == ResolutionReason.AssociationOnly
+                || resolution?.Reason
+                    is ResolutionReason.AssociationOnly
+                        or ResolutionReason.ItemsDisagree
             )
             {
                 state.ReopenMissingDocument(accession);
@@ -808,6 +837,7 @@ public partial class SecEdgarClient
             SecArchiveStoreOutcome.UnresolvedIssuer => ResolutionReason.UnresolvedIssuer,
             SecArchiveStoreOutcome.HeldWithoutContent => ResolutionReason.HeldWithoutContent,
             SecArchiveStoreOutcome.InvalidContent => ResolutionReason.InvalidContent,
+            SecArchiveStoreOutcome.ItemsDisagree => ResolutionReason.ItemsDisagree,
             _ => throw new ArgumentOutOfRangeException(nameof(outcome), outcome, null),
         };
 
@@ -818,6 +848,19 @@ public partial class SecEdgarClient
     )
     {
         var state = run.State;
+        if (run.Slice != null)
+        {
+            // A row the fresh listing excludes is no longer the selection's gap. One that is gone
+            // from the listing, or still undecided, keeps its record.
+            foreach (
+                var accession in state.ResolvedAccessions.Where(accession =>
+                    fresh.GetRow(accession) is { } row
+                    && IsExcluded(run.Selection.Matches(row.Filing))
+                    && !IsHeldOrTombstoned(state.GetResolution(accession))
+                )
+            )
+                state.Forget(accession);
+        }
         var before = (state.Listing ?? []).ToDictionary(
             row => ArchiveListingKey(row.Filing.AccessionNumber),
             StringComparer.Ordinal

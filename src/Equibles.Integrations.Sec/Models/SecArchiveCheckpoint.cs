@@ -43,6 +43,7 @@ public sealed record SecArchiveCheckpoint
         HeldWithoutContent,
         InvalidContent,
         RetryableFailure,
+        ItemsDisagree,
     }
 
     public sealed record ReadBound(string Accession, long ObservedBytes, long RequiredBudget);

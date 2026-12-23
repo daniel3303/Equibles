@@ -18,20 +18,34 @@ internal static class SecArchiveCheckpointSerializer
         Converters = { new JsonStringEnumConverter() },
     };
 
-    public static string Serialize(SecArchiveCheckpoint checkpoint) =>
-        JsonSerializer.Serialize(new Envelope(CurrentVersion, checkpoint), Options);
+    /// <summary>
+    /// <paramref name="replayAfter"/> is the last accession whose pending notification was tried in
+    /// the current pass, null between passes.
+    /// </summary>
+    public static string Serialize(SecArchiveCheckpoint checkpoint, string replayAfter = null) =>
+        JsonSerializer.Serialize(new Envelope(CurrentVersion, checkpoint, replayAfter), Options);
 
-    public static SecArchiveCheckpoint Deserialize(string text)
+    public static SecArchiveCheckpoint Deserialize(string text) => Deserialize(text, out _);
+
+    public static SecArchiveCheckpoint Deserialize(string text, out string replayAfter)
     {
+        replayAfter = null;
         if (string.IsNullOrEmpty(text))
             return null;
         using var document = JsonDocument.Parse(text);
-        return
-            document.RootElement.TryGetProperty(nameof(Envelope.Version), out var version)
-            && version.GetInt32() == CurrentVersion
-            ? document.RootElement.Deserialize<Envelope>(Options).Checkpoint
-            : null;
+        if (
+            !document.RootElement.TryGetProperty(nameof(Envelope.Version), out var version)
+            || version.GetInt32() != CurrentVersion
+        )
+            return null;
+        var saved = document.RootElement.Deserialize<Envelope>(Options);
+        replayAfter = saved.ReplayAfter;
+        return saved.Checkpoint;
     }
 
-    private sealed record Envelope(int Version, SecArchiveCheckpoint Checkpoint);
+    private sealed record Envelope(
+        int Version,
+        SecArchiveCheckpoint Checkpoint,
+        string ReplayAfter
+    );
 }

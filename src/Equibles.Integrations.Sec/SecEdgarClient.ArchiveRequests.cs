@@ -35,8 +35,18 @@ public partial class SecEdgarClient
     /// <summary>Live work took over; the slice returns with what it has saved.</summary>
     private sealed class ArchiveYieldException : Exception;
 
+    /// <summary>
+    /// The slice may send no further listing request. <paramref name="retryAfter"/> is the wait SEC's
+    /// last answer calls for, null when it answered well.
+    /// </summary>
+    private sealed class ArchiveListingSpentException(TimeSpan? retryAfter) : Exception
+    {
+        public TimeSpan? RetryAfter { get; } = retryAfter;
+    }
+
     private sealed class ArchiveRequestLane(
         ISecArchiveRequestGate gate,
+        int maxListingRequests,
         double requestsPerSecond,
         int maxOutstanding
     )
@@ -46,6 +56,7 @@ public partial class SecEdgarClient
         private volatile bool _closed;
 
         public int ListingRequests => Volatile.Read(ref _listingRequests);
+        public int RemainingListingRequests => maxListingRequests - ListingRequests;
 
         public void ThrowIfEnded()
         {
@@ -73,11 +84,16 @@ public partial class SecEdgarClient
             HttpCompletionOption completion
         ) : IDisposable
         {
+            private readonly bool _isListing = url.StartsWith(
+                BaseUrl + "/submissions/",
+                StringComparison.Ordinal
+            );
             private SecBackgroundAdmission.Slot _slot;
 
             public async Task Admit(CancellationToken cancellationToken)
             {
                 Release();
+                RequireListingAllowance(null);
                 while (true)
                 {
                     var turn =
@@ -99,7 +115,7 @@ public partial class SecEdgarClient
                         );
                         await RateLimiter.WaitAsync(urgent: false, admission.Token);
                         _slot.MarkSent();
-                        if (url.StartsWith(BaseUrl + "/submissions/", StringComparison.Ordinal))
+                        if (_isListing)
                             Interlocked.Increment(ref lane._listingRequests);
                         return;
                     }
@@ -115,6 +131,7 @@ public partial class SecEdgarClient
             public async Task Pause(TimeSpan delay, CancellationToken cancellationToken)
             {
                 Release();
+                RequireListingAllowance(delay);
                 using var pause = CancellationTokenSource.CreateLinkedTokenSource(
                     cancellationToken,
                     lane.Ended
@@ -135,6 +152,13 @@ public partial class SecEdgarClient
                     lane._reading = Interlocked.Exchange(ref _slot, null);
                 else
                     Release();
+            }
+
+            // Every request counts, a retry like a first attempt.
+            private void RequireListingAllowance(TimeSpan? retryAfter)
+            {
+                if (_isListing && lane.RemainingListingRequests <= 0)
+                    throw new ArchiveListingSpentException(retryAfter);
             }
 
             private void Release() => Interlocked.Exchange(ref _slot, null)?.Dispose();

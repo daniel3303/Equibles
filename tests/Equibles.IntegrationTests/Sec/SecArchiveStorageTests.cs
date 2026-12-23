@@ -35,6 +35,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using NSubstitute;
@@ -1248,7 +1249,8 @@ public partial class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbM
                 .AddInMemoryCollection(
                     new Dictionary<string, string> { ["Sec:ArchiveRequestsPerSecond"] = "1000" }
                 )
-                .Build()
+                .Build(),
+            hostLifetime: provider.GetService<IHostApplicationLifetime>()
         ));
         services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<DocumentRepository>();
@@ -1403,6 +1405,7 @@ public partial class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbM
         public List<string> Documents { get; } = [];
         public int ListingRequests { get; private set; }
         public List<string> OtherRequests { get; } = [];
+        public Action OnListing { get; set; }
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
@@ -1416,6 +1419,7 @@ public partial class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbM
             if (listingCik != null)
             {
                 ListingRequests++;
+                OnListing?.Invoke();
                 var listed = rows.Where(row => row.Cik == listingCik).ToArray();
                 return Task.FromResult(
                     new HttpResponseMessage(HttpStatusCode.OK)

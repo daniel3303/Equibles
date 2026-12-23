@@ -96,6 +96,8 @@ public sealed class SecArchiveResumeState(SecArchiveCheckpoint checkpoint = null
     internal SecArchiveCheckpoint.Resolution GetResolution(string accession) =>
         _resolutions.GetValueOrDefault(accession);
 
+    internal IReadOnlyList<string> ResolvedAccessions => _resolutions.Keys.ToArray();
+
     internal IEnumerable<string> RetriesDue(DateTime now) =>
         _resolutions.Values.Where(row => IsRetryDue(row, now)).Select(row => row.Accession);
 

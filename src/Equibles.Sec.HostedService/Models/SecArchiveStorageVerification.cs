@@ -15,6 +15,12 @@ public sealed record SecArchiveStorageVerification(
     /// <summary>Not held; recorded header evidence names the selected CIK, never as a filer.</summary>
     public IReadOnlyList<string> AssociationOnlyAccessions { get; init; } = [];
 
+    /// <summary>
+    /// Content is held, but its stored item codes do not meet the selection's restriction, so a
+    /// reader filtering on them would never see it. Missing and unresolved until they agree.
+    /// </summary>
+    public IReadOnlyList<string> ItemsDisagreeAccessions { get; init; } = [];
+
     /// <summary>Neither held nor explained by an association, undecided rows included.</summary>
     public IReadOnlyList<string> UnresolvedAccessions { get; init; } = [];
 

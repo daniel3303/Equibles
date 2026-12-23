@@ -19,13 +19,16 @@ public sealed record SecArchiveSliceRequest(
     /// <summary>Renewed by every saved checkpoint, so it need only outlast one document.</summary>
     public TimeSpan LeaseDuration { get; init; } = TimeSpan.FromMinutes(30);
 
-    /// <summary>How long the slice waits in place for live work before it stops and frees its claim.</summary>
+    /// <summary>
+    /// How long the slice waits for live work, before it claims the selection and again in place,
+    /// before it stops and frees its claim.
+    /// </summary>
     public TimeSpan LongestPause { get; init; } = TimeSpan.FromMinutes(2);
 
     /// <summary>When a complete selection is looked at again while its text is being chunked.</summary>
     public TimeSpan ChunkCheckDelay { get; init; } = TimeSpan.FromHours(1);
 
-    /// <summary>Pending notifications the slice may send again.</summary>
+    /// <summary>Pending notifications the slice may try again; the next slice goes on after them.</summary>
     public int MaxNotifications { get; init; } = 100;
 
     /// <summary>

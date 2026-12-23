@@ -99,11 +99,15 @@ public sealed partial class SecArchiveStorage(
 
         await using var scope = scopes.CreateAsyncScope();
         var store = scope.ServiceProvider.GetRequiredService<SecArchiveDocumentStore>();
-        var held = await store.FindHeld(entries.Values, ciks, token);
+        var found = await store.FindHeld(entries.Values, ciks, selection, token);
+        var held = found.Where(row => row.Value.ItemsAgree).ToDictionary(StringComparer.Ordinal);
+        var disagreeing = found.Keys.Except(held.Keys, StringComparer.Ordinal).ToArray();
         missing.UnionWith(entries.Keys);
         missing.ExceptWith(held.Keys);
         var associated = await store.FindAssociated(
-            entries.Where(row => missing.Contains(row.Key)).Select(row => row.Value),
+            entries
+                .Where(row => missing.Contains(row.Key) && !found.ContainsKey(row.Key))
+                .Select(row => row.Value),
             ciks,
             token
         );
@@ -119,8 +123,11 @@ public sealed partial class SecArchiveStorage(
         {
             SelectedAccessions = Sort(held.Keys.Concat(associated).Concat(unresolved)),
             AssociationOnlyAccessions = Sort(associated),
+            ItemsDisagreeAccessions = Sort(disagreeing),
             UnresolvedAccessions = Sort(unresolved),
-            AwaitingChunksAccessions = Sort(held.Where(row => !row.Value).Select(row => row.Key)),
+            AwaitingChunksAccessions = Sort(
+                held.Where(row => !row.Value.IsChunked).Select(row => row.Key)
+            ),
         };
     }
 
