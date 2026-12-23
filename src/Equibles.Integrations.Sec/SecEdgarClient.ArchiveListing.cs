@@ -2,37 +2,17 @@ using System.IO;
 using System.Net;
 using System.Net.Http.Headers;
 using Equibles.Integrations.Sec.Models;
+using ArchivePage = Equibles.Integrations.Sec.Models.SecArchivePartialListing.Page;
 
 namespace Equibles.Integrations.Sec;
 
 public partial class SecEdgarClient
 {
-    private enum ArchiveEligibility
-    {
-        OutsideWindow,
-        ExcludedForm,
-        UnknownDateOrForm,
-        Eligible,
-    }
-
-    private sealed record ArchivePage(
-        string Cik,
-        string Name,
-        DateOnly? LowerBound,
-        IReadOnlyList<SecSubmissionsArchivePage> Bounds
-    );
-
-    private sealed class ArchiveListingScan(
-        SecArchiveSelection selection,
-        HashSet<string> forms,
-        IEnumerable<ArchivePage> pages,
-        List<string> issues,
-        bool fresh
-    )
+    private sealed class ArchiveListingScan
     {
         private sealed record Candidate(
             SecArchiveListingEntry Entry,
-            ArchiveEligibility Eligibility,
+            SecArchiveMatch Match,
             bool Recent,
             long? LargestSize
         )
@@ -46,6 +26,10 @@ public partial class SecEdgarClient
                     : Entry;
         }
 
+        private readonly SecArchiveSelection _selection;
+        private readonly ArchivePage[] _directory;
+        private readonly List<string> _issues;
+        private readonly DateTime _startedAt;
         private readonly Dictionary<string, Candidate> _candidates = new(StringComparer.Ordinal);
         private readonly Dictionary<string, SortedSet<string>> _locators = new(
             StringComparer.Ordinal
@@ -53,18 +37,110 @@ public partial class SecEdgarClient
         private readonly HashSet<string> _pending = new(StringComparer.Ordinal);
         private int _maxDocumentBytes;
 
-        public bool Fresh { get; } = fresh;
+        public ArchiveListingScan(
+            SecArchiveSelection selection,
+            IEnumerable<ArchivePage> pages,
+            List<string> issues,
+            bool fresh
+        )
+        {
+            _selection = selection;
+            _directory = pages
+                .OrderBy(page => page.LowerBound)
+                .ThenBy(page => page.Name, StringComparer.Ordinal)
+                .ToArray();
+            _issues = issues;
+            _startedAt = DateTime.UtcNow;
+            Fresh = fresh;
+            Pages = new(_directory);
+        }
 
-        public Queue<ArchivePage> Pages { get; } =
-            new(
-                pages
-                    .OrderBy(page => page.LowerBound)
-                    .ThenBy(page => page.Name, StringComparer.Ordinal)
-            );
+        private ArchiveListingScan(SecArchiveSelection selection, SecArchivePartialListing saved)
+        {
+            _selection = selection;
+            _directory = saved.Directory.ToArray();
+            _issues = [.. saved.Issues];
+            _startedAt = saved.StartedAt;
+            _maxDocumentBytes = saved.MaxDocumentBytes;
+            Fresh = saved.Verifying;
+            Pages = new(_directory.Skip(saved.PagesRead));
+            foreach (var row in saved.Candidates)
+            {
+                var key = ArchiveListingKey(row.Entry.Filing.AccessionNumber);
+                _candidates[key] = new(
+                    row.Entry with
+                    {
+                        AlternateCiks = [],
+                    },
+                    selection.Matches(row.Entry.Filing),
+                    row.Recent,
+                    row.LargestSize
+                );
+                if (row.Entry.AlternateCiks.Count > 0)
+                    _locators[key] = new(
+                        row.Entry.AlternateCiks.Prepend(row.Entry.Cik),
+                        StringComparer.Ordinal
+                    );
+            }
+            _pending.UnionWith(saved.Pending.Where(_candidates.ContainsKey));
+        }
+
+        /// <summary>The scan <paramref name="saved"/> describes, or null when it cannot be trusted.</summary>
+        public static ArchiveListingScan Restore(
+            SecArchiveSelection selection,
+            SecArchivePartialListing saved
+        ) =>
+            saved is { Version: SecArchivePartialListing.CurrentVersion }
+            && saved.PagesRead >= 0
+            && saved.PagesRead <= saved.Directory.Count
+            && saved.Directory.All(page =>
+                selection.Ciks.Contains(page.Cik, StringComparer.Ordinal)
+                && IsSubmissionsArchiveName(page.Name, page.Cik)
+            )
+            && saved.DirectoryIdentity
+                == SecArchivePartialListing.Identify(selection.Ciks, saved.Directory)
+                ? new(selection, saved)
+                : null;
+
+        public SecArchivePartialListing Save(bool verifying) =>
+            new()
+            {
+                Verifying = verifying,
+                StartedAt = _startedAt,
+                DirectoryIdentity = SecArchivePartialListing.Identify(_selection.Ciks, _directory),
+                Directory = _directory,
+                PagesRead = _directory.Length - Pages.Count,
+                Candidates = _candidates
+                    .Select(item => new SecArchivePartialListing.Candidate(
+                        item.Value.Entry with
+                        {
+                            Filing = IsExcluded(item.Value.Match)
+                                ? item.Value.Entry.Filing with
+                                {
+                                    ReportDate = null,
+                                    PrimaryDocument = null,
+                                    Description = null,
+                                    FileNumber = null,
+                                }
+                                : item.Value.Entry.Filing,
+                            AlternateCiks = GetRow(item.Key).AlternateCiks,
+                        },
+                        item.Value.Recent,
+                        item.Value.LargestSize
+                    ))
+                    .ToArray(),
+                Pending = _pending.Order(StringComparer.Ordinal).ToArray(),
+                Issues = GetIssues(),
+                MaxDocumentBytes = _maxDocumentBytes,
+            };
+
+        public bool Fresh { get; }
+
+        public Queue<ArchivePage> Pages { get; }
 
         public IEnumerable<SecArchiveListingEntry> RelevantRows =>
             _candidates
-                .Where(item => item.Value.Eligibility != ArchiveEligibility.OutsideWindow)
+                .Where(item => item.Value.Match != SecArchiveMatch.OutsideWindow)
                 .Select(item => GetRow(item.Key));
 
         public SecArchiveListingEntry GetRow(string accession)
@@ -78,14 +154,14 @@ public partial class SecEdgarClient
                 : row;
         }
 
-        public string[] GetIssues() => issues.Order(StringComparer.Ordinal).ToArray();
+        public string[] GetIssues() => _issues.Order(StringComparer.Ordinal).ToArray();
 
         public void RecheckHeld(SecArchiveResumeState state)
         {
             _pending.UnionWith(
                 _candidates
                     .Where(item =>
-                        item.Value.Eligibility == ArchiveEligibility.Eligible
+                        IsDownloadable(item.Value.Match)
                         && state.GetResolution(item.Key)?.Reason
                             is SecArchiveCheckpoint.ResolutionReason.Stored
                                 or SecArchiveCheckpoint.ResolutionReason.AlreadyHeld
@@ -94,13 +170,16 @@ public partial class SecEdgarClient
             );
         }
 
+        public void RecheckRetries(SecArchiveResumeState state) =>
+            _pending.UnionWith(state.RetriesDue(DateTime.UtcNow).Where(_candidates.ContainsKey));
+
         public void RecheckOversize(int maxDocumentBytes)
         {
             if (_maxDocumentBytes != 0 && maxDocumentBytes > _maxDocumentBytes)
             {
                 _pending.UnionWith(
                     _candidates
-                        .Where(item => item.Value.Eligibility == ArchiveEligibility.Eligible)
+                        .Where(item => IsDownloadable(item.Value.Match))
                         .Select(item => item.Key)
                 );
             }
@@ -110,9 +189,9 @@ public partial class SecEdgarClient
         public void AddPage(ArchivePage page, IReadOnlyList<SecSubmissionFiling> rows)
         {
             if (page.Bounds.Any(bounds => bounds.FilingCount is int count && count != rows.Count))
-                issues.Add($"Archive row count differs from the directory: {page.Name}");
+                _issues.Add($"Archive row count differs from the directory: {page.Name}");
             if (rows.Any(row => row.FilingDate < page.LowerBound))
-                issues.Add($"Archive filing predates the directory bound: {page.Name}");
+                _issues.Add($"Archive filing predates the directory bound: {page.Name}");
 
             AddRows(page.Cik, rows, recent: false);
             Pages.Dequeue();
@@ -128,9 +207,9 @@ public partial class SecEdgarClient
                     cik,
                     canonical == null ? row : row with { AccessionNumber = canonical }
                 );
-                var eligibility = ClassifyArchiveRow(row, selection, forms);
+                var match = _selection.Matches(row);
                 long? size = canonical != null && row.SizeBytes >= 0 ? row.SizeBytes : null;
-                var candidate = new Candidate(entry, eligibility, recent, size);
+                var candidate = new Candidate(entry, match, recent, size);
                 if (_candidates.TryGetValue(key, out var previous))
                 {
                     var preferred = Prefer(previous, candidate);
@@ -147,7 +226,7 @@ public partial class SecEdgarClient
                 }
 
                 _candidates[key] = candidate;
-                if (candidate.Eligibility != ArchiveEligibility.OutsideWindow)
+                if (candidate.Match != SecArchiveMatch.OutsideWindow)
                     _pending.Add(key);
             }
         }
@@ -186,13 +265,9 @@ public partial class SecEdgarClient
 
         private static Candidate Prefer(Candidate first, Candidate second) =>
             new[] { first, second }
-                .OrderByDescending(item => item.Eligibility)
+                .OrderByDescending(item => item.Match)
                 // Use the earliest eligible date so a later disjoint page cannot displace it.
-                .ThenBy(item =>
-                    item.Eligibility == ArchiveEligibility.Eligible
-                        ? item.Entry.Filing.FilingDate
-                        : null
-                )
+                .ThenBy(item => IsDownloadable(item.Match) ? item.Entry.Filing.FilingDate : null)
                 .ThenByDescending(item => item.Entry.Filing.FilingDate.HasValue)
                 .ThenByDescending(item => !string.IsNullOrWhiteSpace(item.Entry.Filing.Form))
                 .ThenByDescending(item => item.Recent)
@@ -215,8 +290,6 @@ public partial class SecEdgarClient
 
     private async Task<ArchiveListingScan> ReadArchiveDirectory(
         SecArchiveSelection selection,
-        string[] ciks,
-        HashSet<string> forms,
         bool fresh,
         CancellationToken token
     )
@@ -224,7 +297,7 @@ public partial class SecEdgarClient
         var indexes = new List<SecSubmissionsIndex>();
         var pages = new List<ArchivePage>();
         var issues = new List<string>();
-        foreach (var cik in ciks)
+        foreach (var cik in selection.Ciks)
         {
             token.ThrowIfCancellationRequested();
             var mainUrl = BuildUrl($"/submissions/CIK{cik}.json");
@@ -258,7 +331,7 @@ public partial class SecEdgarClient
             }
         }
 
-        var scan = new ArchiveListingScan(selection, forms, pages, issues, fresh);
+        var scan = new ArchiveListingScan(selection, pages, issues, fresh);
         foreach (var index in indexes)
             scan.AddRows(index.Cik, index.RecentFilings, recent: true);
         return scan;
@@ -308,19 +381,13 @@ public partial class SecEdgarClient
         rows.OrderBy(row => row.Filing.FilingDate)
             .ThenBy(row => ArchiveListingKey(row.Filing.AccessionNumber), StringComparer.Ordinal);
 
-    private static ArchiveEligibility ClassifyArchiveRow(
-        SecSubmissionFiling filing,
-        SecArchiveSelection selection,
-        HashSet<string> forms
-    )
-    {
-        if (filing.FilingDate < selection.FiledFrom || filing.FilingDate > selection.FiledThrough)
-            return ArchiveEligibility.OutsideWindow;
-        var hasForm = !string.IsNullOrWhiteSpace(filing.Form);
-        if (hasForm && !forms.Contains(filing.Form))
-            return ArchiveEligibility.ExcludedForm;
-        return filing.FilingDate.HasValue && hasForm
-            ? ArchiveEligibility.Eligible
-            : ArchiveEligibility.UnknownDateOrForm;
-    }
+    private static bool IsExcluded(SecArchiveMatch match) =>
+        match
+            is SecArchiveMatch.OutsideWindow
+                or SecArchiveMatch.ExcludedForm
+                or SecArchiveMatch.ExcludedItem;
+
+    // Selected by date, form and item; an accession SEC mistyped is still judged like the rest.
+    private static bool IsDownloadable(SecArchiveMatch match) =>
+        match is SecArchiveMatch.Selected or SecArchiveMatch.InvalidAccession;
 }

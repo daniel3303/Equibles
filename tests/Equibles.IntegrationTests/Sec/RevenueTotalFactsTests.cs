@@ -4,15 +4,23 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.IntegrationTests.Mcp.Server;
+using Equibles.Mcp;
 using Equibles.Media.Data.Models;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.Mcp.Captures;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
+using Equibles.Web.Services;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 using File = Equibles.Media.Data.Models.File;
 
@@ -30,6 +38,21 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
     private const string SecondAnnual = "0001193125-26-126210";
     private static readonly DateOnly Start = new(2024, 2, 3);
     private static readonly DateOnly YearEnd = new(2025, 1, 31);
+    private static readonly RevenueTotalsOptIn OptIn = new();
+
+    /// <summary>
+    /// What a host registers beside the tools. An annual facts reader states no year of its own while the
+    /// host's switch for it is off, and the year while it is on.
+    /// </summary>
+    public enum Host
+    {
+        Bare,
+        SilentAnnualReader,
+        AnnualReader,
+        OptedIn,
+        OptedInWithSilentAnnualReader,
+        OptedInWithAnnualReader,
+    }
 
     [Fact]
     public async Task Load_EveryPeriodOfTheYearIsProven_ProvesEachFiling()
@@ -100,6 +123,114 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
 
         year.Should().Contain("1,362,935").And.NotContain("1,154,442");
         fourth.Should().Contain("441,663").And.NotContain("381,853");
+    }
+
+    // A host that has not opted in keeps the tagged part, and the fourth quarter worked out from it, whatever
+    // its annual facts reader says. The year such a reader states is its own either way.
+    [Theory]
+    [InlineData(Host.Bare, "1,154,442", "381,853")]
+    [InlineData(Host.SilentAnnualReader, "1,154,442", "381,853")]
+    [InlineData(Host.AnnualReader, "1,200,000", "381,853")]
+    [InlineData(Host.OptedIn, "1,362,935", "441,663")]
+    [InlineData(Host.OptedInWithSilentAnnualReader, "1,362,935", "441,663")]
+    [InlineData(Host.OptedInWithAnnualReader, "1,200,000", "441,663")]
+    public async Task Tools_ReadTheTotalOnlyWhereTheHostOptedIn(
+        Host host,
+        string year,
+        string fourth
+    )
+    {
+        var issuer = await Seed();
+        Member(issuer, SecondAnnual, new(2026, 3, 26), "le:DomesticMember", 1_000_000);
+        Member(issuer, SecondAnnual, new(2026, 3, 26), "le:OverseasMember", 154_442);
+        await DbContext.SaveChangesAsync();
+        string[] others =
+        [
+            .. new[] { "1,154,442", "1,200,000", "1,362,935", "381,853", "441,663" }.Except([
+                year,
+                fourth,
+            ]),
+        ];
+
+        using var captured = McpResultCapture.Begin();
+        var fact = await Sut(host).GetFinancialFact("LE", "revenue");
+        var compared = await Sut(host).CompareFinancialFact("LE", "revenue", 2024);
+        var annual = await Statements(host).GetFinancialStatement("LE", year: 2024, period: "FY");
+        var quarter = await Statements(host).GetFinancialStatement("LE", year: 2024, period: "Q4");
+        var breakdown = await Breakdown(host).GetRevenueBreakdown("LE");
+
+        fact.Should().Contain(year).And.Contain(fourth).And.NotContainAny(others);
+        compared.Should().Contain(year).And.NotContainAny(others);
+        annual.Should().Contain(year).And.NotContainAny(others);
+        quarter.Should().Contain(fourth).And.NotContainAny(others);
+        breakdown.Should().Contain(year).And.NotContainAny(others);
+        captured
+            .Results.OfType<FinancialFactHistoryCapture>()
+            .Single()
+            .Rows.Where(row => row.PeriodEnd == YearEnd)
+            .Select(row => (row.Value / 1_000).ToString("N0"))
+            .Should()
+            .BeEquivalentTo([year, fourth]);
+    }
+
+    // A host that builds the comparison itself passes the opt-in too, so leaving it out keeps the part.
+    [Theory]
+    [InlineData(Host.Bare, 1_154_442)]
+    [InlineData(Host.SilentAnnualReader, 1_154_442)]
+    [InlineData(Host.AnnualReader, 1_200_000)]
+    [InlineData(Host.OptedIn, 1_362_935)]
+    [InlineData(Host.OptedInWithSilentAnnualReader, 1_362_935)]
+    [InlineData(Host.OptedInWithAnnualReader, 1_200_000)]
+    public async Task Compare_ReadsTheTotalOnlyWhereTheHostOptedIn(Host host, decimal thousands)
+    {
+        var issuer = await Seed();
+        FinancialConceptAliases.TryResolve(BankTopLine.RevenueAlias, out var concepts);
+
+        var comparison = await new FinancialFactComparisonReader(
+            new StatementFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            annualFactsReader: AnnualReader(host),
+            revenueTotalsOptIn: OptInOf(host)
+        ).Compare(concepts, [issuer], 2024, SecFiscalPeriod.FullYear, calendar: false);
+
+        comparison.BestByIssuer[issuer.Id].Value.Should().Be(thousands * 1_000);
+    }
+
+    [Fact]
+    public async Task McpServer_AsItsHostRegistersTheTools_ReadsTheTotal()
+    {
+        await Seed();
+        await using var server = new McpServerFixture(Fixture);
+        await using var scope = server.Services.CreateAsyncScope();
+
+        var shown = await ActivatorUtilities
+            .CreateInstance<FinancialFactsTools>(scope.ServiceProvider)
+            .GetFinancialFact("LE", "revenue");
+
+        shown.Should().Contain("1,362,935").And.NotContain("1,154,442");
+    }
+
+    [Fact]
+    public async Task WebFinancialsTab_AsItsHostRegistersTheService_ReadsTheTotal()
+    {
+        var issuer = await Seed();
+        var builder = WebApplication.CreateBuilder();
+        builder.Configuration["ConnectionStrings:DefaultConnection"] = Fixture.ConnectionString;
+        Equibles.Web.Program.ConfigureServices(builder);
+        await using var host = builder.Build();
+        await using var scope = host.Services.CreateAsyncScope();
+
+        var tab = await scope
+            .ServiceProvider.GetRequiredService<StockTabService>()
+            .LoadFinancialsTab(
+                issuer,
+                FinancialStatementType.IncomeStatement,
+                2024,
+                SecFiscalPeriod.FullYear
+            );
+
+        tab.Lines.Should().Contain(line => line.Value == 1_362_935_000m);
+        tab.Lines.Should().NotContain(line => line.Value == 1_154_442_000m);
     }
 
     // The year keeps today's tag whole, its fourth quarter included.
@@ -235,6 +366,7 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         Guid[] batch = batched ? [issuer.Id, other.Id] : [issuer.Id];
 
         var totals = await RevenueTotalFacts.Load(
+            OptIn,
             new FinancialFactRepository(DbContext),
             new FinancialConceptRepository(DbContext),
             reversed ? [.. batch.Reverse()] : batch
@@ -269,6 +401,7 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         await DbContext.SaveChangesAsync();
 
         var totals = await RevenueTotalFacts.Load(
+            OptIn,
             new FinancialFactRepository(DbContext),
             new FinancialConceptRepository(DbContext),
             [parent.Id, subsidiary.Id]
@@ -348,13 +481,7 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         Member(issuer, SecondAnnual, new(2026, 3, 26), "le:OverseasMember", 154_442);
         await DbContext.SaveChangesAsync();
 
-        var result = await new RevenueBreakdownTools(
-            new FinancialFactRepository(DbContext),
-            new FinancialConceptRepository(DbContext),
-            new EquityIssuerRepository(DbContext),
-            ErrorManager,
-            NullLogger<RevenueBreakdownTools>()
-        ).GetRevenueBreakdown("LE");
+        var result = await Breakdown().GetRevenueBreakdown("LE");
 
         result.Should().Contain("1,362,935,000").And.Contain("1,000,000,000");
         result.Should().Contain("154,442,000").And.NotContain("Old Region");
@@ -509,8 +636,51 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         return concept;
     }
 
+    private static RevenueTotalsOptIn OptInOf(Host host) => host >= Host.OptedIn ? OptIn : null;
+
+    private static IAnnualFinancialFactsReader AnnualReader(Host host) =>
+        host switch
+        {
+            Host.SilentAnnualReader or Host.OptedInWithSilentAnnualReader => new LaterReportsReader(
+                null
+            ),
+            Host.AnnualReader or Host.OptedInWithAnnualReader => new LaterReportsReader(
+                new(
+                    new Dictionary<AnnualFactsMetric, IReadOnlyList<AnnualFact>>
+                    {
+                        [AnnualFactsMetric.Revenue] =
+                        [
+                            FakeAnnualFactsReader.Figure(2024, 1_200_000_000) with
+                            {
+                                PeriodStart = Start,
+                                PeriodEnd = YearEnd,
+                            },
+                        ],
+                    }
+                )
+            ),
+            _ => null,
+        };
+
+    // Opting in to later reports is another choice than opting in to proven totals.
+    private sealed class LaterReportsReader(AnnualFactsReading reading)
+        : IAnnualFinancialFactsReader
+    {
+        public bool ReadsLaterReports => true;
+
+        public Task<AnnualFactsReading> Read(
+            EquityIssuer issuer,
+            CancellationToken cancellationToken = default
+        ) => Task.FromResult(reading);
+    }
+
     private Task<RevenueTotals> Load(FinancialFactRepository repository, EquityIssuer issuer) =>
-        RevenueTotalFacts.Load(repository, new FinancialConceptRepository(DbContext), [issuer.Id]);
+        RevenueTotalFacts.Load(
+            OptIn,
+            repository,
+            new FinancialConceptRepository(DbContext),
+            [issuer.Id]
+        );
 
     private void Member(
         EquityIssuer issuer,
@@ -541,17 +711,30 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             }
         );
 
-    private FinancialStatementTools Statements() =>
+    private RevenueBreakdownTools Breakdown(Host host = Host.OptedIn) =>
+        new(
+            new FinancialFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            new EquityIssuerRepository(DbContext),
+            ErrorManager,
+            NullLogger<RevenueBreakdownTools>(),
+            annualFactsReader: AnnualReader(host),
+            revenueTotalsOptIn: OptInOf(host)
+        );
+
+    private FinancialStatementTools Statements(Host host = Host.OptedIn) =>
         new(
             new StatementFactRepository(DbContext),
             new FinancialConceptRepository(DbContext),
             new EquityIssuerRepository(DbContext),
             new StockSplitRepository(DbContext),
             ErrorManager,
-            NullLogger<FinancialStatementTools>()
+            NullLogger<FinancialStatementTools>(),
+            annualFactsReader: AnnualReader(host),
+            revenueTotalsOptIn: OptInOf(host)
         );
 
-    private FinancialFactsTools Sut() =>
+    private FinancialFactsTools Sut(Host host = Host.OptedIn) =>
         new(
             new StatementFactRepository(DbContext),
             new FinancialConceptRepository(DbContext),
@@ -559,7 +742,9 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             new StockSplitRepository(DbContext),
             ErrorManager,
             NullLogger<FinancialFactsTools>(),
-            new DocumentRepository(DbContext)
+            new DocumentRepository(DbContext),
+            annualFactsReader: AnnualReader(host),
+            revenueTotalsOptIn: OptInOf(host)
         );
 
     private async Task<EquityIssuer> Seed(bool withStatements = true)

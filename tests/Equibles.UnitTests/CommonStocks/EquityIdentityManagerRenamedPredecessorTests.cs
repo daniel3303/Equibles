@@ -117,6 +117,41 @@ public class EquityIdentityManagerRenamedPredecessorTests
         resolved[PreSplitCusip].Should().Be(new CusipTarget(seeded.Stock.Id, null));
     }
 
+    // A German quotation of the retired security says nothing about where the CUSIP trades in the US.
+    [Fact]
+    public async Task SetCusip_PredecessorStillHasASecondLineAbroad_MovesTheCusip()
+    {
+        using var db = NewDb();
+        var seeded = await Seed(
+            db,
+            predecessorDelistedOn: Retired,
+            configure: (_, predecessor) =>
+                predecessor.Listings.Add(
+                    new EquityListing
+                    {
+                        Security = predecessor,
+                        EquitySecurityId = predecessor.Id,
+                        Ticker = "K9X",
+                        MarketIdentifierCode = "XETR",
+                        MarketCountryCode = "DE",
+                        IsDirectoryListed = true,
+                        IsSecondLine = true,
+                    }
+                )
+        );
+
+        var moved = await seeded.Sut.SetCusip(
+            seeded.Stock,
+            Cusip,
+            evidenceSettledOn: Settled,
+            renamedPredecessorTicker: "KPTI"
+        );
+
+        moved.Should().BeTrue();
+        seeded.Predecessor.Cusip.Should().BeNull();
+        seeded.Stock.Presentation.Listing.Security.Cusip.Should().Be(Cusip);
+    }
+
     // An OTC or depositary-receipt retirement can end a listing without a delisting date.
     [Fact]
     public async Task SetCusip_UndatedRetirement_MovesTheCusip()

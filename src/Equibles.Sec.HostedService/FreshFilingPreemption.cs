@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.Data.Models;
+using Equibles.Sec.HostedService.Contracts;
 
 namespace Equibles.Sec.HostedService;
 
@@ -14,6 +15,7 @@ internal sealed class FreshFilingPreemption
     private readonly Func<EquityIssuer, Task> _processFull;
     private readonly Func<EquityIssuer, Task<bool>> _processFresh;
     private readonly CancellationToken _cancellationToken;
+    private readonly ISecArchiveWorkSignal _archiveSignal;
     private readonly HashSet<Guid> _processed = [];
     private readonly List<EquityIssuer> _awaitingFullPass = [];
     private bool _freshPassInFlight;
@@ -23,16 +25,21 @@ internal sealed class FreshFilingPreemption
         Func<Task<List<EquityIssuer>>> pollFresh,
         Func<EquityIssuer, Task> processFull,
         Func<EquityIssuer, Task<bool>> processFresh,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ISecArchiveWorkSignal archiveSignal = null
     )
     {
         _pollFresh = pollFresh;
         _processFull = processFull;
         _processFresh = processFresh;
         _cancellationToken = cancellationToken;
+        _archiveSignal = archiveSignal;
     }
 
     public bool WasProcessed(EquityIssuer company) => _processed.Contains(company.Id);
+
+    /// <summary>Lets background archive work run beside the backlog that follows the first fresh passes.</summary>
+    public void CompleteInitialFreshPass() => _archiveSignal?.CompleteInitialFreshPass();
 
     public async Task Process(EquityIssuer company)
     {
@@ -70,6 +77,7 @@ internal sealed class FreshFilingPreemption
         if (_cancellationToken.IsCancellationRequested || _freshPassInFlight)
             return;
 
+        using var freshWork = _archiveSignal?.EnterFreshWork();
         // Any poll failure during shutdown must not escape into the filing loop: its per-type catch would skip
         // the rest of the company's filings, and the company would still be stamped as synced.
         List<EquityIssuer> fresh;
