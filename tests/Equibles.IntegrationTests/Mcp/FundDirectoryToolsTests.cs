@@ -385,7 +385,9 @@ public class FundDirectoryToolsTests : IDisposable
         );
 
         result.Should().Be("# Other regime fund");
-        directory.ProfileAsked.Should().Be(("verde-fia", new DateOnly(2024, 3, 1), 5, 2));
+        directory
+            .ProfileAsked.Should()
+            .Be(("verde-fia", (DateOnly?)new DateOnly(2024, 3, 1), 5, 2));
     }
 
     [Fact]
