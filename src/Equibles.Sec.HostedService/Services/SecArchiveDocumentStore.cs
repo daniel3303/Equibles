@@ -95,15 +95,11 @@ internal sealed class SecArchiveDocumentStore(
     )
     {
         var associated = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var batch in entries.Chunk(128))
+        var filings = entries.SelectMany(entry =>
+            GetFilingKey(entry) is { } key ? new[] { (Entry: entry, Key: key) } : []
+        );
+        foreach (var keyed in filings.Chunk(128))
         {
-            var keyed = batch
-                .SelectMany(entry =>
-                    GetFilingKey(entry) is { } key ? new[] { (Entry: entry, Key: key) } : []
-                )
-                .ToArray();
-            if (keyed.Length == 0)
-                continue;
             var evidence = (
                 await parties
                     .GetByAccessions(keyed.Select(row => row.Key.Accession).ToArray())
