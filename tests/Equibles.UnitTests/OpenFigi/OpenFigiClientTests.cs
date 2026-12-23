@@ -1,7 +1,9 @@
 using System.Net;
 using Equibles.Integrations.Common.RateLimiter;
 using Equibles.Integrations.OpenFigi;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Newtonsoft.Json.Linq;
 
 namespace Equibles.UnitTests.OpenFigi;
 
@@ -17,8 +19,14 @@ public class OpenFigiClientTests
             Path.Combine(AppContext.BaseDirectory, "TestAssets", "OpenFigi", name)
         );
 
-    private static OpenFigiClient Client(HttpMessageHandler handler) =>
-        new(new HttpClient(handler), NullLogger<OpenFigiClient>.Instance) { Pace = Unpaced };
+    private static OpenFigiClient Client(
+        HttpMessageHandler handler,
+        ILogger<OpenFigiClient> logger = null
+    ) =>
+        new(new HttpClient(handler), logger ?? NullLogger<OpenFigiClient>.Instance)
+        {
+            Pace = Unpaced,
+        };
 
     private static IReadOnlyList<OpenFigiJob> TokyoJobs() =>
         [
@@ -78,11 +86,9 @@ public class OpenFigiClientTests
     }
 
     [Theory]
-    [InlineData("""[{"data":[]}]""")]
     [InlineData("""{"error":"Too many requests"}""")]
-    [InlineData("""["7203","8951"]""")]
     [InlineData("not json")]
-    public async Task Map_RefusesAnAnswerThatDoesNotMatchTheJobs(string body)
+    public async Task Map_RefusesAReplyThatIsNoListOfAnswers(string body)
     {
         var handler = new ReplyHandler([(HttpStatusCode.OK, body)]);
 
@@ -94,6 +100,137 @@ public class OpenFigiClientTests
                 );
 
         await map.Should().ThrowAsync<InvalidDataException>();
+    }
+
+    [Fact]
+    public async Task Map_AReplyThatKeepsLeavingOneJobOut_FailsThatJobAloneAndShiftsNoOther()
+    {
+        var recorded = await RecordedHandler.Load();
+        recorded.LeftOut.Add(recorded.Jobs[4].Key);
+        var logger = new CapturingLogger();
+
+        var answers = await Client(recorded, logger).Map(recorded.Jobs, CancellationToken.None);
+
+        answers.Should().HaveCount(10);
+        for (var index = 0; index < answers.Count; index++)
+        {
+            if (index == 4)
+                continue;
+            answers[index].Error.Should().BeNull();
+            JToken
+                .DeepEquals(answers[index].Instruments, recorded.Answers[index]["data"])
+                .Should()
+                .BeTrue($"job {index} keeps its own recorded answer");
+        }
+        answers[4]
+            .Should()
+            .Be(
+                new OpenFigiAnswer(
+                    null,
+                    "OpenFIGI answered a different number of jobs.",
+                    FailedForNow: true
+                )
+            );
+        // The request, its repeat, then halves: only the half holding the job is divided again.
+        recorded.Asked.Should().Equal(10, 10, 5, 3, 2, 1, 1, 5);
+        logger.Messages.Should().HaveCount(5);
+        logger
+            .Messages[0]
+            .Should()
+            .StartWith("OpenFIGI answered 9 of 10 jobs with status 200, SHA-256 ")
+            .And.Contain(recorded.Jobs[4].Key)
+            .And.Contain("ABB INDIA LTD");
+    }
+
+    [Fact]
+    public async Task Map_AReplyThatIsShortOnce_IsAskedAgainAndAnswersEveryJob()
+    {
+        var recorded = await RecordedHandler.Load();
+        recorded.LeftOut.Add(recorded.Jobs[4].Key);
+        recorded.ShortReplies = 1;
+
+        var answers = await Client(recorded).Map(recorded.Jobs, CancellationToken.None);
+
+        answers.Should().OnlyContain(answer => answer.Error == null && answer.Instruments.Any());
+        recorded.Asked.Should().Equal(10, 10);
+    }
+
+    [Fact]
+    public async Task Map_WhenEveryReplyIsShort_AsksNoMoreThanEachJobAloneWould()
+    {
+        var recorded = await RecordedHandler.Load();
+        recorded.LeftOut.UnionWith(recorded.Jobs.Select(job => job.Key));
+
+        var answers = await Client(recorded).Map(recorded.Jobs, CancellationToken.None);
+
+        answers.Should().HaveCount(10).And.OnlyContain(answer => answer.FailedForNow);
+        recorded.Asked.Should().HaveCount(2 + 10);
+    }
+
+    [Fact]
+    public async Task Map_AnOutageWhileNarrowing_KeepsWhatWasAnswered()
+    {
+        var recorded = await RecordedHandler.Load();
+        recorded.LeftOut.Add(recorded.Jobs[9].Key);
+        recorded.OutageFrom = 3;
+
+        var answers = await Client(recorded).Map(recorded.Jobs, CancellationToken.None);
+
+        answers.Take(5).Should().OnlyContain(answer => answer.Error == null);
+        answers.Skip(5).Should().OnlyContain(answer => answer.FailedForNow);
+        recorded.Asked.Should().Equal(10, 10, 5, 5);
+    }
+
+    [Fact]
+    public async Task Map_AnOutageBeforeAnyAnswer_FailsTheWholeRequest()
+    {
+        var recorded = await RecordedHandler.Load();
+        recorded.LeftOut.Add(recorded.Jobs[9].Key);
+        recorded.OutageFrom = 2;
+
+        var map = () => Client(recorded).Map(recorded.Jobs, CancellationToken.None);
+
+        await map.Should().ThrowAsync<HttpRequestException>();
+        recorded.Asked.Should().Equal(10, 10, 5);
+    }
+
+    // Unlike a refusal, neither says anything about the identifier.
+    [Theory]
+    [InlineData("""["7203",{"data":[]}]""")]
+    [InlineData("""[{},{"data":[]}]""")]
+    public async Task Map_AnEmptyOrUnreadableAnswer_FailsItsJobForNow(string body)
+    {
+        var handler = new ReplyHandler([(HttpStatusCode.OK, body)]);
+
+        var answers = await Client(handler)
+            .Map(
+                [new("TICKER", "7203", "JT"), new("TICKER", "8951", "JT")],
+                CancellationToken.None
+            );
+
+        (answers[0].Instruments, answers[0].FailedForNow).Should().Be((null, true));
+        answers[1].Should().Match<OpenFigiAnswer>(a => a.Error == null && !a.FailedForNow);
+    }
+
+    [Fact]
+    public async Task Map_LogsTheStartOfAShortReplyWithoutTheHostsApiKey()
+    {
+        var logger = new CapturingLogger();
+        var reply = "[{\"error\":\"key s3cret " + new string('x', 600) + "\"}]";
+        var http = new HttpClient(
+            new ReplyHandler([(HttpStatusCode.OK, reply), (HttpStatusCode.OK, "[{},{}]")])
+        );
+        http.DefaultRequestHeaders.Add("X-OPENFIGI-APIKEY", "s3cret");
+
+        await new OpenFigiClient(http, logger) { Pace = Unpaced }.Map(
+            [new("TICKER", "7203", "JT"), new("TICKER", "8951", "JT")],
+            CancellationToken.None
+        );
+
+        var logged = logger.Messages.Should().ContainSingle().Subject;
+        logged.Should().Contain("TICKER|7203|JT, TICKER|8951|JT: [{\"error\":\"key [key]");
+        logged.Should().NotContain("s3cret");
+        logged[(logged.IndexOf(": [", StringComparison.Ordinal) + 2)..].Should().HaveLength(500);
     }
 
     [Fact]
@@ -165,5 +302,70 @@ public class OpenFigiClientTests
                 RequestMessage = request,
             };
         }
+    }
+
+    // Answers any part of the recorded ten jobs as OpenFIGI did, leaving the named jobs out of its first short replies.
+    private sealed class RecordedHandler(IReadOnlyList<OpenFigiJob> jobs, JArray answers)
+        : HttpMessageHandler
+    {
+        public IReadOnlyList<OpenFigiJob> Jobs => jobs;
+        public JArray Answers => answers;
+        public HashSet<string> LeftOut { get; } = [];
+        public int ShortReplies { get; set; } = int.MaxValue;
+        public int OutageFrom { get; set; } = int.MaxValue;
+        public List<int> Asked { get; } = [];
+
+        public static async Task<RecordedHandler> Load() =>
+            new(
+                Read(JArray.Parse(await Fixture("mumbai-request.json"))),
+                JArray.Parse(await Fixture("mumbai-response.json"))
+            );
+
+        private static List<OpenFigiJob> Read(JArray request) =>
+            request
+                .Select(job => new OpenFigiJob(
+                    (string)job["idType"],
+                    (string)job["idValue"],
+                    (string)job["exchCode"]
+                ))
+                .ToList();
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        )
+        {
+            var asked = Read(
+                JArray.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))
+            );
+            Asked.Add(asked.Count);
+            if (Asked.Count > OutageFrom)
+                return new HttpResponseMessage(HttpStatusCode.BadRequest);
+            var leaves = Asked.Count <= ShortReplies;
+            var reply = asked
+                .Where(job => !leaves || !LeftOut.Contains(job.Key))
+                .Select(job => answers[jobs.ToList().IndexOf(job)].DeepClone());
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(new JArray(reply).ToString()),
+            };
+        }
+    }
+
+    private sealed class CapturingLogger : ILogger<OpenFigiClient>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable BeginScope<TState>(TState state) => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception exception,
+            Func<TState, Exception, string> formatter
+        ) => Messages.Add(formatter(state, exception));
     }
 }
