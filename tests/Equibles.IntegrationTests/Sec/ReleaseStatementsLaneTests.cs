@@ -102,6 +102,50 @@ public class ReleaseStatementsLaneTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task Read_YearEndRelease_StoresTheQuarterItStatesAndReplacesItOnce()
+    {
+        var stock = await SeedCompanyOnFile();
+        var filed = new DateOnly(2026, 2, 26);
+        var release = await SeedRelease(stock, YearEndReleases.Caris, filed);
+        await Reader().Read(release, CancellationToken.None);
+
+        await Reader().Read(release, CancellationToken.None);
+
+        DbContext.ChangeTracker.Clear();
+        (await new ReleaseStatedQuarterRepository(DbContext).GetByIssuerId(stock.Id).SingleAsync())
+            .Should()
+            .BeEquivalentTo(
+                new
+                {
+                    DocumentId = release.Id,
+                    FiledDate = filed,
+                    PeriodEnd = new DateOnly(2025, 12, 31),
+                    BasicEps = 0.29m,
+                    DilutedEps = 0.28m,
+                    YearBasicEps = -3.22m,
+                    YearDilutedEps = -3.22m,
+                    Income = 81_957m,
+                    YearIncome = -537_957m,
+                    SourceLine = 8,
+                }
+            );
+    }
+
+    [Fact]
+    public async Task Read_ReleaseBeforeTheFigureWindow_PlacesFiguresOnlyWhereItsLastReadingDid()
+    {
+        var stock = await SeedCompanyOnFile();
+        var release = await SeedRelease(stock, CareTrustRelease.IncomeStatement);
+        var afterIt = ReleaseFiled.AddDays(1);
+
+        (await Reader().Read(release, CancellationToken.None, afterIt)).Should().Be(0);
+
+        var placed = await Reader().Read(release, CancellationToken.None, ReleaseFiled);
+        placed.Should().BePositive();
+        (await Reader().Read(release, CancellationToken.None, afterIt)).Should().Be(placed);
+    }
+
+    [Fact]
     public async Task Unread_OffersAReleaseUntilItIsReadAtTheCurrentVersion()
     {
         var stock = await SeedCompanyOnFile();

@@ -7,7 +7,7 @@ using Newtonsoft.Json.Linq;
 namespace Equibles.Fred.HostedService.Bcrp;
 
 // A daily series the Central Reserve Bank of Peru publishes, described as the bank describes it. PublisherName is the
-// name its API answers with, which tells the series an answer holds; Since is the first day worth asking for.
+// name its API answers with, which the bank may change; Since is the first day worth asking for.
 public sealed record BcrpRegisteredSeries(
     string Code,
     string PublisherName,
@@ -37,7 +37,7 @@ public static class BcrpSeriesSources
     [
         new(
             BcrpSeries.GoldCode,
-            "Cotizaciones internacionales - Oro (Londres, US$ por onzas troy)",
+            "Cotizaciones internacionales - Oro (LBMA, US$ por onzas troy)",
             "International Quotations: Gold (London)",
             "US Dollars per Troy Ounce",
             FredSeriesCategory.Commodities,
