@@ -5,6 +5,7 @@ using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Data;
 using Equibles.Holdings.Data.Models;
+using Equibles.Worker.Steps;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.HostedService.Services;
@@ -108,6 +109,8 @@ public class HoldingValueFallbackRepairService
     // of rows in one scope.
     internal const int MaxRowsPerCycle = 50_000;
 
+    internal int ReviseRowsPerPass { get; init; } = MaxRowsPerCycle;
+
     /// <summary>
     /// Minimum in-band rows an accession must show in the batch before any of them is reset —
     /// one or two can be coincidence (a depositary row behind a basis error), three sharing one
@@ -120,13 +123,6 @@ public class HoldingValueFallbackRepairService
     /// thousands-basis VALUE column marks (nearly) the whole filing, never a stray row of it.
     /// </summary>
     internal const decimal CorroborationFraction = 0.8m;
-
-    // Wrap-around frontier for the phase-1 scan. Ids are client-generated Guids, so OrderBy(Id)
-    // is an arbitrary but stable order; without the frontier, >MaxRowsPerCycle permanently
-    // deferred residents would pin the window to the head forever. Process restarts reset it to
-    // the head, which only costs re-examining already-stamped rows' predicate (they no longer
-    // match).
-    private static Guid _reviseFrontier = Guid.Empty;
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IStockPriceProvider _stockPriceProvider;
@@ -143,23 +139,44 @@ public class HoldingValueFallbackRepairService
         _logger = logger;
     }
 
-    public async Task<int> Repair(CancellationToken cancellationToken)
+    public Task<int> Repair(CancellationToken cancellationToken) =>
+        Repair(WorkerStepRun.Unrecorded(), cancellationToken);
+
+    /// <summary>
+    /// Runs every phase even when one fails, then throws so the caller tries again. The run's place
+    /// is the revision's frontier.
+    /// </summary>
+    public async Task<int> Repair(WorkerStepRun run, CancellationToken cancellationToken)
     {
+        var failures = new List<Exception>();
         var principalValues = await RunPhase(
             "principal-values",
             RepairPrincipalValues,
+            failures,
             cancellationToken
         );
-        var revisedFiled = await RunPhase("revise-filed", ReviseFiledPublishes, cancellationToken);
-        var healedZeros = await RunPhase("stuck-zeros", HealStuckZeros, cancellationToken);
+        var revisedFiled = await RunPhase(
+            "revise-filed",
+            token => ReviseFiledPublishes(run, token),
+            failures,
+            cancellationToken
+        );
+        var healedZeros = await RunPhase(
+            "stuck-zeros",
+            HealStuckZeros,
+            failures,
+            cancellationToken
+        );
         var resetImplausible = await RunPhase(
             "implausible-derivations",
             ResetImplausibleDerivations,
+            failures,
             cancellationToken
         );
         var markedUnavailable = await RunPhase(
             "unmarked-zeros",
             MarkAbandonedZerosUnavailable,
+            failures,
             cancellationToken
         );
 
@@ -177,6 +194,9 @@ public class HoldingValueFallbackRepairService
                 markedUnavailable
             );
         }
+
+        if (failures.Count > 0)
+            throw new AggregateException("A value fallback repair phase failed.", failures);
 
         return principalValues + revisedFiled + healedZeros + resetImplausible + markedUnavailable;
     }
@@ -250,6 +270,7 @@ public class HoldingValueFallbackRepairService
     private async Task<int> RunPhase(
         string phase,
         Func<CancellationToken, Task<int>> heal,
+        List<Exception> failures,
         CancellationToken cancellationToken
     )
     {
@@ -268,6 +289,7 @@ public class HoldingValueFallbackRepairService
                 "Value fallback repair phase {Phase} failed; continuing with the remaining phases",
                 phase
             );
+            failures.Add(exception);
             return 0;
         }
     }
@@ -278,7 +300,8 @@ public class HoldingValueFallbackRepairService
     // IX_InstitutionalHolding_FiledReviseRepair carries this WHERE verbatim.
     internal static IQueryable<InstitutionalHolding> BuildReviseCandidateQuery(
         EquiblesFinancialDbContext dbContext,
-        Guid frontier
+        Guid frontier,
+        int pageSize = MaxRowsPerCycle
     ) =>
         dbContext
             .Set<InstitutionalHolding>()
@@ -296,25 +319,34 @@ public class HoldingValueFallbackRepairService
                 && h.Id.CompareTo(frontier) > 0
             )
             .OrderBy(h => h.Id)
-            .Take(MaxRowsPerCycle);
+            .Take(pageSize);
 
     /// <summary>
     /// Re-examines decision-site filed publishes against the prices available now, resetting to
     /// pending those whose filed figure is on a corroborated thousands basis.
     /// </summary>
-    private async Task<int> ReviseFiledPublishes(CancellationToken cancellationToken)
+    /// <remarks>
+    /// Ids are client-generated Guids, so their order is arbitrary but stable. The saved frontier
+    /// moves one window a pass and wraps around: without it, more than
+    /// <see cref="ReviseRowsPerPass"/> rows that stay deferred would pin the scan to its first window.
+    /// </remarks>
+    private async Task<int> ReviseFiledPublishes(
+        WorkerStepRun run,
+        CancellationToken cancellationToken
+    )
     {
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         ExtendCommandTimeout(dbContext);
 
-        var rows = await BuildReviseCandidateQuery(dbContext, _reviseFrontier)
+        var frontier = Guid.TryParse(run.Place, out var saved) ? saved : Guid.Empty;
+        var rows = await BuildReviseCandidateQuery(dbContext, frontier, ReviseRowsPerPass)
             .ToListAsync(cancellationToken);
-
-        _reviseFrontier = rows.Count == MaxRowsPerCycle ? rows[^1].Id : Guid.Empty;
+        var nextPlace = rows.Count == ReviseRowsPerPass ? rows[^1].Id.ToString() : null;
 
         if (rows.Count == 0)
         {
+            await run.SavePlace(nextPlace);
             return 0;
         }
 
@@ -469,6 +501,8 @@ public class HoldingValueFallbackRepairService
                 cancellationToken
             );
         }
+
+        await run.SavePlace(nextPlace);
 
         // A full window with a rising deferred count is the jam signal; without these numbers
         // "drained" and "jammed on permanent residents" read identically in the logs.

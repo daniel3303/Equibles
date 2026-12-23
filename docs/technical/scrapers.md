@@ -65,6 +65,17 @@ Built-in behavior:
 - Used when a dependency isn't ready yet (e.g. cold-start race where `CommonStock` hasn't been seeded).
 - The flag resets at the start of every cycle.
 
+### A cycle longer than the time between restarts
+
+A worker whose cycle has several parts passes them to `RunSteps(steps, stoppingToken)` as [`WorkerStep`](../../src/Equibles.Worker/Steps/WorkerStep.cs)s instead of calling them in a row. The [ledger](../../src/Equibles.Worker/Steps/WorkerStepLedger.cs) stores each step's progress in `BackfillState`, so a restart continues the round.
+
+- The next turn goes to the step that has waited longest, so a step stopped mid-turn never holds up the others twice.
+- `After` waits until an earlier step finished or gave up; `Requires` leaves the step out of the round when the earlier one gave up. Declare every real data dependency.
+- `InputVersion` runs a finished step again when what it reads changed; `RepeatEvery` does so on time while a long step keeps the round open.
+- A step that works in pieces calls `SavePlace` after each stored piece and starts from `Place`; a piece must be safe to repeat.
+- Let a step's failure escape. It keeps its place, is tried three times a round, and only then reaches the Errors page; the other steps go on.
+- `HoldingsScraperWorker` is the reference use.
+
 Subclass-specific extras (worth knowing because they show up in multiple workers):
 
 - `WaitForNextCycle(interval, stoppingToken)` — override hook to interrupt the sleep on an external signal.

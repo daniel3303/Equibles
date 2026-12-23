@@ -3,6 +3,7 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Errors.Repositories;
 using Equibles.Messaging.Contracts.Activity;
+using Equibles.Worker.Steps;
 using MassTransit;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,6 +20,7 @@ public abstract class BaseScraperWorker : BackgroundService
 
     private bool _retrySoonRequested;
     private bool _continuationRequested;
+    private DateTime? _stepsRetryAt;
     private int _consecutiveFailures;
     private bool _errorReportedForStreak;
 
@@ -158,6 +160,25 @@ public abstract class BaseScraperWorker : BackgroundService
         await importer.Import(stoppingToken);
     }
 
+    /// <summary>
+    /// Runs the cycle as named steps whose progress is stored, so a restart continues where the
+    /// last process stopped (see <see cref="WorkerStepLedger"/>). While a failed step waits for its
+    /// next attempt the cycle does not count as complete, and the loop wakes for that attempt.
+    /// </summary>
+    protected async Task<WorkerStepRound> RunSteps(
+        IReadOnlyList<WorkerStep> steps,
+        CancellationToken stoppingToken
+    )
+    {
+        var round = await new WorkerStepLedger(WorkerName, steps, ScopeFactory, Logger).Run(
+            stoppingToken
+        );
+        _stepsRetryAt = round.RetryAt;
+        foreach (var (step, exception) in round.GaveUp)
+            await ErrorReporter.Report(ErrorSource, $"{WorkerName}.{step}", exception);
+        return round;
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!ValidateConfiguration())
@@ -220,6 +241,7 @@ public abstract class BaseScraperWorker : BackgroundService
                 );
                 _retrySoonRequested = false;
                 _continuationRequested = false;
+                _stepsRetryAt = null;
                 var faulted = false;
 
                 await PublishActivity(ScraperActivitySeverity.Info, "cycle started", stoppingToken);
@@ -342,6 +364,20 @@ public abstract class BaseScraperWorker : BackgroundService
                             stoppingToken
                         );
                     }
+                    else if (_stepsRetryAt is { } retryAt)
+                    {
+                        interval = UntilRetry(retryAt);
+                        Logger.LogInformation(
+                            "{Worker} has a failed step to try again; continuing in {Interval}",
+                            WorkerName,
+                            interval
+                        );
+                        await PublishActivity(
+                            ScraperActivitySeverity.Warn,
+                            $"a step failed, retrying in {FormatInterval(interval)}",
+                            stoppingToken
+                        );
+                    }
                     else
                     {
                         interval = SleepInterval;
@@ -363,6 +399,14 @@ public abstract class BaseScraperWorker : BackgroundService
 
             await WaitForNextCycle(interval, stoppingToken);
         }
+    }
+
+    private TimeSpan UntilRetry(DateTime retryAt)
+    {
+        var wait = retryAt - DateTime.UtcNow;
+        if (wait > SleepInterval)
+            wait = SleepInterval;
+        return wait > TimeSpan.Zero ? wait : TimeSpan.Zero;
     }
 
     private static string FormatInterval(TimeSpan interval)

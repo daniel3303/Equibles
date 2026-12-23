@@ -13,4 +13,11 @@ public class BackfillStateRepository : BaseRepository<BackfillState>
     {
         return await GetAll().FirstOrDefaultAsync(s => s.Name == name);
     }
+
+    /// <summary>The rows of one worker's step ledger: its round and its steps.</summary>
+    public virtual IQueryable<BackfillState> GetByWorker(string worker)
+    {
+        var steps = worker + "/";
+        return GetAll().Where(s => s.Name == worker || s.Name.StartsWith(steps));
+    }
 }

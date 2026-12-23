@@ -1,6 +1,7 @@
 using System.Reflection;
 using Equibles.Core.Configuration;
 using Equibles.Core.Contracts;
+using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService;
@@ -8,6 +9,8 @@ using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -60,18 +63,37 @@ public class HoldingsScraperWorkerDoWorkCycleTests : ParadeDbMcpTestBase
         protected override TimeSpan FailedDataSetCooldown => TimeSpan.FromMilliseconds(1);
     }
 
-    private HoldingsDataSetClient ThrowingDataSetClient(bool cancelled = false)
+    // The steps before the audit that need a wide object graph: they ran in this round already.
+    private async Task SeedRoundWithFinishedSteps(params string[] steps)
+    {
+        var startedAt = DateTime.UtcNow.AddMinutes(-5);
+        DbContext.Add(new BackfillState { Name = "Holdings scraper", StartedAt = startedAt });
+        foreach (var step in steps)
+            DbContext.Add(
+                new BackfillState
+                {
+                    Name = $"Holdings scraper/{step}",
+                    StartedAt = startedAt,
+                    FinishedAt = startedAt.AddMinutes(1),
+                }
+            );
+        await DbContext.SaveChangesAsync();
+    }
+
+    private HoldingsDataSetClient ThrowingDataSetClient(CancellationTokenSource stop = null)
     {
         var secEdgar = Substitute.For<ISecEdgarClient>();
         secEdgar
             .DownloadStream(Arg.Any<string>())
-            .Returns(
-                Task.FromException<Stream>(
-                    cancelled
+            .Returns(_ =>
+            {
+                stop?.Cancel();
+                return Task.FromException<Stream>(
+                    stop != null
                         ? new OperationCanceledException()
                         : new HttpRequestException("SEC unavailable")
-                )
-            );
+                );
+            });
         return new HoldingsDataSetClient(
             secEdgar,
             Substitute.For<ILogger<HoldingsDataSetClient>>()
@@ -92,7 +114,45 @@ public class HoldingsScraperWorkerDoWorkCycleTests : ParadeDbMcpTestBase
     [InlineData(true)]
     public async Task DoWork_AuditsBeforeMaintenance_PreservesFailureAndCancellation(bool cancelled)
     {
+        using var stop = new CancellationTokenSource();
+        await SeedRoundWithFinishedSteps("listed-cusip-transfer", "label-convergence");
+        var repairScopes = ServiceScopeSubstitute.Create(
+            (typeof(EquiblesFinancialDbContext), Fixture.CreateDbContext())
+        );
+        var prices = Substitute.For<IStockPriceProvider>();
         var scopeFactory = ServiceScopeSubstitute.Create(
+            (typeof(BackfillStateRepository), new BackfillStateRepository(DbContext)),
+            (typeof(HoldingsCusipRescanRepository), new HoldingsCusipRescanRepository(DbContext)),
+            (
+                typeof(HoldingsCusipRescanService),
+                new HoldingsCusipRescanService(
+                    new HoldingsCusipRescanRepository(DbContext),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    Substitute.For<ILogger<HoldingsCusipRescanService>>()
+                )
+            ),
+            (
+                typeof(SplitBasisHoldingRepairService),
+                new SplitBasisHoldingRepairService(
+                    repairScopes,
+                    prices,
+                    Substitute.For<ILogger<SplitBasisHoldingRepairService>>()
+                )
+            ),
+            (
+                typeof(HoldingValueFallbackRepairService),
+                new HoldingValueFallbackRepairService(
+                    repairScopes,
+                    prices,
+                    Substitute.For<ILogger<HoldingValueFallbackRepairService>>()
+                )
+            ),
             (typeof(ProcessedDataSetRepository), new ProcessedDataSetRepository(DbContext)),
             (typeof(HoldingsDataSetClient), ThrowingDataSetClient()),
             (typeof(HoldingsImportService), BuildImporter()),
@@ -101,7 +161,7 @@ public class HoldingsScraperWorkerDoWorkCycleTests : ParadeDbMcpTestBase
                 typeof(HoldingsArchiveCoverageService),
                 new HoldingsArchiveCoverageService(
                     BuildImporter(),
-                    ThrowingDataSetClient(cancelled),
+                    ThrowingDataSetClient(cancelled ? stop : null),
                     new ProcessedDataSetRepository(DbContext),
                     new InstitutionalHolderRepository(DbContext),
                     new InstitutionalHoldingRepository(DbContext),
@@ -138,7 +198,7 @@ public class HoldingsScraperWorkerDoWorkCycleTests : ParadeDbMcpTestBase
         if (cancelled)
         {
             await Assert.ThrowsAsync<OperationCanceledException>(() =>
-                (Task)doWork.Invoke(worker, [CancellationToken.None])
+                (Task)doWork.Invoke(worker, [stop.Token])
             );
             provider.DidNotReceive().GetService(typeof(HoldingsValueRecalculator));
         }
@@ -188,7 +248,13 @@ public class HoldingsScraperWorkerDoWorkCycleTests : ParadeDbMcpTestBase
             .Select(row => row.CreationTime)
             .SingleAsync();
         var audits = ThrowingDataSetClient();
+        await SeedRoundWithFinishedSteps(
+            "listed-cusip-transfer",
+            "label-convergence",
+            "cusip-rescan"
+        );
         var scopeFactory = ServiceScopeSubstitute.Create(
+            (typeof(BackfillStateRepository), new BackfillStateRepository(DbContext)),
             (typeof(ProcessedDataSetRepository), processed),
             (typeof(HoldingsDataSetClient), ThrowingDataSetClient()),
             (typeof(HoldingsImportService), BuildImporter()),
@@ -228,6 +294,26 @@ public class HoldingsScraperWorkerDoWorkCycleTests : ParadeDbMcpTestBase
                 .Invoke(worker, [CancellationToken.None]);
 
         worker.CoverageAuditDueAt.Should().Be(stamp + HoldingsArchiveCoverageService.AuditInterval);
+
+        // After a restart the audit has already run this round, and its due time must survive.
+        var restarted = new FastWorker(
+            Substitute.For<ILogger<HoldingsScraperWorker>>(),
+            scopeFactory,
+            new ErrorReporter(
+                Substitute.For<IServiceScopeFactory>(),
+                Substitute.For<ILogger<ErrorReporter>>()
+            ),
+            Options.Create(new WorkerOptions { MinSyncDate = start }),
+            config
+        );
+        await (Task)
+            typeof(HoldingsScraperWorker)
+                .GetMethod("DoWork", flags)
+                .Invoke(restarted, [CancellationToken.None]);
+        restarted
+            .CoverageAuditDueAt.Should()
+            .Be(stamp + HoldingsArchiveCoverageService.AuditInterval);
+
         worker.CoverageAuditDueAt = DateTime.UtcNow.AddMilliseconds(200);
         var wait = (Task)
             typeof(HoldingsScraperWorker)

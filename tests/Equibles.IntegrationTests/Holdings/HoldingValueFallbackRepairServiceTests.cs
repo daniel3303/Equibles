@@ -6,6 +6,7 @@ using Equibles.Data;
 using Equibles.Holdings.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
+using Equibles.Worker.Steps;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -82,7 +83,9 @@ public class HoldingValueFallbackRepairServiceTests : IDisposable
         return scopeFactory;
     }
 
-    private HoldingValueFallbackRepairService CreateService()
+    private HoldingValueFallbackRepairService CreateService(
+        int reviseRowsPerPass = HoldingValueFallbackRepairService.MaxRowsPerCycle
+    )
     {
         var priceProvider = Substitute.For<IStockPriceProvider>();
         priceProvider
@@ -92,7 +95,10 @@ public class HoldingValueFallbackRepairServiceTests : IDisposable
             )
             .Returns(_ => new Dictionary<(Guid, string, DateOnly), decimal>(_prices));
 
-        return new HoldingValueFallbackRepairService(CreateScopeFactory(), priceProvider, _logger);
+        return new HoldingValueFallbackRepairService(CreateScopeFactory(), priceProvider, _logger)
+        {
+            ReviseRowsPerPass = reviseRowsPerPass,
+        };
     }
 
     private async Task<InstitutionalHolding> SeedHolding(
@@ -354,6 +360,46 @@ public class HoldingValueFallbackRepairServiceTests : IDisposable
         var updated = await Reload(holding.Id);
         updated.Value.Should().Be(6_701_245L);
         updated.ValueLastRetryAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Repair_DeferredRowsFillTheWindow_ThePlaceMovesPastThemAndWrapsAround()
+    {
+        var holdings = new List<InstitutionalHolding>();
+        for (var i = 0; i < 3; i++)
+            holdings.Add(
+                await SeedHolding(
+                    value: 6_701_245L,
+                    filedValue: 6_701_245L,
+                    shares: 23_158_850,
+                    valueSource: ValueSource.Filed
+                )
+            );
+        var last = holdings.OrderBy(holding => holding.Id).Last();
+        string place = null;
+        // A new service and run each time, as after a restart: only the saved place carries over.
+        async Task Pass() =>
+            await CreateService(reviseRowsPerPass: 2)
+                .Repair(
+                    new WorkerStepRun(
+                        place,
+                        DateTime.UtcNow,
+                        saved =>
+                        {
+                            place = saved;
+                            return Task.CompletedTask;
+                        }
+                    ),
+                    CancellationToken.None
+                );
+
+        await Pass();
+        place.Should().NotBeNull("two rows without a price fill the first window");
+        PriceAt(last, 1m);
+        await Pass();
+
+        (await Reload(last.Id)).ValueLastRetryAt.Should().NotBeNull("the second window reached it");
+        place.Should().BeNull("the next pass starts from the first row again");
     }
 
     [Fact]
