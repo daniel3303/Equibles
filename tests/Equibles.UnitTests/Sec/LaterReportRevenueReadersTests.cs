@@ -5,6 +5,7 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
+using Equibles.Mcp;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
@@ -12,6 +13,7 @@ using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.Mcp.Captures;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.TestSupport;
@@ -162,14 +164,95 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
                         FiledValue = 70_000_000m,
                         InOwnReport = own,
                     },
+                    own with
+                    {
+                        FiscalYear = 2022,
+                        PeriodStart = new DateOnly(2022, 1, 1),
+                        PeriodEnd = new DateOnly(2022, 12, 31),
+                        FiledValue = 110_000_000m,
+                    },
                 ],
             }
         );
 
+        using var captured = McpResultCapture.Begin();
         var result = await Sut(new HostReader(true, reading)).GetFinancialFact("SOLD", "revenue");
 
         result.Should().Contain("| 2023-01-01 | 2023-12-31 | 2023 | FY | $70,000,000 |");
         result.Should().Contain("The year ended 2023-12-31 is as a later annual report states it");
+        // The host's year names no filing, so none is known to state the year before beside it.
+        captured
+            .Get<FinancialFactHistoryCapture>()
+            .Rows.Single(row => row.Period == SecFiscalPeriod.FullYear && row.FiscalYear == 2023)
+            .YearChangeRefusal.Should()
+            .Be(ChangeRefusal.YearRestatedByLaterReport);
+    }
+
+    // The later report states 2024 beside the 2023 it restates, so that change stands. 2022 is known only
+    // with the business sold since, and any change over it compares two companies. The rows cut off by the
+    // number asked for still count.
+    [Theory]
+    [InlineData(20)]
+    [InlineData(2)]
+    public async Task Series_AYearBeforeTheRestatedOne_NamesTheReasonOnTheRow(int maxResults)
+    {
+        await SeedRestatedYear(withFourthQuarter: false);
+        var issuer = await _db.Set<EquityIssuer>().SingleAsync();
+        Year(issuer, _revenues, 110m, 2022, "0000000001-23-000001", stamp: 2022);
+        Year(issuer, _revenues, 90m, 2019, "0000000001-20-000001", stamp: 2019);
+        Year(issuer, _revenues, 80m, 2018, "0000000001-19-000001", stamp: 2018);
+        await _db.SaveChangesAsync();
+
+        using var captured = McpResultCapture.Begin();
+        await Sut().GetFinancialFact("SOLD", "revenue", fiscalPeriod: "FY", maxResults: maxResults);
+
+        captured
+            .Get<FinancialFactHistoryCapture>()
+            .Rows.Select(row => (row.FiscalYear, row.YearChangeRefusal, row.FiveYearChangeRefusal))
+            .Should()
+            .Equal(
+                new (int, ChangeRefusal?, ChangeRefusal?)[]
+                {
+                    (2024, null, ChangeRefusal.YearRestatedByLaterReport),
+                    (
+                        2023,
+                        ChangeRefusal.YearRestatedByLaterReport,
+                        ChangeRefusal.YearRestatedByLaterReport
+                    ),
+                    (2022, null, null),
+                    (2019, null, null),
+                    (2018, null, null),
+                }.Take(maxResults)
+            );
+    }
+
+    // The as-originally-reported reading and a form filter show each year as filed, on one basis.
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, "10-K")]
+    public async Task Series_AReadingOfFiledFigures_RefusesNoChange(bool original, string form)
+    {
+        await SeedRestatedYear(withFourthQuarter: false);
+        Year(
+            await _db.Set<EquityIssuer>().SingleAsync(),
+            _revenues,
+            110m,
+            2022,
+            "0000000001-23-000001",
+            stamp: 2022
+        );
+        await _db.SaveChangesAsync();
+
+        using var captured = McpResultCapture.Begin();
+        await Sut().GetFinancialFact("SOLD", "revenue", form: form, asOriginallyReported: original);
+
+        captured
+            .Get<FinancialFactHistoryCapture>()
+            .Rows.Should()
+            .HaveCountGreaterThan(2)
+            .And.OnlyContain(row =>
+                row.YearChangeRefusal == null && row.FiveYearChangeRefusal == null
+            );
     }
 
     private async Task SeedRestatedYear(bool withFourthQuarter, bool restated = true)

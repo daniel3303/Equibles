@@ -258,6 +258,57 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         shown.Should().Contain("303,467").And.Contain("16,502");
     }
 
+    // The answer names the reason beside each figure it may not be set against, one and five years back. The
+    // years between are Materion's part figures too, so 2018 is refused against each of them. As originally
+    // reported, 2017's first quarter is the part as well.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetFinancialFact_APartInAnEarlierYear_NamesTheReasonOnTheRow(
+        bool asOriginallyReported
+    )
+    {
+        var issuer = await SeedMaterion();
+        Figures(
+            issuer,
+            ("0001104657-14-000032", new(2014, 5, 1), SecFiscalPeriod.Q1),
+            new(2013, 1, 1),
+            new(2013, 3, 29),
+            ("Revenues", 15_000)
+        );
+        await DbContext.SaveChangesAsync();
+
+        using var captured = McpResultCapture.Begin();
+        await Sut().GetFinancialFact("LE", "revenue", asOriginallyReported: asOriginallyReported);
+        using var optedOut = McpResultCapture.Begin();
+        await Sut(Host.Bare)
+            .GetFinancialFact("LE", "revenue", asOriginallyReported: asOriginallyReported);
+
+        Refusals(captured)
+            .Should()
+            .Equal(
+                (
+                    2018,
+                    ChangeRefusal.RevenuePartBesideProvenTotal,
+                    ChangeRefusal.RevenuePartBesideProvenTotal
+                ),
+                (2017, null, null),
+                (2013, null, null)
+            );
+        Refusals(optedOut).Should().OnlyContain(row => row.Year == null && row.FiveYears == null);
+
+        static IEnumerable<(
+            int FiscalYear,
+            ChangeRefusal? Year,
+            ChangeRefusal? FiveYears
+        )> Refusals(McpResultCapture.Scope scope) =>
+            scope
+                .Get<FinancialFactHistoryCapture>()
+                .Rows.Select(row =>
+                    (row.FiscalYear, row.YearChangeRefusal, row.FiveYearChangeRefusal)
+                );
+    }
+
     // Lichen's 2024 report adds up to the same tag that names a part a year later.
     [Fact]
     public async Task Load_TheOtherFilingAddsUpToItsFigure_AllowsTheComparison()
@@ -674,13 +725,18 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         ) => Task.FromResult(reading);
     }
 
-    private Task<RevenueTotals> Load(FinancialFactRepository repository, EquityIssuer issuer) =>
-        RevenueTotalFacts.Load(
-            OptIn,
+    private async Task<ComparableRevenueTotals> Load(
+        FinancialFactRepository repository,
+        EquityIssuer issuer
+    )
+    {
+        var concepts = new FinancialConceptRepository(DbContext);
+        return await RevenueTotalFacts.LoadComparable(
+            await RevenueTotalFacts.Load(OptIn, repository, concepts, [issuer.Id]),
             repository,
-            new FinancialConceptRepository(DbContext),
-            [issuer.Id]
+            concepts
         );
+    }
 
     private void Member(
         EquityIssuer issuer,

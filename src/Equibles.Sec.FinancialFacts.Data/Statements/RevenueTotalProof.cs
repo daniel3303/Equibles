@@ -285,9 +285,7 @@ public static class RevenueTotalProof
                     )
                     .ToList(),
                 Filings(WithoutSlices(revenue))
-            ),
-            new HashSet<RevenueFigure>(),
-            new HashSet<RevenueFigure>()
+            )
         );
 
     /// <summary>
@@ -372,7 +370,7 @@ public static class RevenueTotalProof
     /// sums come to it and to no other figure, or, in the latest reading alone, where one of
     /// <paramref name="restatements"/> names it.
     /// </summary>
-    public static RevenueTotals Weigh(
+    public static ComparableRevenueTotals Weigh(
         RevenueTotals totals,
         IEnumerable<IGrouping<RevenueFiling, FinancialFact>> readings,
         ILookup<RevenueFigure, RevenueFiling> restatements,
@@ -408,7 +406,7 @@ public static class RevenueTotalProof
                     restated.Add(figure);
             }
         }
-        return new RevenueTotals(totals.Claims, standing, restated);
+        return new ComparableRevenueTotals(totals.Claims, standing, restated);
     }
 
     // The tags of one filing and period with their figure; a tag stated at two figures names none.
