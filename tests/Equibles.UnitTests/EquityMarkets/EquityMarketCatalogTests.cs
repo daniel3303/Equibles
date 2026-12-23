@@ -60,6 +60,17 @@ public class EquityMarketCatalogTests
         }
     }
 
+    [Fact]
+    public void OpenCatalogMarkets_RemainEligibleForDailySettlement()
+    {
+        var markets = EquityMarketCatalog.All.Where(market => !market.AwaitsPrices);
+        markets.Should().AllSatisfy(market =>
+        {
+            market.HasSessionTimes.Should().BeTrue(market.Code);
+            market.CanSettleDailyPrices.Should().BeTrue(market.Code);
+        });
+    }
+
     [Theory]
     [InlineData("XJSE")]
     [InlineData("XKLS")]
