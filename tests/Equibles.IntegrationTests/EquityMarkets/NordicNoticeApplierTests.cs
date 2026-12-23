@@ -754,7 +754,8 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         now.Security.EquityIssuerId.Should().Be(old.Security.EquityIssuerId);
         now.Security.Issuer.Presentation.EquityListingId.Should().Be(now.Id);
         // The new line answers the symbol itself, so there is no old one to keep.
-        (await RecordSuccessions(services, Alligator)).Should().Be(0);
+        var recorded = await RecordSuccessions(services, Alligator);
+        recorded.Should().Be(0);
         (await Successions()).Should().BeEmpty();
     }
 
@@ -807,7 +808,8 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
             .Should()
             .Equal("XSTO:SVEAF-B");
         // It is no recorded symbol of the new line, so nothing that reads those joins the two lines.
-        (await issuers.GetListingTickerAliases().AnyAsync()).Should().BeFalse();
+        var recordedSymbols = await issuers.GetListingTickerAliases().CountAsync();
+        recordedSymbols.Should().Be(0);
 
         var again = await Apply(services, Sveafastigheter, Utc("2026-09-18T12:15:00Z"));
 

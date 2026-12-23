@@ -16,8 +16,7 @@ namespace Equibles.IntegrationTests.EquityMarkets;
 // Contract: the register's reading is written only for lines the directory already withdrew, once, and never beside or
 // over what an exchange notice says; no line, symbol record or identifier changes with it.
 [Collection(ParadeDbCollection.Name)]
-public class RegisterSuccessionRecorderTests(ParadeDbFixture fixture)
-    : ParadeDbMcpTestBase(fixture)
+public class RegisterSuccessionRecorderTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
 {
     private const string Old = "DE000A2YNT30";
     private const string New = "DE000A41YHG1";
@@ -56,10 +55,7 @@ public class RegisterSuccessionRecorderTests(ParadeDbFixture fixture)
         (written.Evidence, written.EvidenceSource)
             .Should()
             .Be(
-                (
-                    EquityListingSuccessionEvidence.InstrumentRegister,
-                    $"firds:ESMA:XETA:{Old}:{New}"
-                )
+                (EquityListingSuccessionEvidence.InstrumentRegister, $"firds:ESMA:XETA:{Old}:{New}")
             );
         (await Lines()).Should().Equal(before);
         await using var db = Fixture.CreateDbContext();
@@ -109,8 +105,10 @@ public class RegisterSuccessionRecorderTests(ParadeDbFixture fixture)
                 old.QuoteUnitMultiplier = 0.01m;
                 break;
             case "the register proves nothing":
-                (await DbContext.Set<FirdsInstrumentRecord>().SingleAsync(row => row.Isin == Old))
-                    .TerminationDate = Utc("2026-09-14T21:59:59Z");
+                var row = await DbContext
+                    .Set<FirdsInstrumentRecord>()
+                    .SingleAsync(filed => filed.Isin == Old);
+                row.TerminationDate = Utc("2026-09-14T21:59:59Z");
                 break;
         }
         await DbContext.SaveChangesAsync();
@@ -173,20 +171,14 @@ public class RegisterSuccessionRecorderTests(ParadeDbFixture fixture)
         var issuer = Issuer("Another company", "DE0008131350", "ACT", active: false);
         AddLine(issuer, "DE000A41YGH1", "ACT9", active: true);
         await DbContext.SaveChangesAsync();
+        var another = Notice() with
+        {
+            ReplacedIsin = "DE0008131350",
+            SuccessorIsin = "DE000A41YGH1",
+        };
 
         (await Write(services, Notice())).Should().BeTrue();
-        (
-            await Write(
-                services,
-                Notice() with
-                {
-                    ReplacedIsin = "DE0008131350",
-                    SuccessorIsin = "DE000A41YGH1",
-                }
-            )
-        )
-            .Should()
-            .BeTrue();
+        (await Write(services, another)).Should().BeTrue();
 
         (await Successions()).Should().HaveCount(2);
         await using var db = Fixture.CreateDbContext();
@@ -199,7 +191,8 @@ public class RegisterSuccessionRecorderTests(ParadeDbFixture fixture)
         await using var services = Services();
         await Alzchem();
 
-        (await Write(services, Notice() with { StatedTicker = "ALZ" })).Should().BeFalse();
+        var notice = Notice() with { StatedTicker = "ALZ" };
+        (await Write(services, notice)).Should().BeFalse();
         (await Successions()).Should().BeEmpty();
     }
 
@@ -306,12 +299,7 @@ public class RegisterSuccessionRecorderTests(ParadeDbFixture fixture)
         return listing;
     }
 
-    private static FirdsInstrumentRecord Row(
-        string isin,
-        string cfi,
-        string first,
-        string ended
-    ) =>
+    private static FirdsInstrumentRecord Row(string isin, string cfi, string first, string ended) =>
         new()
         {
             Authority = "ESMA",

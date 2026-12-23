@@ -89,13 +89,7 @@ public class RegisterSuccessionEvidenceTests
                 "2021-02-01T06:00:00Z",
                 "2026-10-23T21:59:59Z"
             ),
-            Row(
-                "DE000A41YGH1",
-                "XETB",
-                "529900NZYUC5IBOIDC88",
-                "ESVUFB",
-                "2026-10-26T06:00:00Z"
-            ),
+            Row("DE000A41YGH1", "XETB", "529900NZYUC5IBOIDC88", "ESVUFB", "2026-10-26T06:00:00Z"),
         };
 
         Prove(Xetra, rows).Should().Be((new DateOnly(2026, 10, 26), "XETB"));
@@ -166,10 +160,12 @@ public class RegisterSuccessionEvidenceTests
         string first,
         string ended,
         bool proven
-    ) =>
-        Prove(Xetra, [.. Alzchem(), Row("DE000CBK1001", "XETA", AlzchemLei, cfi, first, ended)])
-            .HasValue.Should()
-            .Be(proven);
+    )
+    {
+        var beside = Row("DE000CBK1001", "XETA", AlzchemLei, cfi, first, ended);
+
+        Prove(Xetra, [.. Alzchem(), beside]).HasValue.Should().Be(proven);
+    }
 
     // The new ISIN may be quoted elsewhere a day early, never earlier on this market, and never before the old line itself.
     [Theory]
@@ -191,115 +187,98 @@ public class RegisterSuccessionEvidenceTests
     }
 
     [Fact]
-    public void AnOldLineThatTradesOnOnAnotherBoard_ProvesNothing() =>
-        Prove(
-                Xetra,
-                [
-                    .. Alzchem(),
-                    Row("DE000A2YNT30", "XETB", AlzchemLei, "ESVUFB", "2019-07-01T05:00:00Z"),
-                ]
-            )
-            .Should()
-            .BeNull();
+    public void AnOldLineThatTradesOnOnAnotherBoard_ProvesNothing()
+    {
+        var other = Row("DE000A2YNT30", "XETB", AlzchemLei, "ESVUFB", "2019-07-01T05:00:00Z");
+
+        Prove(Xetra, [.. Alzchem(), other]).Should().BeNull();
+    }
 
     // Shares tendered in a takeover (Commerzbank, Ceconomy) and shares not yet equal to the rest (Revenio, Kesko) have a
     // line of their own for a while. When it ends, the company's share beside it did not replace it.
     [Theory]
-    [InlineData("commerzbank")]
-    [InlineData("ceconomy")]
-    [InlineData("revenio")]
-    [InlineData("kesko-b")]
-    [InlineData("kesko-a")]
-    public void ATemporaryLineBesideTheShare_IsNeverReplacedByIt(string company)
+    [InlineData("DE000A41YE64", "DE000CBK1001")]
+    [InlineData("DE000A40ZVV0", "DE0007257503")]
+    [InlineData("FI4000614938", "FI0009010912")]
+    [InlineData("FI4000625488", "FI0009000202")]
+    [InlineData("FI4000625488", "FI0009007900")]
+    public void ATemporaryLineBesideTheShare_IsNeverReplacedByIt(string temporary, string share)
     {
-        const string end = "2026-12-03T23:59:59Z";
-        var (market, rows) = company switch
-        {
-            "commerzbank" => (
-                Xetra,
-                new[]
-                {
-                    Row(
-                        "DE000A41YE64",
-                        "XETA",
-                        "213800R54EFFINMY1P02",
-                        "ESXXXX",
-                        "2026-05-08T05:00:00Z",
-                        "2026-11-26T22:59:59Z"
-                    ),
-                    Row("DE000CBK1001", "XETA", CommerzbankLei, "ESVUFB", "2013-04-24T05:00:00Z"),
-                }
-            ),
-            "ceconomy" => (
-                Xetra,
-                [
-                    Row(
-                        "DE000A40ZVV0",
-                        "XETA",
-                        CeconomyLei,
-                        "ESVUFB",
-                        "2025-09-04T05:00:00Z",
-                        "2026-11-09T22:59:59Z"
-                    ),
-                    Row("DE0007257503", "XETA", CeconomyLei, "ESVUFB", "1997-11-28T06:00:00Z"),
-                ]
-            ),
-            "revenio" => (
-                Helsinki,
-                [
-                    Row(
-                        "FI4000614938",
-                        "XHEL",
-                        RevenioLei,
-                        "ESNUFR",
-                        "2026-09-29T06:00:00Z",
-                        "2026-10-16T23:59:59Z"
-                    ),
-                    Row("FI0009010912", "XHEL", RevenioLei, "ESVUFR", "2001-10-01T06:00:00Z"),
-                ]
-            ),
-            "kesko-b" => (
-                Helsinki,
-                [
-                    Row("FI4000625488", "XHEL", KeskoLei, "ESNUFR", "2026-11-13T07:00:00Z", end),
-                    Row("FI0009000202", "XHEL", KeskoLei, "ESVUFR", "1960-05-15T07:00:00Z"),
-                    Row("FI0009007900", "XHEL", KeskoLei, "ESEUFR", "1999-06-01T06:00:00Z"),
-                ]
-            ),
-            _ => (
-                Helsinki,
-                [
-                    Row("FI4000625488", "XHEL", KeskoLei, "ESNUFR", "2026-11-13T07:00:00Z", end),
-                    Row("FI0009007900", "XHEL", KeskoLei, "ESEUFR", "1999-06-01T06:00:00Z"),
-                    Row("FI0009000202", "XHEL", KeskoLei, "ESVUFR", "1960-05-15T07:00:00Z"),
-                ]
-            ),
-        };
+        var market = temporary.StartsWith("DE") ? Xetra : Helsinki;
+        var lei = TemporaryLines.Single(row => row.Isin == temporary).Lei;
+        var rows = TemporaryLines
+            .Where(row => row.Lei == lei || row.Isin == share)
+            .OrderByDescending(row => row.Isin == temporary)
+            .ThenByDescending(row => row.Isin == share)
+            .ToArray();
 
+        rows.Length.Should().BeGreaterThan(1);
         Prove(market, rows).Should().BeNull();
     }
+
+    // Commerzbank's tendered shares are filed under the bidder.
+    private static readonly FirdsInstrumentRecord[] TemporaryLines =
+    [
+        Row(
+            "DE000A41YE64",
+            "XETA",
+            "213800R54EFFINMY1P02",
+            "ESXXXX",
+            "2026-05-08T05:00:00Z",
+            "2026-11-26T22:59:59Z"
+        ),
+        Row("DE000CBK1001", "XETA", CommerzbankLei, "ESVUFB", "2013-04-24T05:00:00Z"),
+        Row(
+            "DE000A40ZVV0",
+            "XETA",
+            CeconomyLei,
+            "ESVUFB",
+            "2025-09-04T05:00:00Z",
+            "2026-11-09T22:59:59Z"
+        ),
+        Row("DE0007257503", "XETA", CeconomyLei, "ESVUFB", "1997-11-28T06:00:00Z"),
+        Row(
+            "FI4000614938",
+            "XHEL",
+            RevenioLei,
+            "ESNUFR",
+            "2026-09-29T06:00:00Z",
+            "2026-10-16T23:59:59Z"
+        ),
+        Row("FI0009010912", "XHEL", RevenioLei, "ESVUFR", "2001-10-01T06:00:00Z"),
+        Row(
+            "FI4000625488",
+            "XHEL",
+            KeskoLei,
+            "ESNUFR",
+            "2026-11-13T07:00:00Z",
+            "2026-12-03T23:59:59Z"
+        ),
+        Row("FI0009000202", "XHEL", KeskoLei, "ESVUFR", "1960-05-15T07:00:00Z"),
+        Row("FI0009007900", "XHEL", KeskoLei, "ESEUFR", "1999-06-01T06:00:00Z"),
+    ];
 
     // A register that restates the company's own share as first admitted the day its temporary line closed still files it
     // elsewhere from long before.
     [Fact]
-    public void ACompanysOwnShareComingBack_IsNotTheTemporaryLinesSuccessor() =>
-        Prove(
-                Xetra,
-                [
-                    Row(
-                        "DE000A40ZVV0",
-                        "XETA",
-                        CeconomyLei,
-                        "ESVUFB",
-                        "2025-09-04T05:00:00Z",
-                        "2026-11-09T22:59:59Z"
-                    ),
-                    Row("DE0007257503", "XETA", CeconomyLei, "ESVUFB", "2026-11-10T06:00:00Z"),
-                    Row("DE0007257503", "FRAA", CeconomyLei, "ESVUFB", "1997-11-28T06:00:00Z"),
-                ]
-            )
-            .Should()
-            .BeNull();
+    public void ACompanysOwnShareComingBack_IsNotTheTemporaryLinesSuccessor()
+    {
+        var rows = new[]
+        {
+            Row(
+                "DE000A40ZVV0",
+                "XETA",
+                CeconomyLei,
+                "ESVUFB",
+                "2025-09-04T05:00:00Z",
+                "2026-11-09T22:59:59Z"
+            ),
+            Row("DE0007257503", "XETA", CeconomyLei, "ESVUFB", "2026-11-10T06:00:00Z"),
+            Row("DE0007257503", "FRAA", CeconomyLei, "ESVUFB", "1997-11-28T06:00:00Z"),
+        };
+
+        Prove(Xetra, rows).Should().BeNull();
+    }
 
     // The first two ISINs in the rows are the line that ended and the one asked about.
     private static (DateOnly EffectiveOn, string Venue)? Prove(
