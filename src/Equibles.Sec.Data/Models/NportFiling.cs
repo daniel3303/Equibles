@@ -113,7 +113,7 @@ public class NportFiling
 
     /// <summary>
     /// Number of non-blank investment rows reported in the filing before the trust sweep narrows
-    /// <see cref="Holdings"/> to positions whose CUSIPs match tracked stocks. Null only while a
+    /// <see cref="Holdings"/> to tracked stocks and derivative contracts. Null only while a
     /// legacy filing is waiting for parser-version replay or could not be re-fetched from EDGAR.
     /// </summary>
     public int? ReportedHoldingCount { get; set; }
