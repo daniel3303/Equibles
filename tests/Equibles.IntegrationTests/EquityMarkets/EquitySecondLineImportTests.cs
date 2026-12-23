@@ -465,25 +465,26 @@ public class EquitySecondLineImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
                 issuer.IdentitySourceUrl,
                 Presented = issuer.Presentation.EquityListingId,
                 Previous = issuer.Presentation.PreviousEquityListingId,
-                Securities = issuer.Securities.Select(security => new
-                {
-                    security.Id,
-                    security.Isin,
-                    security.Cusip,
-                    security.SecurityType,
-                    Lines = security
-                        .Listings.Where(line => line.MarketIdentifierCode != "XETR")
-                        .OrderBy(line => line.Ticker)
-                        .Select(line => new
-                        {
-                            line.Id,
-                            line.Ticker,
-                            line.Active,
-                            line.IsSecondLine,
-                            line.IsDirectoryListed,
-                        })
-                        .ToList(),
-                })
+                Securities = issuer
+                    .Securities.Select(security => new
+                    {
+                        security.Id,
+                        security.Isin,
+                        security.Cusip,
+                        security.SecurityType,
+                        Lines = security
+                            .Listings.Where(line => line.MarketIdentifierCode != "XETR")
+                            .OrderBy(line => line.Ticker)
+                            .Select(line => new
+                            {
+                                line.Id,
+                                line.Ticker,
+                                line.Active,
+                                line.IsSecondLine,
+                                line.IsDirectoryListed,
+                            })
+                            .ToList(),
+                    })
                     .ToList(),
             })
             .ToListAsync();
