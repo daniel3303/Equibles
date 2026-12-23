@@ -42,7 +42,7 @@ internal sealed class FundTitleReader
             return null;
         if (parts.Funds.Count == 0)
             return FundReportWords.Only(key) ? [] : null;
-        return parts.Rest.All(rest => IsTitleWords(rest, parts.Funds)) ? parts.Funds : null;
+        return parts.Between.All(rest => IsTitleWords(rest, parts.Funds)) ? parts.Funds : null;
     }
 
     /// <summary>As <see cref="Read"/>, for a title that also carries the name of the registrant.</summary>
@@ -50,7 +50,9 @@ internal sealed class FundTitleReader
     {
         if (key.Length is 0 or > MaxTitleKeyLength || Split(key) is not { Funds.Count: > 0 } parts)
             return null;
-        return parts.Rest.All(rest => IsTitleWords(rest, parts.Funds) || UndeclaredTitle.IsFamily(rest))
+        return parts.Between.All(rest =>
+            IsTitleWords(rest, parts.Funds) || UndeclaredTitle.IsFamily(rest)
+        )
             ? parts.Funds
             : null;
     }
@@ -76,7 +78,7 @@ internal sealed class FundTitleReader
         FundReportWords.Only(rest) || funds.Any(fund => WordsOf(fund).IsMatch(rest));
 
     // The names in the key and what stands between them; null when a name could be one of two.
-    private (List<int> Funds, List<string> Rest)? Split(string key)
+    private (List<int> Funds, List<string> Between)? Split(string key)
     {
         var funds = new List<int>();
         var rest = new List<string>();

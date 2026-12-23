@@ -85,10 +85,7 @@ internal sealed class TitledPartAssigner(
             if (goesOn || number == 1)
                 (_note, _noteAt, _inSharedNotes) = (number, index, _open == None);
         }
-        if (
-            line.OpensPart
-            || line.Kind is FundReportLineKind.Legend or FundReportLineKind.FormItem
-        )
+        if (line.OpensPart || line.Kind is FundReportLineKind.Legend or FundReportLineKind.FormItem)
             _inSharedNotes = false;
 
         // Within shared notes a fund's name heads its table. The prose after that table is every fund's again.
@@ -135,9 +132,7 @@ internal sealed class TitledPartAssigner(
     }
 
     private int FirstPart(int start, int end) =>
-        Enumerable
-            .Range(start, end - start)
-            .FirstOrDefault(index => lines[index].OpensPart, None);
+        Enumerable.Range(start, end - start).FirstOrDefault(index => lines[index].OpensPart, None);
 
     private int EndOfTitle(int start)
     {

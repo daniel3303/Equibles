@@ -50,7 +50,10 @@ internal static class FundReportLineReader
         var key = FundTitleKey.Of(trimmed);
         // A rule is a page break in these reports, and a number alone the page's: titles on its two sides are apart.
         if (key.Length == 0)
-            return new FundReportLine(start, trimmed.Length == 0 ? FundReportLineKind.Blank : FundReportLineKind.PageBreak);
+            return new FundReportLine(
+                start,
+                trimmed.Length == 0 ? FundReportLineKind.Blank : FundReportLineKind.PageBreak
+            );
         if (key.Length <= 4 && key.All(char.IsAsciiDigit))
             return new FundReportLine(start, FundReportLineKind.PageBreak);
 
@@ -61,12 +64,19 @@ internal static class FundReportLineReader
         if (Legend.Match(opening) is { Success: true } legend)
         {
             var fund = titles.FirstNamed(key, legend.Index + legend.Length, LegendReach);
-            return new FundReportLine(start, FundReportLineKind.Legend) { Funds = fund is { } one ? [one] : [] };
+            return new FundReportLine(start, FundReportLineKind.Legend)
+            {
+                Funds = fund is { } one ? [one] : [],
+            };
         }
 
         var funds = titles.Read(key);
         if (funds is { Count: 1 } && PageOf(key, titles) is { } page)
-            return new FundReportLine(start, FundReportLineKind.NumberedPage) { Funds = funds, Page = page };
+            return new FundReportLine(start, FundReportLineKind.NumberedPage)
+            {
+                Funds = funds,
+                Page = page,
+            };
         var opensPart = funds is not { Count: > 0 } && FundReportWords.OpensPart(key);
         return funds == null && !opensPart
             ? new FundReportLine(start, FundReportLineKind.Other)
@@ -104,7 +114,12 @@ internal static class FundReportLineReader
         var hasFigure = cells.Any(cell => cell.All(char.IsAsciiDigit));
         var opensPart = titled is not { Count: > 0 } && FundReportWords.OpensPart(key);
         var isTitle = (titled != null || opensPart) && !hasFigure;
-        return new FundReportLine(start, isTitle && titled is { Count: 1 } ? FundReportLineKind.RowTitle : FundReportLineKind.Other)
+        return new FundReportLine(
+            start,
+            isTitle && titled is { Count: 1 }
+                ? FundReportLineKind.RowTitle
+                : FundReportLineKind.Other
+        )
         {
             InTable = true,
             Funds = titled ?? [],
@@ -121,7 +136,11 @@ internal static class FundReportLineReader
     }
 
     // Some reports set a title as a table with nothing else in it. Such a table is title lines like any other.
-    private static void JoinTitleTables(string text, List<FundReportLine> lines, FundTitleReader titles)
+    private static void JoinTitleTables(
+        string text,
+        List<FundReportLine> lines,
+        FundTitleReader titles
+    )
     {
         for (var index = 0; index < lines.Count; )
         {

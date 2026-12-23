@@ -70,7 +70,11 @@ public static class FundSectionReader
             var from = index;
             for (var row = index; row <= end; row++)
             {
-                if (row < end && lines[row].Kind is not (FundReportLineKind.RowTitle or FundReportLineKind.SharedColumns))
+                if (
+                    row < end
+                    && lines[row].Kind
+                        is not (FundReportLineKind.RowTitle or FundReportLineKind.SharedColumns)
+                )
                     continue;
                 // Names over names are a list of funds, not titles of rows, also when figures stand beside them.
                 var rows = lines.GetRange(from, row - from);
@@ -82,7 +86,9 @@ public static class FundSectionReader
                     Array.Fill(owners, fund, from, row - from);
                 from = row;
                 fund =
-                    row < end && lines[row].Kind == FundReportLineKind.RowTitle ? lines[row].Funds[0] : None;
+                    row < end && lines[row].Kind == FundReportLineKind.RowTitle
+                        ? lines[row].Funds[0]
+                        : None;
             }
             index = end;
         }
