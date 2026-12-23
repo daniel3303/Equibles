@@ -10,11 +10,18 @@ internal static class FirdsIssuerDisagreement
     internal const string Switch = "EQUIBLES_FIRDS_ISSUER_DISAGREEMENTS";
 
     internal static bool Enabled =>
-        string.Equals(Environment.GetEnvironmentVariable(Switch), "true", StringComparison.OrdinalIgnoreCase);
+        string.Equals(
+            Environment.GetEnvironmentVariable(Switch),
+            "true",
+            StringComparison.OrdinalIgnoreCase
+        );
 
     internal static bool Applies(FirdsInstrumentRecord line, GleifIssuerIdentity agency) =>
         line.Cfi is { Length: 6 }
-        && (line.Cfi.StartsWith("ES", StringComparison.Ordinal) || line.Cfi.StartsWith("EP", StringComparison.Ordinal))
+        && (
+            line.Cfi.StartsWith("ES", StringComparison.Ordinal)
+            || line.Cfi.StartsWith("EP", StringComparison.Ordinal)
+        )
         && InternationalSecurityIdentifiers.IsValidIsin(line.Isin)
         && InternationalSecurityIdentifiers.IsValidLei(line.Lei)
         && agency.RequestedIsin == line.Isin
@@ -29,7 +36,11 @@ internal static class FirdsIssuerDisagreement
         IReadOnlyDictionary<string, string> agreedOtherShares = null
     )
     {
-        if (!Applies(line, agency) || register.RequestedLei != line.Lei || register.LegalEntityIdentifier != line.Lei)
+        if (
+            !Applies(line, agency)
+            || register.RequestedLei != line.Lei
+            || register.LegalEntityIdentifier != line.Lei
+        )
             return null;
 
         var registerInactive = Inactive(register);
@@ -38,15 +49,35 @@ internal static class FirdsIssuerDisagreement
             return Choose(registerInactive, agencyInactive, "inactive-or-duplicate");
 
         var ordinary = line.Cfi.StartsWith("ES", StringComparison.Ordinal);
-        if (ordinary && register.Category != null && agency.Category != null && register.Category != agency.Category
-            && (register.Category == "FUND" || agency.Category == "FUND"))
-            return Choose(register.Category == "FUND", agency.Category == "FUND", "fund-for-ordinary-share");
+        if (
+            ordinary
+            && register.Category != null
+            && agency.Category != null
+            && register.Category != agency.Category
+            && (register.Category == "FUND" || agency.Category == "FUND")
+        )
+            return Choose(
+                register.Category == "FUND",
+                agency.Category == "FUND",
+                "fund-for-ordinary-share"
+            );
 
         var country = line.Isin[..2];
-        if (register.Country is { Length: 2 } && agency.Country is { Length: 2 } && (register.Country == country) != (agency.Country == country))
-            return Choose(register.Country != country, agency.Country != country, "legal-address-country");
+        if (
+            register.Country is { Length: 2 }
+            && agency.Country is { Length: 2 }
+            && (register.Country == country) != (agency.Country == country)
+        )
+            return Choose(
+                register.Country != country,
+                agency.Country != country,
+                "legal-address-country"
+            );
 
-        if (register.Jurisdiction == agency.Jurisdiction && PublicPrivateForms(register.Jurisdiction) is { } forms)
+        if (
+            register.Jurisdiction == agency.Jurisdiction
+            && PublicPrivateForms(register.Jurisdiction) is { } forms
+        )
         {
             if (forms.IsPublic(register.LegalForm) && forms.IsPrivate(agency.LegalForm))
                 return Choose(false, true, "public-legal-form");
@@ -58,14 +89,25 @@ internal static class FirdsIssuerDisagreement
             return null;
         var registerOther = agreedOtherShares.GetValueOrDefault(line.Lei);
         var agencyOther = agreedOtherShares.GetValueOrDefault(agency.LegalEntityIdentifier);
-        return Choose(registerOther != null, agencyOther != null, "other-share-named-by-both", registerOther ?? agencyOther);
+        return Choose(
+            registerOther != null,
+            agencyOther != null,
+            "other-share-named-by-both",
+            registerOther ?? agencyOther
+        );
 
-        FirdsIssuerResolution Choose(bool dropRegister, bool dropAgency, string reason, string otherIsin = null)
+        FirdsIssuerResolution Choose(
+            bool dropRegister,
+            bool dropAgency,
+            string reason,
+            string otherIsin = null
+        )
         {
             if (dropRegister == dropAgency)
                 return null;
             var winner = dropRegister ? agency : register;
-            return winner.EntityStatus == "ACTIVE" && winner.RegistrationStatus is "ISSUED" or "LAPSED"
+            return
+                winner.EntityStatus == "ACTIVE" && winner.RegistrationStatus is "ISSUED" or "LAPSED"
                 ? new FirdsIssuerResolution(winner, register, reason, otherIsin)
                 : null;
         }
@@ -75,18 +117,20 @@ internal static class FirdsIssuerDisagreement
         issuer.EntityStatus == "INACTIVE" || issuer.RegistrationStatus == "DUPLICATE";
 
     // ISO 20275 ELF entries with an unambiguous public/private distinction in the same jurisdiction.
-    private static LegalForms PublicPrivateForms(string jurisdiction) => jurisdiction switch
-    {
-        "GB" => new(["B6ES"], ["H0PO"]),
-        "NL" => new(["B5PM"], ["54M6"]),
-        "HU" => new(["8UEG"], ["BMYJ", "P9F2"]),
-        "NO" => new(["IQGE"], ["YI42"]),
-        _ => null,
-    };
+    private static LegalForms PublicPrivateForms(string jurisdiction) =>
+        jurisdiction switch
+        {
+            "GB" => new(["B6ES"], ["H0PO"]),
+            "NL" => new(["B5PM"], ["54M6"]),
+            "HU" => new(["8UEG"], ["BMYJ", "P9F2"]),
+            "NO" => new(["IQGE"], ["YI42"]),
+            _ => null,
+        };
 
     private sealed record LegalForms(string[] Public, string[] Private)
     {
         public bool IsPublic(string code) => Public.Contains(code, StringComparer.Ordinal);
+
         public bool IsPrivate(string code) => Private.Contains(code, StringComparer.Ordinal);
     }
 }

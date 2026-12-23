@@ -18,7 +18,9 @@ internal static class EquityDirectoryListingInputValidator
                 || !InternationalSecurityIdentifiers.IsValidLei(input.LegalEntityIdentifier)
             )
         )
-            throw new InvalidDataException("A provisional issuer requires a live share and one exact legal entity.");
+            throw new InvalidDataException(
+                "A provisional issuer requires a live share and one exact legal entity."
+            );
 
         if (input == null)
             throw Invalid();

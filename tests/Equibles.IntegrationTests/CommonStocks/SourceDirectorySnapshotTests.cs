@@ -123,7 +123,9 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
     public async Task AgreementOnAnotherIssuerWithdrawsOnlyTheProvisionallyAdmittedLine()
     {
         await using var services = Services();
-        var importer = new EquityDirectoryIdentityImporter(services.GetRequiredService<IServiceScopeFactory>());
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
         var provisional = Listing();
         provisional.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
         provisional.ProvisionalIssuer = true;
@@ -144,13 +146,20 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         provisional.RejoinsWithdrawnLine = true;
         await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(provisional));
 
-        var lines = await DbContext.Set<EquityListing>().AsNoTracking().ToDictionaryAsync(line => line.Id);
+        var lines = await DbContext
+            .Set<EquityListing>()
+            .AsNoTracking()
+            .ToDictionaryAsync(line => line.Id);
         Assert.False(lines[id].Active);
         Assert.False(lines[id].IsDirectoryListed);
         Assert.Null(lines[id].DelistedOn);
         Assert.True(lines[otherId].Active);
         Assert.Equal(lines[id].EquitySecurityId, lines[otherId].EquitySecurityId);
-        var issuer = await DbContext.Set<EquityIssuer>().AsNoTracking().Include(row => row.Presentation).SingleAsync();
+        var issuer = await DbContext
+            .Set<EquityIssuer>()
+            .AsNoTracking()
+            .Include(row => row.Presentation)
+            .SingleAsync();
         Assert.Equal(provisional.LegalEntityIdentifier, issuer.LegalEntityIdentifier);
         Assert.Equal(otherId, issuer.Presentation.EquityListingId);
     }
@@ -159,7 +168,9 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
     public async Task AgreementOnAnotherIssuerLeavesAnEarlierAgreedLineActive()
     {
         await using var services = Services();
-        var importer = new EquityDirectoryIdentityImporter(services.GetRequiredService<IServiceScopeFactory>());
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
         var agreed = Listing();
         agreed.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
         var id = await importer.ImportListing(agreed);

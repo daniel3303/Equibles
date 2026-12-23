@@ -159,7 +159,8 @@ public class EquityMarketDirectoryRowPreparer(
                 receiptIssuer = await gleifClient.GetIssuerForLei(firds.Lei, cancellationToken);
             }
         }
-        var resolution = !products
+        var resolution =
+            !products
             && !admission.Requested
             && FirdsIssuerDisagreement.Enabled
             && FirdsIssuerDisagreement.Applies(firds, issuer)
@@ -220,8 +221,11 @@ public class EquityMarketDirectoryRowPreparer(
         var agreed = siblings
             .Where(row => (row.Lei == line.Lei ? register : agency).RelatedIsins.Contains(row.Isin))
             .GroupBy(row => row.Lei)
-            .ToDictionary(rows => rows.Key, rows => rows.Min(row => row.Isin), StringComparer.Ordinal);
+            .ToDictionary(
+                rows => rows.Key,
+                rows => rows.Min(row => row.Isin),
+                StringComparer.Ordinal
+            );
         return FirdsIssuerDisagreement.Resolve(line, register, agency, agreed);
     }
-
 }

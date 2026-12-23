@@ -89,7 +89,15 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         }
         catch (InvalidDataException) when (input.ConfirmedIssuerByBothSources)
         {
-            if (await EquityDirectoryIssuerDisagreement.Withdraw(issuers, listings, evidence, input, cancellationToken))
+            if (
+                await EquityDirectoryIssuerDisagreement.Withdraw(
+                    issuers,
+                    listings,
+                    evidence,
+                    input,
+                    cancellationToken
+                )
+            )
                 await transaction.CommitAsync(cancellationToken);
             throw;
         }
@@ -142,8 +150,16 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             throw new InvalidDataException(
                 "A line the register records as terminated is still listed on this venue."
             );
-        if (listing != null && (input.ProvisionalIssuer || !listing.Active && input.ConfirmedIssuerByBothSources))
-            await EquityDirectoryIssuerDisagreement.CheckExisting(evidence, listing, input, cancellationToken);
+        if (
+            listing != null
+            && (input.ProvisionalIssuer || !listing.Active && input.ConfirmedIssuerByBothSources)
+        )
+            await EquityDirectoryIssuerDisagreement.CheckExisting(
+                evidence,
+                listing,
+                input,
+                cancellationToken
+            );
         // A home line is offered the presentation only in the pass that makes it presentable (created, re-admitted or
         // verified), so a company already presented beside its home line is never moved by a later pass.
         var presentable =
@@ -313,7 +329,13 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 }
             );
         if (created && input.ProvisionalIssuer)
-            await EquityDirectoryIssuerDisagreement.Record(evidence, listing, input, recordId, cancellationToken);
+            await EquityDirectoryIssuerDisagreement.Record(
+                evidence,
+                listing,
+                input,
+                recordId,
+                cancellationToken
+            );
         instruments.Bind(issuers, listing, recordId);
         await issuers.SaveChanges();
         await transaction.CommitAsync(cancellationToken);

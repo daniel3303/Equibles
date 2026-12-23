@@ -208,7 +208,10 @@ public class GleifIdentityClient
         CancellationToken cancellationToken = default
     )
     {
-        return await ReadIsinsForIssuer(await GetIssuerForLei(lei, cancellationToken), cancellationToken);
+        return await ReadIsinsForIssuer(
+            await GetIssuerForLei(lei, cancellationToken),
+            cancellationToken
+        );
     }
 
     public virtual async Task<GleifIssuerIdentity> ReadIsinsForIssuer(
@@ -415,7 +418,10 @@ public class GleifIdentityClient
     {
         if (!element.TryGetProperty(property, out var value))
             return null;
-        if (nested != null && (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty(nested, out value)))
+        if (
+            nested != null
+            && (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty(nested, out value))
+        )
             return null;
         return value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     }

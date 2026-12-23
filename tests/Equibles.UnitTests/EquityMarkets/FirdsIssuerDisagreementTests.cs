@@ -27,7 +27,9 @@ public class FirdsIssuerDisagreementTests
     {
         var line = Share("GRS487003006", Reporter);
         var decision = FirdsIssuerDisagreement.Resolve(
-            line, Register(line, "GB"), Agency(line, Trastor),
+            line,
+            Register(line, "GB"),
+            Agency(line, Trastor),
             new Dictionary<string, string> { [Trastor] = "GRS432003028" }
         );
         Assert.Equal(Trastor, decision.Winner.LegalEntityIdentifier);
@@ -42,24 +44,39 @@ public class FirdsIssuerDisagreementTests
         var agency = Agency(line, Aktor);
         Assert.Null(FirdsIssuerDisagreement.Resolve(line, register, agency));
         var decision = FirdsIssuerDisagreement.Resolve(
-            line, register, agency, new Dictionary<string, string> { [Intracom] = "GRS087003000" }
+            line,
+            register,
+            agency,
+            new Dictionary<string, string> { [Intracom] = "GRS087003000" }
         );
         Assert.Equal(Aktor, decision.Winner.LegalEntityIdentifier);
         Assert.Equal("other-share-named-by-both", decision.Reason);
         Assert.Equal("GRS087003000", decision.OtherIsin);
         Assert.Same(register, decision.RegisterIssuer);
-        Assert.Null(FirdsIssuerDisagreement.Resolve(line, register, agency, new Dictionary<string, string>
-        {
-            [Intracom] = "GRS087003000",
-            [Aktor] = "GRS487003006",
-        }));
+        Assert.Null(
+            FirdsIssuerDisagreement.Resolve(
+                line,
+                register,
+                agency,
+                new Dictionary<string, string>
+                {
+                    [Intracom] = "GRS087003000",
+                    [Aktor] = "GRS487003006",
+                }
+            )
+        );
     }
 
     [Theory]
     [InlineData("ESVUFR", "DUPLICATE", "GENERAL", "inactive-or-duplicate")]
     [InlineData("ESVUFR", "ISSUED", "FUND", "fund-for-ordinary-share")]
     [InlineData("EPVUFR", "ISSUED", "FUND", "legal-address-country")]
-    public void InactiveAndFundTestsRunBeforeAddress(string cfi, string registration, string category, string reason)
+    public void InactiveAndFundTestsRunBeforeAddress(
+        string cfi,
+        string registration,
+        string category,
+        string reason
+    )
     {
         var line = Share("GRS487003006", Reporter);
         line.Cfi = cfi;
@@ -77,7 +94,12 @@ public class FirdsIssuerDisagreementTests
     [InlineData("HU", "8UEG", "BMYJ", true)]
     [InlineData("NO", "IQGE", "YI42", true)]
     [InlineData("NO", "IQGE", "BJ65", false)]
-    public void PublicAndPrivateFormsMustBeAnExplicitPair(string jurisdiction, string publicForm, string privateForm, bool decides)
+    public void PublicAndPrivateFormsMustBeAnExplicitPair(
+        string jurisdiction,
+        string publicForm,
+        string privateForm,
+        bool decides
+    )
     {
         var line = Share("GRS487003006", Reporter);
         var register = Register(line, jurisdiction);
@@ -91,19 +113,43 @@ public class FirdsIssuerDisagreementTests
             Assert.Null(decision);
     }
 
-    private static FirdsInstrumentRecord Share(string isin, string lei) => new() { Isin = isin, Cfi = "ESVUFR", Lei = lei };
-
-    private static GleifIssuerIdentity Register(FirdsInstrumentRecord line, string country = "GR") =>
+    private static FirdsInstrumentRecord Share(string isin, string lei) =>
         new()
         {
-            RequestedLei = line.Lei, LegalEntityIdentifier = line.Lei, Country = country,
-            Jurisdiction = country, Category = "GENERAL", EntityStatus = "ACTIVE", RegistrationStatus = "ISSUED",
+            Isin = isin,
+            Cfi = "ESVUFR",
+            Lei = lei,
         };
 
-    private static GleifIssuerIdentity Agency(FirdsInstrumentRecord line, string lei, string country = "GR", string category = "GENERAL") =>
+    private static GleifIssuerIdentity Register(
+        FirdsInstrumentRecord line,
+        string country = "GR"
+    ) =>
         new()
         {
-            RequestedIsin = line.Isin, LegalEntityIdentifier = lei, Country = country,
-            Jurisdiction = country, Category = category, EntityStatus = "ACTIVE", RegistrationStatus = "ISSUED",
+            RequestedLei = line.Lei,
+            LegalEntityIdentifier = line.Lei,
+            Country = country,
+            Jurisdiction = country,
+            Category = "GENERAL",
+            EntityStatus = "ACTIVE",
+            RegistrationStatus = "ISSUED",
+        };
+
+    private static GleifIssuerIdentity Agency(
+        FirdsInstrumentRecord line,
+        string lei,
+        string country = "GR",
+        string category = "GENERAL"
+    ) =>
+        new()
+        {
+            RequestedIsin = line.Isin,
+            LegalEntityIdentifier = lei,
+            Country = country,
+            Jurisdiction = country,
+            Category = category,
+            EntityStatus = "ACTIVE",
+            RegistrationStatus = "ISSUED",
         };
 }

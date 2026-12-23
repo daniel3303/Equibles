@@ -578,22 +578,38 @@ public class EquityMarketDirectoryImporterTests
         context.AddRange(
             new FirdsInstrumentRecord
             {
-                Authority = "ESMA", Isin = isin, Cfi = "ESVUFR", Lei = homeLei,
-                Mic = "XBSE", RelevantTradingVenue = "XBSE", Currency = "RON",
+                Authority = "ESMA",
+                Isin = isin,
+                Cfi = "ESVUFR",
+                Lei = homeLei,
+                Mic = "XBSE",
+                RelevantTradingVenue = "XBSE",
+                Currency = "RON",
             },
             new FirdsInstrumentRecord
             {
-                Authority = "FCA", Isin = isin, Cfi = "ESVUFR", Lei = reporterLei,
-                Mic = "XLOM", RelevantTradingVenue = "XLOM",
+                Authority = "FCA",
+                Isin = isin,
+                Cfi = "ESVUFR",
+                Lei = reporterLei,
+                Mic = "XLOM",
+                RelevantTradingVenue = "XLOM",
             }
         );
         await context.SaveChangesAsync();
         var register = new FirdsInstrumentRecordRepository(context);
         var now = DateTime.UtcNow;
-        var home = await register.GetLiveShare(isin, market.FirdsAuthority, market.FirdsVenueCodes, now);
+        var home = await register.GetLiveShare(
+            isin,
+            market.FirdsAuthority,
+            market.FirdsVenueCodes,
+            now
+        );
         Assert.Equal(homeLei, home.Lei);
         Assert.True(EquityMarketDirectoryGate.IsHomeShare(market, row, home));
-        Assert.Null(await register.GetLiveShare(isin, london.FirdsAuthority, london.FirdsVenueCodes, now));
+        Assert.Null(
+            await register.GetLiveShare(isin, london.FirdsAuthority, london.FirdsVenueCodes, now)
+        );
 
         var gleif = new GleifIssuerIdentity
         {
@@ -603,10 +619,21 @@ public class EquityMarketDirectoryImporterTests
             RegistrationStatus = "RETIRED",
         };
         Assert.False(FirdsIssuerDisagreement.Applies(home, gleif));
-        var product = new EquityMarketDirectoryProduct { SourceIssuerIdentifier = homeLei, SourceUrl = url };
-        var refusal = Assert.Throws<InvalidDataException>(() => EquityMarketDirectoryImporter.CreateInput(
-            market, EquityMarketCatalog.RegisterDirectorySource, row, product, home, gleif
-        ));
+        var product = new EquityMarketDirectoryProduct
+        {
+            SourceIssuerIdentifier = homeLei,
+            SourceUrl = url,
+        };
+        var refusal = Assert.Throws<InvalidDataException>(() =>
+            EquityMarketDirectoryImporter.CreateInput(
+                market,
+                EquityMarketCatalog.RegisterDirectorySource,
+                row,
+                product,
+                home,
+                gleif
+            )
+        );
         Assert.Equal("GLEIF issuer is not a current legal identity.", refusal.Message);
     }
 
