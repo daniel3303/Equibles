@@ -229,6 +229,7 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         var newId = await importer.ImportListing(agreed);
         Assert.NotEqual(originalId, newId);
         Assert.Equal(newId, await importer.ImportListing(agreed));
+        var retainedLei = agreed.LegalEntityIdentifier;
         agreed.LegalEntityIdentifier = "213800SNEJL2ZM642D98";
         var thirdClaim = await Assert.ThrowsAsync<InvalidDataException>(() =>
             importer.ImportListing(agreed)
@@ -251,10 +252,7 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         );
         Assert.True(lines[newId].Active);
         Assert.Equal(provisional.Isin, lines[newId].Security.Isin);
-        Assert.Equal(
-            agreed.LegalEntityIdentifier,
-            lines[newId].Security.Issuer.LegalEntityIdentifier
-        );
+        Assert.Equal(retainedLei, lines[newId].Security.Issuer.LegalEntityIdentifier);
         Assert.Equal(
             originalId,
             await DbContext
