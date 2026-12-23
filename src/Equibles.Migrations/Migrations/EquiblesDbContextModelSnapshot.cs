@@ -707,6 +707,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<bool>("IsReferenceListed")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IsSecondLine")
+                        .HasColumnType("boolean");
+
                     b.Property<DateOnly?>("ListedOn")
                         .HasColumnType("date");
 
@@ -724,6 +727,10 @@ namespace Equibles.Migrations.Migrations
                     b.Property<decimal?>("QuoteUnitMultiplier")
                         .HasPrecision(18, 8)
                         .HasColumnType("numeric(18,8)");
+
+                    b.Property<string>("SecondLineIsin")
+                        .HasMaxLength(12)
+                        .HasColumnType("character varying(12)");
 
                     b.Property<string>("Ticker")
                         .IsRequired()

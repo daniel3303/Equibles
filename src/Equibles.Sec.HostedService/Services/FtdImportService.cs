@@ -2169,7 +2169,8 @@ public class FtdImportService
         }
     }
 
-    // Each retired security holding a CUSIP its issuer's CUSIP-less, active US presentation lacks.
+    // Each retired security holding a CUSIP its issuer's CUSIP-less, active US presentation lacks. A second line abroad
+    // neither keeps a security alive nor makes one of it.
     internal static IQueryable<RenamedPredecessorCandidate> RenamedPredecessorCandidates(
         EquityIssuerRepository stockRepo
     ) =>
@@ -2183,8 +2184,10 @@ public class FtdImportService
                 && holder.Issuer.Presentation.Listing.MarketCountryCode == "US"
                 && holder.Issuer.Presentation.Listing.Active
                 && holder.Issuer.Presentation.Listing.DelistedOn == null
-                && holder.Listings.Any()
-                && holder.Listings.All(listing => !listing.Active || listing.DelistedOn != null)
+                && holder.Listings.Any(listing => !listing.IsSecondLine)
+                && holder.Listings.All(listing =>
+                    listing.IsSecondLine || !listing.Active || listing.DelistedOn != null
+                )
             )
             .Select(holder => new RenamedPredecessorCandidate(
                 holder.EquityIssuerId,

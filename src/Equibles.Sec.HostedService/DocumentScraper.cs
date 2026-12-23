@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
 using Equibles.CommonStocks.BusinessLogic;
@@ -36,6 +37,7 @@ public class DocumentScraper : IDocumentScraper
     private readonly ILogger<DocumentScraper> _logger;
     private readonly ErrorReporter _errorReporter;
     private readonly ResiliencePipeline _retryPipeline;
+    private readonly TimeProvider _clock;
 
     // A host stop cancels the SEC calls in flight; a scrape it cuts is neither a sync nor an
     // error, so each catch-all lets that cancellation through instead of stamping the company.
@@ -74,6 +76,14 @@ public class DocumentScraper : IDocumentScraper
     // When departed filer passes last ran. Static for the same reason as the directory sync stamp.
     private static DateTime _lastDepartedFilerPassesAtUtc;
 
+    // Which of 100 turns the next departed filer pass takes; see TakesFirstPassTurn. A process starts on
+    // a random one, so a worker that restarts every few passes still gives each kind its share.
+    private static int _departedPassTurn = Random.Shared.Next(100);
+
+    // When a departed filer's pass last failed in this process. A failed filer stays due, so it waits
+    // behind the others of its kind instead of taking their turns on every cycle.
+    private static readonly ConcurrentDictionary<Guid, DateTime> FailedDepartedPasses = new();
+
     public DocumentScraper(
         IServiceScopeFactory serviceScopeFactory,
         ICompanySyncService companySyncService,
@@ -84,7 +94,8 @@ public class DocumentScraper : IDocumentScraper
         ILogger<DocumentScraper> logger,
         ErrorReporter errorReporter,
         IHostApplicationLifetime hostLifetime = null,
-        ISecArchiveWorkSignal archiveSignal = null
+        ISecArchiveWorkSignal archiveSignal = null,
+        TimeProvider clock = null
     )
     {
         _serviceScopeFactory = serviceScopeFactory;
@@ -97,8 +108,11 @@ public class DocumentScraper : IDocumentScraper
         _errorReporter = errorReporter;
         _hostStopping = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
         _archiveSignal = archiveSignal;
+        _clock = clock ?? TimeProvider.System;
         _retryPipeline = BuildRetryPipeline();
     }
+
+    private DateTime UtcNow => _clock.GetUtcNow().UtcDateTime;
 
     public async Task<ScrapingResult> ScrapeDocuments(CancellationToken cancellationToken = default)
     {
@@ -218,8 +232,17 @@ public class DocumentScraper : IDocumentScraper
     internal static void ResetDepartedFilerThrottleForTests() =>
         _lastDepartedFilerPassesAtUtc = default;
 
+    internal static void ResetDepartedFilerTurnsForTests()
+    {
+        _departedPassTurn = 0;
+        FailedDepartedPasses.Clear();
+    }
+
     private static void MarkDepartedFilerPassesRun(DateTime at) =>
         _lastDepartedFilerPassesAtUtc = at;
+
+    private static void AdvanceDepartedPassTurn() =>
+        _departedPassTurn = (_departedPassTurn + 1) % 100;
 
     // Legacy mode syncs every cycle (one multi-hour full sweep per cycle keeps
     // that cheap); event-driven mode throttles to the configured interval.
@@ -303,11 +326,12 @@ public class DocumentScraper : IDocumentScraper
     )
     {
         using var claim = ClaimFromArchive(company);
+        var startedAt = UtcNow;
         if (!await WithoutDepartedPass(() => ProcessCompanyDocumentsWithScope(company, result)))
             return;
 
         if (stampSyncState)
-            await StampFilingSyncState(company);
+            await StampFilingSyncState(company, startedAt);
 
         result.CompaniesProcessed++;
     }
@@ -319,7 +343,8 @@ public class DocumentScraper : IDocumentScraper
     // whole reconciliation queue.
     private async Task<bool> ProcessFreshTarget(EquityIssuer company, ScrapingResult result)
     {
-        _freshFilingsFrom = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-FreshFilingWindowDays);
+        var startedAt = UtcNow;
+        _freshFilingsFrom = DateOnly.FromDateTime(startedAt).AddDays(-FreshFilingWindowDays);
         _olderFilingsLeft = false;
         bool found;
         try
@@ -337,7 +362,7 @@ public class DocumentScraper : IDocumentScraper
             return false;
 
         if (!_olderFilingsLeft)
-            await StampFilingSyncState(company);
+            await StampFilingSyncState(company, startedAt);
         result.CompaniesProcessed++;
         return _olderFilingsLeft;
     }
@@ -361,7 +386,7 @@ public class DocumentScraper : IDocumentScraper
             companies,
             lastSyncedByCompany,
             alreadySelected.Select(c => c.Id).ToHashSet(),
-            DateTime.UtcNow.AddHours(-_options.ReconciliationHours),
+            UtcNow.AddHours(-_options.ReconciliationHours),
             _options.MaxReconciliationsPerCycle
         );
     }
@@ -394,21 +419,21 @@ public class DocumentScraper : IDocumentScraper
     private bool DepartedFilerPassesDue() =>
         _options.MaxDepartedFilerPassesPerCycle > 0
         && _workerOptions.TickersToSync is not { Count: > 0 }
-        && DateTime.UtcNow - _lastDepartedFilerPassesAtUtc
+        && UtcNow - _lastDepartedFilerPassesAtUtc
             >= TimeSpan.FromMinutes(_options.DepartedFilerPassIntervalMinutes);
 
     /// <summary>
-    /// Gives departed filers that were never enumerated their one history pass, after the
-    /// cycle's live work: each filing read polls the feed first, and companies a fresh pass left
-    /// older filings for are read before the next departed filer. A filer is stamped once its
-    /// pass read EDGAR, so a restart resumes with the next one.
+    /// Gives due departed filers their history pass, after the cycle's live work: each filing
+    /// read polls the feed first, and companies a fresh pass left older filings for are read
+    /// before the next departed filer. A filer is stamped once its pass read EDGAR, so a restart
+    /// resumes with the next one.
     /// </summary>
     private async Task RunDepartedFilerPasses(
         ScrapingResult result,
         CancellationToken cancellationToken
     )
     {
-        MarkDepartedFilerPassesRun(DateTime.UtcNow);
+        MarkDepartedFilerPassesRun(UtcNow);
         List<(EquityIssuer Company, DateOnly FiledThrough)> targets;
         try
         {
@@ -431,6 +456,7 @@ public class DocumentScraper : IDocumentScraper
                 await _preemption.RunFresh();
                 await _preemption.DrainFullPasses();
             }
+            AdvanceDepartedPassTurn();
             await ProcessDepartedFilerTarget(company, filedThrough, result);
         }
     }
@@ -444,24 +470,24 @@ public class DocumentScraper : IDocumentScraper
         var syncStateRepository =
             scope.ServiceProvider.GetRequiredService<CompanyFilingSyncStateRepository>();
 
-        var neverEnumerated = await NeverEnumeratedDepartedFilers(
-                issuerRepository,
-                syncStateRepository
-            )
+        var candidates = await DepartedFilerCandidates(issuerRepository, syncStateRepository)
             .ToListAsync(cancellationToken);
 
         var selection = SelectDepartedFilers(
-            neverEnumerated,
+            candidates,
+            FilingDiscoveryService.LatestFinalIndexDay(UtcNow),
             SyncFloor(),
-            _options.DepartedFilerFilingGraceDays,
-            _options.MaxDepartedFilerPassesPerCycle
+            _options,
+            _departedPassTurn,
+            FailedDepartedPasses
         );
-        if (neverEnumerated.Count > 0)
+        if (candidates.Count > 0)
         {
             _logger.LogInformation(
-                "Departed filer history: {Selected} of {Waiting} never-enumerated filers selected; skipped {Undated} without a delisting date and {BeforeFloor} delisted before the sync floor",
+                "Departed filer history: {Selected} filers selected of {NeverEnumerated} never enumerated and {Refreshes} due a refresh; skipped {Undated} without a delisting date and {BeforeFloor} delisted before the sync floor",
                 selection.Selected.Count,
-                selection.Waiting,
+                selection.NeverEnumerated,
+                selection.Refreshes,
                 selection.Undated,
                 selection.BeforeFloor
             );
@@ -480,58 +506,118 @@ public class DocumentScraper : IDocumentScraper
             .ToList();
     }
 
-    // Departed filers with no filing sync stamp: never enumerated, while followed or since.
-    internal static IQueryable<DepartedFilerCandidate> NeverEnumeratedDepartedFilers(
+    // Every departed filer with its filing sync stamp, null when it was never enumerated.
+    internal static IQueryable<DepartedFilerCandidate> DepartedFilerCandidates(
         EquityIssuerRepository issuerRepository,
         CompanyFilingSyncStateRepository syncStateRepository
     )
     {
-        var enumerated = syncStateRepository.GetAll().Select(state => state.EquityIssuerId);
+        var stamps = syncStateRepository.GetAll();
         return issuerRepository
             .GetDepartedSecFilers()
-            .Where(issuer => !enumerated.Contains(issuer.Id))
             .Select(issuer => new DepartedFilerCandidate(
                 issuer.Id,
-                issuer.Presentation.Listing.DelistedOn
+                issuer.Presentation.Listing.DelistedOn,
+                stamps
+                    .Where(stamp => stamp.EquityIssuerId == issuer.Id)
+                    .Select(stamp => (DateTime?)stamp.LastSyncedAt)
+                    .FirstOrDefault()
             ));
     }
 
     /// <summary>
-    /// The departed filers due a history pass, most recently delisted first. A filer's filings
-    /// are read through its delisting date plus the grace days; one with no recorded delisting
-    /// date has no bound and is skipped, as is one whose bound falls before the sync floor,
-    /// since it has nothing to read.
+    /// The departed filers due a history pass, in reading order. A filer's filings are read through
+    /// its delisting date plus the grace days, and it stays due until an enumeration that began once
+    /// that last day was final has read them: while the window is open that is one pass per newly
+    /// final day, and a window that closed on an earlier enumeration gets one more. A filer with no
+    /// recorded delisting date has no bound and is skipped, as is one whose bound falls before the
+    /// sync floor, since it has nothing to read. Never-enumerated filers go most recently delisted
+    /// first, refreshes longest unread first.
     /// </summary>
     internal static DepartedFilerSelection SelectDepartedFilers(
-        IReadOnlyCollection<DepartedFilerCandidate> neverEnumerated,
+        IReadOnlyCollection<DepartedFilerCandidate> candidates,
+        DateOnly latestFinalDay,
         DateOnly? syncFloor,
-        int graceDays,
-        int maxFilers
+        DocumentScraperOptions options,
+        int turn,
+        IReadOnlyDictionary<Guid, DateTime> failedAt
     )
     {
-        var undated = neverEnumerated.Count(candidate => candidate.DelistedOn == null);
-        var bounded = neverEnumerated
+        var graceDays = options.DepartedFilerFilingGraceDays;
+        var undated = candidates.Count(candidate => candidate.DelistedOn == null);
+        var bounded = candidates
             .Where(candidate => candidate.DelistedOn.HasValue)
             .Select(candidate =>
                 (
-                    candidate,
+                    candidate.IssuerId,
+                    candidate.LastSyncedAt,
                     FiledThrough: candidate.DelistedOn.GetValueOrDefault().AddDays(graceDays)
                 )
             )
             .ToList();
-        var due = bounded
+        var readable = bounded
             .Where(target => syncFloor == null || target.FiledThrough >= syncFloor.Value)
             .ToList();
-        var selected = due.OrderByDescending(target => target.candidate.DelistedOn)
-            .ThenBy(target => target.candidate.IssuerId)
-            .Take(Math.Max(0, maxFilers))
-            .Select(target => new DepartedFilerTarget(
-                target.candidate.IssuerId,
-                target.FiledThrough
-            ))
+
+        var firstPasses = readable
+            .Where(target => target.LastSyncedAt == null)
+            .OrderBy(target => failedAt.GetValueOrDefault(target.IssuerId))
+            .ThenByDescending(target => target.FiledThrough)
+            .ThenBy(target => target.IssuerId)
+            .Select(target => new DepartedFilerTarget(target.IssuerId, target.FiledThrough))
             .ToList();
-        return new DepartedFilerSelection(selected, due.Count, undated, bounded.Count - due.Count);
+        var refreshes = readable
+            .Where(target =>
+                target.LastSyncedAt is { } startedAt
+                && FilingDiscoveryService.LatestFinalIndexDay(startedAt)
+                    < (target.FiledThrough < latestFinalDay ? target.FiledThrough : latestFinalDay)
+            )
+            .OrderBy(target => failedAt.GetValueOrDefault(target.IssuerId))
+            .ThenBy(target => target.LastSyncedAt)
+            .ThenBy(target => target.IssuerId)
+            .Select(target => new DepartedFilerTarget(target.IssuerId, target.FiledThrough))
+            .ToList();
+
+        return new DepartedFilerSelection(
+            ShareTurns(
+                firstPasses,
+                refreshes,
+                turn,
+                options.DepartedFilerFirstPassSharePercent,
+                options.MaxDepartedFilerPassesPerCycle
+            ),
+            firstPasses.Count,
+            refreshes.Count,
+            undated,
+            bounded.Count - readable.Count
+        );
     }
+
+    // Refreshes come back every day, so by age or date alone one kind would hold every pass. A kind with
+    // nothing waiting gives its turns to the other.
+    private static List<DepartedFilerTarget> ShareTurns(
+        List<DepartedFilerTarget> firstPasses,
+        List<DepartedFilerTarget> refreshes,
+        int turn,
+        int firstPassSharePercent,
+        int maxFilers
+    )
+    {
+        var first = new Queue<DepartedFilerTarget>(firstPasses);
+        var refresh = new Queue<DepartedFilerTarget>(refreshes);
+        var selected = new List<DepartedFilerTarget>();
+        while (selected.Count < maxFilers && first.Count + refresh.Count > 0)
+        {
+            var takesFirst = TakesFirstPassTurn(turn + selected.Count, firstPassSharePercent);
+            var queue = refresh.Count == 0 || (takesFirst && first.Count > 0) ? first : refresh;
+            selected.Add(queue.Dequeue());
+        }
+        return selected;
+    }
+
+    // Spreads the share evenly over every 100 turns: 50 takes every other turn, 75 three of four.
+    private static bool TakesFirstPassTurn(int turn, int sharePercent) =>
+        turn % 100 * sharePercent % 100 < sharePercent;
 
     private async Task ProcessDepartedFilerTarget(
         EquityIssuer company,
@@ -540,6 +626,7 @@ public class DocumentScraper : IDocumentScraper
     )
     {
         using var claim = ClaimFromArchive(company);
+        var startedAt = UtcNow;
         var pass = new DepartedFilerPass(filedThrough);
         _departedPass = pass;
         bool found;
@@ -552,12 +639,24 @@ public class DocumentScraper : IDocumentScraper
             _departedPass = null;
         }
 
-        // An unreachable EDGAR read nothing: the filer stays due instead of being stamped as read.
+        // A pass that failed part way covered no day: the filer stays due instead of being stamped as read.
         if (!found || pass.Unread)
+        {
+            FailedDepartedPasses[company.Id] = UtcNow;
             return;
+        }
 
-        await StampFilingSyncState(company);
+        FailedDepartedPasses.TryRemove(company.Id, out _);
+        await StampFilingSyncState(company, startedAt);
         result.CompaniesProcessed++;
+    }
+
+    // Nothing outside its own passes reads a departed filer again, so a pass that missed something
+    // EDGAR would have served must leave it due. No effect on a followed company.
+    private void MarkDepartedPassUnread()
+    {
+        if (_departedPass != null)
+            _departedPass.Unread = true;
     }
 
     private async Task<T> WithoutDepartedPass<T>(Func<Task<T>> work)
@@ -578,7 +677,7 @@ public class DocumentScraper : IDocumentScraper
     /// A departed filer's company record is never written: after a merger EDGAR's record for the
     /// CIK can describe the acquirer. The read only confirms that EDGAR answers for the issuer's
     /// own CIK, and primes the submissions cache the filing lists read next. False skips the
-    /// filer; an unreachable EDGAR also marks the pass unread.
+    /// filer; an unreachable EDGAR or an empty answer also marks the pass unread.
     /// </summary>
     private async Task<bool> ConfirmDepartedFiler(
         EquityIssuer company,
@@ -613,16 +712,20 @@ public class DocumentScraper : IDocumentScraper
             return false;
         }
 
+        if (metadata == null)
+        {
+            pass.Unread = true;
+            return false;
+        }
+
         if (
-            metadata == null
-            || CikNormalizer.Canonicalize(metadata.FilerCik)
-                != CikNormalizer.Canonicalize(company.Cik)
+            CikNormalizer.Canonicalize(metadata.FilerCik) != CikNormalizer.Canonicalize(company.Cik)
         )
         {
             _logger.LogWarning(
                 "EDGAR answered departed filer {Cik} with filer {FilerCik}; its history pass stores nothing",
                 company.Cik,
-                metadata?.FilerCik
+                metadata.FilerCik
             );
             return false;
         }
@@ -630,12 +733,13 @@ public class DocumentScraper : IDocumentScraper
     }
 
     /// <summary>
-    /// Records that this company's filings were fully enumerated now. Stamped
-    /// even after a partial failure — the company is retried by the next
-    /// reconciliation window (or the next discovery event) rather than every
-    /// cycle, which bounds how much budget a persistently failing company burns.
+    /// Records a full enumeration of this company's filings by the time it began: a filing EDGAR
+    /// accepts while it runs may be missing from the lists it read. A followed company is stamped
+    /// even after a partial failure — it is retried by the next reconciliation window (or the
+    /// next discovery event) rather than every cycle, which bounds how much budget a persistently
+    /// failing company burns. A departed filer has no such retry, so only a complete pass stamps it.
     /// </summary>
-    private async Task StampFilingSyncState(EquityIssuer company)
+    private async Task StampFilingSyncState(EquityIssuer company, DateTime startedAt)
     {
         try
         {
@@ -651,13 +755,14 @@ public class DocumentScraper : IDocumentScraper
                     new CompanyFilingSyncState
                     {
                         EquityIssuerId = company.Id,
-                        LastSyncedAt = DateTime.UtcNow,
+                        LastSyncedAt = startedAt,
                     }
                 );
             }
-            else
+            else if (state.LastSyncedAt < startedAt)
             {
-                state.LastSyncedAt = DateTime.UtcNow;
+                // A fresh pass inside a full one began later and stamps first.
+                state.LastSyncedAt = startedAt;
             }
 
             await syncStateRepository.SaveChanges();
@@ -805,6 +910,7 @@ public class DocumentScraper : IDocumentScraper
         }
         catch (Exception ex)
         {
+            MarkDepartedPassUnread();
             var ticker =
                 company?.Presentation?.Listing?.Ticker
                 ?? (companyUntracked.Presentation?.Listing?.Ticker ?? companyUntracked.Cik);
@@ -1034,6 +1140,7 @@ public class DocumentScraper : IDocumentScraper
         }
         catch (Exception ex)
         {
+            MarkDepartedPassUnread();
             _logger.LogError(
                 ex,
                 "Error processing {DocumentType} documents for company {Ticker}",
@@ -1175,9 +1282,7 @@ public class DocumentScraper : IDocumentScraper
             }
             catch (HttpRequestException ex)
             {
-                // A departed filer's list is read once, so a list EDGAR did not serve leaves it due.
-                if (_departedPass != null)
-                    _departedPass.Unread = true;
+                MarkDepartedPassUnread();
                 // One CIK failing shouldn't drop the others — log and continue.
                 _logger.LogWarning(
                     ex,
@@ -1303,6 +1408,10 @@ public class DocumentScraper : IDocumentScraper
         }
         catch (HttpRequestException ex)
         {
+            // The lists are cached, so an outage that starts mid-pass shows only here. A filing EDGAR
+            // no longer has never arrives, and waiting for it would keep the filer due for good.
+            if (ex.StatusCode is not (HttpStatusCode.NotFound or HttpStatusCode.Gone))
+                MarkDepartedPassUnread();
             _logger.LogWarning(
                 ex,
                 "HTTP error processing filing for {Ticker} - {AccessionNumber}",
@@ -1321,6 +1430,8 @@ public class DocumentScraper : IDocumentScraper
         }
         catch (Exception ex)
         {
+            if (ex is OperationCanceledException)
+                MarkDepartedPassUnread();
             _logger.LogError(
                 ex,
                 "Error processing filing for {Ticker} - {AccessionNumber}",
