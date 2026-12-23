@@ -47,7 +47,8 @@ public static partial class RevenueBreakdownCore
     }
 
     private static IEnumerable<DimensionalRevenueRow> UnifyAxisRows(
-        List<DimensionalRevenueRow> inUnit
+        List<DimensionalRevenueRow> inUnit,
+        bool selectBasis
     )
     {
         // Rank is meaningful within a basis; the rename proof still sees conflicting assertions
