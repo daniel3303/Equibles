@@ -47,6 +47,9 @@ public sealed record EquityMarket(
     // A staged market has no settlement window until its regular session has been established.
     public bool HasSessionTimes => SessionOpen < SessionClose && SessionClose <= ClosingAuctionEnd;
 
+    // An assumed week without established hours can settle only a completed local day.
+    public bool CanSettleDailyPrices => HasSessionTimes || UseRegularWeekOutsideCalendar;
+
     // Set where a line of the market is never a company's main one, whatever happens to its other lines: a receipt trades
     // a different unit from the share it stands for, so its price and counts never speak for the company.
     public bool NeverPresents { get; init; }

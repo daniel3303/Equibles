@@ -87,6 +87,11 @@ public class EquityMarketCatalogTests
         market.FirdsVenueCodes.Should().BeEmpty();
         market.HasSessionTimes.Should().BeFalse();
         market.UseRegularWeekOutsideCalendar.Should().BeFalse();
+        market.CanSettleDailyPrices.Should().BeFalse();
+
+        var optedIn = market with { UseRegularWeekOutsideCalendar = true };
+        optedIn.CanSettleDailyPrices.Should().BeTrue();
+        optedIn.HasSessionTimes.Should().BeFalse();
     }
 
     [Theory]
