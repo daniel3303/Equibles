@@ -643,7 +643,14 @@ public static class EquityMarketCatalog
             "CZK",
             ".PR",
             "Europe/Prague"
-        ),
+        ) with
+        {
+            AwaitsPrices = false,
+            SessionOpen = new(9, 0),
+            SessionClose = new(16, 45),
+            ClosingAuctionEnd = new(16, 55),
+            PreviousClosingHours = (new(2026, 12, 31), new(16, 10), new(16, 15)),
+        },
         RegisterMarket(
             "vilnius",
             "Nasdaq Vilnius",
