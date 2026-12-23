@@ -313,7 +313,9 @@ public class EsefReportImportService(
     /// <summary>
     /// Reads the whole index rather than the countries our markets sit in, because a filing's country is
     /// where the report was filed and an issuer may file outside the country it is listed in. Only rows
-    /// matching an issuer we hold are kept, so the corpus is read once and carried small.
+    /// matching an issuer we hold are kept, so the corpus is read once and carried small. A page that cannot be
+    /// read fails the pass: a partial index would pass off an older report as the issuer's latest, and its
+    /// period as the fiscal year end, or another country's filing as its only one.
     /// </summary>
     private async Task<Dictionary<string, List<XbrlFiling>>> ReadCorpus(
         IReadOnlyCollection<string> leis,
