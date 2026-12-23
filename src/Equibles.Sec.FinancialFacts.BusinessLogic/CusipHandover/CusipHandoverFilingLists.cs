@@ -2,9 +2,8 @@ using Equibles.CommonStocks.BusinessLogic.CusipHandover;
 using Equibles.Core.AutoWiring;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
-using Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
 
-namespace Equibles.Sec.HostedService.Services;
+namespace Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
 
 /// <summary>
 /// Reads the two facts of the handover rules that only EDGAR's own filing lists hold whole. A list is
@@ -66,8 +65,7 @@ public class CusipHandoverFilingLists
         return new(from, through, dates);
     }
 
-    /// <summary>The date of the first report the company filed; null when it never filed one.</summary>
-    public async Task<DateOnly?> ReadFirstReport(IReadOnlyCollection<string> ciks)
+    public async Task<FirstReportRead> ReadFirstReport(IReadOnlyCollection<string> ciks)
     {
         DateOnly? first = null;
         foreach (var cik in ciks)
@@ -77,7 +75,7 @@ public class CusipHandoverFilingLists
             if (first == null || earliest < first)
                 first = earliest;
         }
-        return first;
+        return new(ciks, first);
     }
 
     private static bool ReportsBankruptcy(FilingData filing) =>

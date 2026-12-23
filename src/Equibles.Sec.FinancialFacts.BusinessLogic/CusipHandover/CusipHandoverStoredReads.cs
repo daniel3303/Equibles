@@ -5,6 +5,9 @@ using Equibles.Sec.Data.Models;
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
 
 /// <summary>What stored verdicts keep of EDGAR's filing lists, so a second judgement needs no request.</summary>
+/// <remarks>
+/// A stored read does not say which CIKs it was made for, so nothing that moves a number rests on one.
+/// </remarks>
 public static class CusipHandoverStoredReads
 {
     private const int BankruptcyReachDays = 400;
@@ -33,14 +36,4 @@ public static class CusipHandoverStoredReads
                 );
             })
             .ToList();
-
-    /// <summary>
-    /// A day the issuer's first report is known to be no earlier than. The date itself is not stored,
-    /// but this proof says it came after the last settlement the verdict saw, so the proof holds until
-    /// the number settles again. Null when the verdict says nothing about it.
-    /// </summary>
-    public static DateOnly? FirstReportNoEarlierThan(CusipHandoverVerdict verdict) =>
-        verdict.WithdrawalProof == CusipWithdrawalProof.BeforeFirstReport
-            ? verdict.LastSettledOn?.AddDays(1)
-            : null;
 }

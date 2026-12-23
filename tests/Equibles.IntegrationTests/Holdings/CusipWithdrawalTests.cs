@@ -6,6 +6,8 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
+using Equibles.Integrations.Sec.Contracts;
+using Equibles.Integrations.Sec.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
@@ -15,6 +17,8 @@ using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 
 namespace Equibles.IntegrationTests.Holdings;
 
@@ -36,13 +40,14 @@ public class CusipWithdrawalTests(ParadeDbFixture fixture) : IAsyncLifetime
         Name = "Sample Capital",
     };
     private readonly HoldingsRealtimeReplaySignal _signal = new();
+    private readonly ISecEdgarClient _edgar = Substitute.For<ISecEdgarClient>();
     private ServiceProvider _services;
     private int _filings;
 
     public async Task InitializeAsync()
     {
         await fixture.ResetAsync();
-        // No EDGAR client: nothing may be read from it while the locks are held.
+        FirstReportIs(new(2021, 2, 12));
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddScoped(_ => fixture.CreateDbContext());
@@ -56,6 +61,8 @@ public class CusipWithdrawalTests(ParadeDbFixture fixture) : IAsyncLifetime
         services.AddScoped<CusipHandoverVerdictRepository>();
         services.AddScoped<CusipHandoverEvidenceLoader>();
         services.AddScoped<CusipWithdrawalProver>();
+        services.AddScoped<CusipHandoverFilingLists>();
+        services.AddSingleton(_edgar);
         _services = services.BuildServiceProvider();
         await Save(_holder);
     }
@@ -123,7 +130,7 @@ public class CusipWithdrawalTests(ParadeDbFixture fixture) : IAsyncLifetime
 
     [Theory]
     [InlineData("the issuer stated the symbol")]
-    [InlineData("the number settled again")]
+    [InlineData("the number settled again after the first report")]
     [InlineData("the claim left the issuer")]
     public async Task Reconcile_ProofGoneSinceTheVerdict_DeletesNothing(string change)
     {
@@ -146,11 +153,11 @@ public class CusipWithdrawalTests(ParadeDbFixture fixture) : IAsyncLifetime
                     );
                     await edit.SaveChangesAsync();
                     break;
-                case "the number settled again":
+                case "the number settled again after the first report":
                     await edit.Set<FailToDeliverCusipSpan>()
                         .Where(span => span.Cusip == Corvium)
                         .ExecuteUpdateAsync(row =>
-                            row.SetProperty(span => span.LastSettledOn, new DateOnly(2020, 9, 1))
+                            row.SetProperty(span => span.LastSettledOn, new DateOnly(2021, 3, 1))
                         );
                     break;
                 default:
@@ -167,6 +174,52 @@ public class CusipWithdrawalTests(ParadeDbFixture fixture) : IAsyncLifetime
 
         result.Claims.Should().Be(0);
         result.Failed.Should().Be(0);
+        (await Claims()).Should().Equal(Corvium);
+        await using var read = fixture.CreateDbContext();
+        (await read.Set<InstitutionalHolding>().CountAsync()).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData("a report on the last settlement day")]
+    [InlineData("a CIK joined the issuer during the read")]
+    [InlineData("EDGAR does not answer")]
+    public async Task Reconcile_FirstReportReadAgainNoLongerProvesIt_DeletesNothing(string change)
+    {
+        var checkmate = await SeedCheckmate();
+        await SeedHolding(checkmate, "CORV", Corvium, new(2020, 3, 31));
+        switch (change)
+        {
+            case "a report on the last settlement day":
+                FirstReportIs(new(2020, 5, 29));
+                break;
+            case "a CIK joined the issuer during the read":
+                _edgar
+                    .GetCompanyFilings(default, default, default, default)
+                    .ReturnsForAnyArgs(async _ =>
+                    {
+                        // This write would wait for ever if the locks were already held.
+                        await using var edit = fixture.CreateDbContext();
+                        await edit.Set<EquityIssuer>()
+                            .Where(row => row.Id == checkmate)
+                            .ExecuteUpdateAsync(row =>
+                                row.SetProperty(
+                                    issuer => issuer.SecondaryCiks,
+                                    new List<string> { "77" }
+                                )
+                            );
+                        return [Report(new(2021, 2, 12))];
+                    });
+                break;
+            default:
+                _edgar
+                    .GetCompanyFilings(default, default, default, default)
+                    .ThrowsAsyncForAnyArgs(new HttpRequestException("no answer"));
+                break;
+        }
+
+        var result = await Reconcile();
+
+        result.Claims.Should().Be(0);
         (await Claims()).Should().Equal(Corvium);
         await using var read = fixture.CreateDbContext();
         (await read.Set<InstitutionalHolding>().CountAsync()).Should().Be(1);
@@ -248,7 +301,7 @@ public class CusipWithdrawalTests(ParadeDbFixture fixture) : IAsyncLifetime
             (
                 await scope
                     .ServiceProvider.GetRequiredService<CusipWithdrawalProver>()
-                    .Prove(earth, "UNOV", "45782C565", CancellationToken.None)
+                    .Prove(earth, "UNOV", "45782C565", null, CancellationToken.None)
             )
                 .Should()
                 .Be(CusipWithdrawalProof.OwnershipNamesOther);
@@ -259,6 +312,13 @@ public class CusipWithdrawalTests(ParadeDbFixture fixture) : IAsyncLifetime
 
         (await Claims()).Should().Equal("45782C565");
     }
+
+    private void FirstReportIs(DateOnly date) =>
+        _edgar
+            .GetCompanyFilings(default, default, default, default)
+            .ReturnsForAnyArgs([Report(date)]);
+
+    private static FilingData Report(DateOnly date) => new() { Form = "10-12G", FilingDate = date };
 
     private async Task<Guid> SeedCheckmate()
     {

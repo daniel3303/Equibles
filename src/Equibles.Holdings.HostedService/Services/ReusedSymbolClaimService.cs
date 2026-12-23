@@ -73,6 +73,7 @@ public class ReusedSymbolClaimService(
         var positions = 0;
         var replays = 0;
         var failed = 0;
+        var firstReports = new Dictionary<Guid, FirstReportRead>();
         var withdrawals = named
             .Where(claim => claim.IsInvestmentCompany)
             .GroupBy(claim => (claim.EquityIssuerId, claim.ListedTicker))
@@ -94,7 +95,7 @@ public class ReusedSymbolClaimService(
                     (
                         claim.ListedTicker,
                         Run: (Func<Task<(int Claims, int Positions, int Replays)?>>)(
-                            () => WithdrawAnothers(claim, cancellationToken)
+                            () => WithdrawAnothers(claim, firstReports, cancellationToken)
                         )
                     )
                 )
@@ -285,9 +286,22 @@ public class ReusedSymbolClaimService(
     // Null when the proof or what allowed the withdrawal, read again under the locks, is gone.
     private async Task<(int Claims, int Positions, int Replays)?> WithdrawAnothers(
         WithdrawnCusipClaim named,
+        Dictionary<Guid, FirstReportRead> firstReports,
         CancellationToken cancellationToken
     )
     {
+        // Before the locks, so EDGAR is never waited for while they are held.
+        if (
+            named.Proof == CusipWithdrawalProof.BeforeFirstReport
+            && !firstReports.ContainsKey(named.EquityIssuerId)
+        )
+        {
+            await using var reading = scopeFactory.CreateAsyncScope();
+            firstReports[named.EquityIssuerId] = await reading
+                .ServiceProvider.GetRequiredService<CusipWithdrawalProver>()
+                .ReadFirstReport(named.EquityIssuerId, cancellationToken);
+        }
+
         await using var scope = scopeFactory.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         await using var transaction = await LockIssuer(
@@ -305,7 +319,13 @@ public class ReusedSymbolClaimService(
             return null;
         var proof = await scope
             .ServiceProvider.GetRequiredService<CusipWithdrawalProver>()
-            .Prove(claim.EquityIssuerId, claim.ListedTicker, claim.Cusip, cancellationToken);
+            .Prove(
+                claim.EquityIssuerId,
+                claim.ListedTicker,
+                claim.Cusip,
+                firstReports.GetValueOrDefault(claim.EquityIssuerId),
+                cancellationToken
+            );
         if (proof != claim.Proof)
             return null;
 

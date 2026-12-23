@@ -94,7 +94,7 @@ public partial class CusipHandoverEvidenceLoader
             row => new CusipHandoverIssuer(
                 row.Ticker,
                 row.Cusip?.ToUpperInvariant(),
-                (row.SecondaryCiks ?? []).Append(row.Cik).Where(cik => cik != null).ToList()
+                CusipHandoverIssuer.CiksOf(row.Cik, row.SecondaryCiks)
             )
         );
         var mainSecurities = presentations.Select(row => row.EquitySecurityId).ToHashSet();

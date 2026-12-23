@@ -223,7 +223,7 @@ public class CusipHandoverVerdictService
         {
             var firstReport = await Read(
                 pass,
-                async () => new FirstReport(await _filingLists.ReadFirstReport(ciks)),
+                () => _filingLists.ReadFirstReport(ciks),
                 evidence.IssuerId
             );
             if (firstReport?.On != null)
@@ -394,8 +394,6 @@ public class CusipHandoverVerdictService
         await repository.SaveChanges();
         repository.ClearChangeTracker();
     }
-
-    private sealed record FirstReport(DateOnly? On);
 
     private sealed class Pass
     {
