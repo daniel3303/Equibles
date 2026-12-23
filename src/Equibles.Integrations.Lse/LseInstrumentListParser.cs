@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Xml;
 using Equibles.Integrations.Lse.Models;
 using Equibles.Integrations.Lse.Xlsx;
 
@@ -47,7 +46,7 @@ public static class LseInstrumentListParser
         if (sheets is not { Count: > 0 })
             throw new ArgumentException("Name at least one sheet.", nameof(sheets));
         using var document = XlsxWorkbook.Open(workbook, maxPartBytes);
-        var lists = sheets.Select(sheet => ReadSheet(document, sheet)).ToList();
+        var lists = sheets.Select(sheet => ReadSheet(document.ReadSheet(sheet), sheet)).ToList();
         return new LseInstrumentList
         {
             AsAt = lists.Min(list => list.AsAt),
@@ -59,12 +58,23 @@ public static class LseInstrumentListParser
     public static LseInstrumentList ReadDirectory(byte[] workbook, long maxPartBytes)
     {
         using var document = XlsxWorkbook.Open(workbook, maxPartBytes);
-        var shares = ReadSheet(document, SharesSheet);
-        shares.ReceiptObservations = ObserveReceipts(document);
+        return ReadDirectory(document, document.ReadSheet);
+    }
+
+    internal static LseInstrumentList ReadDirectory(
+        XlsxWorkbook document,
+        Func<string, IReadOnlyList<XlsxRow>> readReceiptSheet
+    )
+    {
+        var shares = ReadSheet(document.ReadSheet(SharesSheet), SharesSheet);
+        shares.ReceiptObservations = ObserveReceipts(document, readReceiptSheet);
         return shares;
     }
 
-    private static LseReceiptObservations ObserveReceipts(XlsxWorkbook document)
+    private static LseReceiptObservations ObserveReceipts(
+        XlsxWorkbook document,
+        Func<string, IReadOnlyList<XlsxRow>> readReceiptSheet
+    )
     {
         string sheet = null;
         try
@@ -77,9 +87,10 @@ public static class LseInstrumentListParser
                         + $"Workbook sheets: {string.Join(", ", sheets)}."
                 );
             sheet = receiptSheets[0];
-            return new LseReceiptObservations(sheet, ReadSheet(document, sheet, true), null);
+            var receipts = ReadSheet(readReceiptSheet(sheet), sheet, requireSegmentCode: true);
+            return new LseReceiptObservations(sheet, receipts, null);
         }
-        catch (Exception exception) when (exception is InvalidDataException or XmlException)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             // A missing or unreadable observation sheet must not prevent the shares refresh.
             return new LseReceiptObservations(sheet, null, exception.Message);
@@ -101,12 +112,11 @@ public static class LseInstrumentListParser
     }
 
     private static LseInstrumentList ReadSheet(
-        XlsxWorkbook document,
+        IReadOnlyList<XlsxRow> rows,
         string sheet,
         bool requireSegmentCode = false
     )
     {
-        var rows = document.ReadSheet(sheet);
         var header =
             rows.FirstOrDefault(row =>
                 Columns.All(column =>
