@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
 using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.HostedService;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
@@ -34,6 +35,7 @@ public class CusipWithdrawalTests(ParadeDbFixture fixture) : IAsyncLifetime
         Cik = "0001960144",
         Name = "Sample Capital",
     };
+    private readonly HoldingsRealtimeReplaySignal _signal = new();
     private ServiceProvider _services;
     private int _filings;
 
@@ -73,6 +75,7 @@ public class CusipWithdrawalTests(ParadeDbFixture fixture) : IAsyncLifetime
         var result = await Reconcile();
 
         result.Should().Be(new ReusedSymbolClaimService.Result(1, 1, 2, 1, 0));
+        RecoveryWasRequested().Should().BeTrue();
         (await Claims()).Should().BeEmpty();
         await using var read = fixture.CreateDbContext();
         (await read.Set<InstitutionalHolding>().SingleAsync()).Id.Should().Be(own.Id);
@@ -86,6 +89,7 @@ public class CusipWithdrawalTests(ParadeDbFixture fixture) : IAsyncLifetime
                 "the verdict keeps the sweeps from recording the pair again"
             );
         (await Reconcile()).Should().Be(new ReusedSymbolClaimService.Result(0, 0, 0, 0, 0));
+        RecoveryWasRequested().Should().BeFalse();
     }
 
     [Fact]
@@ -436,9 +440,13 @@ public class CusipWithdrawalTests(ParadeDbFixture fixture) : IAsyncLifetime
             .ToListAsync();
     }
 
+    private bool RecoveryWasRequested() =>
+        _signal.WaitForRecoveryAsync(CancellationToken.None).IsCompletedSuccessfully;
+
     private Task<ReusedSymbolClaimService.Result> Reconcile() =>
         new ReusedSymbolClaimService(
             _services.GetRequiredService<IServiceScopeFactory>(),
+            _signal,
             NullLogger<ReusedSymbolClaimService>.Instance
         ).Reconcile(CancellationToken.None);
 }

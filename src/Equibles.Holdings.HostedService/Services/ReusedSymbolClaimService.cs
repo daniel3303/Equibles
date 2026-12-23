@@ -27,6 +27,7 @@ namespace Equibles.Holdings.HostedService.Services;
 [Service(ServiceLifetime.Singleton)]
 public class ReusedSymbolClaimService(
     IServiceScopeFactory scopeFactory,
+    HoldingsRealtimeReplaySignal signal,
     ILogger<ReusedSymbolClaimService> logger
 )
 {
@@ -123,6 +124,9 @@ public class ReusedSymbolClaimService(
                 );
             }
         }
+        // Until a queued filing is read again, what a merged position held of the fund is missing.
+        if (replays > 0)
+            signal.RequestRecovery();
         return new Result(symbols, claims, positions, replays, inDoubt.Count, failed, keptCount);
     }
 
