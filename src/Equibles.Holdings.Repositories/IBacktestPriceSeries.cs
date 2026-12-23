@@ -1,3 +1,5 @@
+using Equibles.Holdings.Repositories.Models;
+
 namespace Equibles.Holdings.Repositories;
 
 /// <summary>One security's closes as the simulation reads them, day after day.</summary>
@@ -6,9 +8,12 @@ public interface IBacktestPriceSeries
     /// <summary>The last close on or before <paramref name="date"/>; null when there is none.</summary>
     decimal? PriceOn(DateOnly date);
 
+    /// <summary>The day that close is from; null when there is none.</summary>
+    DateOnly? CloseDateOn(DateOnly date);
+
     /// <summary>
-    /// Whether the close in force on <paramref name="earlier"/> can be compared with one of
-    /// <paramref name="later"/>: it exists, and no uncertified split took effect in between.
+    /// The uncertified splits that took effect after the close in force on <paramref name="from"/>
+    /// and no later than <paramref name="to"/>. Closes on both sides of one cannot be compared.
     /// </summary>
-    bool AreComparable(DateOnly earlier, DateOnly later);
+    IEnumerable<BacktestBlockingSplit> UncertifiedSplits(DateOnly from, DateOnly to);
 }
