@@ -77,7 +77,8 @@ public class EquityMarketCatalogTests
         var market = EquityMarketCatalog.ByMarketIdentifierCode(mic);
         market.Should().NotBeNull();
         EquityMarketCatalog.CodesAwaitingPrices.Should().Contain(mic);
-        var issuingCountriesHomedOutsideFirds = EquityMarketCatalog.IssuingCountriesHomedOutsideFirds;
+        var issuingCountriesHomedOutsideFirds =
+            EquityMarketCatalog.IssuingCountriesHomedOutsideFirds;
         issuingCountriesHomedOutsideFirds.Should().NotContain(market.CountryCode);
         market.DirectorySource.Should().BeNull();
         market.DelayedTradeSource.Should().BeNull();
