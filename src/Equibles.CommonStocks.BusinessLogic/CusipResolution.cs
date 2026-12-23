@@ -73,8 +73,7 @@ public static class CusipResolution
                 Id = security.Id,
                 EquityIssuerId = security.EquityIssuerId,
                 Cusip = security.Cusip,
-                PrimarySecurityId = (Guid?)
-                    UsEquityDirectory.MainLine(security.Issuer).EquitySecurityId,
+                PrimarySecurityId = UsEquityDirectory.MainLine(security.Issuer).EquitySecurityId,
                 PresentationTicker = UsEquityDirectory.MainLine(security.Issuer).Ticker,
                 UsTickers = security
                     .Listings.Where(listing => listing.MarketCountryCode == "US")
