@@ -96,4 +96,80 @@ public class DocumentScraperReconciliationPreemptionTests
 
         order.Should().Equal("trust recent", "nvidia recent", "trust full", "due full");
     }
+
+    // Archive work may use the time a re-sweep takes, never the time a new filing is waiting.
+    [Fact]
+    public async Task FreshWork_PreemptsArchiveBeforeReconciliation()
+    {
+        var signal = new SecArchiveWorkSignal();
+        signal.BeginDiscovery();
+        var fresh = Company("fresh");
+        var available = new List<(string Pass, bool Available)>();
+        var turns = new List<CancellationToken>();
+        var polls = new Queue<List<EquityIssuer>>([
+            [],
+            [fresh],
+        ]);
+        using var permit = signal.TryEnterArchive("1234567", TimeSpan.Zero);
+
+        async Task Record(string pass)
+        {
+            var turn = await permit.WaitForTurn(CancellationToken.None);
+            available.Add((pass, turn != null));
+            if (turn is { } granted)
+                turns.Add(granted);
+        }
+
+        await DocumentScraper.ProcessPreemptingReconciliation(
+            [Company("discovered")],
+            [Company("first"), Company("second")],
+            new FreshFilingPreemption(
+                () => Task.FromResult(polls.Count > 0 ? polls.Dequeue() : []),
+                company => Record($"{company.Name} full"),
+                async company =>
+                {
+                    await Record($"{company.Name} recent");
+                    return false;
+                },
+                CancellationToken.None,
+                signal
+            ),
+            CancellationToken.None
+        );
+
+        available
+            .Should()
+            .Equal(
+                ("discovered recent", false),
+                ("first full", true),
+                ("fresh recent", false),
+                ("second full", true)
+            );
+        // What waited for a slot during the first re-sweep was withdrawn when the poll began.
+        turns[0].IsCancellationRequested.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task FreshWork_PassFails_LeavesArchiveWorkClosed()
+    {
+        var signal = new SecArchiveWorkSignal();
+        signal.BeginDiscovery();
+
+        var pass = () =>
+            DocumentScraper.ProcessPreemptingReconciliation(
+                [Company("discovered")],
+                [Company("due")],
+                new FreshFilingPreemption(
+                    () => Task.FromResult(new List<EquityIssuer>()),
+                    _ => Task.CompletedTask,
+                    _ => throw new InvalidOperationException("Simulated failure"),
+                    CancellationToken.None,
+                    signal
+                ),
+                CancellationToken.None
+            );
+
+        await pass.Should().ThrowAsync<InvalidOperationException>();
+        signal.WaitUntilAvailableAsync(CancellationToken.None).IsCompleted.Should().BeFalse();
+    }
 }
