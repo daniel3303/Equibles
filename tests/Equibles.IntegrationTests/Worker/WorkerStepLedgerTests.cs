@@ -395,13 +395,120 @@ public class WorkerStepLedgerTests : IAsyncLifetime
         (await Row()).Step.Should().Be("a");
     }
 
-    [Fact]
-    public async Task Run_StoredStepNoLongerDeclared_StartsANewRound()
+    // The first process runs "a" and "b" and stops in "n", after "n" saved a place; the release
+    // that follows declares the list given here.
+    [Theory]
+    [InlineData("a b producer n>producer c", "a b producer n@half c")]
+    [InlineData("new a b n c", "a b new n@half c")]
+    [InlineData("a b c n d", "a b c n@half d")]
+    [InlineData("a n c", "a b n@half c")]
+    [InlineData("a b c", "a b c")]
+    [InlineData("b a n c", "a b n@half c")]
+    public async Task Run_ReleaseChangesTheListOfAnOpenRound_EachStepRunsOnceAtItsDeclaredPlace(
+        string declared,
+        string expected
+    )
     {
         using var stop = new CancellationTokenSource();
         await Stopped(() =>
             Run(
                 [
+                    new("a", Log("a")),
+                    new("b", Log("b")),
+                    new(
+                        "n",
+                        async (run, token) =>
+                        {
+                            await run.SavePlace("half");
+                            stop.Cancel();
+                            token.ThrowIfCancellationRequested();
+                        }
+                    ),
+                    new("c", Log("c")),
+                ],
+                stop.Token
+            )
+        );
+        var stopped = await Row();
+
+        var round = await Run([
+            .. declared
+                .Split(' ')
+                .Select(step => step.Split('>'))
+                .Select(step => new WorkerStep(
+                    step[0],
+                    (run, _) =>
+                    {
+                        _log.Add(run.Place == null ? step[0] : $"{step[0]}@{run.Place}");
+                        return Task.CompletedTask;
+                    }
+                )
+                {
+                    Requires = step[1..],
+                }),
+        ]);
+
+        round.Resumed.Should().BeTrue();
+        round.End.Should().Be(WorkerStepRoundEnd.Complete);
+        _log.Should().Equal(expected.Split(' '));
+        (await Row()).RoundId.Should().Be(stopped.RoundId);
+    }
+
+    [Fact]
+    public async Task Run_ReleaseAddsAProducerThatFails_ItsReaderIsLeftOutOfTheOpenRound()
+    {
+        using var stop = new CancellationTokenSource();
+        await Stopped(() =>
+            Run(
+                [
+                    new("a", Log("a")),
+                    new(
+                        "reader",
+                        token =>
+                        {
+                            stop.Cancel();
+                            return Task.FromCanceled(token);
+                        }
+                    ),
+                ],
+                stop.Token
+            )
+        );
+
+        var round = await Run([
+            new("a", Log("a")),
+            new("producer", Fail("producer")),
+            new("reader", Log("reader")) { Requires = ["producer"] },
+        ]);
+
+        round.End.Should().Be(WorkerStepRoundEnd.Incomplete);
+        _log.Should().Equal("a", "producer", "producer", "producer");
+    }
+
+    [Fact]
+    public async Task Run_StepAddedBeforeOneInItsRetryPause_RunsAtOnceWithItsOwnTries()
+    {
+        using var stop = new CancellationTokenSource();
+        _time.OnWait = stop.Cancel;
+        await Stopped(() => Run([new("n", Fail("n"))], stop.Token));
+        _time.OnWait = null;
+        _time.Waits.Clear();
+        _log.Clear();
+
+        await Run([new("new", Fail("new")), new("n", Log("n"))]);
+
+        _log.Should().Equal("new", "new", "new", "n");
+        _time.Waits.Should().Equal(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
+    }
+
+    [Fact]
+    public async Task Run_ReleaseLeavesNothingToRunInTheOpenRound_StartsANewRound()
+    {
+        using var stop = new CancellationTokenSource();
+        await Stopped(() =>
+            Run(
+                [
+                    new("a", Log("a")),
                     new(
                         "removed",
                         token =>
@@ -419,7 +526,7 @@ public class WorkerStepLedgerTests : IAsyncLifetime
 
         round.Resumed.Should().BeFalse();
         round.End.Should().Be(WorkerStepRoundEnd.Complete);
-        _log.Should().Equal("a");
+        _log.Should().Equal("a", "a");
     }
 
     [Fact]

@@ -24,8 +24,8 @@ public sealed class WorkerStep
     public Func<WorkerStepRun, CancellationToken, Task> Run { get; }
 
     /// <summary>
-    /// Earlier steps whose finished output this step reads. One that did not finish takes this step
-    /// out of the round with it. Steps that only follow another need nothing here: the declared
+    /// Earlier steps whose finished output this step reads. It runs only once each has finished in
+    /// the same round; one that did not takes this step out of the round with it. Steps that only follow another need nothing here: the declared
     /// order holds for all of them.
     /// </summary>
     public IReadOnlyList<string> Requires { get; init; } = [];

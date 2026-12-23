@@ -47,6 +47,9 @@ public class BackfillState
     /// <summary>JSON object: where each step resumes, in the step's own notation.</summary>
     public string Places { get; set; }
 
+    /// <summary>JSON array: the steps this round has finished.</summary>
+    public string Finished { get; set; }
+
     /// <summary>JSON object: the steps this round went without, each with the reason.</summary>
     public string Unfinished { get; set; }
 }

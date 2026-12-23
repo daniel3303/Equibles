@@ -48,6 +48,7 @@ public class BackfillStateRepository : BaseRepository<BackfillState>
                         .SetProperty(row => row.Failures, round.Failures)
                         .SetProperty(row => row.RetryAt, round.RetryAt)
                         .SetProperty(row => row.Places, round.Places)
+                        .SetProperty(row => row.Finished, round.Finished)
                         .SetProperty(row => row.Unfinished, round.Unfinished),
                 cancellationToken
             );

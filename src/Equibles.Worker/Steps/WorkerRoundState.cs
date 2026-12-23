@@ -23,11 +23,23 @@ internal sealed record WorkerRoundState
     /// <summary>Saved places by step.</summary>
     public ImmutableSortedDictionary<string, string> Places { get; init; } = Empty;
 
+    /// <summary>The steps this round has finished.</summary>
+    public ImmutableSortedSet<string> Finished { get; init; } = NoNames;
+
     /// <summary>The steps this round goes without, each with the reason.</summary>
     public ImmutableSortedDictionary<string, string> Unfinished { get; init; } = Empty;
 
     private static ImmutableSortedDictionary<string, string> Empty { get; } =
         ImmutableSortedDictionary.Create<string, string>(StringComparer.Ordinal);
+
+    private static ImmutableSortedSet<string> NoNames { get; } =
+        ImmutableSortedSet.Create<string>(StringComparer.Ordinal);
+
+    public bool HasSettled(string step) => Finished.Contains(step) || Unfinished.ContainsKey(step);
+
+    /// <summary>The failures and the pause belong to the step they were stored for.</summary>
+    public WorkerRoundState At(string step) =>
+        step == Step ? this : this with { Step = step, Failures = 0, RetryAt = null };
 
     public WorkerRoundState WithPlace(string step, string place) =>
         this with
@@ -45,6 +57,10 @@ internal sealed record WorkerRoundState
             Failures = row.Failures ?? 0,
             RetryAt = row.RetryAt,
             Places = Parse(row.Places),
+            Finished =
+                row.Finished == null
+                    ? NoNames
+                    : NoNames.Union(JsonSerializer.Deserialize<string[]>(row.Finished)),
             Unfinished = Parse(row.Unfinished),
         };
 
@@ -60,6 +76,7 @@ internal sealed record WorkerRoundState
             Failures = Failures == 0 ? null : Failures,
             RetryAt = RetryAt,
             Places = Format(Places),
+            Finished = Finished.IsEmpty ? null : JsonSerializer.Serialize(Finished),
             Unfinished = Format(Unfinished),
         };
 

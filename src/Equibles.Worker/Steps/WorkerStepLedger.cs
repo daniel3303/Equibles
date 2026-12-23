@@ -7,8 +7,8 @@ using Microsoft.Extensions.Logging;
 namespace Equibles.Worker.Steps;
 
 /// <summary>
-/// Runs a worker's cycle as a round of named steps in their declared order and stores the step in
-/// progress, so a restart continues there instead of starting the list again. Without that, a cycle
+/// Runs a worker's cycle as a round of named steps in their declared order and stores the finished
+/// ones, so a restart continues after them instead of starting the list again. Without that, a cycle
 /// longer than the time between two restarts never reaches its last steps.
 /// </summary>
 /// <remarks>
@@ -16,6 +16,11 @@ namespace Equibles.Worker.Steps;
 /// Every round runs every step once. A step that fails <see cref="AttemptsPerRound"/> times gives
 /// up: the steps that read its output are left out, the others run, and the round closes as
 /// incomplete. The next round starts from the first step again.
+/// </para>
+/// <para>
+/// The next step is always the first declared one the round has neither finished nor given up. The
+/// list can therefore change between two processes: a step a release adds or moves runs at its
+/// declared place in the open round, and nothing finished runs again.
 /// </para>
 /// <para>
 /// The round lives in the worker's <see cref="Sec.Data.Models.BackfillState"/> row. Every write
@@ -143,10 +148,12 @@ public sealed class WorkerStepLedger
                 "{Worker} runs without a stored step ledger: no BackfillStateRepository is registered",
                 _worker
             );
-        // A release that dropped the stored step leaves nowhere to continue.
-        _resumed = _steps.Any(step => step.Name == last.Step);
+        // The stored step only tells an open round from a closed one: a release may have declared
+        // another step before it. An open round with nothing left to run gives way to a new one.
+        var next = last.Step == null ? null : NextStep(last);
+        _resumed = next != null;
         var taken = _resumed
-            ? last
+            ? last.At(next.Name)
             : new WorkerRoundState
             {
                 RoundId = Guid.NewGuid(),
@@ -168,10 +175,13 @@ public sealed class WorkerStepLedger
             );
     }
 
+    private WorkerStep NextStep(WorkerRoundState state) =>
+        _steps.FirstOrDefault(step => !state.HasSettled(step.Name));
+
     private async Task RunNext(CancellationToken cancellationToken)
     {
         var step = _steps.First(candidate => candidate.Name == _state.Step);
-        if (step.Requires.FirstOrDefault(_state.Unfinished.ContainsKey) is { } missing)
+        if (step.Requires.FirstOrDefault(name => !_state.Finished.Contains(name)) is { } missing)
         {
             _logger.LogWarning(
                 "{Worker} leaves step {Step} out of this round: {Required} did not finish",
@@ -224,22 +234,26 @@ public sealed class WorkerStepLedger
     // One write settles the step and names the next, or closes the round, so no stop falls between.
     private Task MoveOn(WorkerStep step, string reason, CancellationToken cancellationToken)
     {
-        var next = _steps
-            .SkipWhile(candidate => candidate.Name != step.Name)
-            .Skip(1)
-            .FirstOrDefault();
-        var state = _state with
-        {
-            Step = next?.Name,
-            FinishedAt = next == null ? Now() : null,
-            Failures = 0,
-            RetryAt = null,
-        };
-        if (reason != null)
-            state = state with { Unfinished = state.Unfinished.SetItem(step.Name, reason) };
+        var state =
+            reason == null
+                ? _state with
+                {
+                    Finished = _state.Finished.Add(step.Name),
+                }
+                : _state with
+                {
+                    Unfinished = _state.Unfinished.SetItem(step.Name, reason),
+                };
         if (!step.PlaceOutlivesRound)
             state = state.WithPlace(step.Name, null);
-        return Save(state, cancellationToken);
+        var next = NextStep(state);
+        return Save(
+            state.At(next?.Name) with
+            {
+                FinishedAt = next == null ? Now() : null,
+            },
+            cancellationToken
+        );
     }
 
     private async Task RecordFailure(
