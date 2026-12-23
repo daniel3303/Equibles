@@ -309,4 +309,38 @@ public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpT
         (await Review().RestoreAllowed()).Should().Be(0);
         (await Refused()).Should().ContainSingle();
     }
+
+    // 3,000 yen beside a close of 20 dollars: the numbers do not compare, so the close says nothing of the payment. The
+    // database's own guard keeps such a row out today and is off here while the row is stored.
+    [Fact]
+    public async Task PaymentInAnotherCurrencyThanTheLine_IsNeverJudgedAgainstItsClose()
+    {
+        await Seed("LINE", "USD", 1m, ("2026-06-26", 20m, 900), ("2026-06-29", 19.8m, 900));
+        await using (var transaction = await DbContext.Database.BeginTransactionAsync())
+        {
+            await DbContext.Database.ExecuteSqlRawAsync(
+                "SET LOCAL session_replication_role = 'replica'"
+            );
+            DbContext.Add(
+                new CashDividend
+                {
+                    EquityIssuerId = _issuer.Id,
+                    EquityListingId = _listing.Id,
+                    Currency = "JPY",
+                    ExDate = new DateOnly(2026, 6, 29),
+                    AmountPerShare = 3000m,
+                    Source = CashDividendSource.ChartFeed,
+                }
+            );
+            await DbContext.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+
+        (await Review().RefuseStored(new(2026, 1, 1), new(2026, 12, 31))).Should().Be(0);
+        (await Capture("2026-06-29", 0.2m, CashDividendSource.External)).Should().Be(0);
+
+        var stored = (await Stored()).Should().ContainSingle().Subject;
+        (stored.Currency, stored.AmountPerShare).Should().Be(("JPY", 3000m));
+        (await Refused()).Should().BeEmpty();
+    }
 }

@@ -350,7 +350,8 @@ public class CashDividendCaptureManager
             );
             if (
                 !isCorroborated
-                && prices.Contradiction(dividend.ExDate, dividend.AmountPerShare) is { } close
+                && prices.Contradiction(dividend.ExDate, dividend.AmountPerShare, dividend.Currency)
+                    is { } close
             )
             {
                 accepted.Remove(dividend);
@@ -363,7 +364,8 @@ public class CashDividendCaptureManager
                 && row.Source != dividend.Source
                 && CashDividendPriceWitness.IsJudged(row.Source)
                 && row.ConvertedFromCurrency == null
-                && prices.Contradiction(row.ExDate, row.AmountPerShare) is { } rowClose
+                && prices.Contradiction(row.ExDate, row.AmountPerShare, row.Currency)
+                    is { } rowClose
             )
             {
                 contradictedRows.Add(row);
