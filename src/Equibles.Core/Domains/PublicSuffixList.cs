@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace Equibles.Core.Domains;
 
@@ -7,10 +8,18 @@ namespace Equibles.Core.Domains;
 /// their own. Its first part lists the registries' suffixes (co.jp, bank.in), its second the
 /// platforms that hand a name to each customer (cloudfront.net, webflow.io).
 /// </summary>
-internal sealed class PublicSuffixList
+internal sealed partial class PublicSuffixList
 {
     private const string Resource = "Equibles.Core.Domains.public_suffix_list.dat";
-    private const string PlatformPart = "===BEGIN PRIVATE DOMAINS===";
+
+    // The lines that open and close the two parts, in the order they must come.
+    private static readonly string[] Marks =
+    [
+        "// ===BEGIN ICANN DOMAINS===",
+        "// ===END ICANN DOMAINS===",
+        "// ===BEGIN PRIVATE DOMAINS===",
+        "// ===END PRIVATE DOMAINS===",
+    ];
     private static readonly IdnMapping Idn = new();
     private static readonly Lazy<PublicSuffixList> Loaded = new(Load);
 
@@ -42,8 +51,6 @@ internal sealed class PublicSuffixList
         }
     }
 
-    public bool IsPlatform(string host) => _platforms.Contains(host);
-
     /// <summary>The ASCII spelling the rules are compared in.</summary>
     public static string ToAscii(string name)
     {
@@ -65,23 +72,52 @@ internal sealed class PublicSuffixList
     {
         using var stream = typeof(PublicSuffixList).Assembly.GetManifestResourceStream(Resource);
         using var reader = new StreamReader(stream);
-        var list = new PublicSuffixList { FirstLine = reader.ReadLine() };
-        var part = list._registries;
-        while (reader.ReadLine() is { } line)
-        {
-            if (line.Contains(PlatformPart, StringComparison.Ordinal))
-                part = list._platforms;
-            var rule = line.Trim();
-            if (rule.Length > 0 && !rule.StartsWith("//", StringComparison.Ordinal))
-                part.Add(AsciiRule(rule));
-        }
-        return list;
+        return Read(reader);
     }
+
+    /// <summary>
+    /// Refuses an incomplete or damaged list: a missing part or rule would silently make strangers
+    /// one owner, or one platform many.
+    /// </summary>
+    internal static PublicSuffixList Read(TextReader reader)
+    {
+        var list = new PublicSuffixList { FirstLine = reader.ReadLine() };
+        HashSet<string>[] parts = [list._registries, list._platforms];
+        var passed = 0;
+        for (var number = 2; reader.ReadLine() is { } text; number++)
+        {
+            var line = text.Trim();
+            if (line.StartsWith("// ===", StringComparison.Ordinal))
+            {
+                if (passed == Marks.Length || line != Marks[passed])
+                    throw Damaged($"line {number} is out of place: {line}");
+                passed++;
+                if (passed % 2 == 0 && parts[passed / 2 - 1].Count == 0)
+                    throw Damaged($"the part that ends on line {number} is empty");
+            }
+            else if (line.Length > 0 && !line.StartsWith("//", StringComparison.Ordinal))
+            {
+                var rule = AsciiRule(line);
+                if (passed % 2 == 0 || !RuleShape().IsMatch(rule))
+                    throw Damaged($"line {number} is no rule of a part: {line}");
+                parts[passed / 2].Add(rule);
+            }
+        }
+        return passed == Marks.Length ? list : throw Damaged("it ends early");
+    }
+
+    private static InvalidDataException Damaged(string what) =>
+        new($"The public suffix list is damaged: {what}");
+
+    [GeneratedRegex(@"^(!|\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")]
+    private static partial Regex RuleShape();
 
     private static string AsciiRule(string rule)
     {
-        var name = rule.TrimStart('!');
-        var wildcard = name.StartsWith("*.", StringComparison.Ordinal);
-        return (rule[0] == '!' ? "!" : "") + (wildcard ? "*." + ToAscii(name[2..]) : ToAscii(name));
+        var prefix =
+            rule[0] == '!' ? "!"
+            : rule.StartsWith("*.", StringComparison.Ordinal) ? "*."
+            : "";
+        return prefix + ToAscii(rule[prefix.Length..]);
     }
 }

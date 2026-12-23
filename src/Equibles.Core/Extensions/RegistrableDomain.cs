@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using Equibles.Core.Domains;
 
 namespace Equibles.Core.Extensions;
@@ -25,34 +26,36 @@ public static class RegistrableDomain
     public static string OperatorOf(string host) => Name(host, platforms: false);
 
     /// <summary>True when both hosts are one owner's; false for a blank or single-label host.</summary>
-    public static bool Share(string hostA, string hostB) =>
-        IsDotted(hostA) && IsDotted(hostB) && Of(hostA) == Of(hostB);
+    public static bool Share(string hostA, string hostB) => Same(Of(hostA), Of(hostB));
 
     /// <summary><see cref="Share"/> for the company that runs the servers.</summary>
     public static bool ShareOperator(string hostA, string hostB) =>
-        IsDotted(hostA) && IsDotted(hostB) && OperatorOf(hostA) == OperatorOf(hostB);
+        Same(OperatorOf(hostA), OperatorOf(hostB));
 
-    private static bool IsDotted(string host) => host?.Trim().Trim('.').Contains('.') == true;
+    private static bool Same(string nameA, string nameB) =>
+        nameA == nameB
+        && (nameA?.Contains('.') == true || Uri.CheckHostName(nameA) == UriHostNameType.IPv6);
 
     private static string Name(string host, bool platforms)
     {
         if (string.IsNullOrWhiteSpace(host))
             return host;
         var name = host.Trim().Trim('.');
-        if (IPAddress.TryParse(name.Trim('[', ']'), out _))
-            return name.ToLowerInvariant();
+        // One address has several spellings. A dotted number that is not four parts is no address
+        // here, though the parser would read "1.2" as 1.0.0.2.
+        if (
+            IPAddress.TryParse(name, out var address)
+            && (
+                address.AddressFamily == AddressFamily.InterNetworkV6
+                || name.Count(c => c == '.') == 3
+            )
+        )
+            return address.ToString();
         name = PublicSuffixList.ToAscii(name);
 
-        var list = PublicSuffixList.Current;
-        var suffix = list.SuffixStart(name, platforms);
-        // Nobody rents "www" from a platform: www.webflow.io is the platform's own front page.
-        if (
-            suffix == 0
-            || suffix == 4
-                && name.StartsWith("www.", StringComparison.Ordinal)
-                && list.IsPlatform(name[4..])
-        )
-            return name[suffix..];
-        return name[(name.LastIndexOf('.', suffix - 2) + 1)..];
+        // A listed name owns nothing under it by its name alone, "www" included: a platform's
+        // www name can be a customer's like any other.
+        var suffix = PublicSuffixList.Current.SuffixStart(name, platforms);
+        return suffix == 0 ? name : name[(name.LastIndexOf('.', suffix - 2) + 1)..];
     }
 }
