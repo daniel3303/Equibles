@@ -86,6 +86,7 @@ public class FredServiceCollectionExtensionsTests
                 typeof(BeaReleaseSchedule),
                 typeof(CensusReleaseSchedule),
                 typeof(FederalReserveReleaseSchedule),
+                typeof(FomcMeetingSchedule),
             ]);
         services.Should().Contain(d => d.ServiceType == typeof(UsReleaseScheduleReader));
     }

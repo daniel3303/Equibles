@@ -3,7 +3,8 @@ using Equibles.Fred.HostedService.UsSchedules;
 namespace Equibles.UnitTests.Fred;
 
 // The publishers' own files as served on 2026-12-22. The Federal Reserve's calendar is cut to its
-// newest entries and the budget office's index page to its list of schedules.
+// newest entries, the budget office's index page to its list of schedules and the Committee's page to
+// its calendars.
 public class UsReleaseSchedulesTests
 {
     private static string PathOf(string name) =>
@@ -14,6 +15,7 @@ public class UsReleaseSchedulesTests
     private static readonly string Bea = Fixture("bea-2026-12-22.json");
     private static readonly string Census = Fixture("census-2026-12-22.html");
     private static readonly string FederalReserve = Fixture("federal-reserve-2026-12-22.json");
+    private static readonly string Fomc = Fixture("fomc-2026-12-22.html");
     private static readonly byte[] BudgetOffice2027 = File.ReadAllBytes(
         PathOf("budget-office-2027.pdf")
     );
@@ -151,6 +153,65 @@ public class UsReleaseSchedulesTests
     public void FederalReserve_AnotherShape_IsRefused(string body)
     {
         var parse = () => new FederalReserveReleaseSchedule().Parse(body);
+
+        parse.Should().Throw<InvalidDataException>();
+    }
+
+    private static List<DateOnly> Decisions(string page, int year) =>
+        new FomcMeetingSchedule()
+            .Parse(page)
+            .Releases[101]
+            .Dates.Where(date => date.Year == year)
+            .Order()
+            .ToList();
+
+    // Eight meetings are listed for 2027, but the Committee marks October's as a strategy meeting.
+    [Fact]
+    public void Fomc_ReadsTheLastDayOfEachMeetingThatDecides()
+    {
+        Decisions(Fomc, 2027)
+            .Should()
+            .Equal(
+                Days(
+                    "2027-01-27",
+                    "2027-03-17",
+                    "2027-04-28",
+                    "2027-06-09",
+                    "2027-07-28",
+                    "2027-09-15",
+                    "2027-11-17"
+                )
+            );
+        Decisions(Fomc, 2026).Should().HaveCount(8).And.EndWith(new DateOnly(2026, 12, 9));
+        // A meeting that runs into the next month is headed "Apr/May" and "30-1".
+        Decisions(Fomc, 2024).Should().HaveCount(8).And.Contain(new DateOnly(2024, 5, 1));
+        // The notation vote of August 2025 set no rate.
+        Decisions(Fomc, 2025).Should().HaveCount(8).And.NotContain(date => date.Month == 8);
+        new FomcMeetingSchedule().Parse(Fomc).SkippedTitles.Should().Be(2);
+    }
+
+    [Fact]
+    public void Fomc_SpeaksForTheYearsItLists()
+    {
+        var decisions = new FomcMeetingSchedule().Parse(Fomc).Releases[101];
+
+        decisions.Covers(new DateOnly(2020, 12, 31)).Should().BeFalse();
+        decisions.Covers(new DateOnly(2021, 1, 1)).Should().BeTrue();
+        decisions.Covers(new DateOnly(2027, 12, 31)).Should().BeTrue();
+        decisions.Covers(new DateOnly(2028, 1, 26)).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("FOMC Meetings</a>", "Meetings</a>")]
+    [InlineData(">26-27<", ">To be announced<")]
+    [InlineData("fomc-meeting__date", "fomc-meeting__days")]
+    [InlineData("fomc-meeting__month", "fomc-meeting__when")]
+    [InlineData("Monetary Policy Strategy Meeting", "Cancelled")]
+    public void Fomc_AnotherShape_IsRefused(string text, string replacement)
+    {
+        Fomc.Should().Contain(text);
+
+        var parse = () => new FomcMeetingSchedule().Parse(Fomc.Replace(text, replacement));
 
         parse.Should().Throw<InvalidDataException>();
     }
