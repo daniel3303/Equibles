@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CorporateActions.Data.Models;
 using Equibles.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
@@ -293,39 +294,54 @@ public class HoldingsRankingActivityTests : IAsyncLifetime
     }
 
     // A trust ends a fund and gives its symbol to another between the two quarter ends: the earlier
-    // positions, and those the open window carries, stay with the fund they were filed for.
+    // positions, and those the open window carries, stay with the fund they were filed for. One
+    // recorded date is enough, and so are the filed CUSIPs when no date is recorded.
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
+    [InlineData("end")]
+    [InlineData("start")]
+    [InlineData("cusip")]
+    [InlineData("isin")]
+    [InlineData("alias")]
     public async Task RebuildQuarter_TickerReusedBetweenQuarterEnds_KeepsEachFundsOwnPositions(
-        bool endIsKnown
+        string evidence
     )
     {
         await using var seed = FreshContext();
-        var trust = Issuer("T1", "FNDA", products: ["FNDA", "FNDB"]);
-        var later = Listing(trust, "FNDB");
-        var former = FormerListing(
-            trust,
-            "FNDB",
-            delistedOn: endIsKnown ? OpenPrevious.AddDays(20) : null
-        );
-        if (!endIsKnown)
-            later.ListedOn = OpenPrevious.AddDays(45);
-        seed.Add(trust);
-        void Files(string filer, long before, long after, params DateOnly[] dates)
+        var (trust, later, former) = ReusingTrust();
+        var filedCusips = evidence is "cusip" or "isin" or "alias";
+        switch (evidence)
         {
-            foreach (var date in dates)
-                seed.Add(Position(trust, filer, date, null, 7, 700));
-            if (before > 0)
-                seed.Add(Position(trust, filer, OpenPrevious, "FNDB", before, before * 10));
-            if (after > 0)
-                seed.Add(Position(trust, filer, OpenCurrent, "FNDB", after, after * 20));
+            case "end":
+                former.DelistedOn = OpenPrevious.AddDays(20);
+                break;
+            case "start":
+                later.ListedOn = OpenPrevious.AddDays(45);
+                break;
+            case "cusip":
+                (former.Security.Cusip, later.Security.Cusip) = (FormerCusip, LaterCusip);
+                break;
+            case "isin":
+                (former.Security.Cusip, later.Security.Isin) = (FormerCusip, $"US{LaterCusip}0");
+                break;
+            case "alias":
+                later.Security.Cusip = LaterCusip;
+                seed.Add(
+                    new EquityIssuerCusipAlias
+                    {
+                        Issuer = trust,
+                        Security = former.Security,
+                        Cusip = FormerCusip,
+                    }
+                );
+                break;
         }
-        Files("both", 1_000, 1_100, OpenPrevious, OpenCurrent);
-        Files("sells", 300, 0, OpenPrevious, OpenCurrent);
-        Files("buys", 0, 200, OpenPrevious, OpenCurrent);
-        Files("late", 50, 0, OpenPrevious);
-        Files("first", 0, 9, OpenCurrent);
+        seed.Add(trust);
+        SeedReusedSymbol(
+            seed,
+            trust,
+            filedCusips ? FormerCusip : null,
+            filedCusips ? LaterCusip : null
+        );
         await seed.SaveChangesAsync();
 
         await BuildService().RebuildQuarterAsync(OpenCurrent, CancellationToken.None);
@@ -357,29 +373,386 @@ public class HoldingsRankingActivityTests : IAsyncLifetime
             (ended.CurrentShares + started.CurrentShares).Should().Be(symbol.CurrentShares);
             (ended.PreviousShares + started.PreviousShares).Should().Be(symbol.PreviousShares);
         }
-
-        static (int, int, int, int) Filers(StockQuarterlyRankingActivity row) =>
-            (
-                row.CurrentFilerCount,
-                row.PreviousFilerCount,
-                row.NewFilerCount,
-                row.SoldOutFilerCount
-            );
-        static (long, long, long, long) Shares(StockQuarterlyRankingActivity row) =>
-            (
-                row.CurrentShares,
-                row.PreviousShares,
-                row.UnmatchedCurrentShares,
-                row.UnmatchedPreviousShares
-            );
-        static (long, long, long, long) Values(StockQuarterlyRankingActivity row) =>
-            (
-                row.CurrentValue,
-                row.PreviousValue,
-                row.UnmatchedCurrentValue,
-                row.UnmatchedPreviousValue
-            );
     }
+
+    // Without evidence no fund gets the positions: not the one trading today, not another fund of
+    // the trust, not the trust as a company. The issuer and listing rows still count them.
+    [Theory]
+    [InlineData("no dates")]
+    [InlineData("overlap")]
+    [InlineData("gap")]
+    [InlineData("filed under another CUSIP")]
+    public async Task RebuildQuarter_ReusedTickerWithoutEvidence_RanksThePositionsNowhere(
+        string evidence
+    )
+    {
+        await using var seed = FreshContext();
+        var (trust, later, former) = ReusingTrust();
+        string filedCusip = null;
+        switch (evidence)
+        {
+            case "overlap":
+                former.DelistedOn = OpenCurrent.AddDays(5);
+                later.ListedOn = OpenPrevious.AddDays(-20);
+                break;
+            case "gap":
+                former.DelistedOn = OpenPrevious.AddDays(-20);
+                later.ListedOn = OpenCurrent.AddDays(5);
+                break;
+            case "filed under another CUSIP":
+                former.DelistedOn = OpenPrevious.AddDays(-20);
+                later.Security.Cusip = LaterCusip;
+                filedCusip = "333333303";
+                break;
+        }
+        // Every position of this trust is under its reused symbol, so it has no row at all.
+        var (bareTrust, _, _) = ReusingTrust("T2", "FNDB");
+        seed.AddRange(trust, bareTrust);
+        SeedReusedSymbol(seed, trust, filedCusip, filedCusip);
+        seed.AddRange(
+            Position(bareTrust, "both", OpenPrevious, null, 40, 400),
+            Position(bareTrust, "both", OpenCurrent, null, 41, 410)
+        );
+        await seed.SaveChangesAsync();
+
+        await BuildService().RebuildQuarterAsync(OpenCurrent, CancellationToken.None);
+
+        await using var read = FreshContext();
+        var rows = await read.Set<StockQuarterlyRankingActivity>().ToListAsync();
+        rows.Should().HaveCount(2, "only the trust's other fund ranks, once in each lane");
+        rows.Should().OnlyContain(row => row.EquityListingId == Listing(trust, "FNDA").Id);
+        var closed = rows.Single(row => !row.IsCombined);
+        Filers(closed).Should().Be((4, 4, 0, 0));
+        Shares(closed).Should().Be((28, 28, 7, 7));
+        var open = rows.Single(row => row.IsCombined);
+        Filers(open).Should().Be((5, 4, 0, 0));
+        Shares(open).Should().Be((35, 28, 7, 0));
+
+        var issuer = await read.Set<StockQuarterlyActivity>()
+            .SingleAsync(row => row.EquityIssuerId == trust.Id);
+        (issuer.CurrentShares, issuer.PreviousShares).Should().Be((28 + 1_309, 28 + 1_350));
+        (issuer.CurrentValue, issuer.PreviousValue).Should().Be((2_800 + 26_180, 2_800 + 13_500));
+        (issuer.CurrentFilerCount, issuer.PreviousFilerCount).Should().Be((4, 4));
+        var combined = await read.Set<StockQuarterlyActivityCombined>()
+            .SingleAsync(row => row.EquityIssuerId == trust.Id);
+        (combined.CurrentShares, combined.PreviousShares).Should().Be((35 + 1_359, 28 + 1_350));
+        (
+            await read.Set<StockQuarterlyActivity>()
+                .SingleAsync(row => row.EquityIssuerId == bareTrust.Id)
+        )
+            .CurrentShares.Should()
+            .Be(41);
+    }
+
+    // One quarter settled and the other not: the filer may have held this very fund, so its
+    // position is no purchase and no sale, while a filer without one still bought or sold.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RebuildQuarter_OneQuarterUnsettled_ComparesTheFilerWithNothing(
+        bool currentIsSettled
+    )
+    {
+        await using var seed = FreshContext();
+        var (trust, later, former) = ReusingTrust();
+        seed.Add(trust);
+        if (currentIsSettled)
+            // The day the symbol came to the later fund, which may have had another one before.
+            seed.Add(
+                new EquityListingSymbolStart
+                {
+                    Listing = later,
+                    Ticker = "FNDB",
+                    StartsOn = OpenPrevious.AddDays(45),
+                    EvidenceSource = "test",
+                }
+            );
+        else
+            former.Security.Cusip = FormerCusip;
+        SeedReusedSymbol(seed, trust, FormerCusip, LaterCusip);
+        await seed.SaveChangesAsync();
+
+        await BuildService().RebuildQuarterAsync(OpenCurrent, CancellationToken.None);
+
+        await using var read = FreshContext();
+        var rows = await read.Set<StockQuarterlyRankingActivity>()
+            .Where(row => row.ProductTicker == "FNDB")
+            .ToListAsync();
+        rows.Should().HaveCount(2);
+        rows.Should()
+            .OnlyContain(row => row.EquityListingId == (currentIsSettled ? later : former).Id);
+        foreach (var row in rows)
+        {
+            if (currentIsSettled)
+            {
+                Filers(row).Should().Be((3, 0, 1, 0));
+                Shares(row).Should().Be((1_309, 0, 1_109, 0));
+                Values(row).Should().Be((26_180, 0, 22_180, 0));
+                continue;
+            }
+            Filers(row).Should().Be((row.IsCombined ? 1 : 0, 3, 0, 1));
+            Shares(row)
+                .Should()
+                .Be((row.IsCombined ? 50 : 0, 1_350, 0, row.IsCombined ? 1_000 : 1_050));
+            Values(row)
+                .Should()
+                .Be((row.IsCombined ? 500 : 0, 13_500, 0, row.IsCombined ? 10_000 : 10_500));
+        }
+    }
+
+    // A filer that still states the ended fund's CUSIP holds the ended fund, whatever trades now.
+    [Fact]
+    public async Task RebuildQuarter_LateFilerOfAnEndedFund_KeepsItsFund()
+    {
+        await using var seed = FreshContext();
+        var (trust, later, former) = ReusingTrust();
+        former.DelistedOn = OpenPrevious.AddDays(-20);
+        (former.Security.Cusip, later.Security.Cusip) = (FormerCusip, LaterCusip);
+        seed.Add(trust);
+        foreach (var date in new[] { OpenPrevious, OpenCurrent })
+            seed.AddRange(
+                Position(trust, "laggard", date, "FNDB", 10, 100, cusip: FormerCusip),
+                Position(trust, "prompt", date, "FNDB", 25, 500, cusip: LaterCusip)
+            );
+        await seed.SaveChangesAsync();
+
+        await BuildService().RebuildQuarterAsync(OpenCurrent, CancellationToken.None);
+
+        await using var read = FreshContext();
+        var rows = await read.Set<StockQuarterlyRankingActivity>().ToListAsync();
+        rows.Should().HaveCount(4);
+        rows.Where(row => row.EquityListingId == former.Id)
+            .Should()
+            .HaveCount(2)
+            .And.OnlyContain(row => row.CurrentShares == 10 && row.PreviousShares == 10);
+        rows.Where(row => row.EquityListingId == later.Id)
+            .Should()
+            .HaveCount(2)
+            .And.OnlyContain(row => row.CurrentShares == 25 && row.PreviousShares == 25);
+    }
+
+    // A split restates only what the open window carries of the fund that split, in the listing,
+    // issuer and ranking rows alike; the closed lane restates nothing.
+    [Theory]
+    [InlineData("later", 60, true, 1)]
+    [InlineData("former", 10, true, 4)]
+    // No listing on the split: the fund trading that day split, and in the gap between them neither.
+    [InlineData(null, 60, true, 1)]
+    [InlineData(null, 10, true, 4)]
+    [InlineData(null, 30, true, 1)]
+    // Nothing says whose the carried positions are, so no fund's split may move them.
+    [InlineData("later", 60, false, 1)]
+    [InlineData("former", 10, false, 1)]
+    public async Task RebuildQuarter_SplitOfOneFundUnderAReusedTicker_MovesOnlyItsOwnCarry(
+        string splitFund,
+        int splitDay,
+        bool settled,
+        int ratio
+    )
+    {
+        await using var seed = FreshContext();
+        var (trust, later, former) = ReusingTrust();
+        if (settled)
+        {
+            former.DelistedOn = OpenPrevious.AddDays(20);
+            later.ListedOn = OpenPrevious.AddDays(45);
+        }
+        seed.Add(trust);
+        SeedReusedSymbol(seed, trust, null, null);
+        seed.AddRange(
+            Position(trust, "moved-from", OpenPrevious, "FNDB", 500, 5_000),
+            Position(trust, "moved-to", OpenCurrent, "FNDB", 2_100, 42_000),
+            new StockSplit
+            {
+                Issuer = trust,
+                Listing = splitFund switch
+                {
+                    "later" => later,
+                    "former" => former,
+                    _ => null,
+                },
+                PriceSeriesTicker = "FNDB",
+                EffectiveDate = OpenPrevious.AddDays(splitDay),
+                Numerator = 4,
+                Denominator = 1,
+                Source = StockSplitSource.ChartFeed,
+            }
+        );
+        await seed.SaveChangesAsync();
+        seed.Add(
+            new HolderSuccession
+            {
+                PredecessorHolderId = _filers["moved-from"].Id,
+                SuccessorHolderId = _filers["moved-to"].Id,
+                PredecessorLastReportDate = OpenPrevious,
+                SuccessorFirstReportDate = OpenCurrent,
+                PredecessorGroupValue = 5_000,
+                SuccessorGroupValue = 5_000,
+            }
+        );
+        await seed.SaveChangesAsync();
+
+        await BuildService().RebuildQuarterAsync(OpenCurrent, CancellationToken.None);
+
+        await using var read = FreshContext();
+        // Filed: both 1,100, buys 200, first 9 and moved-to 2,100. Carried: late 50, moved-from 500.
+        var symbols = await read.Set<StockQuarterlyListingActivity>()
+            .Where(row => row.PriceSeriesTicker == "FNDB")
+            .ToListAsync();
+        var openSymbol = symbols.Single(row => row.IsCombined);
+        openSymbol.CurrentShares.Should().Be(3_409 + 550 * ratio);
+        openSymbol.UnmatchedCurrentShares.Should().Be(9 + 500 * ratio);
+        openSymbol.PreviousShares.Should().Be(1_850);
+        symbols.Single(row => !row.IsCombined).CurrentShares.Should().Be(3_409);
+        (await read.Set<StockQuarterlyActivityCombined>().SingleAsync())
+            .CurrentShares.Should()
+            .Be(35 + 3_409 + 550 * ratio);
+
+        var rows = await read.Set<StockQuarterlyRankingActivity>()
+            .Where(row => row.ProductTicker == "FNDB")
+            .ToListAsync();
+        if (!settled)
+        {
+            rows.Should().BeEmpty();
+            return;
+        }
+        rows.Should().HaveCount(4);
+        foreach (var row in rows)
+        {
+            if (row.EquityListingId == later.Id)
+                Shares(row).Should().Be((3_409, 0, 9, 0));
+            else
+                Shares(row)
+                    .Should()
+                    .Be(row.IsCombined ? (550 * ratio, 1_850, 500 * ratio, 0) : (0, 1_850, 0, 50));
+        }
+    }
+
+    // A bank's retired note and a line of the bank itself have used one symbol: the bank's own row
+    // takes its line with every filer counted once, and never the note or an unsettled position.
+    [Fact]
+    public async Task RebuildQuarter_NoteAndCompanyLineShareASymbol_KeepsTheCompanyRowItsOwn()
+    {
+        await using var seed = FreshContext();
+        var bank = Issuer("B1", "BANK", products: ["NOTE"], secondary: ["BNKN"]);
+        var line = Listing(bank, "BNKN");
+        var note = FormerListing(bank, "BNKN", delistedOn: null);
+        (note.Security.Cusip, line.Security.Cusip) = (FormerCusip, LaterCusip);
+        seed.Add(bank);
+        foreach (var date in new[] { OpenPrevious, OpenCurrent })
+            seed.AddRange(
+                Position(bank, "bank", date, null, 10, 100),
+                Position(bank, "bank", date, "BNKN", 5, 50, cusip: LaterCusip),
+                Position(bank, "bank", date, "NOTE", 3, 30),
+                Position(bank, "note", date, "BNKN", 20, 200, cusip: FormerCusip),
+                Position(bank, "unsettled", date, "BNKN", 40, 400, cusip: "333333303")
+            );
+        seed.Add(Position(bank, "late", OpenPrevious, "BNKN", 8, 80, cusip: LaterCusip));
+        await seed.SaveChangesAsync();
+
+        await BuildService().RebuildQuarterAsync(OpenCurrent, CancellationToken.None);
+
+        await using var read = FreshContext();
+        var rows = await read.Set<StockQuarterlyRankingActivity>().ToListAsync();
+        rows.Should().HaveCount(6, "the bank, its live note and the retired one, in each lane");
+        foreach (var combined in new[] { false, true })
+        {
+            var lane = rows.Where(row => row.IsCombined == combined).ToList();
+            var company = lane.Single(row => row.EquityListingId == null);
+            company.ProductTicker.Should().BeNull();
+            Filers(company).Should().Be((combined ? 2 : 1, 2, 0, 0));
+            Shares(company).Should().Be((combined ? 23 : 15, 23, 0, combined ? 0 : 8));
+            Values(company).Should().Be((combined ? 230 : 150, 230, 0, combined ? 0 : 80));
+            Shares(lane.Single(row => row.EquityListingId == note.Id)).Should().Be((20, 20, 0, 0));
+            Shares(lane.Single(row => row.ProductTicker == "NOTE")).Should().Be((3, 3, 0, 0));
+        }
+        (await read.Set<StockQuarterlyActivity>().SingleAsync()).CurrentShares.Should().Be(78);
+        (await read.Set<StockQuarterlyActivityCombined>().SingleAsync())
+            .CurrentShares.Should()
+            .Be(86);
+    }
+
+    private const string FormerCusip = "111111101";
+    private const string LaterCusip = "222222202";
+
+    // A trust whose symbol FNDB named a retired fund and names another today, with nothing recorded
+    // that tells the two apart.
+    private static (EquityIssuer Trust, EquityListing Later, EquityListing Former) ReusingTrust(
+        string cik = "T1",
+        string presented = "FNDA"
+    )
+    {
+        var trust = Issuer(
+            cik,
+            presented,
+            products: presented == "FNDB" ? ["FNDB"] : [presented, "FNDB"]
+        );
+        var later = Listing(trust, "FNDB");
+        return (trust, later, FormerListing(trust, "FNDB", delistedOn: null));
+    }
+
+    // Every way to hold the symbol over the two quarters, each filer with a book in the other fund.
+    private void SeedReusedSymbol(
+        EquiblesFinancialDbContext seed,
+        EquityIssuer trust,
+        string previousCusip,
+        string currentCusip
+    )
+    {
+        void Files(string filer, long before, long after, params DateOnly[] dates)
+        {
+            foreach (var date in dates)
+                seed.Add(Position(trust, filer, date, null, 7, 700));
+            if (before > 0)
+                seed.Add(
+                    Position(
+                        trust,
+                        filer,
+                        OpenPrevious,
+                        "FNDB",
+                        before,
+                        before * 10,
+                        cusip: previousCusip
+                    )
+                );
+            if (after > 0)
+                seed.Add(
+                    Position(
+                        trust,
+                        filer,
+                        OpenCurrent,
+                        "FNDB",
+                        after,
+                        after * 20,
+                        cusip: currentCusip
+                    )
+                );
+        }
+        Files("both", 1_000, 1_100, OpenPrevious, OpenCurrent);
+        Files("sells", 300, 0, OpenPrevious, OpenCurrent);
+        Files("buys", 0, 200, OpenPrevious, OpenCurrent);
+        Files("late", 50, 0, OpenPrevious);
+        Files("first", 0, 9, OpenCurrent);
+    }
+
+    private static (int, int, int, int) Filers(StockQuarterlyRankingActivity row) =>
+        (row.CurrentFilerCount, row.PreviousFilerCount, row.NewFilerCount, row.SoldOutFilerCount);
+
+    private static (long, long, long, long) Shares(StockQuarterlyRankingActivity row) =>
+        (
+            row.CurrentShares,
+            row.PreviousShares,
+            row.UnmatchedCurrentShares,
+            row.UnmatchedPreviousShares
+        );
+
+    private static (long, long, long, long) Values(StockQuarterlyRankingActivity row) =>
+        (
+            row.CurrentValue,
+            row.PreviousValue,
+            row.UnmatchedCurrentValue,
+            row.UnmatchedPreviousValue
+        );
 
     // A product that leaves every book, and a combined lane left by a closed window, keep no row.
     [Fact]
@@ -508,7 +881,8 @@ public class HoldingsRankingActivityTests : IAsyncLifetime
         long shares,
         long value,
         OptionType? option = null,
-        bool amended = false
+        bool amended = false,
+        string cusip = null
     )
     {
         if (!_filers.TryGetValue(filer, out var holder))
@@ -530,7 +904,7 @@ public class HoldingsRankingActivityTests : IAsyncLifetime
             ListedTicker = listedTicker,
             AccessionNumber = accession,
             IsAmendment = amended,
-            Cusip = $"{_accession:D9}",
+            Cusip = cusip ?? $"{_accession:D9}",
         };
     }
 }

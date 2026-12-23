@@ -11,6 +11,12 @@ namespace Equibles.Migrations.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.AddColumn<DateTime>(
+                name: "RankedAt",
+                table: "AumQuarterlySnapshot",
+                type: "timestamp with time zone",
+                nullable: true);
+
             migrationBuilder.CreateTable(
                 name: "StockQuarterlyRankingActivity",
                 columns: table => new
@@ -59,6 +65,10 @@ namespace Equibles.Migrations.Migrations
         {
             migrationBuilder.DropTable(
                 name: "StockQuarterlyRankingActivity");
+
+            migrationBuilder.DropColumn(
+                name: "RankedAt",
+                table: "AumQuarterlySnapshot");
         }
     }
 }

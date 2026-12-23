@@ -11,14 +11,11 @@ public class ProductActivity
     public string ProductTicker { get; set; }
 
     /// <summary>
-    /// The security that held the symbol at the previous quarter end, where another holds it now.
-    /// Its figures are the previous positions and what the open window carries of them.
+    /// Set where the issuer's listing rows cannot give the security's shares, because one of its
+    /// symbols has named more than one security; null when they can.
     /// </summary>
-    public bool IsPredecessor { get; set; }
+    public ProductShares Shares { get; set; }
 
-    /// <summary>Shares reported for the current quarter, nothing carried forward.</summary>
-    public long FiledShares { get; set; }
-    public long UnmatchedFiledShares { get; set; }
     public long CurrentValue { get; set; }
     public long PreviousValue { get; set; }
     public long UnmatchedCurrentValue { get; set; }
@@ -28,3 +25,30 @@ public class ProductActivity
     public int NewFilerCount { get; set; }
     public int SoldOutFilerCount { get; set; }
 }
+
+public record ProductShares(
+    long Current,
+    long Previous,
+    long UnmatchedCurrent,
+    long UnmatchedPrevious
+);
+
+/// <summary>
+/// The ranked securities of every issuer with an exchange-traded product.
+/// </summary>
+/// <param name="IssuerIds">
+/// The issuers these rows rank, with or without one: none of them ranks by its issuer row.
+/// </param>
+/// <param name="Symbols">
+/// The symbols of their products: a position under one never belongs to the issuer's other lines
+/// for want of a row of its own.
+/// </param>
+/// <param name="UnresolvedPositions">
+/// The positions left out of every row, by the reused symbol whose security nothing settles.
+/// </param>
+public record ProductActivitySet(
+    IReadOnlyList<ProductActivity> Rows,
+    IReadOnlySet<Guid> IssuerIds,
+    IReadOnlySet<(Guid EquityIssuerId, string Ticker)> Symbols,
+    IReadOnlyDictionary<(Guid EquityIssuerId, string Ticker), int> UnresolvedPositions
+);

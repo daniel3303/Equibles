@@ -241,11 +241,10 @@ public class AumSnapshotRebuildWorker : BackgroundService
             .Select(s => s.ReportDate)
             .Distinct()
             .CountAsync(cancellationToken);
+        // A stamp, not the rows: a quarter can rank nothing. One of notices alone holds no position.
         var rankingQuarters = await dbContext
-            .Set<StockQuarterlyRankingActivity>()
-            .Where(s => !s.IsCombined)
-            .Select(s => s.ReportDate)
-            .Distinct()
+            .Set<AumQuarterlySnapshot>()
+            .Where(s => s.RankedAt != null && s.PositionCount > 0)
             .CountAsync(cancellationToken);
         if (
             snapshotQuarters >= form13FQuarters

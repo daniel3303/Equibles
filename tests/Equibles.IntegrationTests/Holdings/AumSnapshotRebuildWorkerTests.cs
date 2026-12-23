@@ -244,6 +244,7 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
                         PositionCount = 1,
                         StockCount = 1,
                         FilingCount = 1,
+                        RankedAt = DateTime.UtcNow,
                     }
                 );
                 seed.Add(
@@ -269,16 +270,6 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
                         TopOneValue = 100_000,
                         TopFiveValue = 100_000,
                         TopTenValue = 100_000,
-                    }
-                );
-                seed.Add(
-                    new StockQuarterlyRankingActivity
-                    {
-                        EquityIssuerId = aapl.Id,
-                        ReportDate = quarter,
-                        CurrentShares = 1_000,
-                        CurrentValue = 100_000,
-                        CurrentFilerCount = 1,
                     }
                 );
             }
@@ -353,6 +344,7 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
                         PositionCount = 1,
                         StockCount = 1,
                         FilingCount = 1,
+                        RankedAt = listingMissing ? DateTime.UtcNow : null,
                     },
                     new StockQuarterlyActivity
                     {
@@ -372,20 +364,15 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
                         StockCount = 1,
                     }
                 );
-                seed.Add(
-                    listingMissing
-                        ? new StockQuarterlyRankingActivity
-                        {
-                            EquityIssuerId = stock.Id,
-                            ReportDate = quarter,
-                        }
-                        : new StockQuarterlyListingActivity
+                if (!listingMissing)
+                    seed.Add(
+                        new StockQuarterlyListingActivity
                         {
                             EquityIssuerId = stock.Id,
                             ReportDate = quarter,
                             PriceSeriesTicker = "AAPL",
                         }
-                );
+                    );
             }
             await seed.SaveChangesAsync();
         }
@@ -476,6 +463,7 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
                         PositionCount = 1,
                         StockCount = 1,
                         FilingCount = 1,
+                        RankedAt = DateTime.UtcNow,
                         // Older than the freshness window, so the safety net rebuilds the recent quarters.
                         ComputedAt = DateTime.UtcNow.AddHours(-25),
                     }
@@ -514,16 +502,6 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
                         TopOneValue = 100_000,
                         TopFiveValue = 100_000,
                         TopTenValue = 100_000,
-                    }
-                );
-                seed.Add(
-                    new StockQuarterlyRankingActivity
-                    {
-                        EquityIssuerId = aapl.Id,
-                        ReportDate = quarter,
-                        CurrentShares = 1_000,
-                        CurrentValue = 100_000,
-                        CurrentFilerCount = 1,
                     }
                 );
             }
@@ -701,6 +679,58 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
         q4.TotalValue.Should().Be(200_000, "a quarter outside the freshness window is rebuilt");
     }
 
+    // Every position is under a symbol two funds of one trust have used and nothing says which, so
+    // the quarters rank nothing. That is their rebuilt state, not a missing one.
+    [Fact]
+    public async Task ExecuteAsync_QuartersThatRankNothing_CountAsCovered()
+    {
+        await SeedTwoQuarters();
+        await using (var seed = FreshContext())
+        {
+            var trust = await seed.Set<EquityIssuer>()
+                .Include(issuer => issuer.Securities)
+                    .ThenInclude(security => security.Listings)
+                .SingleAsync();
+            trust.Securities.Single().Listings.Single().IsReferenceListed = true;
+            seed.Add(
+                new EquityListing
+                {
+                    Security = new EquitySecurity { EquityIssuerId = trust.Id },
+                    Ticker = "AAPL",
+                    MarketCountryCode = "US",
+                    WasReferenceListed = true,
+                    Active = false,
+                }
+            );
+            await seed.SaveChangesAsync();
+        }
+        var scopeFactory = ScopeFactory();
+        var refreshService = new HoldingsAggregateRefreshService(
+            scopeFactory,
+            NullLogger<HoldingsAggregateRefreshService>.Instance
+        );
+        await refreshService.RebuildAllAsync(CancellationToken.None);
+        const long sentinel = 999_999_999;
+        await using (var mark = FreshContext())
+        {
+            (await mark.Set<StockQuarterlyRankingActivity>().AnyAsync()).Should().BeFalse();
+            (await mark.Set<StockQuarterlyActivity>().CountAsync()).Should().BeGreaterThan(0);
+            await mark.Set<AumQuarterlySnapshot>()
+                .ExecuteUpdateAsync(set => set.SetProperty(row => row.TotalValue, sentinel));
+        }
+
+        var worker = new InstantTickWorker(scopeFactory, refreshService);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await worker.StartAsync(cts.Token);
+        await Task.Delay(TimeSpan.FromSeconds(2), CancellationToken.None);
+        await worker.StopAsync(CancellationToken.None);
+
+        await using var read = FreshContext();
+        (await read.Set<AumQuarterlySnapshot>().Select(row => row.TotalValue).ToListAsync())
+            .Should()
+            .OnlyContain(value => value == sentinel, "nothing was rebuilt a second time");
+    }
+
     // Every snapshot family for both seeded quarters, so the boot backfill sees full
     // coverage and only the daily cycle's freshness decision remains.
     private async Task SeedFullCoverage(DateTime computedAt)
@@ -719,6 +749,7 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
                     PositionCount = 99,
                     StockCount = 99,
                     FilingCount = 99,
+                    RankedAt = DateTime.UtcNow,
                     ComputedAt = computedAt,
                 }
             );
@@ -746,17 +777,6 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
                     TopOneValue = 100_000,
                     TopFiveValue = 100_000,
                     TopTenValue = 100_000,
-                    ComputedAt = computedAt,
-                }
-            );
-            seed.Add(
-                new StockQuarterlyRankingActivity
-                {
-                    EquityIssuerId = aapl.Id,
-                    ReportDate = quarter,
-                    CurrentShares = 1_000,
-                    CurrentValue = 100_000,
-                    CurrentFilerCount = 1,
                     ComputedAt = computedAt,
                 }
             );

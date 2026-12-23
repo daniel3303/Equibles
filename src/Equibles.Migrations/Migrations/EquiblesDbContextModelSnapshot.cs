@@ -3492,6 +3492,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<int>("PositionCount")
                         .HasColumnType("integer");
 
+                    b.Property<DateTime?>("RankedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<int>("StockCount")
                         .HasColumnType("integer");
 

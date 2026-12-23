@@ -646,6 +646,7 @@ public class HoldingsAggregateRefreshService
             StockCount = aggregate?.StockCount ?? 0,
             FilingCount = (aggregate?.FilingCount ?? 0) + emptyFilings,
             ComputedAt = DateTime.UtcNow,
+            RankedAt = DateTime.UtcNow,
         };
 
         // Single INSERT … ON CONFLICT (ReportDate) DO UPDATE …
@@ -664,6 +665,7 @@ public class HoldingsAggregateRefreshService
                         StockCount = incoming.StockCount,
                         FilingCount = incoming.FilingCount,
                         ComputedAt = incoming.ComputedAt,
+                        RankedAt = incoming.RankedAt,
                     }
             )
             .RunAsync(cancellationToken);
@@ -761,7 +763,7 @@ public class HoldingsAggregateRefreshService
     // GetQuarterlyNewSoldOutPositions exactly — the same numbers the heat map used
     // to derive live (a two-quarter scan + ~millions of correlated NOT-EXISTS
     // probes), here computed once per dirty quarter and read back per row.
-    private static async Task UpsertStockActivitySnapshots(
+    private async Task UpsertStockActivitySnapshots(
         EquiblesFinancialDbContext dbContext,
         DateOnly reportDate,
         CancellationToken cancellationToken
@@ -1034,9 +1036,10 @@ public class HoldingsAggregateRefreshService
 
     // The market-wide rankings' rows (StockQuarterlyRankingActivity): the issuer row itself for an
     // issuer without an exchange-traded product, else one row per product and one for its other
-    // lines. Shares come from the listing rows, already on one split basis, so a security's rows
-    // always sum to the listings they name.
-    private static async Task ReplaceRankingActivitySnapshots(
+    // lines. Shares come from the listing rows, already on one split basis, except where a symbol
+    // has named more than one security. A position whose security nothing settles has no row here;
+    // the issuer and listing rows still count it.
+    private async Task ReplaceRankingActivitySnapshots(
         EquiblesFinancialDbContext dbContext,
         DateOnly reportDate,
         DateOnly? previousReportDate,
@@ -1047,26 +1050,32 @@ public class HoldingsAggregateRefreshService
         CancellationToken cancellationToken
     )
     {
-        var productsByIssuer = (
-            await dbContext.LoadProductActivity(
+        var products = await dbContext.LoadProductActivity(
+            reportDate,
+            previousReportDate ?? default,
+            isCombined,
+            cancellationToken
+        );
+        if (products.UnresolvedPositions.Count > 0)
+            _logger.LogWarning(
+                "{Positions} 13F position(s) compared for {ReportDate} rank under no security: more than one of their issuer's has used {Symbols}, and no CUSIP or listing date says which",
+                products.UnresolvedPositions.Values.Sum(),
                 reportDate,
-                previousReportDate ?? default,
-                isCombined,
-                cancellationToken
-            )
-        ).ToLookup(row => row.EquityIssuerId);
+                string.Join(", ", products.UnresolvedPositions.Keys.Select(symbol => symbol.Ticker))
+            );
+        var productsByIssuer = products.Rows.ToLookup(row => row.EquityIssuerId);
         var listingsByIssuer = listings.ToLookup(row => row.EquityIssuerId);
 
         var rows = new List<StockQuarterlyRankingActivity>();
         foreach (var (activity, churn) in issuers)
         {
-            var products = productsByIssuer[activity.CommonStockId].ToList();
-            if (products.Count == 0)
+            var issuerId = activity.CommonStockId;
+            if (!products.IssuerIds.Contains(issuerId))
             {
                 rows.Add(
                     new StockQuarterlyRankingActivity
                     {
-                        EquityIssuerId = activity.CommonStockId,
+                        EquityIssuerId = issuerId,
                         CurrentShares = activity.CurrentShares,
                         PreviousShares = activity.PreviousShares,
                         CurrentValue = activity.CurrentValue,
@@ -1084,70 +1093,46 @@ public class HoldingsAggregateRefreshService
                 continue;
             }
 
-            var productTickers = products
-                .Where(product => product.EquityListingId != null)
-                .Select(product => product.ProductTicker)
-                .ToHashSet(StringComparer.Ordinal);
-            var sharesBySecurity = listingsByIssuer[activity.CommonStockId]
+            // A product symbol without a row of its own stays out of the other lines: its
+            // positions are the ones no security could be named for.
+            var sharesBySymbol = listingsByIssuer[issuerId]
                 .ToLookup(listing =>
-                    productTickers.Contains(listing.PriceSeriesTicker)
+                    products.Symbols.Contains((issuerId, listing.PriceSeriesTicker))
                         ? listing.PriceSeriesTicker
                         : null
                 );
             rows.AddRange(
-                products.Select(product =>
-                {
-                    var listingShares = sharesBySecurity[product.ProductTicker].ToList();
-                    var currentShares = listingShares.Sum(listing => listing.CurrentShares);
-                    var previousShares = listingShares.Sum(listing => listing.PreviousShares);
-                    var unmatchedCurrentShares = listingShares.Sum(listing =>
-                        listing.UnmatchedCurrentShares
-                    );
-                    var unmatchedPreviousShares = listingShares.Sum(listing =>
-                        listing.UnmatchedPreviousShares
-                    );
-                    // A listing row is one symbol's. Where another security held the symbol at the
-                    // previous quarter end, the filed shares are the later one's and the rest,
-                    // carried positions included, are the earlier one's.
-                    if (product.IsPredecessor)
+                productsByIssuer[issuerId]
+                    .Select(product =>
                     {
-                        var successor = products.SingleOrDefault(other =>
-                            !other.IsPredecessor && other.ProductTicker == product.ProductTicker
-                        );
-                        currentShares -= successor?.FiledShares ?? 0;
-                        unmatchedCurrentShares -= successor?.UnmatchedFiledShares ?? 0;
-                    }
-                    else if (
-                        products.Any(other =>
-                            other.IsPredecessor && other.ProductTicker == product.ProductTicker
-                        )
-                    )
-                    {
-                        (currentShares, previousShares) = (product.FiledShares, 0);
-                        (unmatchedCurrentShares, unmatchedPreviousShares) = (
-                            product.UnmatchedFiledShares,
-                            0
-                        );
-                    }
-                    return new StockQuarterlyRankingActivity
-                    {
-                        EquityIssuerId = product.EquityIssuerId,
-                        EquityListingId = product.EquityListingId,
-                        ProductTicker = product.ProductTicker,
-                        CurrentShares = currentShares,
-                        PreviousShares = previousShares,
-                        CurrentValue = product.CurrentValue,
-                        PreviousValue = product.PreviousValue,
-                        UnmatchedCurrentShares = unmatchedCurrentShares,
-                        UnmatchedPreviousShares = unmatchedPreviousShares,
-                        UnmatchedCurrentValue = product.UnmatchedCurrentValue,
-                        UnmatchedPreviousValue = product.UnmatchedPreviousValue,
-                        CurrentFilerCount = product.CurrentFilerCount,
-                        PreviousFilerCount = product.PreviousFilerCount,
-                        NewFilerCount = product.NewFilerCount,
-                        SoldOutFilerCount = product.SoldOutFilerCount,
-                    };
-                })
+                        var symbol = sharesBySymbol[product.ProductTicker];
+                        var shares =
+                            product.Shares
+                            ?? new ProductShares(
+                                symbol.Sum(listing => listing.CurrentShares),
+                                symbol.Sum(listing => listing.PreviousShares),
+                                symbol.Sum(listing => listing.UnmatchedCurrentShares),
+                                symbol.Sum(listing => listing.UnmatchedPreviousShares)
+                            );
+                        return new StockQuarterlyRankingActivity
+                        {
+                            EquityIssuerId = issuerId,
+                            EquityListingId = product.EquityListingId,
+                            ProductTicker = product.ProductTicker,
+                            CurrentShares = shares.Current,
+                            PreviousShares = shares.Previous,
+                            CurrentValue = product.CurrentValue,
+                            PreviousValue = product.PreviousValue,
+                            UnmatchedCurrentShares = shares.UnmatchedCurrent,
+                            UnmatchedPreviousShares = shares.UnmatchedPrevious,
+                            UnmatchedCurrentValue = product.UnmatchedCurrentValue,
+                            UnmatchedPreviousValue = product.UnmatchedPreviousValue,
+                            CurrentFilerCount = product.CurrentFilerCount,
+                            PreviousFilerCount = product.PreviousFilerCount,
+                            NewFilerCount = product.NewFilerCount,
+                            SoldOutFilerCount = product.SoldOutFilerCount,
+                        };
+                    })
             );
         }
         foreach (var row in rows)

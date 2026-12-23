@@ -39,6 +39,11 @@ public class AumQuarterlySnapshot
 
     public DateTime? DirtyAt { get; set; }
 
+    // When the quarter's StockQuarterlyRankingActivity rows were last written; null until then.
+    // The rows cannot say so themselves: a quarter in which no position's security is settled has
+    // none, and would be rebuilt for ever.
+    public DateTime? RankedAt { get; set; }
+
     [NotMapped]
     public double AvgPositionsPerFiler => FilerCount > 0 ? (double)PositionCount / FilerCount : 0;
 }
