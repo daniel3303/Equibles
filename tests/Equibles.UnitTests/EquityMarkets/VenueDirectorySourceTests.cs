@@ -814,6 +814,69 @@ public class VenueDirectorySourceTests
         payload.RootElement.GetProperty("AsAt").GetString().Should().Be("2026-07-31");
         payload.RootElement.GetProperty("StatedCount").GetInt32().Should().Be(18);
         payload.RootElement.GetProperty("Shares").GetArrayLength().Should().Be(18);
+        var observations = payload.RootElement.GetProperty("ReceiptObservations");
+        var readError = observations.GetProperty("ReadError").GetString();
+        readError.Should().Contain("0 depositary receipt sheets");
+        observations.GetProperty("Rows").ValueKind.Should().Be(JsonValueKind.Null);
+    }
+
+    [Fact]
+    public async Task Lse_StoresReceiptObservationsWithoutChangingTheShareSnapshot()
+    {
+        var baselineHandler = LseHandler(await Lse("instrument-list.trimmed.xlsx"));
+        using var baselineHttp = new HttpClient(baselineHandler);
+        var handler = LseHandler(await Lse("instrument-list.receipts.derived.xlsx"));
+        using var http = new HttpClient(handler);
+        using var db = LondonDatabase();
+        var market = EquityMarketCatalog.TryGet("lse");
+        var baselineSource = new LseEquityMarketDirectorySource(
+            new LseInstrumentListClient(baselineHttp),
+            new(db)
+        );
+        var source = new LseEquityMarketDirectorySource(new LseInstrumentListClient(http), new(db));
+
+        var baseline = await baselineSource.Capture(market, CancellationToken.None);
+        var snapshot = await source.Capture(market, CancellationToken.None);
+
+        var assertions = snapshot.Rows.Should();
+        assertions.BeEquivalentTo(baseline.Rows, options => options.WithStrictOrdering());
+        snapshot.Excluded.Should().Be(baseline.Excluded);
+        var methods = handler.Requests.Select(request => request.Method);
+        methods.Should().Equal(HttpMethod.Get, HttpMethod.Get);
+        using var payload = JsonDocument.Parse(snapshot.PayloadJson);
+        var root = payload.RootElement;
+        root.GetProperty("MappingVersion").GetInt32().Should().Be(2);
+        root.GetProperty("AsAt").GetString().Should().Be("2026-07-31");
+        root.GetProperty("Rows").GetInt32().Should().Be(18);
+        var shares = root.GetProperty("Shares").EnumerateArray();
+        var share = shares.Single(row => row.GetProperty("Tidm").GetString() == "III");
+        share.GetProperty("MarketSegmentCode").GetString().Should().Be("SET1");
+        share.GetProperty("MifirIdentifier").GetString().Should().Be("SHRS");
+
+        var observations = root.GetProperty("ReceiptObservations");
+        observations.GetProperty("Sheet").GetString().Should().Be("1.2 DRs");
+        observations.GetProperty("AsAt").GetString().Should().Be("2026-06-30");
+        observations.GetProperty("StatedCount").GetInt32().Should().Be(2);
+        observations.GetProperty("ReadError").ValueKind.Should().Be(JsonValueKind.Null);
+        var receipts = observations.GetProperty("Rows").EnumerateArray().ToArray();
+        var reasons = receipts.Select(row => row.GetProperty("AdmissionReason").GetString());
+        reasons.Should().OnlyContain(reason => reason.Contains("admission awaits verification"));
+        var lines = receipts.Select(row =>
+        {
+            var instrument = row.GetProperty("Instrument");
+            return (
+                instrument.GetProperty("Tidm").GetString(),
+                instrument.GetProperty("Isin").GetString(),
+                instrument.GetProperty("MifirIdentifier").GetString(),
+                instrument.GetProperty("MarketSegmentCode").GetString()
+            );
+        });
+        var expected = new[]
+        {
+            ("ZZDR", "US0000000001", "DPRS", "IOBU"),
+            ("ZZSH", "US0000000002", "SHRS", "IOBE"),
+        };
+        lines.Should().Equal(expected);
     }
 
     [Fact]

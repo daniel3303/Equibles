@@ -231,6 +231,8 @@ public class CloneBacktestTools
         var portfolio = result.PortfolioSummary;
         var benchmark = result.BenchmarkSummary;
         var alpha = portfolio.TotalReturnPercent - benchmark.TotalReturnPercent;
+        // On every figure of the clone: an answer that quotes only the numbers drops the note above them.
+        var partial = result.LeftOut == null ? "" : " (partial)";
 
         var output = new StringBuilder();
         output.AppendLine(
@@ -246,8 +248,9 @@ public class CloneBacktestTools
         output.AppendLine("| Strategy | Price return | Price CAGR | Max drawdown |");
         output.AppendLine("|---|---|---|---|");
         output.AppendLine(
-            $"| Cloned portfolio | {FormatPercent(portfolio.TotalReturnPercent)} | "
-                + $"{FormatCagr(portfolio.CagrPercent)} | {FormatDrawdown(portfolio.MaxDrawdownPercent)} |"
+            $"| Cloned portfolio{partial} | {FormatPercent(portfolio.TotalReturnPercent)}{partial} | "
+                + $"{FormatCagr(portfolio.CagrPercent)}{(portfolio.CagrPercent.HasValue ? partial : "")} | "
+                + $"{FormatDrawdown(portfolio.MaxDrawdownPercent)}{partial} |"
         );
         output.AppendLine(
             $"| {outcome.Benchmark} | {FormatPercent(benchmark.TotalReturnPercent)} | "
@@ -255,7 +258,7 @@ public class CloneBacktestTools
         );
         output.AppendLine();
         output.AppendLine(
-            $"Alpha vs benchmark (price return): {FormatPercent(alpha)}. "
+            $"Alpha vs benchmark (price return): {FormatPercent(alpha)}{partial}. "
                 + $"{result.Points.Count} calendar days simulated."
         );
         output.AppendLine(

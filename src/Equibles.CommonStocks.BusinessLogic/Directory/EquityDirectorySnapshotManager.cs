@@ -306,7 +306,7 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
 
     // A company whose presented line was withdrawn here moves to another line that can present it, or the live
     // directory would drop it. The withdrawal is not saved yet, so the rule reads the tracked graph, never the database.
-    private static async Task RepresentWithdrawnPresentations(
+    internal static async Task RepresentWithdrawnPresentations(
         EquityIssuerRepository issuers,
         IReadOnlyCollection<Guid> withdrawn,
         IReadOnlyCollection<string> extendedSessionCodes,

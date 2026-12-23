@@ -117,7 +117,7 @@ public class DocumentScraper : IDocumentScraper
     public async Task<ScrapingResult> ScrapeDocuments(CancellationToken cancellationToken = default)
     {
         var result = new ScrapingResult();
-        var startTime = DateTime.UtcNow;
+        var startTime = UtcNow;
 
         try
         {
@@ -172,7 +172,7 @@ public class DocumentScraper : IDocumentScraper
             if (result.DeferredFilings.Count > 0)
                 await RetryDeferredFilings(result, cancellationToken);
 
-            result.Duration = DateTime.UtcNow - startTime;
+            result.Duration = UtcNow - startTime;
 
             _logger.LogInformation(
                 "Document scraping completed. Processed: {CompaniesProcessed}, Found: {DocumentsFound}, Added: {DocumentsAdded}, Skipped: {DocumentsSkipped}, Errors: {Errors}",
@@ -209,7 +209,7 @@ public class DocumentScraper : IDocumentScraper
         try
         {
             await _companySyncService.SyncCompaniesFromSecApi(cancellationToken);
-            _lastCompanySyncAtUtc = DateTime.UtcNow;
+            _lastCompanySyncAtUtc = UtcNow;
         }
         catch (Exception ex)
             when (_options.UseEventDrivenDiscovery && !cancellationToken.IsCancellationRequested)
@@ -219,7 +219,7 @@ public class DocumentScraper : IDocumentScraper
             await ReportError("SyncCompanies", ex);
             var interval = TimeSpan.FromMinutes(_options.CompanySyncIntervalMinutes);
             var retryIn = interval < CompanySyncRetryDelay ? interval : CompanySyncRetryDelay;
-            _lastCompanySyncAtUtc = DateTime.UtcNow - interval + retryIn;
+            _lastCompanySyncAtUtc = UtcNow - interval + retryIn;
         }
     }
 
@@ -248,7 +248,7 @@ public class DocumentScraper : IDocumentScraper
     // that cheap); event-driven mode throttles to the configured interval.
     private bool ShouldSyncCompanies() =>
         !_options.UseEventDrivenDiscovery
-        || DateTime.UtcNow - _lastCompanySyncAtUtc
+        || UtcNow - _lastCompanySyncAtUtc
             >= TimeSpan.FromMinutes(_options.CompanySyncIntervalMinutes);
 
     /// <summary>
@@ -801,7 +801,7 @@ public class DocumentScraper : IDocumentScraper
         ScrapingResult result
     )
     {
-        var startTime = DateTime.UtcNow;
+        var startTime = UtcNow;
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
         EquityIssuerRepository companyRepository =
             scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
@@ -893,7 +893,7 @@ public class DocumentScraper : IDocumentScraper
             if (enumeratedFilings != null)
                 _filingDiscoveryService.MarkAccessionsEnumerated(enumeratedFilings);
 
-            var duration = DateTime.UtcNow - startTime;
+            var duration = UtcNow - startTime;
             _logger.LogInformation(
                 "Completed processing documents for {Ticker} in {Duration}. Found: {DocumentsFound}, Added: {DocumentsAdded}, Skipped: {DocumentsSkipped}, Errors: {Errors}",
                 (company.Presentation?.Listing?.Ticker ?? company.Cik),
@@ -973,9 +973,9 @@ public class DocumentScraper : IDocumentScraper
                     company.FiscalYearEndDay,
                     SecAnnualFiler.IsCurrent(
                         metadata.LatestAnnualReportFiledOn,
-                        DateOnly.FromDateTime(DateTime.UtcNow)
+                        DateOnly.FromDateTime(UtcNow)
                     ),
-                    DateOnly.FromDateTime(DateTime.UtcNow)
+                    DateOnly.FromDateTime(UtcNow)
                 );
                 if (chosen is { } yearEnd)
                 {
@@ -1536,7 +1536,7 @@ public class DocumentScraper : IDocumentScraper
                 .Where(a => !string.IsNullOrEmpty(a))
                 .ToList();
 
-            var now = DateTime.UtcNow;
+            var now = UtcNow;
             var notDue = await tombstoneRepository
                 .GetByAccessionNumbers(accessions)
                 .Where(t => t.NextRetryAt > now)
