@@ -137,6 +137,34 @@ public class EquityMarketCatalogTests
         sundayMarket.IsRegularTradingDay(date).Should().Be(sundayToThursday);
     }
 
+    [Theory]
+    [InlineData("XSAU")]
+    [InlineData("DSMD")]
+    [InlineData("XKUW")]
+    public void GulfMarkets_ExpectSundayThroughThursday(string mic)
+    {
+        var market = EquityMarketCatalog.ByMarketIdentifierCode(mic);
+
+        market.IsRegularTradingDay(new DateOnly(2026, 7, 30)).Should().BeTrue();
+        market.IsRegularTradingDay(new DateOnly(2026, 7, 31)).Should().BeFalse();
+        market.IsRegularTradingDay(new DateOnly(2026, 8, 1)).Should().BeFalse();
+        market.IsRegularTradingDay(new DateOnly(2026, 8, 2)).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("2021-12-26", true)]
+    [InlineData("2021-12-31", false)]
+    [InlineData("2022-01-02", false)]
+    [InlineData("2022-01-07", true)]
+    public void Dubai_UsesTheWeekThatAppliedOnTheDate(string date, bool expected)
+    {
+        var market = EquityMarketCatalog.ByMarketIdentifierCode("XDFM");
+
+        market.IsRegularTradingDay(DateOnly.Parse(date)).Should().Be(expected);
+        market.AwaitsPrices.Should().BeTrue();
+        market.UseRegularWeekOutsideCalendar.Should().BeFalse();
+    }
+
     [Fact]
     public void VenueCodes_PlaceEveryHomeVenueInExactlyOneMarketAndFileXetraBySegment()
     {
