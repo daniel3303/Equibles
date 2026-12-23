@@ -14,9 +14,6 @@ public enum MovedSymbolProof
     /// <summary>The owner's annual report names the symbol for a period the number settled in.</summary>
     Report,
 
-    /// <summary>The owner had the symbol just before the number, and alone lists it now.</summary>
-    BeforeAndAfter,
-
     /// <summary>Every other number of the same issuer number with a known owner is the owner's.</summary>
     Family,
 }
@@ -79,14 +76,15 @@ public sealed record MovedSymbolVerdict(
 /// <para>
 /// A fund that changed trust takes its earlier numbers along: the page is about the fund, so its
 /// holders follow it although the old trust issued those shares. Prices prove only that trading
-/// went on, never who owns a symbol, since two issuers often store the same history.
+/// went on, never who owns a symbol, since two issuers often store the same history. That the
+/// number before was the lister's proves nothing either: a fund that changes trust takes a new
+/// number too, and the directory can name the trust it left for months.
 /// </para>
 /// </remarks>
 public static class MovedSymbolRule
 {
     /// <summary>
-    /// How far a number's last fail can lie from its neighbour's first, or from its old listing's
-    /// last trade, before the two stand apart.
+    /// How long after its old listing's last trade a number's last fail can still be from it.
     /// </summary>
     public const int GraceDays = 30;
 
@@ -185,17 +183,6 @@ public static class MovedSymbolRule
                 )
         )
             return Refuse(MovedSymbolRefusal.ReportsNameAnother, to);
-
-        if (others.Count > 0)
-        {
-            var before = others.MaxBy(other => other.Last);
-            if (
-                span.First.DayNumber - before.Last.DayNumber <= GraceDays
-                && ReportingRegistrants(facts, before) is [{ EquityIssuerId: { } previous }]
-                && previous == to
-            )
-                return Prove(MovedSymbolProof.BeforeAndAfter, to);
-        }
 
         var family = FamilyOwners(facts, cusip, directory != null);
         if (
