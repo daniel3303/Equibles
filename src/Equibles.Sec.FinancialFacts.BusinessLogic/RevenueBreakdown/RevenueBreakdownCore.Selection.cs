@@ -25,7 +25,7 @@ public static partial class RevenueBreakdownCore
 
         var unit = PinUnit(pinRows, exactTotals);
         var inUnit = axisRows.Where(row => row.Unit == unit).ToList();
-        var unified = unifyRenames ? UnifyAxisRows(inUnit) : inUnit;
+        var unified = unifyRenames ? UnifyAxisRows(inUnit, selectBasis) : inUnit;
         var selected = SelectColumns(unified, unit, totals, exactTotals, selectBasis);
 
         // The existing series has one slot per period end. If several exact spans end together, retain
@@ -59,11 +59,15 @@ public static partial class RevenueBreakdownCore
                     row.PeriodStart,
                     row.PeriodEnd,
                     row.FiledDate,
-                    row.IsOperatingSegmentsQualified
+                    selectBasis ? row.IsOperatingSegmentsQualified : null
                 )
             )
             .SelectMany(group =>
             {
+                if (!selectBasis)
+                {
+                    return OrderRows(group).Take(1);
+                }
                 var rank = group.Min(row => row.ConceptRank);
                 return group.Where(row => row.ConceptRank == rank);
             })
