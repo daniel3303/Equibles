@@ -349,14 +349,10 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         : input.Isin != null ? [input.Isin]
         : [];
 
-    // ISO 6166 embeds the national CUSIP only in US/CA ISINs; this never classifies the security.
     internal static List<string> EmbeddedCusips(IEnumerable<string> isins) =>
         isins
-            .Where(isin =>
-                isin.StartsWith("US", StringComparison.Ordinal)
-                || isin.StartsWith("CA", StringComparison.Ordinal)
-            )
-            .Select(isin => isin.Substring(2, 9))
+            .Select(InternationalSecurityIdentifiers.EmbeddedCusip)
+            .Where(cusip => cusip != null)
             .Distinct()
             .ToList();
 

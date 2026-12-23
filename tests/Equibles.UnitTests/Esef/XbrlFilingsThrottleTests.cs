@@ -362,6 +362,36 @@ public class XbrlFilingsThrottleTests
         host.SentAt.Skip(2).Should().OnlyContain(sent => sent == Start + TimeSpan.FromSeconds(6));
     }
 
+    // The probe decides for everyone, so one whose connection drops must hand its place on before it waits.
+    [Fact]
+    public async Task AProbeWhoseConnectionDrops_LetsAnotherCallerProbeBeforeItsOwnRetry()
+    {
+        var host = new Host(
+            (n, _) =>
+                n switch
+                {
+                    0 => Task.FromResult(Refused()),
+                    1 => throw new HttpRequestException(
+                        "The connection was cut.",
+                        new IOException()
+                    ),
+                    _ => Task.FromResult(Page()),
+                }
+        );
+        var (client, gate, time) = Client(host);
+        var corpus = client.GetFilings(1, 100);
+        await Eventually(() => host.Requests.Count == 1 && gate.Waiting == 1);
+        time.Advance(XbrlFilingsClient.RefusalPause(1));
+        await Eventually(() => host.Requests.Count == 2 && time.NextWake != null);
+
+        (await Settled(client.GetFilingsOf(LeiA, 1, 100))).Filings.Should().HaveCount(3);
+
+        corpus.IsCompleted.Should().BeFalse("the dropped page still waits its own pause");
+        time.Advance(time.NextWake!.Value - time.GetUtcNow());
+        (await Settled(corpus)).Filings.Should().HaveCount(3);
+        host.Requests.Last().Should().Be(XbrlFilingsClient.IndexUrl(1, 100));
+    }
+
     [Fact]
     public async Task GetFilings_CancelledWhileTheGateIsClosed_StopsWithoutSending()
     {

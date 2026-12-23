@@ -1,0 +1,3 @@
+### Changed
+
+- A 13F clone backtest that is unavailable because of an unconfirmed stock split now says which one: `BacktestResult.BlockingSplits` lists the ticker and effective date of every such split in the way, across all portfolios of the window and the benchmark, oldest first, and `Reason` names the first. A holding that is simply kept is no longer refused from the split's effective date on, but once a close after the split is stored: until then nothing was compared across it. Purchases, sales at a portfolio date and the benchmark are checked on their day as before. `CalculateByListing` loses its two comparison functions, which nobody passed.

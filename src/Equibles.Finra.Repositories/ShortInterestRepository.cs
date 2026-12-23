@@ -64,6 +64,14 @@ public class ShortInterestRepository : BaseRepository<ShortInterest>
         return GetAll().Where(s => s.SettlementDate == settlementDate);
     }
 
+    /// <summary>
+    /// The settlement's rows of the US directory's listings. A foreign company's over-the-counter
+    /// line files rows too, sometimes under the ticker of a US listing of the same issuer, so a
+    /// market-wide reader that matches rows by issuer and ticker starts here.
+    /// </summary>
+    public IQueryable<ShortInterest> GetUsBySettlementDate(DateOnly settlementDate) =>
+        GetBySettlementDate(settlementDate).Where(s => s.Listing.MarketCountryCode == "US");
+
     public IQueryable<DateOnly> GetAllSettlementDates()
     {
         // A plain SELECT DISTINCT "SettlementDate" scans the entire SettlementDate

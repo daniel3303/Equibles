@@ -134,7 +134,8 @@ public class FinraScraperWorkerPollingTests : IDisposable
             (typeof(EquityListingRepository), new EquityListingRepository(_dbContext)),
             (typeof(DailyShortVolumeRepository), new DailyShortVolumeRepository(_dbContext)),
             (typeof(ShortInterestRepository), new ShortInterestRepository(_dbContext)),
-            (typeof(OffExchangeVolumeRepository), new OffExchangeVolumeRepository(_dbContext))
+            (typeof(OffExchangeVolumeRepository), new OffExchangeVolumeRepository(_dbContext)),
+            OverTheCounterLineSeed.Registration(_dbContext)
         );
         var tickerMapService = new TickerMapService(importScopeFactory);
         var errorReporter = new ErrorReporter(
@@ -169,7 +170,8 @@ public class FinraScraperWorkerPollingTests : IDisposable
             _finraClient,
             tickerMapService,
             errorReporter,
-            workerOptions
+            workerOptions,
+            new OverTheCounterUnlistedLines()
         );
         var offExchange = new OffExchangeVolumeImportService(
             importScopeFactory,

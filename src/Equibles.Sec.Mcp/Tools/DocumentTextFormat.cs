@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Mcp.Helpers;
+using Equibles.Sec.BusinessLogic.Search;
 using Equibles.Sec.Data.Models;
 
 namespace Equibles.Sec.Mcp.Tools;
@@ -10,7 +11,7 @@ internal static class DocumentTextFormat
 {
     internal static string Line(int lineNumber, string content)
     {
-        return $"{lineNumber, 6} │ {content}";
+        return NumberedLine.Format(lineNumber, content);
     }
 
     // A filer that has not listed yet (an IPO registrant) has no ticker, so it reads by name

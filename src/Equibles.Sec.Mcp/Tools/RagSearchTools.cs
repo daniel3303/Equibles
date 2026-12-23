@@ -43,7 +43,7 @@ public class RagSearchTools
         "Document types: TenK, TenQ, EightK, TwentyF, SixK, FortyF, Def14A, SOne, a deployment's own such as EarningsCallTranscript, or SEC form names (10-K, DEFA14A, S-3, SC TO-T, NT 10-K). An invalid value returns the full list";
 
     private const string MaxExcerptCharsDescription =
-        "Characters per excerpt (default 0, full excerpt); e.g. 400 for a compact scan. A cut excerpt says so";
+        "Characters per excerpt (default 0, full excerpt); e.g. 400 for a compact scan. A cut excerpt says so; one that starts inside a table adds its opening rows";
 
     private readonly IRagManager _ragManager;
     private readonly ISecDocumentService _secDocumentService;

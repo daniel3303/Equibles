@@ -104,7 +104,7 @@ public class BacktestPriceLoader
             .ToListAsync(cancellationToken);
         var splitsByIssuer = new IssuerSplitIndex(splits);
 
-        var splitDatesByListing = new Dictionary<ListingKey, DateOnly[]>();
+        var uncertifiedSplits = new Dictionary<ListingKey, BacktestBlockingSplit[]>();
         foreach (var key in listingKeys)
         {
             var scoped = CertifiedSplitBasis.RemainingBoundaries(
@@ -114,10 +114,9 @@ public class BacktestPriceLoader
                 ),
                 key.ListedTicker
             );
-            splitDatesByListing[key] = scoped
-                .Select(split => split.EffectiveDate)
+            uncertifiedSplits[key] = scoped
+                .Select(split => new BacktestBlockingSplit(key.ListedTicker, split.EffectiveDate))
                 .Distinct()
-                .Order()
                 .ToArray();
         }
 
@@ -142,37 +141,51 @@ public class BacktestPriceLoader
         var stockByListing = listingByKey
             .Values.GroupBy(mapping => mapping.EquityListingId)
             .ToDictionary(group => group.Key, group => group.First().CommonStockId);
-        var rows = await LoadListingRows(
+        var loaded = await LoadListingSeries(
             stockByListing,
             priceWindowFrom,
             to,
             splitsByIssuer,
             cancellationToken
         );
-        var pricesByListing = rows.Select(row => new
-            {
-                Key = new ListingKey(row.CommonStockId, NormalizeTicker(row.ListedTicker)),
-                row.Date,
-                row.Close,
-            })
-            .Where(row => requestedKeys.Contains(row.Key))
-            .GroupBy(row => row.Key)
-            .ToDictionary(
-                group => group.Key,
-                group =>
-                    group
-                        .OrderBy(row => row.Date)
-                        .Select(row => new PriceRow(row.Key.CommonStockId, row.Date, row.Close))
-                        .ToArray()
+        var closesByListing = new Dictionary<ListingKey, BacktestListingCloses>();
+        var segmentsByKey = loaded
+            .SelectMany(listing =>
+                listing.Series.Segments.Select(segment =>
+                    (
+                        Key: new ListingKey(
+                            listing.CommonStockId,
+                            NormalizeTicker(segment.SourceTicker)
+                        ),
+                        Segment: segment
+                    )
+                )
+            )
+            .Where(entry => requestedKeys.Contains(entry.Key))
+            .GroupBy(entry => entry.Key, entry => entry.Segment);
+        foreach (var segments in segmentsByKey)
+        {
+            var closes = BacktestListingCloses.Create(
+                segments.ToList(),
+                to,
+                uncertifiedSplits[segments.Key]
             );
+            if (closes != null)
+                closesByListing[segments.Key] = closes;
+        }
 
-        if (!pricesByListing.TryGetValue(benchmarkKey, out var benchmarkSeries))
+        if (!closesByListing.TryGetValue(benchmarkKey, out var benchmarkCloses))
             return null;
 
         // The first loaded bar of each listing under any symbol its rows were written under: a
         // bar under an earlier symbol proves the listing traded, so its holding is not unpriced.
-        var firstBarByListing = rows.GroupBy(row => row.EquityListingId)
-            .ToDictionary(group => group.Key, group => group.Min(row => row.Date));
+        // The cache can hold bars after this window's end, which prove nothing for it.
+        var firstBarByListing = loaded
+            .Where(listing => listing.Series.FirstDate <= to)
+            .ToDictionary(
+                listing => listing.EquityListingId,
+                listing => listing.Series.FirstDate.Value
+            );
         // A holding whose listing has no usable close on the day the clone would buy it is left
         // out of that rebalance and coverage counts it as untracked: a delisted company whose
         // history the price source no longer serves, a line priced only from a later date, or a
@@ -202,10 +215,7 @@ public class BacktestPriceLoader
         {
             if (!listingByKey.TryGetValue(key, out var listing))
                 return false;
-            if (
-                pricesByListing.TryGetValue(key, out var series)
-                && ForwardFill(series, buyDate) is > 0
-            )
+            if (closesByListing.TryGetValue(key, out var closes) && closes.PriceOn(buyDate) is > 0)
                 return false;
             // Bars under another symbol on or before the buy date mean the listing traded, so
             // it stays under the strict rules instead of being reported as unpriced.
@@ -217,9 +227,9 @@ public class BacktestPriceLoader
             snapshots,
             from,
             to,
-            pricesByListing,
+            closesByListing,
             primaryTickers,
-            benchmarkSeries,
+            benchmarkCloses,
             out var unpriced
         );
         if (usableFrom == null)
@@ -243,7 +253,7 @@ public class BacktestPriceLoader
                 snapshots,
                 usableFrom.Value,
                 to,
-                pricesByListing,
+                closesByListing,
                 primaryTickers
             )
         )
@@ -257,34 +267,17 @@ public class BacktestPriceLoader
             };
         }
 
-        return HoldingsBacktestCalculator.CalculateByListing(
+        return HoldingsBacktestCalculator.CalculateBySeries(
             snapshots,
             usableFrom.Value,
             to,
-            priceOf: (stockId, listedTicker, date) =>
-            {
-                if (!primaryTickers.TryGetValue(stockId, out var primaryTicker))
-                    return null;
-                var key = new ListingKey(stockId, NormalizeTicker(listedTicker ?? primaryTicker));
-                return pricesByListing.TryGetValue(key, out var series)
-                    ? ForwardFill(series, date)
-                    : null;
-            },
-            benchmarkPriceOf: date => ForwardFill(benchmarkSeries, date),
-            pricesComparable: (stockId, listedTicker, earlier, later) =>
-            {
-                if (!primaryTickers.TryGetValue(stockId, out var primaryTicker))
-                    return false;
-                var key = new ListingKey(stockId, NormalizeTicker(listedTicker ?? primaryTicker));
-                return AreComparable(
-                    pricesByListing[key],
-                    splitDatesByListing[key],
-                    earlier,
-                    later
-                );
-            },
-            benchmarkPricesComparable: (earlier, later) =>
-                AreComparable(benchmarkSeries, splitDatesByListing[benchmarkKey], earlier, later)
+            seriesOf: (stockId, listedTicker) =>
+                primaryTickers.TryGetValue(stockId, out var primaryTicker)
+                    ? closesByListing.GetValueOrDefault(
+                        new ListingKey(stockId, NormalizeTicker(listedTicker ?? primaryTicker))
+                    )
+                    : null,
+            benchmark: benchmarkCloses
         );
     }
 
@@ -295,21 +288,7 @@ public class BacktestPriceLoader
     ) => pricesByStock.TryGetValue(stockId, out var series) ? ForwardFill(series, date) : null;
 
     // Largest close on or before `date` via binary search; null when the series starts later.
-    public static decimal? ForwardFill(PriceRow[] series, DateOnly date) =>
-        ForwardFillRow(series, date)?.Price;
-
-    private static bool AreComparable(
-        PriceRow[] series,
-        DateOnly[] splits,
-        DateOnly earlier,
-        DateOnly later
-    )
-    {
-        var first = ForwardFillRow(series, earlier);
-        return first is { } row && !splits.Any(split => split > row.Date && split <= later);
-    }
-
-    private static PriceRow? ForwardFillRow(PriceRow[] series, DateOnly date)
+    public static decimal? ForwardFill(PriceRow[] series, DateOnly date)
     {
         if (series.Length == 0)
             return null;
@@ -329,7 +308,7 @@ public class BacktestPriceLoader
                 hi = mid - 1;
             }
         }
-        return matchIdx < 0 ? null : series[matchIdx];
+        return matchIdx < 0 ? null : series[matchIdx].Price;
     }
 
     private static string NormalizeTicker(string ticker) => ticker?.Trim().ToUpperInvariant();
@@ -380,7 +359,7 @@ public class BacktestPriceLoader
     // tail before its last cached date, so a newly stored or resettled close lands within that
     // interval. A corrected older close without a split waits for the window start to move or
     // for the entry's lifetime, whichever comes first.
-    private async Task<List<LoadedPriceRow>> LoadListingRows(
+    private async Task<List<LoadedListing>> LoadListingSeries(
         IReadOnlyDictionary<Guid, Guid> stockByListing,
         DateOnly priceWindowFrom,
         DateOnly to,
@@ -388,7 +367,7 @@ public class BacktestPriceLoader
         CancellationToken cancellationToken
     )
     {
-        var rows = new List<LoadedPriceRow>();
+        var loaded = new List<LoadedListing>();
         var misses = new List<Guid>();
         var hits = new List<(Guid ListingId, CachedListingSeries Series)>();
         var now = _seriesCache.UtcNow;
@@ -400,7 +379,7 @@ public class BacktestPriceLoader
             )
             {
                 if (cached.TailIsCurrent(now, to))
-                    AppendRows(rows, listingId, stockId, cached, to);
+                    loaded.Add(new LoadedListing(listingId, stockId, cached));
                 else
                     hits.Add((listingId, cached));
             }
@@ -417,14 +396,14 @@ public class BacktestPriceLoader
         foreach (var batch in misses.Chunk(ListingQueryBatchSize))
         {
             var loadedAt = _seriesCache.UtcNow;
-            var loaded = (await QueryRows(batch, priceWindowFrom, to, cancellationToken)).ToLookup(
+            var rows = (await QueryRows(batch, priceWindowFrom, to, cancellationToken)).ToLookup(
                 row => row.EquityListingId
             );
             foreach (var listingId in batch)
             {
-                var series = ToSeries(loaded[listingId], loadedAt).WithTailRead(loadedAt, to);
+                var series = ToSeries(rows[listingId], loadedAt).WithTailRead(loadedAt, to);
                 _seriesCache.Set(listingId, priceWindowFrom, series);
-                AppendRows(rows, listingId, stockByListing[listingId], series, to);
+                loaded.Add(new LoadedListing(listingId, stockByListing[listingId], series));
             }
         }
 
@@ -458,11 +437,11 @@ public class BacktestPriceLoader
                         )
                         .WithTailRead(readAt, to);
                     _seriesCache.Set(listingId, priceWindowFrom, current);
-                    AppendRows(rows, listingId, stockByListing[listingId], current, to);
+                    loaded.Add(new LoadedListing(listingId, stockByListing[listingId], current));
                 }
             }
         }
-        return rows;
+        return loaded;
     }
 
     // Hits bucketed for the tail re-read: a last date with at least a batch of listings is its
@@ -603,34 +582,6 @@ public class BacktestPriceLoader
         return ToSeries(kept.Concat(inRange), series.LoadedAt);
     }
 
-    private static void AppendRows(
-        List<LoadedPriceRow> rows,
-        Guid listingId,
-        Guid stockId,
-        CachedListingSeries series,
-        DateOnly to
-    )
-    {
-        foreach (var segment in series.Segments)
-        {
-            for (var index = 0; index < segment.Dates.Length; index++)
-            {
-                if (segment.Dates[index] > to)
-                    break;
-                rows.Add(
-                    new LoadedPriceRow
-                    {
-                        EquityListingId = listingId,
-                        CommonStockId = stockId,
-                        ListedTicker = segment.SourceTicker,
-                        Date = segment.Dates[index],
-                        Close = segment.Closes[index],
-                    }
-                );
-            }
-        }
-    }
-
     internal readonly record struct QueriedPriceRow(
         Guid EquityListingId,
         string SourceTicker,
@@ -649,9 +600,9 @@ public class BacktestPriceLoader
         IReadOnlyList<BacktestQuarterSnapshot> snapshots,
         DateOnly requestedFrom,
         DateOnly to,
-        IReadOnlyDictionary<ListingKey, PriceRow[]> pricesByListing,
+        IReadOnlyDictionary<ListingKey, BacktestListingCloses> closesByListing,
         IReadOnlyDictionary<Guid, string> primaryTickers,
-        PriceRow[] benchmarkSeries,
+        BacktestListingCloses benchmarkCloses,
         out string unpriced
     )
     {
@@ -673,7 +624,7 @@ public class BacktestPriceLoader
 
         // Each pass either stabilizes or advances across at least one first-price/rebalance date.
         // The extra two passes cover the initial benchmark and requested-start adjustments.
-        var maxPasses = ordered.Count + pricesByListing.Count + 2;
+        var maxPasses = ordered.Count + closesByListing.Count + 2;
         for (var pass = 0; pass < maxPasses; pass++)
         {
             var priorIndex = ordered.FindLastIndex(entry => entry.RebalanceDate <= candidate);
@@ -683,7 +634,7 @@ public class BacktestPriceLoader
             if (start > to)
                 return candidate;
 
-            var next = FirstUsableDate(benchmarkSeries, start);
+            var next = FirstUsableDate(benchmarkCloses, start);
             if (next == null)
                 return null;
 
@@ -725,8 +676,8 @@ public class BacktestPriceLoader
                     NormalizeTicker(position.ListedTicker ?? primaryTicker)
                 );
                 if (
-                    !pricesByListing.TryGetValue(key, out var series)
-                    || FirstUsableDate(series, start) is not { } firstPriceDate
+                    !closesByListing.TryGetValue(key, out var closes)
+                    || FirstUsableDate(closes, start) is not { } firstPriceDate
                 )
                 {
                     unpriced = key.ListedTicker;
@@ -748,18 +699,8 @@ public class BacktestPriceLoader
         return null;
     }
 
-    private static DateOnly? FirstUsableDate(PriceRow[] series, DateOnly date)
-    {
-        if (ForwardFill(series, date) is > 0)
-            return date;
-
-        foreach (var row in series)
-        {
-            if (row.Date > date && row.Price > 0)
-                return row.Date;
-        }
-        return null;
-    }
+    private static DateOnly? FirstUsableDate(BacktestListingCloses closes, DateOnly date) =>
+        closes.PriceOn(date) is > 0 ? date : closes.FirstPricedAfter(date);
 
     // A cloneable position without a close on its rebalance date (an ambiguous symbol, or bars
     // stored under another symbol) would silently lose its weight and publish a false loss, and a
@@ -768,7 +709,7 @@ public class BacktestPriceLoader
         IReadOnlyList<BacktestQuarterSnapshot> snapshots,
         DateOnly from,
         DateOnly to,
-        IReadOnlyDictionary<ListingKey, PriceRow[]> pricesByListing,
+        IReadOnlyDictionary<ListingKey, BacktestListingCloses> closesByListing,
         IReadOnlyDictionary<Guid, string> primaryTickers
     )
     {
@@ -796,8 +737,8 @@ public class BacktestPriceLoader
                     NormalizeTicker(position.ListedTicker ?? primaryTicker)
                 );
                 if (
-                    !pricesByListing.TryGetValue(key, out var series)
-                    || ForwardFill(series, rebalanceDate) is not > 0
+                    !closesByListing.TryGetValue(key, out var closes)
+                    || closes.PriceOn(rebalanceDate) is not > 0
                 )
                 {
                     return false;
@@ -818,18 +759,11 @@ public class BacktestPriceLoader
         Guid EquityListingId
     );
 
-    private sealed class LoadedPriceRow
-    {
-        public Guid EquityListingId { get; init; }
-
-        public Guid CommonStockId { get; init; }
-
-        public string ListedTicker { get; init; }
-
-        public DateOnly Date { get; init; }
-
-        public decimal Close { get; init; }
-    }
+    private readonly record struct LoadedListing(
+        Guid EquityListingId,
+        Guid CommonStockId,
+        CachedListingSeries Series
+    );
 
     public readonly record struct PriceRow(Guid StockId, DateOnly Date, decimal Price);
 }

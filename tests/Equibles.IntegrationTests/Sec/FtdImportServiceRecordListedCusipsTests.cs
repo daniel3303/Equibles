@@ -7,6 +7,8 @@ using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Prices.Data.Models;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Services;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
@@ -48,7 +50,7 @@ public class FtdImportServiceRecordListedCusipsTests : IAsyncLifetime
         return ctx;
     }
 
-    private FtdImportService BuildService()
+    private FtdImportService BuildService(ILogger<FtdImportService> logger = null)
     {
         var scopeFactory = Substitute.For<IServiceScopeFactory>();
         scopeFactory
@@ -75,7 +77,7 @@ public class FtdImportServiceRecordListedCusipsTests : IAsyncLifetime
         return new FtdImportService(
             scopeFactory,
             Substitute.For<ISecEdgarClient>(),
-            Substitute.For<ILogger<FtdImportService>>(),
+            logger ?? Substitute.For<ILogger<FtdImportService>>(),
             new ErrorReporter(
                 Substitute.For<IServiceScopeFactory>(),
                 Substitute.For<ILogger<ErrorReporter>>()
@@ -257,4 +259,299 @@ public class FtdImportServiceRecordListedCusipsTests : IAsyncLifetime
         using var verify = FreshContext();
         (await verify.Set<EquityListingCusipEvidence>().AnyAsync()).Should().BeFalse();
     }
+
+    private const string EarlierCusip = "74051N102";
+    private const string OwnCusip = "69344A719";
+
+    [Fact]
+    public async Task RecordListedCusips_EarlierUserAndTheFundsOwnNumber_RecordsTheOwnAlone()
+    {
+        var pgim = await SeedPinc();
+        await Save(EarlierSpan(), OwnSpan());
+        var logger = Substitute.For<ILogger<FtdImportService>>();
+
+        await InvokeRecordListedCusips(
+            BuildService(logger),
+            Candidates(pgim.Id, "PINC", EarlierCusip, OwnCusip)
+        );
+
+        (await Recorded(pgim)).Should().Equal(OwnCusip);
+        Levels(logger).Should().Equal(LogLevel.Information);
+    }
+
+    [Fact]
+    public async Task RecordListedCusips_OwnNumberNotPublishedYet_RefusesTheEarlierAndWarnsOnce()
+    {
+        var pgim = await SeedPinc();
+        await Save(EarlierSpan());
+        var logger = Substitute.For<ILogger<FtdImportService>>();
+
+        foreach (var _ in new[] { 1, 2 })
+            await InvokeRecordListedCusips(
+                BuildService(logger),
+                Candidates(pgim.Id, "PINC", EarlierCusip)
+            );
+
+        (await Recorded(pgim)).Should().BeEmpty();
+        Levels(logger).Should().Equal(LogLevel.Warning, LogLevel.Information);
+    }
+
+    [Fact]
+    public async Task RecordListedCusips_LaterNumberBelongsToAnotherIssuer_IsNoProof()
+    {
+        var pgim = await SeedPinc();
+        var other = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "OTHR",
+            Name: "Other Trust",
+            Cik: "0000000009",
+            Cusip: OwnCusip
+        );
+        await Save(other, EarlierSpan(), OwnSpan());
+        var logger = Substitute.For<ILogger<FtdImportService>>();
+
+        await InvokeRecordListedCusips(
+            BuildService(logger),
+            Candidates(pgim.Id, "PINC", EarlierCusip, OwnCusip)
+        );
+
+        // Refused on its dates alone: one warning says the fund's own number is not known, the
+        // other that another issuer holds the later one.
+        (await Recorded(pgim))
+            .Should()
+            .BeEmpty();
+        Levels(logger).Should().Equal(LogLevel.Warning, LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task RecordListedCusips_NumberOnAnotherIssuer_WarnsOnceWithTheHolder()
+    {
+        var pgim = await SeedPinc();
+        var other = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "OTHR",
+            Name: "Other Trust",
+            Cik: "0000000009"
+        );
+        await Save(other, OwnSpan(), Claim(other, OwnCusip));
+        var logger = Substitute.For<ILogger<FtdImportService>>();
+
+        foreach (var _ in new[] { 1, 2 })
+            await InvokeRecordListedCusips(
+                BuildService(logger),
+                Candidates(pgim.Id, "PINC", OwnCusip)
+            );
+
+        (await Recorded(pgim)).Should().BeEmpty();
+        logger
+            .ReceivedCalls()
+            .Where(call =>
+                call.GetMethodInfo().Name == nameof(ILogger.Log)
+                && (LogLevel)call.GetArguments()[0]! == LogLevel.Warning
+            )
+            .Should()
+            .ContainSingle()
+            .Which.GetArguments()[2]!
+            .ToString()
+            .Should()
+            .Contain(OwnCusip)
+            .And.Contain(other.Id.ToString());
+    }
+
+    [Fact]
+    public async Task RecordListedCusips_NumberTheIssuerAlreadyHolds_WarnsOfNothing()
+    {
+        var pgim = await SeedPinc();
+        await Save(OwnSpan(), Claim(pgim, OwnCusip));
+        var logger = Substitute.For<ILogger<FtdImportService>>();
+
+        await InvokeRecordListedCusips(BuildService(logger), Candidates(pgim.Id, "PINC", OwnCusip));
+
+        Levels(logger).Should().NotContain(LogLevel.Warning);
+    }
+
+    [Theory]
+    [InlineData("no span")]
+    [InlineData("span within the grace")]
+    [InlineData("on the issuer's own cover page")]
+    [InlineData("issuer number shared with the fund's own")]
+    public async Task RecordListedCusips_PairMayBeTheFundsOwn_Records(string scenario)
+    {
+        var pgim = await SeedPinc();
+        if (scenario == "span within the grace")
+            await Save(Span(EarlierCusip, new(2017, 6, 26), new(2026, 5, 12)));
+        else if (scenario != "no span")
+            await Save(EarlierSpan());
+        if (scenario == "on the issuer's own cover page")
+            await Save(
+                new EquityIssuerTickerEvidence
+                {
+                    EquityIssuerId = pgim.Id,
+                    Ticker = "PINC",
+                    FiledDate = new DateOnly(2022, 2, 1),
+                    SourceDocumentId = Guid.NewGuid(),
+                    AccessionNumber = "0001000000-22-000001",
+                }
+            );
+        if (scenario == "issuer number shared with the fund's own")
+            await Save(
+                new EquityIssuerCusipAlias { EquityIssuerId = pgim.Id, Cusip = "74051N201" }
+            );
+
+        await InvokeRecordListedCusips(BuildService(), Candidates(pgim.Id, "PINC", EarlierCusip));
+
+        (await Recorded(pgim)).Should().Equal(EarlierCusip);
+    }
+
+    [Theory]
+    [InlineData(true, new[] { OwnCusip })]
+    [InlineData(false, new string[0])]
+    public async Task RecordListedCusips_IncompletePriceHistory_LeavesOutOnlyWhatCannotBeTold(
+        bool priced,
+        string[] expected
+    )
+    {
+        // Prices missing before the first stored one only move the first trading day earlier.
+        var pgim = await SeedPinc(priced, backfilled: false);
+        await Save(EarlierSpan(), OwnSpan());
+
+        await InvokeRecordListedCusips(
+            BuildService(),
+            Candidates(pgim.Id, "PINC", EarlierCusip, OwnCusip)
+        );
+
+        (await Recorded(pgim)).Should().Equal(expected);
+    }
+
+    [Fact]
+    public async Task RecordListedCusips_IncompletePriceHistoryAndNoSpan_LeavesThePairOut()
+    {
+        var pgim = await SeedPinc(backfilled: false);
+
+        await InvokeRecordListedCusips(BuildService(), Candidates(pgim.Id, "PINC", OwnCusip));
+
+        (await Recorded(pgim)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task RecordListedCusips_ClaimWithdrawnWhileItWaitsForTheLock_IsNotStoredAgain()
+    {
+        var pgim = await SeedPinc();
+        await Save(EarlierSpan(), OwnSpan(), Claim(pgim, EarlierCusip), Claim(pgim, OwnCusip));
+        await using var withdrawing = _fixture.CreateDbContext();
+        await using var transaction = await new EquityIssuerRepository(
+            withdrawing
+        ).BeginCusipIdentityWrite();
+
+        var recording = InvokeRecordListedCusips(
+            BuildService(),
+            Candidates(pgim.Id, "PINC", EarlierCusip, OwnCusip)
+        );
+        await using (var watch = _fixture.CreateDbContext())
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (
+                !await watch
+                    .Database.SqlQuery<bool>(
+                        $"""
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_locks
+                            WHERE locktype = 'advisory' AND NOT granted) AS "Value"
+                        """
+                    )
+                    .SingleAsync()
+            )
+            {
+                recording.IsCompleted.Should().BeFalse("the recorder takes the identity lock");
+                DateTime.UtcNow.Should().BeBefore(deadline);
+                await Task.Delay(50);
+            }
+        }
+        await withdrawing
+            .Set<EquityListingCusipEvidence>()
+            .Where(claim => claim.Cusip == EarlierCusip)
+            .ExecuteDeleteAsync();
+        await transaction.CommitAsync();
+
+        (await recording).Should().Be(0);
+        (await Recorded(pgim)).Should().Equal(OwnCusip);
+    }
+
+    // Premier, Inc. traded as PINC until 2025-11-26; the fund first traded on 2026-06-11.
+    private async Task<EquityIssuer> SeedPinc(bool priced = true, bool backfilled = true)
+    {
+        var pgim = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "PAAA",
+            Name: "PGIM ETF Trust",
+            Cik: "1727074",
+            EntityType: "investment",
+            SecondaryTickers: ["PINC"],
+            ReferenceTickers: ["PINC"],
+            PriceHistoryBackfilledTickers: backfilled ? ["PINC"] : []
+        );
+        await Save(pgim);
+        if (priced)
+            await Save(FirstPrice(pgim));
+        return pgim;
+    }
+
+    private static EquityDailyStockPrice FirstPrice(EquityIssuer pgim) =>
+        new()
+        {
+            EquityListingId = pgim
+                .Securities.SelectMany(security => security.Listings)
+                .Single(listing => listing.Ticker == "PINC")
+                .Id,
+            SourceTicker = "PINC",
+            Date = new DateOnly(2026, 6, 11),
+            Open = 25,
+            High = 25,
+            Low = 25,
+            Close = 25,
+            AdjustedClose = 25,
+        };
+
+    private static FailToDeliverCusipSpan EarlierSpan() =>
+        Span(EarlierCusip, new(2017, 6, 26), new(2025, 11, 26));
+
+    private static FailToDeliverCusipSpan OwnSpan() =>
+        Span(OwnCusip, new(2026, 6, 12), new(2026, 11, 30));
+
+    private static EquityListingCusipEvidence Claim(EquityIssuer issuer, string cusip) =>
+        new()
+        {
+            EquityIssuerId = issuer.Id,
+            ListedTicker = "PINC",
+            Cusip = cusip,
+        };
+
+    private static IEnumerable<LogLevel> Levels(ILogger logger) =>
+        logger
+            .ReceivedCalls()
+            .Where(call => call.GetMethodInfo().Name == nameof(ILogger.Log))
+            .Select(call => (LogLevel)call.GetArguments()[0]!);
+
+    private async Task<List<string>> Recorded(EquityIssuer issuer)
+    {
+        await using var read = _fixture.CreateDbContext();
+        return await read.Set<EquityListingCusipEvidence>()
+            .Where(claim => claim.EquityIssuerId == issuer.Id)
+            .Select(claim => claim.Cusip)
+            .ToListAsync();
+    }
+
+    private async Task Save(params object[] entities)
+    {
+        await using var seed = _fixture.CreateDbContext();
+        seed.AddRange(entities);
+        await seed.SaveChangesAsync();
+    }
+
+    private static FailToDeliverCusipSpan Span(string cusip, DateOnly first, DateOnly last) =>
+        new()
+        {
+            Cusip = cusip,
+            Symbol = "PINC",
+            FirstSettledOn = first,
+            LastSettledOn = last,
+        };
 }

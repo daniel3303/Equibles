@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.Compression;
 using Equibles.CommonStocks.BusinessLogic;
@@ -7,6 +8,7 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Configuration;
+using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Integrations.Sec.Contracts;
@@ -28,6 +30,12 @@ public class FtdImportService
     private const string BaseUrl = "https://www.sec.gov/files/data/fails-deliver-data";
     private const int InsertBatchSize = 1000;
     private const int LiveRecheckMonths = 1;
+
+    // Pairs already warned about, for the life of the process: the service itself is scoped.
+    private static readonly ConcurrentDictionary<
+        (Guid EquityIssuerId, string Cusip),
+        byte
+    > WarnedRefusals = new();
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ISecEdgarClient _secEdgarClient;
@@ -525,6 +533,7 @@ public class FtdImportService
 
         var strippedAliases = BuildStrippedSecondaryAliases(secondaryMap, primaryMap);
         var byStock = new Dictionary<Guid, Dictionary<string, HashSet<string>>>();
+        var spans = new Dictionary<(string Cusip, string Symbol), FailToDeliverCusipSpan>();
         var (lastCompletedFile, _) = await ReadListedCusipFiles(
             fileNames,
             records =>
@@ -559,11 +568,15 @@ public class FtdImportService
                         byTicker[listing.Ticker] = cusips;
                     }
                     cusips.Add(record.Cusip);
+                    WidenSpan(spans, record);
                 }
             },
             cancellationToken
         );
 
+        // The settlement sweep reads these files later, and a pair is judged by when it last
+        // settled: without these rows a number still trading could look long gone.
+        await WidenSpans(spans.Values, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         var recorded = await RecordListedCusips(byStock, cancellationToken);
         if (lastCompletedFile != null)
@@ -763,10 +776,7 @@ public class FtdImportService
 
     /// <summary>The symbol as <see cref="FailToDeliverCusipSpan.Symbol"/> keys it: upper case,
     /// A-Z and 0-9 only, matching the claim-side <c>regexp_replace</c> that dates claims.</summary>
-    internal static string SpanSymbol(string symbol) =>
-        string.Concat(
-            symbol.ToUpperInvariant().Where(c => c is (>= 'A' and <= 'Z') or (>= '0' and <= '9'))
-        );
+    internal static string SpanSymbol(string symbol) => TickerNormalizer.ArchiveSymbol(symbol);
 
     private async Task WidenSpans(
         IReadOnlyCollection<FailToDeliverCusipSpan> spans,
@@ -818,6 +828,7 @@ public class FtdImportService
             scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
         EquityIdentityManager stockManager =
             scope.ServiceProvider.GetRequiredService<EquityIdentityManager>();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
 
         var stocks = await stockRepo
             .GetCurrentUsListedCompanies()
@@ -841,7 +852,8 @@ public class FtdImportService
             // A fund filer's product series can carry unrelated six-digit CUSIP prefixes
             // (AAXJ 464288 vs IVV 464287). ReferenceTickers is the authoritative current
             // security-type feed, so its exact ticker can trust the SEC CNS pair directly.
-            // Other secondary listings retain the issuer-prefix ticker-recycling guard.
+            // Other secondary listings retain the issuer-prefix ticker-recycling guard; an earlier
+            // user of a reference ticker is told apart by dates before the pair is stored.
             var candidates = byTicker
                 .SelectMany(kv =>
                     kv.Value.Where(c =>
@@ -860,10 +872,78 @@ public class FtdImportService
             if (candidates.Count == 0)
                 continue;
 
-            recorded += await stockManager.RecordListedTickerCusips(stock, candidates);
+            recorded += await stockManager.RecordListedTickerCusips(
+                stock,
+                candidates,
+                refuse: pairs =>
+                    RefuseReusedSymbolPairs(dbContext, stock.Id, pairs, cancellationToken),
+                heldElsewhere: pairs => WarnHeldElsewhere(stock, pairs)
+            );
         }
 
         return recorded;
+    }
+
+    // One number has one owner, so a pair another issuer holds is not stored, and the fund's page
+    // stays without those holders until the holdings transfer moves the number.
+    private void WarnHeldElsewhere(
+        EquityIssuer stock,
+        IReadOnlyCollection<(string ListedTicker, string Cusip, Guid HeldBy)> pairs
+    )
+    {
+        foreach (var pair in pairs.Where(pair => WarnedRefusals.TryAdd((stock.Id, pair.Cusip), 0)))
+            _logger.LogWarning(
+                "Listed-CUSIP sweep: did not record {ListedTicker} {Cusip} for {Issuer}, issuer {HeldBy} already holds it",
+                pair.ListedTicker,
+                pair.Cusip,
+                stock.Name,
+                pair.HeldBy
+            );
+    }
+
+    // The archive goes back years before a fund listed under its symbol, so a read of it offers the
+    // CUSIP of whoever used the symbol first. A pair that cannot be told while the fund's price
+    // history is incomplete is left out too. It stopped settling before the stored prices begin, so
+    // no later file offers it again: a gap in a fund's old quarters is better than another
+    // company's holders. Runs under the CUSIP identity lock.
+    private async Task<IReadOnlySet<string>> RefuseReusedSymbolPairs(
+        EquiblesFinancialDbContext dbContext,
+        Guid issuerId,
+        IReadOnlyCollection<(string ListedTicker, string Cusip)> pairs,
+        CancellationToken cancellationToken
+    )
+    {
+        var refused = await ReusedSymbolClaims
+            .QueryOffered(
+                dbContext,
+                [.. pairs.Select(pair => (issuerId, pair.ListedTicker, pair.Cusip))]
+            )
+            .ToListAsync(cancellationToken);
+        foreach (var pair in refused)
+        {
+            if (!pair.HasPriceHistory)
+                _logger.LogInformation(
+                    "Listed-CUSIP sweep: left out {ListedTicker} {Cusip}, {Issuer} has no complete price history to tell whether an earlier user of the symbol held it",
+                    pair.ListedTicker,
+                    pair.Cusip,
+                    pair.IssuerName
+                );
+            else
+                // Without the fund's own number the refusal rests on dates alone, so it is shown.
+                _logger.Log(
+                    !pair.HasLaterOwnNumber && WarnedRefusals.TryAdd((issuerId, pair.Cusip), 0)
+                        ? LogLevel.Warning
+                        : LogLevel.Information,
+                    "Listed-CUSIP sweep: refused {ListedTicker} {Cusip} for {Issuer}, it last settled on {LastSettledOn} and the listing first traded on {FirstTradedOn}; own later number known: {HasLaterOwnNumber}",
+                    pair.ListedTicker,
+                    pair.Cusip,
+                    pair.IssuerName,
+                    pair.LastSettledOn,
+                    pair.FirstTradedOn,
+                    pair.HasLaterOwnNumber
+                );
+        }
+        return refused.Select(pair => pair.Cusip).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -1440,6 +1520,17 @@ public class FtdImportService
     {
         var half = frontier.Day > 1 ? "b" : "a";
         return $"cnsfails{frontier:yyyyMM}{half}.zip";
+    }
+
+    /// <summary>
+    /// Whether a sweep whose frontier is <paramref name="frontier"/> read the whole archive: only
+    /// files the SEC may not have published yet are left. A frontier no file name matches says nothing.
+    /// </summary>
+    internal static bool IsArchiveReadThrough(DateTime frontier)
+    {
+        var fileNames = GetFileNames(OldestAvailableDate);
+        var index = fileNames.IndexOf(FileNameOf(frontier));
+        return index >= 0 && fileNames.Skip(index + 1).All(IsRecentFtdFile);
     }
 
     internal static bool SweepHasBacklog(IReadOnlyList<string> requested, string lastCompleted) =>

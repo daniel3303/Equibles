@@ -127,6 +127,10 @@ public class HoldingsScraperWorker : BaseScraperWorker
         // issuer that lists it today.
         await TransferListedCusips(stoppingToken);
 
+        // After the transfer: a number of another issuer's fund moves there with its positions,
+        // and only what belongs to no tracked issuer is withdrawn.
+        await WithdrawReusedSymbolClaims(stoppingToken);
+
         // Before the walk, so a replay finds each stored position under its current label.
         await ConvergeHoldingLabels(stoppingToken);
 
@@ -287,7 +291,8 @@ public class HoldingsScraperWorker : BaseScraperWorker
         var realRows = rows.Where(r =>
                 r.FileName != Holdings.Data.Models.ProcessedDataSet.BackfillGuardFileName
                 && r.FileName != Holdings.Data.Models.ProcessedDataSet.RescanPendingFileName
-                && r.FileName != Holdings.Data.Models.ProcessedDataSet.RealtimeReplayPendingFileName
+                && r.FileName != Holdings.Data.Models.ProcessedDataSet.RescanCatchUpFileName
+                && !Holdings.Data.Models.ProcessedDataSet.RealtimeReplayMarkers.Contains(r.FileName)
             )
             .ToList();
 
@@ -355,10 +360,11 @@ public class HoldingsScraperWorker : BaseScraperWorker
             cancellationToken
         );
         var rows = await dataSets.GetAll().ToListAsync(cancellationToken);
-        var pending = rows.FirstOrDefault(r =>
-            r.FileName == Holdings.Data.Models.ProcessedDataSet.RealtimeReplayPendingFileName
-        );
-        if (pending == null)
+        var pending = rows.Where(r =>
+                Holdings.Data.Models.ProcessedDataSet.RealtimeReplayMarkers.Contains(r.FileName)
+            )
+            .ToList();
+        if (pending.Count == 0)
             return;
 
         var latestBulkEnd = rows.Where(r =>
@@ -382,7 +388,8 @@ public class HoldingsScraperWorker : BaseScraperWorker
             .GetAll()
             .Where(f => f.CreationTime >= since)
             .ExecuteDeleteAsync(cancellationToken);
-        dataSets.Delete(pending);
+        foreach (var marker in pending)
+            dataSets.Delete(marker);
         await dataSets.SaveChanges();
         await transaction.CommitAsync(cancellationToken);
 
@@ -391,6 +398,22 @@ public class HoldingsScraperWorker : BaseScraperWorker
             "Bulk replay finished; reopened realtime filings from {From:yyyy-MM-dd}",
             replayFrom
         );
+    }
+
+    private async Task WithdrawReusedSymbolClaims(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            await scope
+                .ServiceProvider.GetRequiredService<ReusedSymbolClaimService>()
+                .Reconcile(cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // Maintenance, not ingestion: the next cycle reads the claims again.
+            Logger.LogWarning(exception, "Reused-symbol claim pass failed");
+        }
     }
 
     private async Task TransferListedCusips(CancellationToken cancellationToken)
@@ -519,7 +542,15 @@ public class HoldingsScraperWorker : BaseScraperWorker
         await using var scope = ScopeFactory.CreateAsyncScope();
         var repo = scope.ServiceProvider.GetRequiredService<ProcessedDataSetRepository>();
 
-        if (await repo.GetAll().AnyAsync(cancellationToken))
+        // The catch-up row says nothing of whether history was ever seeded or imported.
+        if (
+            await repo.GetAll()
+                .AnyAsync(
+                    row =>
+                        row.FileName != Holdings.Data.Models.ProcessedDataSet.RescanCatchUpFileName,
+                    cancellationToken
+                )
+        )
             return;
         if (fileNames.Count <= 1)
             return;

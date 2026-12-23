@@ -200,7 +200,7 @@ public class ShortDataTools
 
     [McpServerTool(Name = "GetShortInterest", Title = "Short Interest History", ReadOnly = true)]
     [Description(
-        "Get bi-monthly short interest history for a stock or ETF listing. A US ticker reads FINRA: per settlement date, the short position, change from the previous settlement, average daily volume and days to cover; share counts are on today's split basis, days to cover as reported (capped at 999.99). MIC:TICKER outside the US reads the regimes covered for that listing, each in its own section, never added together, and says so where none is. High days to cover (>5) suggests a potential short squeeze; for % of shares outstanding and a squeeze ranking use GetShortSqueezeScores, for the market-wide latest settlement GetShortInterestSnapshot. For US primary operating-company stocks only, a model estimate of the settlement FINRA has not published yet may follow BELOW the table; never present it as a FINRA figure."
+        "Get bi-monthly short interest history for a stock or ETF listing. A US ticker reads FINRA: per settlement date, the short position, change from the previous settlement, average daily volume and days to cover; share counts are on today's split basis, days to cover as reported (capped at 999.99). A foreign company's US over-the-counter line (NSRGY or OTCM:NSRGY) reads FINRA too, in units of that US line as reported, not split-restated. MIC:TICKER outside the US reads the regimes covered for that listing, each in its own section, never added together, and says so where none is. High days to cover (>5) suggests a potential short squeeze; for % of shares outstanding and a squeeze ranking use GetShortSqueezeScores, for the market-wide latest settlement GetShortInterestSnapshot. For US primary operating-company stocks only, a model estimate of the settlement FINRA has not published yet may follow BELOW the table; never present it as a FINRA figure."
     )]
     public Task<string> GetShortInterest(
         [Description(
@@ -476,7 +476,7 @@ public class ShortDataTools
                     return "No short interest data available.";
 
                 var query = _shortInterestRepository
-                    .GetBySettlementDate(latestDate)
+                    .GetUsBySettlementDate(latestDate)
                     .Include(s => s.Listing.Security.Issuer.Presentation.Listing)
                     .Include(s => s.Listing.Security.Issuer.Presentation.PreviousListing)
                     .Where(s => s.DaysToCover != null)

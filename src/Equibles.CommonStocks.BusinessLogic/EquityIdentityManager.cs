@@ -293,19 +293,14 @@ public class EquityIdentityManager
                 .ToListAsync()
         );
 
-        var recorded = 0;
-        foreach (var cusip in candidates.Where(c => !taken.Contains(c)))
-        {
-            _commonStockRepository.AddCusipAlias(
-                new EquityIssuerCusipAlias { EquityIssuerId = commonStock.Id, Cusip = cusip }
-            );
-            recorded++;
-        }
-
-        if (recorded == 0)
+        var untaken = candidates.Where(c => !taken.Contains(c)).ToList();
+        if (untaken.Count == 0)
         {
             return 0;
         }
+
+        await AddRetiredCusips(commonStock, untaken);
+        var recorded = untaken.Count;
 
         var resolvedBefore = await ResolveCusips(commonStock.Id);
         await _commonStockRepository.SaveChanges();
@@ -356,11 +351,27 @@ public class EquityIdentityManager
     /// lines filed under the newly-resolvable CUSIP, and the consumer queues a rescan of
     /// those archives for the CUSIPs the event names.
     /// </para>
+    /// <para>
+    /// <paramref name="refuse"/> gets the exact pairs about to be stored and returns the CUSIPs not
+    /// to store. It runs under the CUSIP identity lock, so what it reads cannot change before the
+    /// commit, and never sees a pair this method would reject anyway.
+    /// </para>
+    /// <para>
+    /// <paramref name="heldElsewhere"/> gets the pairs left out because another issuer already holds
+    /// the number, with that issuer, so the caller can say what stayed unrecorded.
+    /// </para>
     /// </summary>
     public async Task<int> RecordListedTickerCusips(
         EquityIssuer commonStock,
         IReadOnlyCollection<(string ListedTicker, string Cusip)> candidates,
-        IReadOnlyCollection<string> authoritativeHistoricalTickers = null
+        IReadOnlyCollection<string> authoritativeHistoricalTickers = null,
+        Func<
+            IReadOnlyCollection<(string ListedTicker, string Cusip)>,
+            Task<IReadOnlySet<string>>
+        > refuse = null,
+        Action<
+            IReadOnlyCollection<(string ListedTicker, string Cusip, Guid HeldBy)>
+        > heldElsewhere = null
     )
     {
         ArgumentNullException.ThrowIfNull(commonStock);
@@ -418,33 +429,54 @@ public class EquityIdentityManager
 
         await using var transaction = await _commonStockRepository.BeginCusipIdentityWrite();
         var candidateCusips = cleaned.Select(c => c.Cusip).ToList();
-        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        taken.UnionWith(
+        var taken = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
+        void Take(IEnumerable<KeyValuePair<string, Guid>> held)
+        {
+            foreach (var (cusip, holder) in held)
+                taken.TryAdd(cusip, holder);
+        }
+        Take(
             await _commonStockRepository
                 .GetListedCusips()
                 .Where(l => candidateCusips.Contains(l.Cusip.ToUpper()))
-                .Select(l => l.Cusip)
+                .Select(l => new KeyValuePair<string, Guid>(l.Cusip, l.EquityIssuerId))
                 .ToListAsync()
         );
-        taken.UnionWith(
+        Take(
             await _commonStockRepository
                 .GetCusipAliases()
                 .Where(a => candidateCusips.Contains(a.Cusip.ToUpper()))
-                .Select(a => a.Cusip)
+                .Select(a => new KeyValuePair<string, Guid>(a.Cusip, a.EquityIssuerId))
                 .ToListAsync()
         );
-        taken.UnionWith(
+        Take(
             await _commonStockRepository
                 .GetSecurities()
                 .Where(security =>
                     security.Cusip != null && candidateCusips.Contains(security.Cusip.ToUpper())
                 )
-                .Select(security => security.Cusip)
+                .Select(security => new KeyValuePair<string, Guid>(
+                    security.Cusip,
+                    security.EquityIssuerId
+                ))
                 .ToListAsync()
         );
 
+        var storable = cleaned.Where(c => !taken.ContainsKey(c.Cusip)).ToList();
+        var elsewhere = cleaned
+            .Where(c => taken.TryGetValue(c.Cusip, out var holder) && holder != commonStock.Id)
+            .Select(c => (c.Ticker, c.Cusip, taken[c.Cusip]))
+            .ToList();
+        if (elsewhere.Count > 0)
+            heldElsewhere?.Invoke(elsewhere);
+        if (refuse != null && storable.Count > 0)
+        {
+            var refused = await refuse(storable);
+            storable.RemoveAll(c => refused.Contains(c.Cusip));
+        }
+
         var recorded = 0;
-        foreach (var candidate in cleaned.Where(c => !taken.Contains(c.Cusip)))
+        foreach (var candidate in storable)
         {
             _commonStockRepository.AddListedCusip(
                 new EquityListingCusipEvidence
@@ -1290,8 +1322,30 @@ public class EquityIdentityManager
                 .AnyAsync(listing => listing.Cusip.ToUpper() == normalized);
         if (!alreadyClaimed)
         {
+            await AddRetiredCusips(commonStock, [normalized]);
+        }
+    }
+
+    // Records which security carried each number and when the fails archive saw it trade. The proof
+    // stays empty: this caller has not judged the number with the handover rule.
+    private async Task AddRetiredCusips(
+        EquityIssuer commonStock,
+        IReadOnlyCollection<string> cusips
+    )
+    {
+        var settled = await _commonStockRepository.GetCusipSettlementDates(cusips);
+        foreach (var cusip in cusips)
+        {
+            var dates = settled.GetValueOrDefault(cusip);
             _commonStockRepository.AddCusipAlias(
-                new EquityIssuerCusipAlias { EquityIssuerId = commonStock.Id, Cusip = normalized }
+                new EquityIssuerCusipAlias
+                {
+                    EquityIssuerId = commonStock.Id,
+                    Cusip = cusip,
+                    EquitySecurityId = commonStock.Presentation.Listing.Security.Id,
+                    FirstSettledOn = dates?.FirstSettledOn,
+                    LastSettledOn = dates?.LastSettledOn,
+                }
             );
         }
     }

@@ -25,6 +25,44 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     private static readonly Expression<Func<InstitutionalHolding, bool>> Is13F = h =>
         h.FilingType == FilingType.Form13F;
 
+    /// <summary>
+    /// The titles of class 13F filers gave each (issuer, CUSIP) pair, upper-cased, with the distinct
+    /// filers behind each, over the pair's newest <paramref name="newestPositions"/> positions. The
+    /// two lists pair up by position, and every CUSIP is upper case.
+    /// </summary>
+    public Task<List<ClassTitleFilers>> Get13FClassTitles(
+        IReadOnlyCollection<Guid> issuerIds,
+        IReadOnlyCollection<string> cusips,
+        int newestPositions,
+        CancellationToken cancellationToken
+    )
+    {
+        // Each pair is its own index lookup. One join over all pairs reads whole issuers, and a mega
+        // cap's full history alone takes most of a minute, hence the limit.
+        var issuers = issuerIds.ToArray();
+        var numbers = cusips.ToArray();
+        return DbContext
+            .Database.SqlQuery<ClassTitleFilers>(
+                $"""
+                SELECT pair.issuer AS "EquityIssuerId", pair.cusip AS "Cusip", title."Title", title."Filers"
+                FROM unnest({issuers}::uuid[], {numbers}::text[]) AS pair(issuer, cusip)
+                CROSS JOIN LATERAL (
+                    SELECT upper(btrim(coalesce(position."TitleOfClass", ''))) AS "Title",
+                        count(DISTINCT position."InstitutionalHolderId")::int AS "Filers"
+                    FROM (
+                        SELECT "TitleOfClass", "InstitutionalHolderId"
+                        FROM "InstitutionalHolding"
+                        WHERE "EquityIssuerId" = pair.issuer AND upper("Cusip") = pair.cusip
+                            AND "FilingType" = {(int)FilingType.Form13F}
+                        ORDER BY "ReportDate" DESC LIMIT {newestPositions}
+                    ) AS position
+                    GROUP BY 1
+                ) AS title
+                """
+            )
+            .ToListAsync(cancellationToken);
+    }
+
     public IQueryable<InstitutionalHolding> GetByStock(EquityIssuer stock, DateOnly reportDate)
     {
         return GetAll().Where(h => h.EquityIssuerId == stock.Id && h.ReportDate == reportDate);
