@@ -242,6 +242,56 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Convert_FreshListReportsABankruptcy_MovesNothingAndStoresIt()
+    {
+        var company = Renamed();
+        Claim(company, "OLD", company.Old);
+        await SaveSeedAndJudge();
+        (await Verdict(company.Old)).BankruptcyCheckedThrough.Should().NotBeNull();
+        _edgar
+            .GetCompanyFilings(default, default, default, default)
+            .ReturnsForAnyArgs([BankruptcyReport()]);
+        var before = await Identities();
+
+        (await Convert()).Should().Be(0);
+
+        (await Identities()).Should().Equal(before);
+        var verdict = await Verdict(company.Old);
+        verdict.Reason.Should().Be(CusipHandoverReason.Bankruptcy);
+        verdict.BankruptcyOn.Should().Be(OldLast);
+    }
+
+    [Fact]
+    public async Task Convert_CikJoinedDuringTheRead_ReadsItsListToo()
+    {
+        const string joined = "0000000077";
+        var company = Renamed();
+        Claim(company, "OLD", company.Old);
+        await SaveSeedAndJudge();
+        // The first CIK's list is clean; only the one that joins meanwhile reports the bankruptcy.
+        _edgar
+            .GetCompanyFilings(default, default, default, default)
+            .ReturnsForAnyArgs(async call =>
+            {
+                if (call.ArgAt<string>(0) == joined)
+                    return [BankruptcyReport()];
+                await using var edit = _fixture.CreateDbContext();
+                await edit.Set<EquityIssuer>()
+                    .Where(row => row.Id == company.Id)
+                    .ExecuteUpdateAsync(row =>
+                        row.SetProperty(issuer => issuer.SecondaryCiks, new List<string> { joined })
+                    );
+                return [];
+            });
+        var before = await Identities();
+
+        (await Convert()).Should().Be(0);
+
+        (await Identities()).Should().Equal(before);
+        (await Verdict(company.Old)).Reason.Should().Be(CusipHandoverReason.Bankruptcy);
+    }
+
+    [Fact]
     public async Task Convert_NextNumberMovedToAnotherIssuer_MovesNothingAndStoresWhy()
     {
         var company = Renamed(changedNumberFirst: true);

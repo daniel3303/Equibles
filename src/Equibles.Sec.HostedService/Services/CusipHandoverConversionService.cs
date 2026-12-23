@@ -265,7 +265,8 @@ public class CusipHandoverConversionService
         CancellationToken cancellationToken
     )
     {
-        var reads = new List<BankruptcyListRead>();
+        // Only lists read in this attempt count; a stored clearance can predate a CIK of the issuer.
+        var reads = new List<(IReadOnlyList<string> Ciks, BankruptcyListRead List)>();
         while (true)
         {
             Judgement judged = null;
@@ -320,7 +321,9 @@ public class CusipHandoverConversionService
             }
             if (reads.Count == MaximumListReads)
                 return false;
-            reads.Add(await _filingLists.ReadBankruptcies(judged.Ciks, needed.Value));
+            reads.Add(
+                (judged.Ciks, await _filingLists.ReadBankruptcies(judged.Ciks, needed.Value))
+            );
         }
     }
 
@@ -329,7 +332,7 @@ public class CusipHandoverConversionService
         IServiceProvider services,
         Guid issuerId,
         IReadOnlyList<NumberKey> numbers,
-        IReadOnlyCollection<BankruptcyListRead> reads,
+        IReadOnlyCollection<(IReadOnlyList<string> Ciks, BankruptcyListRead List)> reads,
         CancellationToken cancellationToken
     )
     {
@@ -343,16 +346,15 @@ public class CusipHandoverConversionService
         if (held.Count == 0)
             return new(new Dictionary<NumberKey, CusipHandoverDecision>(), null, []);
 
-        var stored = await services
-            .GetRequiredService<CusipHandoverVerdictRepository>()
-            .GetByIssuer(issuerId)
-            .AsNoTracking()
-            .ToListAsync(cancellationToken);
+        var issuer = directory.Issuers[issuerId];
         var evidence = (await loader.LoadEvidence(directory, [issuerId], cancellationToken))[
             issuerId
         ] with
         {
-            BankruptcyReads = [.. CusipHandoverStoredReads.Bankruptcies(stored), .. reads],
+            BankruptcyReads =
+            [
+                .. reads.Where(read => issuer.IsWholeFor(read.Ciks)).Select(read => read.List),
+            ],
         };
         var decisions = held.ToDictionary(
             row => row,
@@ -379,7 +381,7 @@ public class CusipHandoverConversionService
                 ))
                 .ToList()
             : null;
-        return new(decisions, predecessors, directory.Issuers[issuerId].Ciks);
+        return new(decisions, predecessors, issuer.Ciks);
     }
 
     private async Task StoreVerdicts(
