@@ -1,5 +1,6 @@
 using System.Text;
 using AngleSharp.Dom;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 

@@ -1,6 +1,7 @@
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 

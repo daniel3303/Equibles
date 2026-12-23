@@ -1,8 +1,7 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Sec.Data.Models;
-using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.HostedService.Services;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
@@ -77,23 +76,65 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
         types[notReadInFull.Id].Should().Be(ListedSecurityType.Other);
     }
 
+    // One issuer's fully read "Common" proves the security that symbol is on, and no other: not a sibling
+    // stamped by an older filing, one whose row was withdrawn, or one stamped under a symbol it left.
+    [Fact]
+    public async Task Apply_CommonReadInFullForOneSecurity_NeverStampsAnotherOfTheSameIssuer()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "4",
+            Ticker: "FULL",
+            SecondaryTickers: ["PART", "GONE", "NEWSYM"]
+        );
+        foreach (var security in issuer.Securities)
+        {
+            security.RegistrationType = ListedSecurityType.Other;
+            security.RegistrationTitle = "Common";
+        }
+        var full = issuer.Presentation.Listing.EquitySecurityId;
+        DbContext.Add(issuer);
+        SeedCommonCover(issuer, "FULL", BareCommonTitle.ReadInFullVersion);
+        SeedCommonCover(issuer, "PART", BareCommonTitle.ReadInFullVersion - 1);
+        SeedCommonCover(issuer, "OLDSYM", BareCommonTitle.ReadInFullVersion);
+        await DbContext.SaveChangesAsync();
+
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(1);
+
+        await using var verify = Fixture.CreateDbContext();
+        (
+            await verify
+                .Set<EquitySecurity>()
+                .Where(security => security.RegistrationType == ListedSecurityType.CommonShares)
+                .Select(security => security.Id)
+                .ToListAsync()
+        )
+            .Should()
+            .Equal(full);
+    }
+
+    // The filing's version vouches for its row only when every captured copy of it was read in full.
+    [Fact]
+    public async Task Apply_AnotherCopyOfTheFilingNotReadInFull_KeepsTheStoredKind()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "5",
+            Ticker: "TWICE",
+            ListedSecurityType: ListedSecurityType.Other,
+            ListedSecurityTitle: "Common"
+        );
+        DbContext.Add(issuer);
+        SeedCommonCover(issuer, "TWICE", BareCommonTitle.ReadInFullVersion);
+        DbContext.Add(
+            CoverFilingSeed.Create(issuer.Id, "5-TWICE", BareCommonTitle.ReadInFullVersion - 1)
+        );
+        await DbContext.SaveChangesAsync();
+
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+    }
+
     private void SeedCommonCover(EquityIssuer issuer, string symbol, int version)
     {
-        var filing = new Document
-        {
-            EquityIssuerId = issuer.Id,
-            Content = new Equibles.Media.Data.Models.File
-            {
-                Name = "filing",
-                Extension = "txt",
-                ContentType = "text/plain",
-            },
-            DocumentType = DocumentType.EightK,
-            ReportingDate = new DateOnly(2026, 4, 15),
-            ReportingForDate = new DateOnly(2026, 4, 15),
-            AccessionNumber = $"{issuer.Cik}-26-1",
-            XbrlFactsVersion = version,
-        };
+        var filing = CoverFilingSeed.Create(issuer.Id, $"{issuer.Cik}-{symbol}", version);
         DbContext.Add(filing);
         DbContext.Add(
             new IssuerSecurityRegistration

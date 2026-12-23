@@ -7,6 +7,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Services;
@@ -149,22 +150,52 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
     }
 
     // The re-read cannot find the title's end: the stored first part is withdrawn, the filing's symbol stays as
-    // evidence, and the re-stamp never takes the part for a share.
+    // evidence, and the re-stamp never takes the part for a share. The filing's other stored row is complete
+    // and stays.
     [Fact]
     public async Task Extract_StoredFirstFragmentOfABrokenTitle_IsWithdrawnAndNeverRestamped()
     {
         var (stock, document) = await SeedTruncatedTitle("");
+        DbContext.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = stock.Id,
+                TradingSymbol = "ACMEN",
+                Title = "6.5% Notes due 2030",
+                AccessionNumber = document.AccessionNumber,
+                FiledDate = document.ReportingDate,
+            }
+        );
+        await DbContext.SaveChangesAsync(CancellationToken.None);
 
         await ExtractAndStamp(document);
         (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
 
-        (await DbContext.Set<IssuerSecurityRegistration>().AnyAsync()).Should().BeFalse();
+        (await DbContext.Set<IssuerSecurityRegistration>().Select(row => row.Title).ToListAsync())
+            .Should()
+            .Equal("6.5% Notes due 2030");
         (await DbContext.Set<EquityIssuerTickerEvidence>().Select(row => row.Ticker).ToListAsync())
             .Should()
             .Equal("ACME");
         (await ReloadStock(stock))
             .Presentation.Listing.Security.RegistrationType.Should()
             .Be(ListedSecurityType.Other);
+    }
+
+    // The filing's new version may vouch only for rows this read found, even when it finds no title at all.
+    [Fact]
+    public async Task Extract_StoredCommonTheFilingNoLongerStates_IsWithdrawn()
+    {
+        var (_, document) = await SeedTruncatedTitle("");
+        document.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
+            System.Text.Encoding.UTF8.GetBytes(CoverEnvelope())
+        );
+        await DbContext.SaveChangesAsync(CancellationToken.None);
+
+        await ExtractAndStamp(document);
+
+        (await DbContext.Set<IssuerSecurityRegistration>().AnyAsync()).Should().BeFalse();
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
     }
 
     // Reading another of the issuer's filings must not settle a title that filing did not state.

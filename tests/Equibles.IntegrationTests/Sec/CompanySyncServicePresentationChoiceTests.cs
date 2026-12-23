@@ -9,6 +9,7 @@ using Equibles.Integrations.Sec.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Prices.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.HostedService.Services;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
@@ -165,6 +166,35 @@ public class CompanySyncServicePresentationChoiceTests : ParadeDbMcpTestBase
             AdjustedClose = 10m,
             Volume = 1_000,
         };
+
+    // The sibling filed as "Common" wins as the common share only once its filing was read in full.
+    [Theory]
+    [InlineData(BareCommonTitle.ReadInFullVersion, "BEAT")]
+    [InlineData(BareCommonTitle.ReadInFullVersion - 1, "BEATX")]
+    public async Task FiledWarrantPresentation_CommonTitle_CountsOnlyWhenReadInFull(
+        int version,
+        string presented
+    )
+    {
+        var existing = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0001779372",
+            Ticker: "BEATW",
+            Name: "Heartbeam, Inc.",
+            SecondaryTickers: ["BEATX", "BEAT"]
+        );
+        var common = Registration(existing.Id, "BEAT", "Common");
+        DbContext.Add(existing);
+        DbContext.AddRange(Registration(existing.Id, "BEATW", "Warrant"), common);
+        DbContext.Add(CoverFilingSeed.Create(existing.Id, common.AccessionNumber, version));
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        await BuildSut(["BEATW", "BEATX", "BEAT"]).SyncCompaniesFromSecApi();
+
+        await using var verify = Fixture.CreateDbContext();
+        var issuer = await verify.Set<EquityIssuer>().AsNoTracking().SingleAsync();
+        issuer.Presentation.Listing.Ticker.Should().Be(presented);
+    }
 
     private static IssuerSecurityRegistration Registration(
         Guid issuerId,

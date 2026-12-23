@@ -13,6 +13,7 @@ using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
@@ -1035,15 +1036,17 @@ public class XbrlFactExtractionService
                 && !string.IsNullOrWhiteSpace(listing.Title)
             )
             .ToList();
-        // The filing names these symbols but its title for them breaks off, so a row an earlier version stored
-        // from it may hold the first part alone and is withdrawn below.
+        // The filing names these symbols but its title for them breaks off.
         var untitledSymbols = listings
             .Where(listing => listing.IsTitleIncomplete)
             .Select(listing => NormalizeTradingSymbol(listing.TradingSymbol))
             .Where(symbol => symbol != null)
             .ToList();
-        if (titled.Count == 0 && untitledSymbols.Count == 0)
+        if (titled.Count == 0)
+        {
+            await WithdrawTitlesNotReadInFull(document, untitledSymbols, cancellationToken);
             return;
+        }
 
         using var scope = _scopeFactory.CreateScope();
         var listedRepository =
@@ -1147,11 +1150,16 @@ public class XbrlFactExtractionService
             if (existingBySymbol.TryGetValue(symbol, out var row))
             {
                 // A filing of the same day yields to the greater accession, so read order never picks the row.
+                // The filing's own row is always rewritten, so its version never vouches for an earlier read.
                 if (
-                    document.ReportingDate < row.FiledDate
-                    || (
-                        document.ReportingDate == row.FiledDate
-                        && string.CompareOrdinal(document.AccessionNumber, row.AccessionNumber) < 0
+                    row.AccessionNumber != document.AccessionNumber
+                    && (
+                        document.ReportingDate < row.FiledDate
+                        || (
+                            document.ReportingDate == row.FiledDate
+                            && string.CompareOrdinal(document.AccessionNumber, row.AccessionNumber)
+                                < 0
+                        )
                     )
                 )
                     continue;
@@ -1184,14 +1192,9 @@ public class XbrlFactExtractionService
             && (
                 tickerRow.AccessionNumber == document.AccessionNumber
                 || !BareCommonTitle.Is(tickerRow.Title)
-                || await BareCommonTitle
-                    .ReadInFull(
-                        listedRepository.GetByIssuerId(issuer.Id),
-                        scope
-                            .ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
-                            .Set<Document>()
-                    )
-                    .AnyAsync(row => row.TradingSymbol == tickerSymbol, cancellationToken)
+                || await listedRepository
+                    .GetCommonTitlesReadInFull()
+                    .AnyAsync(row => row.Id == tickerRow.Id, cancellationToken)
             )
         )
         {
@@ -1202,6 +1205,40 @@ public class XbrlFactExtractionService
         }
 
         await listedRepository.SaveChanges();
+    }
+
+    // A cover without one whole title is no evidence against the rows stored from it, except those it may have
+    // been cut to: a symbol whose title breaks off here, and a "Common" this read no longer finds. Once the
+    // filing carries the new version such a row would pass as read in full.
+    private async Task WithdrawTitlesNotReadInFull(
+        Document document,
+        List<string> untitledSymbols,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var registrations = new IssuerSecurityRegistrationRepository(
+            scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
+        );
+        var fromThisFiling = await registrations
+            .GetByIssuerId(document.EquityIssuerId)
+            .Where(row => row.AccessionNumber == document.AccessionNumber)
+            .ToListAsync(cancellationToken);
+        var withdrawn = fromThisFiling
+            .Where(row =>
+                untitledSymbols.Contains(row.TradingSymbol) || BareCommonTitle.Is(row.Title)
+            )
+            .ToList();
+        if (withdrawn.Count == 0)
+            return;
+        registrations.Delete(withdrawn);
+        await RearmOtherStatements(
+            scope,
+            document,
+            withdrawn.Select(row => row.TradingSymbol).ToList(),
+            cancellationToken
+        );
+        await registrations.SaveChanges();
     }
 
     /// <summary>

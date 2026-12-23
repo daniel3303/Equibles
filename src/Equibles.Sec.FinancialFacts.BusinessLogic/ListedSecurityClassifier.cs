@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 

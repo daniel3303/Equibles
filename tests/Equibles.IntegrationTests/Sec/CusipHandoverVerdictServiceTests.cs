@@ -12,6 +12,7 @@ using Equibles.Integrations.Sec.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
@@ -129,6 +130,29 @@ public class CusipHandoverVerdictServiceTests : IAsyncLifetime
         (await Refresh()).Should().BeFalse();
 
         (await Verdicts()).Should().BeEmpty();
+    }
+
+    // A stored "Common" says what a number was only once its own filing was read in full.
+    [Theory]
+    [InlineData(BareCommonTitle.ReadInFullVersion, true)]
+    [InlineData(BareCommonTitle.ReadInFullVersion - 1, false)]
+    public async Task Refresh_CommonTitle_NamesTheClassOnlyWhenReadInFull(int version, bool named)
+    {
+        await Seed(archiveRead: true);
+        await using (var context = _fixture.CreateDbContext())
+        {
+            var row = await context
+                .Set<IssuerSecurityRegistration>()
+                .SingleAsync(row => row.TradingSymbol == "RTS");
+            row.Title = "Common";
+            context.Add(CoverFilingSeed.Create(_issuerId, row.AccessionNumber, version));
+            await context.SaveChangesAsync();
+        }
+
+        await Refresh();
+
+        var oldClass = (await Verdicts()).Single(row => row.Cusip == RetiredCusip).OldClass ?? "";
+        oldClass.StartsWith("common").Should().Be(named);
     }
 
     [Fact]

@@ -9,6 +9,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Xunit;
 
@@ -246,6 +247,13 @@ public class DividendToolsTests : ParadeDbMcpTestBase
     {
         var stock = await SeedStock("BHF", "Brighthouse Financial, Inc.");
         await SeedRegistration(stock, "BHF", title);
+        DbContext.Add(
+            CoverFilingSeed.Create(
+                stock.Id,
+                "0000000000-26-000001",
+                BareCommonTitle.ReadInFullVersion
+            )
+        );
         await SeedFact(stock, "Revenues", 8_000_000_000m);
         if (preferredOnly)
         {
@@ -289,6 +297,8 @@ public class DividendToolsTests : ParadeDbMcpTestBase
     [InlineData(
         "Depositary Shares, each representing a 1/1,000th interest in a share of 6.600% Non-Cumulative Preferred Stock, Series A"
     )]
+    // A stored "Common" whose filing was not read in full may be the start of "Common Units".
+    [InlineData("Common")]
     [InlineData(null)]
     public async Task GetDividendHistory_LineNotRegisteredAsCommonShares_IsMarked(string title)
     {

@@ -1,7 +1,7 @@
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Models;
 
-namespace Equibles.Sec.FinancialFacts.BusinessLogic;
+namespace Equibles.Sec.FinancialFacts.Data.Registrations;
 
 /// <summary>
 /// The registered title that is the one word "Common". It names a share only when the filing says nothing
@@ -23,7 +23,11 @@ public static class BareCommonTitle
         securityTitle != null
         && securityTitle.Trim().Equals("Common", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The stored cover rows with this title whose own filing was read in full.</summary>
+    /// <summary>
+    /// The stored rows with this title whose own filing was read in full. Each row proves the title of its own
+    /// issuer and symbol only. A filing kept in several captured copies counts once all of them were read,
+    /// since the row does not say which copy it came from.
+    /// </summary>
     public static IQueryable<IssuerSecurityRegistration> ReadInFull(
         IQueryable<IssuerSecurityRegistration> registrations,
         IQueryable<Document> documents
@@ -36,6 +40,13 @@ public static class BareCommonTitle
                 && document.AccessionNumber == row.AccessionNumber
                 && document.EquityIssuerId == row.EquityIssuerId
                 && document.XbrlFactsVersion >= ReadInFullVersion
+            )
+            && !documents.Any(document =>
+                document.AccessionNumber != null
+                && document.AccessionNumber == row.AccessionNumber
+                && document.EquityIssuerId == row.EquityIssuerId
+                && document.XbrlStatus == XbrlCaptureStatus.Captured
+                && document.XbrlFactsVersion < ReadInFullVersion
             )
         );
 }

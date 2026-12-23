@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.Contracts;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Microsoft.EntityFrameworkCore;
 
@@ -155,12 +156,19 @@ public class FiledDividendEvidence : IFiledDividendEvidence
         var identity = TickerNormalizer.NormalizeIdentity(usSymbol);
         if (identity == null)
             return false;
-        var title = await _registrations
+        var row = await _registrations
             .GetByIssuerId(equityIssuerId)
             .Where(row => row.TradingSymbol == identity)
-            .Select(row => row.Title)
+            .Select(row => new { row.Id, row.Title })
             .FirstOrDefaultAsync(cancellationToken);
-        return title != null
-            && ListedSecurityClassifier.Classify(title) == ListedSecurityType.CommonShares;
+        if (row == null)
+            return false;
+        var isReadInFull =
+            BareCommonTitle.Is(row.Title)
+            && await _registrations
+                .GetCommonTitlesReadInFull()
+                .AnyAsync(proven => proven.Id == row.Id, cancellationToken);
+        return StoredRegistrationTitle.Classify(row.Title, isReadInFull)
+            == ListedSecurityType.CommonShares;
     }
 }
