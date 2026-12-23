@@ -420,9 +420,10 @@ public class ShortInterestImportServiceOverTheCounterTests : ParadeDbMcpTestBase
 
     private async Task<string> VolumeScope()
     {
-        var (lines, _) = await new TickerMapService(
-            Scope()
-        ).BuildUnfilteredNativeListed(CancellationToken.None, StringComparer.Ordinal);
+        var (lines, _) = await new TickerMapService(Scope()).BuildUnfilteredNativeListed(
+            CancellationToken.None,
+            StringComparer.Ordinal
+        );
         return FinraImportScope.ResolveListingImportScope(lines, []);
     }
 
@@ -456,8 +457,7 @@ public class ShortInterestImportServiceOverTheCounterTests : ParadeDbMcpTestBase
             Ticker: $"H{++_cik}",
             Name: $"{ticker} home company",
             MarketCountryCode: "CH",
-            MarketIdentifierCode: "XSWX",
-            IdentityState: EquityIdentityState.Verified
+            MarketIdentifierCode: "XSWX"
         );
         var security = new EquitySecurity
         {
@@ -473,6 +473,9 @@ public class ShortInterestImportServiceOverTheCounterTests : ParadeDbMcpTestBase
             MarketCountryCode = "QY",
             MarketIdentifierCode = "OTCM",
             IdentityState = state,
+            TradingCurrency = "USD",
+            QuoteUnitMultiplier = 1m,
+            IdentitySourceUrl = "https://venue.test/listing",
         };
         security.Listings.Add(listing);
         issuer.Securities.Add(security);
