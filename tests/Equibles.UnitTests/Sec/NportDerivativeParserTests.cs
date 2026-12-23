@@ -384,6 +384,36 @@ public class NportDerivativeParserTests
         contract.Notional.Should().BeNull();
     }
 
+    // An index swap files its return leg as "Floating" with no index, or as "Other": neither is a
+    // rate, so the legs are named only where the report identifies both.
+    [Theory]
+    [InlineData("Fixed", null, "Floating", "USD-SOFR", "Swap, receives fixed, pays USD-SOFR")]
+    [InlineData("Floating", "USD-SOFR", "Fixed", null, "Swap, receives USD-SOFR, pays fixed")]
+    [InlineData("Floating", null, "Floating", "FEDL01", "Swap")]
+    [InlineData("Floating", "OBFR01", "Other", null, "Swap")]
+    [InlineData("Fixed", null, "Fixed", null, "Swap")]
+    [InlineData(null, null, null, null, "Swap")]
+    public void SwapName_StatesItsLegsOnlyWhereTheReportIdentifiesBoth(
+        string receives,
+        string receivesIndex,
+        string pays,
+        string paysIndex,
+        string name
+    ) =>
+        NportContract
+            .Read([
+                new NportDerivative
+                {
+                    Category = "SWP",
+                    ReceiveType = receives,
+                    ReceiveFloatingIndex = receivesIndex,
+                    PayType = pays,
+                    PayFloatingIndex = paysIndex,
+                },
+            ])
+            .Name.Should()
+            .Be(name);
+
     [Fact]
     public void DisplayName_KeepsAFiledNameAndSaysWhenTermsAreNotStored()
     {
