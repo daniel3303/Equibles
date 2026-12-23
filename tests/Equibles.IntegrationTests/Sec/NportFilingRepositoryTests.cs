@@ -566,7 +566,7 @@ public class NportFilingRepositoryTests : IDisposable
 
         _repository.Add(CreateFiling(voo.Id, "0000036405-24-000001"));
         _repository.Add(CreateFiling(voo.Id, "0000036405-25-000002"));
-        _repository.Add(CreateFiling(spy.Id, "0000884394-24-000001"));
+        _repository.Add(CreateFiling(spy.Id, "0000884394-24-000001", seriesId: "S000009999"));
         await _repository.SaveChanges();
 
         var result = await _repository
@@ -589,6 +589,34 @@ public class NportFilingRepositoryTests : IDisposable
             .ToListAsync();
 
         result.Should().ContainSingle().Which.SeriesId.Should().Be("S000002277");
+    }
+
+    // A series first discovered through its trust and later crawled through a tracked stock keeps both sets of reports,
+    // while an id-less fund stays with its own registrant.
+    [Fact]
+    public async Task GetSeriesFilings_SeriesUnderTwoRegistrants_ReturnsEveryReport()
+    {
+        EquityIssuer voo = CreateStock("VOO", "0000036405");
+        _dbContext.Set<EquityIssuer>().Add(voo);
+        await _dbContext.SaveChangesAsync();
+        _repository.Add(CreateTrustFiling("36405", "0000036405-23-000001", seriesId: "S000002277"));
+        _repository.Add(CreateFiling(voo.Id, "0000036405-25-000002"));
+        _repository.Add(CreateTrustFiling("36405", "0000036405-25-000003", seriesId: ""));
+        _repository.Add(CreateTrustFiling("99999", "0000099999-25-000004", seriesId: ""));
+        await _repository.SaveChanges();
+
+        var series = await _repository
+            .GetSeriesFilings(voo.Id, registrantCik: null, "S000002277")
+            .ToListAsync();
+        var idless = await _repository
+            .GetSeriesFilings(commonStockId: null, "36405", seriesId: "")
+            .ToListAsync();
+
+        series
+            .Select(f => f.AccessionNumber)
+            .Should()
+            .BeEquivalentTo("0000036405-23-000001", "0000036405-25-000002");
+        idless.Should().ContainSingle().Which.AccessionNumber.Should().Be("0000036405-25-000003");
     }
 
     // A period's amendment or re-file must collapse to the single newest filing, so a fund's

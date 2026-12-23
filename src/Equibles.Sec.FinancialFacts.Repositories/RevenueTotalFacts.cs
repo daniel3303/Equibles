@@ -18,14 +18,16 @@ public static class RevenueTotalFacts
     /// one-year statement and the fact series agree. The evidence is loaded only for the filings that
     /// state two revenue figures for one period, which few issuers have.
     /// </summary>
+    /// <param name="optIn">The host's registration; null, for a host without one, proves nothing.</param>
     public static async Task<RevenueTotals> Load(
+        RevenueTotalsOptIn optIn,
         FinancialFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
         IReadOnlyCollection<Guid> issuerIds,
         CancellationToken cancellationToken = default
     )
     {
-        if (issuerIds.Count == 0)
+        if (optIn == null || issuerIds.Count == 0)
             return RevenueTotals.None;
 
         var revenuePairs = RevenueTotalProof

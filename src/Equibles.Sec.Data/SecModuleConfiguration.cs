@@ -57,6 +57,17 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasFilter("\"SentAt\" IS NULL");
         });
 
+        builder
+            .Entity<SecArchiveProgress>()
+            .Property(e => e.Phase)
+            .HasConversion<string>()
+            .HasMaxLength(32);
+        builder
+            .Entity<SecSubmissionParty>()
+            .Property(e => e.Role)
+            .HasConversion<string>()
+            .HasMaxLength(32);
+
         builder.Entity<Models.Chunks.Chunk>(b =>
         {
             b.Property(e => e.DocumentType).HasConversion(docTypeConversion);
