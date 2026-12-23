@@ -26,7 +26,8 @@ public class HoldingsCusipRescan
     /// <summary>
     /// The issuers whose holders may be incomplete until the request's filings are imported: its
     /// own and the owner, when it was made, of each CUSIP it names. Null when nobody worked them
-    /// out, which reads as any issuer while the request is unscanned.
+    /// out, which reads as any issuer while the request is unscanned. An issuer that had lost a
+    /// CUSIP before the request was made is not among them: its pages wait for no import.
     /// </summary>
     public List<Guid> AffectedIssuerIds { get; set; }
     public DateTime RequestedAt { get; set; } = DateTime.UtcNow;

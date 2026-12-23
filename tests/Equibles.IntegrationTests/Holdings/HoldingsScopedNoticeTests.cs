@@ -1,7 +1,9 @@
 using System.IO.Compression;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.Core.Configuration;
 using Equibles.Data;
+using Equibles.Errors.BusinessLogic;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService;
@@ -14,7 +16,10 @@ using Equibles.Messaging.Contracts.CommonStocks;
 using Equibles.TestSupport;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 
 namespace Equibles.IntegrationTests.Holdings;
@@ -63,6 +68,13 @@ public class HoldingsScopedNoticeTests(ParadeDbFixture fixture) : IAsyncLifetime
                 WorkerName = HoldingsImportCoverage.SweepWorkerName,
                 SweptThrough = DateOnly.FromDateTime(DateTime.UtcNow),
                 UpdatedAt = DateTime.UtcNow,
+            },
+            // Discovery reads the newest days while a rewound sweep is behind.
+            new RealtimeSweepState
+            {
+                WorkerName = HoldingsImportCoverage.DiscoveryWorkerName,
+                SweptThrough = DateOnly.FromDateTime(DateTime.UtcNow),
+                UpdatedAt = DateTime.UtcNow,
             }
         );
         await db.SaveChangesAsync();
@@ -91,6 +103,7 @@ public class HoldingsScopedNoticeTests(ParadeDbFixture fixture) : IAsyncLifetime
     {
         await Request(_changed, ChangedNumber);
         await Scan();
+        await CatchUp();
 
         await using (var db = fixture.CreateDbContext())
         {
@@ -101,7 +114,7 @@ public class HoldingsScopedNoticeTests(ParadeDbFixture fixture) : IAsyncLifetime
         }
         (await Reason(_changed)).Should().Match(Reconciling);
         (await Reason(_owner)).Should().Match(Reconciling);
-        // Neither the scan's realtime marker nor the filings it queued reach another issuer.
+        // The filings it queued reach no other issuer.
         (await Reason(_unrelated))
             .Should()
             .BeNull();
@@ -114,11 +127,57 @@ public class HoldingsScopedNoticeTests(ParadeDbFixture fixture) : IAsyncLifetime
         (await Reason(_owner)).Should().BeNull();
     }
 
+    // The scan reads published archives only: newer filings are read again by the realtime sweep.
+    [Fact]
+    public async Task ScannedRequest_KeepsTheNoticeUntilTheSweepHasReadUpToTheDayOfTheScan()
+    {
+        await Request(_changed, ChangedNumber);
+        await Scan();
+        await Resolve("original");
+        await Resolve("later");
+        await ShouldShowOnlyOnTheNumbersIssuers();
+
+        await RealtimeReplay();
+        await ShouldShowOnlyOnTheNumbersIssuers();
+
+        DateOnly scanned;
+        await using (var db = fixture.CreateDbContext())
+            scanned = DateOnly.FromDateTime(
+                (await db.Set<HoldingsCusipRescan>().SingleAsync()).CompletedAt.Value
+            );
+        await SweepThrough(scanned.AddDays(-1));
+        await ShouldShowOnlyOnTheNumbersIssuers();
+
+        await SweepThrough(scanned);
+        (await Reason(_changed)).Should().BeNull();
+        (await Reason(_owner)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task RequestCompletedWeeksAgo_ShowsNothing()
+    {
+        await using (var db = fixture.CreateDbContext())
+        {
+            db.Add(
+                new HoldingsCusipRescan
+                {
+                    EquityIssuerId = _changed.Id,
+                    AffectedIssuerIds = [_changed.Id, _owner.Id],
+                    CompletedAt = DateTime.UtcNow.AddDays(-21),
+                }
+            );
+            await db.SaveChangesAsync();
+        }
+
+        (await Reason(_changed)).Should().BeNull();
+    }
+
     [Fact]
     public async Task ResolvedFiling_ReopenedForAnotherCause_DoesNotBringTheNoticeBack()
     {
         await Request(_changed, ChangedNumber);
         await Scan();
+        await CatchUp();
         await Resolve("original");
         await Resolve("later");
         await using (var db = fixture.CreateDbContext())
@@ -138,6 +197,7 @@ public class HoldingsScopedNoticeTests(ParadeDbFixture fixture) : IAsyncLifetime
     {
         await Request(_changed, ChangedNumber);
         await Scan();
+        await CatchUp();
         await Resolve("original", attemptedBefore: DateTime.UtcNow.AddHours(-1));
         await Resolve("later", attemptedBefore: DateTime.UtcNow.AddHours(-1));
 
@@ -150,6 +210,7 @@ public class HoldingsScopedNoticeTests(ParadeDbFixture fixture) : IAsyncLifetime
         await Request(_owner, ChangedNumber);
         await Request(_unrelated, OtherNumber);
         await Scan();
+        await CatchUp();
 
         await Resolve("other");
 
@@ -162,6 +223,7 @@ public class HoldingsScopedNoticeTests(ParadeDbFixture fixture) : IAsyncLifetime
     {
         await Request(_changed, ChangedNumber);
         await Scan();
+        await CatchUp();
         await using (var db = fixture.CreateDbContext())
             await new HoldingsImportFailureRepository(db).Record(
                 "original",
@@ -210,11 +272,13 @@ public class HoldingsScopedNoticeTests(ParadeDbFixture fixture) : IAsyncLifetime
     {
         await Request(_changed, ChangedNumber);
         await Scan();
+        await CatchUp();
         // As a new scan rule does: the request starts again from the first archive.
         await using (var db = fixture.CreateDbContext())
             await db.Set<HoldingsCusipRescan>()
                 .ExecuteUpdateAsync(set => set.SetProperty(row => row.ScanRuleVersion, 0));
         await Scan();
+        await CatchUp();
 
         await using var verify = fixture.CreateDbContext();
         (await verify.Set<HoldingsRescanFiling>().CountAsync()).Should().Be(2);
@@ -237,6 +301,7 @@ public class HoldingsScopedNoticeTests(ParadeDbFixture fixture) : IAsyncLifetime
         (await Reason(_unrelated)).Should().Match(Reconciling);
 
         await Scan();
+        await CatchUp();
 
         (await Reason(_unrelated)).Should().BeNull();
         (await Reason(_owner)).Should().Match(Reconciling);
@@ -274,6 +339,48 @@ public class HoldingsScopedNoticeTests(ParadeDbFixture fixture) : IAsyncLifetime
             new HoldingsRealtimeReplaySignal(),
             Substitute.For<ILogger<HoldingsCusipRescanService>>()
         ).Scan(new DateOnly(2020, 1, 1), CancellationToken.None);
+    }
+
+    private async Task ShouldShowOnlyOnTheNumbersIssuers()
+    {
+        (await Reason(_changed)).Should().Match(Reconciling);
+        (await Reason(_owner)).Should().Match(Reconciling);
+        (await Reason(_unrelated)).Should().BeNull();
+    }
+
+    // The worker's own step after a scan: it rewinds the sweep to the day after the last archive.
+    private async Task RealtimeReplay()
+    {
+        await using var services = new ServiceCollection()
+            .AddScoped(_ => fixture.CreateDbContext())
+            .AddScoped<ProcessedDataSetRepository>()
+            .AddScoped<ProcessedFilingRepository>()
+            .AddScoped<RealtimeSweepStateRepository>()
+            .AddSingleton<HoldingsRealtimeReplaySignal>()
+            .BuildServiceProvider();
+        var scopes = services.GetRequiredService<IServiceScopeFactory>();
+        await new HoldingsScraperWorker(
+            Substitute.For<ILogger<HoldingsScraperWorker>>(),
+            scopes,
+            Substitute.For<ErrorReporter>(scopes, Substitute.For<ILogger<ErrorReporter>>()),
+            Options.Create(new WorkerOptions()),
+            new ConfigurationBuilder().Build(),
+            new HoldingsRescanSignal()
+        ).ApplyPendingRealtimeReplay(CancellationToken.None);
+    }
+
+    private async Task SweepThrough(DateOnly day)
+    {
+        await using var db = fixture.CreateDbContext();
+        await db.Set<RealtimeSweepState>()
+            .Where(row => row.WorkerName == HoldingsImportCoverage.SweepWorkerName)
+            .ExecuteUpdateAsync(set => set.SetProperty(row => row.SweptThrough, day));
+    }
+
+    private async Task CatchUp()
+    {
+        await RealtimeReplay();
+        await SweepThrough(DateOnly.FromDateTime(DateTime.UtcNow));
     }
 
     private async Task Resolve(string accession, DateTime? attemptedBefore = null)

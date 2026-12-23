@@ -30,8 +30,8 @@ public class HoldingsCusipRescanRepository(EquiblesFinancialDbContext dbContext)
         );
 
     /// <summary>
-    /// The requests naming an issuer. A merge of issuer records moves only
-    /// <see cref="HoldingsCusipRescan.EquityIssuerId"/>, so it is read beside the stored list.
+    /// The requests naming an issuer. The request's own issuer is read beside the stored list,
+    /// which a request made by an older release lacks.
     /// </summary>
     public IQueryable<HoldingsCusipRescan> GetNaming(Guid equityIssuerId) =>
         GetAll()

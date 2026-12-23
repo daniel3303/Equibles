@@ -48,12 +48,18 @@ public class HoldingsImportCoverage(
                 .AnyAsync(row => row.CompletedAt == null, cancellationToken)
         )
             return Reconciling;
-        return await GetFilingsReason(reportDate, failures.GetWithheld(), cancellationToken);
+        return await GetFilingsReason(
+            reportDate,
+            await LoadCursors(cancellationToken),
+            failures.GetWithheld(),
+            cancellationToken
+        );
     }
 
     /// <summary>
     /// Why this issuer's holdings of the quarter may be incomplete, or null. A CUSIP rescan counts
-    /// only for the issuers it names, and until the filings it queued are imported.
+    /// only for the issuers it names, and until the filings it queued are imported and the
+    /// realtime sweep has read again those newer than the last archive.
     /// </summary>
     public async Task<string> GetIncompleteReason(
         DateOnly reportDate,
@@ -61,29 +67,8 @@ public class HoldingsImportCoverage(
         CancellationToken cancellationToken = default
     )
     {
-        if (
-            await IsMarked(
-                [
-                    ProcessedDataSet.RescanPendingFileName,
-                    ProcessedDataSet.CoverageAuditPendingFileName,
-                    ProcessedDataSet.RealtimeReplayPendingFileName,
-                ],
-                cancellationToken
-            ) || await IsRescanned(equityIssuerId, cancellationToken)
-        )
-            return Reconciling;
-        return await GetFilingsReason(
-            reportDate,
-            failures.GetWithheldBeyondRescans(),
-            cancellationToken
-        );
-    }
-
-    private Task<bool> IsMarked(string[] fileNames, CancellationToken cancellationToken) =>
-        dataSets.GetAll().AnyAsync(row => fileNames.Contains(row.FileName), cancellationToken);
-
-    private async Task<bool> IsRescanned(Guid equityIssuerId, CancellationToken cancellationToken)
-    {
+        // Requests, then markers, then the sweep: the work passes from one to the next in that
+        // order, so a read in any other could fall between two steps and see none of them.
         if (
             await cusipRescans
                 .GetAll()
@@ -92,37 +77,76 @@ public class HoldingsImportCoverage(
                     cancellationToken
                 )
         )
-            return true;
-        var naming = await cusipRescans
+            return Reconciling;
+        var requests = await cusipRescans
             .GetNaming(equityIssuerId)
-            .Select(row => new { row.Id, Scanned = row.CompletedAt != null })
+            .Select(row => new { row.Id, row.CompletedAt })
             .ToListAsync(cancellationToken);
-        if (naming.Any(row => !row.Scanned))
-            return true;
-        // Most issuers have no request. Reading the filings by request keeps the rest of a large
-        // batch out of the query.
-        var ids = naming.Select(row => row.Id).ToList();
-        return ids.Count != 0
-            && await cusipRescans
-                .GetOwedFilings()
-                .AnyAsync(filing => ids.Contains(filing.RescanId), cancellationToken);
+        if (requests.Any(row => row.CompletedAt == null))
+            return Reconciling;
+        var bulkPending = await IsMarked(
+            [
+                ProcessedDataSet.RescanPendingFileName,
+                ProcessedDataSet.CoverageAuditPendingFileName,
+                ProcessedDataSet.RealtimeReplayPendingFileName,
+            ],
+            cancellationToken
+        );
+        if (
+            bulkPending
+            || requests.Count != 0
+                && await IsMarked(
+                    [ProcessedDataSet.RescanRealtimeReplayPendingFileName],
+                    cancellationToken
+                )
+        )
+            return Reconciling;
+        var cursors = await LoadCursors(cancellationToken);
+        if (requests.Count != 0)
+        {
+            // The sweep's own cursor: discovery runs ahead of it and imports nothing. A day equal
+            // to the cursor is read, so the sweep is behind only before the day of the scan.
+            var lastScan = DateOnly.FromDateTime(requests.Max(row => row.CompletedAt.Value));
+            if (!cursors.TryGetValue(SweepWorkerName, out var swept) || swept < lastScan)
+                return Reconciling;
+            // By request, which keeps the rest of a large batch out of the query.
+            var ids = requests.Select(row => row.Id).ToList();
+            if (
+                await cusipRescans
+                    .GetOwedFilings()
+                    .AnyAsync(filing => ids.Contains(filing.RescanId), cancellationToken)
+            )
+                return Reconciling;
+        }
+        return await GetFilingsReason(
+            reportDate,
+            cursors,
+            failures.GetWithheldBeyondRescans(),
+            cancellationToken
+        );
     }
+
+    private Task<bool> IsMarked(string[] fileNames, CancellationToken cancellationToken) =>
+        dataSets.GetAll().AnyAsync(row => fileNames.Contains(row.FileName), cancellationToken);
+
+    private Task<Dictionary<string, DateOnly>> LoadCursors(CancellationToken cancellationToken) =>
+        states
+            .GetAll()
+            .Where(row => RecentFilingWorkers.Contains(row.WorkerName))
+            .ToDictionaryAsync(row => row.WorkerName, row => row.SweptThrough, cancellationToken);
 
     private async Task<string> GetFilingsReason(
         DateOnly reportDate,
+        Dictionary<string, DateOnly> cursors,
         IQueryable<HoldingsImportFailure> withheld,
         CancellationToken cancellationToken
     )
     {
         // A replay rewinds the sweep while discovery keeps reading the newest days, so recent
         // filings are behind only when neither cursor is near today.
-        var sweptThrough = await states
-            .GetAll()
-            .Where(row => RecentFilingWorkers.Contains(row.WorkerName))
-            .MaxAsync(row => (DateOnly?)row.SweptThrough, cancellationToken);
         if (
-            sweptThrough == null
-            || sweptThrough < DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-2)
+            cursors.Count == 0
+            || cursors.Values.Max() < DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-2)
         )
             return "Recent SEC filings are still being reconciled. Holder totals and changes may be incomplete until processing catches up.";
         // A filing whose period never parsed can only report a quarter that ended before it was
