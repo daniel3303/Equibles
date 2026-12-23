@@ -27,7 +27,7 @@ public class ChangelogService
     /// </summary>
     public string RenderHtml()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "CHANGELOG.md");
+        var path = Path.Join(AppContext.BaseDirectory, "CHANGELOG.md");
         if (!File.Exists(path))
         {
             return null;
@@ -37,7 +37,7 @@ public class ChangelogService
         var unreleased = markdown.IndexOf(Unreleased, StringComparison.Ordinal);
         if (unreleased >= 0)
         {
-            var entries = ReadEntries(Path.Combine(AppContext.BaseDirectory, "changelog"));
+            var entries = ReadEntries(Path.Join(AppContext.BaseDirectory, "changelog"));
             markdown = markdown.Insert(unreleased + Unreleased.Length, entries);
         }
 
@@ -56,12 +56,14 @@ public class ChangelogService
         }
 
         var sections = new SortedDictionary<string, StringBuilder>(StringComparer.Ordinal);
-        foreach (
-            var file in Directory.GetFiles(folder, "*.md").OrderDescending(StringComparer.Ordinal)
-        )
+        var entries = Directory
+            .GetFiles(folder, "*.md")
+            .OrderDescending(StringComparer.Ordinal)
+            .Select(File.ReadAllText);
+        foreach (var text in entries)
         {
             // An entry that names no section still shows, under Changed.
-            var parts = $"\n{File.ReadAllText(file)}".Split("\n### ");
+            var parts = $"\n{text}".Split("\n### ");
             parts[0] = $"Changed\n{parts[0]}";
             foreach (var part in parts)
             {
