@@ -314,11 +314,58 @@ public class FtdImportServiceRecordListedCusipsTests : IAsyncLifetime
             Candidates(pgim.Id, "PINC", EarlierCusip, OwnCusip)
         );
 
-        // Refused on its dates alone: the warning says the fund's own number is not known.
+        // Refused on its dates alone: one warning says the fund's own number is not known, the
+        // other that another issuer holds the later one.
         (await Recorded(pgim))
             .Should()
             .BeEmpty();
-        Levels(logger).Should().Equal(LogLevel.Warning);
+        Levels(logger).Should().Equal(LogLevel.Warning, LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task RecordListedCusips_NumberOnAnotherIssuer_WarnsOnceWithTheHolder()
+    {
+        var pgim = await SeedPinc();
+        var other = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "OTHR",
+            Name: "Other Trust",
+            Cik: "0000000009"
+        );
+        await Save(other, OwnSpan(), Claim(other, OwnCusip));
+        var logger = Substitute.For<ILogger<FtdImportService>>();
+
+        foreach (var _ in new[] { 1, 2 })
+            await InvokeRecordListedCusips(
+                BuildService(logger),
+                Candidates(pgim.Id, "PINC", OwnCusip)
+            );
+
+        (await Recorded(pgim)).Should().BeEmpty();
+        logger
+            .ReceivedCalls()
+            .Where(call =>
+                call.GetMethodInfo().Name == nameof(ILogger.Log)
+                && (LogLevel)call.GetArguments()[0]! == LogLevel.Warning
+            )
+            .Should()
+            .ContainSingle()
+            .Which.GetArguments()[2]!
+            .ToString()
+            .Should()
+            .Contain(OwnCusip)
+            .And.Contain(other.Id.ToString());
+    }
+
+    [Fact]
+    public async Task RecordListedCusips_NumberTheIssuerAlreadyHolds_WarnsOfNothing()
+    {
+        var pgim = await SeedPinc();
+        await Save(OwnSpan(), Claim(pgim, OwnCusip));
+        var logger = Substitute.For<ILogger<FtdImportService>>();
+
+        await InvokeRecordListedCusips(BuildService(logger), Candidates(pgim.Id, "PINC", OwnCusip));
+
+        Levels(logger).Should().NotContain(LogLevel.Warning);
     }
 
     [Theory]
