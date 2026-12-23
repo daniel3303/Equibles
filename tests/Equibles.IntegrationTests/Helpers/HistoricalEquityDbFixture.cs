@@ -19,6 +19,7 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     // Form D insert; AddEquityIssuerPreviousPresentation's column is written by every presentation insert;
     // AddInsiderTradingPlans' Document columns are written by every document insert.
     // Current XBRL cover extraction checks SecArchiveDocument when it compares filing copies.
+    // Every 13F import records its filings in Form13FSubmission (AddForm13FSubmission).
     // The FTD sweep reads and writes its claim dates and span table on the same historical schema.
     protected override string PostMigrationSql =>
         "ALTER TABLE \"CashDividend\" ADD COLUMN \"PriceAdjustmentUnservedTime\" timestamp with time zone NULL;"
@@ -57,6 +58,19 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
                 "FilingDate" date NOT NULL,
                 "SentAt" timestamp with time zone NULL
             );
+            CREATE TABLE "Form13FSubmission" (
+                "Id" uuid NOT NULL CONSTRAINT "PK_Form13FSubmission" PRIMARY KEY,
+                "AccessionNumber" character varying(32) NOT NULL,
+                "FilerCik" character varying(16) NOT NULL,
+                "ReportDate" date NOT NULL,
+                "FilingDate" date NOT NULL,
+                "IsAmendment" boolean NOT NULL,
+                "AmendmentType" integer NULL,
+                "DataSetFileName" character varying(128) NULL
+            );
+            CREATE UNIQUE INDEX "IX_Form13FSubmission_AccessionNumber" ON "Form13FSubmission" ("AccessionNumber");
+            CREATE INDEX "IX_Form13FSubmission_DataSetFileName" ON "Form13FSubmission" ("DataSetFileName");
+            CREATE INDEX "IX_Form13FSubmission_FilerCik_ReportDate" ON "Form13FSubmission" ("FilerCik", "ReportDate");
             """;
 }
 

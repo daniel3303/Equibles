@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.Data.Models;
@@ -19,6 +20,9 @@ namespace Equibles.Holdings.Data.Models;
 [Index(nameof(DataSetFileName))]
 public class Form13FSubmission
 {
+    // Client-generated: these rows are stored by upsert, which leaves a database-generated key out of
+    // its insert, and the column has no default to fill it.
+    [DatabaseGenerated(DatabaseGeneratedOption.None)]
     public Guid Id { get; set; } = Guid.NewGuid();
 
     [Required]

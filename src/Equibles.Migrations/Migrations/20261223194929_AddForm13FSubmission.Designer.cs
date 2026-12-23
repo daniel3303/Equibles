@@ -3884,7 +3884,6 @@ namespace Equibles.Migrations.Migrations
             modelBuilder.Entity("Equibles.Holdings.Data.Models.Form13FSubmission", b =>
                 {
                     b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
                     b.Property<string>("AccessionNumber")

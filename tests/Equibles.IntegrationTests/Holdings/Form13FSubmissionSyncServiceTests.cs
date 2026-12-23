@@ -27,17 +27,17 @@ public class Form13FSubmissionSyncServiceTests : ParadeDbMcpTestBase
 
     private readonly ISecEdgarClient _edgar = Substitute.For<ISecEdgarClient>();
     private readonly List<string> _requested = [];
+    private readonly Dictionary<string, byte[]> _served = [];
+
+    // What SEC answers for an archive that is not served. A missing one reads as not published yet,
+    // because the catalog lists another archive alone.
+    private HttpStatusCode _otherwise = HttpStatusCode.NotFound;
 
     public Form13FSubmissionSyncServiceTests(ParadeDbFixture fixture)
         : base(fixture)
     {
-        AnswerEverythingWith(HttpStatusCode.NotFound);
-        // The catalog lists another archive, so an unserved one reads as not published yet.
-        _edgar
-            .DownloadStream(HoldingsDataSetClient.CatalogUrl)
-            .Returns(_ => new MemoryStream(
-                """<a href="/files/structureddata/data/form-13f-data-sets/2013q2_form13f.zip">2013 Q2</a>"""u8.ToArray()
-            ));
+        // Configured once: arranging a second answer would call the first, which throws.
+        _edgar.DownloadStream(Arg.Any<string>()).Returns(call => Answer(call.Arg<string>()));
     }
 
     [Fact]
@@ -104,16 +104,8 @@ public class Form13FSubmissionSyncServiceTests : ParadeDbMcpTestBase
     public async Task SyncMissing_FilingTheImportRecorded_IsConfirmedByItsDataSet()
     {
         await StoreBook(new DateOnly(2026, 6, 30), new DateOnly(2026, 8, 3), Original);
-        DbContext.Add(
-            new Form13FSubmission
-            {
-                AccessionNumber = Original,
-                FilerCik = "1582681",
-                ReportDate = new DateOnly(2026, 6, 30),
-                FilingDate = new DateOnly(2026, 8, 4),
-            }
-        );
-        await DbContext.SaveChangesAsync();
+        var recorded = Imported(new DateOnly(2026, 8, 4));
+        await Form13FSubmissionWriter.Record(DbContext, [recorded], CancellationToken.None);
         Serve("01jun2026-31aug2026_form13f.zip", Book);
 
         (await Sync()).Should().Be(1);
@@ -122,8 +114,29 @@ public class Form13FSubmissionSyncServiceTests : ParadeDbMcpTestBase
         var row = await verify
             .Set<Form13FSubmission>()
             .SingleAsync(submission => submission.AccessionNumber == Original);
+        row.Id.Should().Be(recorded.Id);
         row.FilingDate.Should().Be(new DateOnly(2026, 8, 3));
         row.DataSetFileName.Should().Be("01jun2026-31aug2026_form13f.zip");
+    }
+
+    [Fact]
+    public async Task Record_FilingItsDataSetAlreadyConfirmed_StaysAsTheDataSetHasIt()
+    {
+        await StoreBook(new DateOnly(2026, 6, 30), new DateOnly(2026, 8, 3), Original);
+        Serve("01jun2026-31aug2026_form13f.zip", Book);
+        (await Sync()).Should().Be(1);
+        var confirmed = await Stored();
+
+        // The import meets the filing again, as a replay does.
+        await Form13FSubmissionWriter.Record(
+            DbContext,
+            [Imported(new DateOnly(2026, 8, 4))],
+            CancellationToken.None
+        );
+
+        (await Stored()).Should().BeEquivalentTo(confirmed);
+        confirmed.Should().HaveCount(3).And.OnlyHaveUniqueItems(row => row.Id);
+        confirmed.Should().OnlyContain(row => row.Id != Guid.Empty && row.DataSetFileName != null);
     }
 
     [Theory]
@@ -132,7 +145,7 @@ public class Form13FSubmissionSyncServiceTests : ParadeDbMcpTestBase
     public async Task SyncMissing_SecRefuses_AsksForNoFurtherDataSet(HttpStatusCode refusal)
     {
         await StoreBook(new DateOnly(2023, 9, 30), new DateOnly(2023, 11, 14), "0000000001-23-1");
-        AnswerEverythingWith(refusal);
+        _otherwise = refusal;
 
         (await Sync()).Should().Be(0);
 
@@ -156,6 +169,21 @@ public class Form13FSubmissionSyncServiceTests : ParadeDbMcpTestBase
         (await Sync()).Should().Be(0);
 
         await _edgar.DidNotReceive().DownloadStream(Arg.Any<string>());
+    }
+
+    private static Form13FSubmission Imported(DateOnly filingDate) =>
+        new()
+        {
+            AccessionNumber = Original,
+            FilerCik = "1582681",
+            ReportDate = new DateOnly(2026, 6, 30),
+            FilingDate = filingDate,
+        };
+
+    private async Task<List<Form13FSubmission>> Stored()
+    {
+        await using var context = Fixture.CreateDbContext();
+        return await context.Set<Form13FSubmission>().AsNoTracking().ToListAsync();
     }
 
     private async Task StoreBook(
@@ -184,14 +212,18 @@ public class Form13FSubmissionSyncServiceTests : ParadeDbMcpTestBase
         await DbContext.SaveChangesAsync();
     }
 
-    private void AnswerEverythingWith(HttpStatusCode status) =>
-        _edgar
-            .DownloadStream(Arg.Any<string>())
-            .Returns<Stream>(call =>
-            {
-                _requested.Add(Path.GetFileName(call.Arg<string>()));
-                throw new HttpRequestException("refused", null, status);
-            });
+    private Stream Answer(string url)
+    {
+        if (url == HoldingsDataSetClient.CatalogUrl && _otherwise == HttpStatusCode.NotFound)
+            return new MemoryStream(
+                """<a href="/files/structureddata/data/form-13f-data-sets/2013q2_form13f.zip">2013 Q2</a>"""u8.ToArray()
+            );
+        var fileName = Path.GetFileName(url);
+        _requested.Add(fileName);
+        return _served.TryGetValue(fileName, out var archive)
+            ? new MemoryStream(archive)
+            : throw new HttpRequestException("refused", null, _otherwise);
+    }
 
     private void Serve(string fileName, string submissions)
     {
@@ -206,14 +238,7 @@ public class Form13FSubmissionSyncServiceTests : ParadeDbMcpTestBase
             coverPages.Write("ACCESSION_NUMBER\tISAMENDMENT\tAMENDMENTTYPE\n");
         }
 
-        var bytes = buffer.ToArray();
-        _edgar
-            .DownloadStream(Arg.Is<string>(url => url.EndsWith("/" + fileName)))
-            .Returns(_ =>
-            {
-                _requested.Add(fileName);
-                return new MemoryStream(bytes);
-            });
+        _served[fileName] = buffer.ToArray();
     }
 
     private async Task<int> Sync() =>
