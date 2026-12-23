@@ -110,7 +110,16 @@ public class RevenueBreakdownColumnBasisTests
     [Fact]
     public void BuildAxisSeries_CrossRankCell_OnlyExactPreferredReconciliationOverridesTheRank()
     {
-        var rows = Emera2019();
+        // BorgWarner FY2023 as filed 2024-02-08, where the qualified tag is Revenues and the bare tag is contract revenue.
+        var rows = Pairs(
+            2023,
+            new DateOnly(2024, 2, 8),
+            "USD",
+            Segments[0],
+            ("bwa:AirManagementMember", 7750m, 7833m),
+            ("bwa:DrivetrainBatterySystemsMember", 4346m, 4348m),
+            ("bwa:EPropulsionMember", 2102m, 2166m)
+        );
         rows = rows.Select(row =>
                 row with
                 {
@@ -118,48 +127,123 @@ public class RevenueBreakdownColumnBasisTests
                 }
             )
             .ToList();
-        var exact = Total(2019, "CAD", 6182m);
-        AssertBasis(rows, Totals(exact), false, 6182m);
-        AssertBasis(rows, Totals(exact with { PeriodStart = Start(2019).AddDays(1) }), true, 6111m);
+        var exact = Total(2023, "USD", 14198m);
+        AssertBasis(rows, Totals(exact), false, 14198m);
         AssertBasis(
             rows,
-            Totals(exact with { Value = 6500m }, exact with { ConceptRank = 3 }),
+            Totals(exact with { PeriodStart = Start(2023).AddDays(1) }),
             true,
-            6111m
+            14347m
+        );
+        AssertBasis(
+            rows,
+            Totals(exact with { Value = 15000m }, exact with { ConceptRank = 3 }),
+            true,
+            14347m
+        );
+    }
+
+    [Fact]
+    public void BuildAxisSeries_MemberReportedOnOnlyOneBasis_KeepsItInBothCandidates()
+    {
+        // Sony's full-year 2021 report has a bare-only corporate line on the segment axis.
+        var filed = new DateOnly(2021, 6, 22);
+        var start = new DateOnly(2020, 4, 1);
+        var end = new DateOnly(2021, 3, 31);
+        var rows = Pairs(
+            2021,
+            filed,
+            "JPY",
+            Segments[0],
+            ("sony:ElectronicsProductsAndSolutionsMember", 1902887m, 1920730m),
+            ("sony:FinancialServicesSegmentMember", 1661520m, 1668921m),
+            ("sony:GameAndNetworkServicesMember", 2604713m, 2656278m),
+            ("sony:ImagingAndSensingSolutionsMember", 937859m, 1012497m),
+            ("sony:MusicMember", 927250m, 939867m),
+            ("sony:PicturesMember", 757580m, 758767m),
+            ("us-gaap:AllOtherSegmentsMember", 196517m, 229253m)
+        );
+        rows.Add(Row(2021, filed, "JPY", Segments[0], "us-gaap:CorporateMember", 11034m, false));
+        rows = rows.Select(row => row with { PeriodStart = start, PeriodEnd = end }).ToList();
+        AssertBasis(
+            rows,
+            Totals(new ConsolidatedRevenueRow(start, end, "JPY", 8999360m, filed, 0)),
+            false,
+            8999360m
         );
     }
 
     [Theory]
-    [InlineData("CNY", "USD", 2025, "qfin:CreditDrivenServicesMember")]
-    [InlineData("VND", "USD", 2025, "vfs:CarSegmentMember")]
+    [InlineData(
+        "CNY",
+        "srt:ProductOrServiceAxis",
+        "qfin:CreditRiskTakingModelMember",
+        27,
+        11738560000L,
+        11719027000L,
+        13977218000L,
+        1998716000L,
+        19205059000L,
+        2746287000L,
+        false
+    )]
+    [InlineData(
+        "VND",
+        "us-gaap:StatementBusinessSegmentsAxis",
+        "us-gaap:AllOtherSegmentsMember",
+        30,
+        1149507000000L,
+        2152150000000L,
+        4490627000000L,
+        178759882L,
+        90178628000000L,
+        3589770630L,
+        true
+    )]
     public void BuildAxisSeries_TranslatedLatestYear_PinsTheUnitWithThreePeriods(
         string reporting,
-        string translation,
-        int year,
-        string member
+        string axis,
+        string member,
+        int filingDay,
+        long first,
+        long second,
+        long third,
+        long translated,
+        long reportingTotal,
+        long translatedTotal,
+        bool qualified
     )
     {
-        var filed = new DateOnly(2026, 4, 30);
-        var rows = Enumerable
-            .Range(year - 2, 3)
-            .Select(y => Row(y, filed, reporting, Segments[0], member, 100m, false))
-            .Append(Row(year, filed, translation, Segments[0], member, 4m, false))
-            .ToList();
+        // QFIN and VFS each report the latest year in two currencies and comparative years in one.
+        var filed = new DateOnly(2026, 4, filingDay);
+        var rows = new List<DimensionalRevenueRow>
+        {
+            Row(2023, filed, reporting, axis, member, first, qualified),
+            Row(2024, filed, reporting, axis, member, second, qualified),
+            Row(2025, filed, reporting, axis, member, third, qualified),
+            Row(2025, filed, "USD", axis, member, translated, qualified),
+        };
         var totals = Totals(
-            Total(year, reporting, 100m) with
+            Total(2025, reporting, reportingTotal) with
             {
                 FiledDate = filed,
             },
-            Total(year, translation, 4m) with
+            Total(2025, "USD", translatedTotal) with
             {
                 FiledDate = filed,
             }
         );
         foreach (var order in Orders(rows))
         {
-            Build(order, totals).Unit.Should().Be(reporting);
+            RevenueBreakdownCore
+                .BuildAxisSeries(order, [axis], 8, null, totals)
+                .Unit.Should()
+                .Be(reporting);
         }
-        Build(rows, Totals(Total(year, translation, 4m))).Unit.Should().Be(translation);
+        RevenueBreakdownCore
+            .BuildAxisSeries(rows, [axis], 8, null, Totals(Total(2025, "USD", translatedTotal)))
+            .Unit.Should()
+            .Be("USD");
     }
 
     [Fact]
