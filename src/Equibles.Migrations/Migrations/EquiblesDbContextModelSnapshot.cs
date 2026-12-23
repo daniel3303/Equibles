@@ -706,6 +706,10 @@ namespace Equibles.Migrations.Migrations
                         .HasPrecision(18, 8)
                         .HasColumnType("numeric(18,8)");
 
+                    b.Property<string>("SecondLineIsin")
+                        .HasMaxLength(12)
+                        .HasColumnType("character varying(12)");
+
                     b.Property<string>("Ticker")
                         .IsRequired()
                         .HasMaxLength(32)

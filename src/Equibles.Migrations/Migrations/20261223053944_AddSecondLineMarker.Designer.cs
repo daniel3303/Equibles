@@ -14,7 +14,7 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261223032229_AddSecondLineMarker")]
+    [Migration("20261223053944_AddSecondLineMarker")]
     partial class AddSecondLineMarker
     {
         /// <inheritdoc />
@@ -708,6 +708,10 @@ namespace Equibles.Migrations.Migrations
                     b.Property<decimal?>("QuoteUnitMultiplier")
                         .HasPrecision(18, 8)
                         .HasColumnType("numeric(18,8)");
+
+                    b.Property<string>("SecondLineIsin")
+                        .HasMaxLength(12)
+                        .HasColumnType("character varying(12)");
 
                     b.Property<string>("Ticker")
                         .IsRequired()

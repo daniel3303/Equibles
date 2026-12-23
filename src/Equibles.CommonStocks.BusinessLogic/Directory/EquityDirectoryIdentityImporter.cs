@@ -218,6 +218,8 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             listing.Active = true;
             listing.IsDirectoryListed = true;
             listing.IsSecondLine = input.SecondLine;
+            if (input.SecondLine)
+                listing.SecondLineIsin = input.Isin;
             listing.IdentitySourceUrl = input.SourceUrl;
             if (
                 listing.TradingCurrency != null
@@ -281,7 +283,8 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         return listing.Id;
     }
 
-    // The gate read the store before this transaction, so the share must still be held on another market under the locks.
+    // A second line exists only on a venue code its market lists for them, whoever writes it. The gate read the store before
+    // this transaction, so the share must still be held on another market under the locks.
     private static async Task RequireSecondLineAnchor(
         EquityIssuerRepository issuers,
         EquityDirectoryListingInput input,
@@ -289,8 +292,13 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
     )
     {
         var market = EquityMarketCatalog.ByMarketIdentifierCode(input.MarketIdentifierCode);
+        if (
+            market == null
+            || !market.SecondLineCodes.Contains(input.MarketIdentifierCode, StringComparer.Ordinal)
+        )
+            throw new InvalidDataException("This venue admits no second lines.");
         var held = await issuers
-            .GetSecondLineAnchors(market?.MarketIdentifierCodes ?? [input.MarketIdentifierCode])
+            .GetSecondLineAnchors(market.MarketIdentifierCodes)
             .Where(security => security.Isin == input.Isin)
             .Select(security => security.Id)
             .ToListAsync(cancellationToken);

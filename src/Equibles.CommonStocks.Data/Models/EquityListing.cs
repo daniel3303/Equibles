@@ -46,6 +46,12 @@ public class EquityListing : IActivable
     // more line of that security: never the company's presentation, its home listing or proof that the share trades
     // outside the US. Only the directory import sets it, and clears it once the line qualifies as home or requested.
     public bool IsSecondLine { get; set; }
+
+    // The exact ISIN the line was admitted under as a second line, null on a line never admitted as one. It outlives the
+    // marker and the withdrawal: when the security's ISIN changes, the line ends and its row and prices serve no other ISIN.
+    [MaxLength(12)]
+    public string SecondLineIsin { get; set; }
+
     private bool _isReferenceListed;
 
     public bool IsReferenceListed

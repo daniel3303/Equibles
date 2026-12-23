@@ -197,6 +197,36 @@ public partial class ListedCusipTransferServiceTests
         (await Reload(fund)).EquityIssuerId.Should().Be(_listerId);
     }
 
+    // A live quotation abroad of the retired issuer's share is no market the issuer still trades on in the US.
+    [Fact]
+    public async Task Transfer_RetiredSecurityWithASecondLineAbroad_Moves()
+    {
+        await SeedRetiredSecurity(RetiredDoubt.None);
+        await using (var seed = FreshContext())
+        {
+            var security = await seed.Set<EquitySecurity>()
+                .SingleAsync(row => row.EquityIssuerId == _leftoverId && row.Cusip == LeftoverCusip);
+            seed.Add(
+                new EquityListing
+                {
+                    EquitySecurityId = security.Id,
+                    Ticker = "Q9X",
+                    MarketIdentifierCode = "XETR",
+                    MarketCountryCode = "DE",
+                    IsDirectoryListed = true,
+                    IsSecondLine = true,
+                }
+            );
+            await seed.SaveChangesAsync();
+        }
+        var fund = await SeedHolding(_leftoverId, LeftoverCusip, null);
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(1, 1, 1, 0));
+        (await Reload(fund)).EquityIssuerId.Should().Be(_listerId);
+    }
+
     [Fact]
     public async Task Transfer_RetiredSecuritysPositionAlreadyCarriesALabel_HoldsTheMoveBack()
     {

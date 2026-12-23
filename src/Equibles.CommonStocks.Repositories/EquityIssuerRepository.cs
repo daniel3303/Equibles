@@ -447,14 +447,13 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     )
     {
         var codes = marketIdentifierCodes.ToArray();
+        var kinds = EquitySecondLineAnchorKinds.All.ToArray();
         // Asked per security, not as a set of ids, so a read of one ISIN never builds the whole US universe.
         var heldByCusip = GetSecuritiesHoldingIsinByCusip();
         return GetSecurities()
             .Where(security =>
                 security.Isin != null
-                && security.SecurityType != EquitySecurityKind.ExchangeTradedFund
-                && security.SecurityType != EquitySecurityKind.ExchangeTradedNote
-                && security.SecurityType != EquitySecurityKind.ClosedEndFund
+                && kinds.Contains(security.SecurityType)
                 && (
                     security.Listings.Any(listing =>
                         listing.Active

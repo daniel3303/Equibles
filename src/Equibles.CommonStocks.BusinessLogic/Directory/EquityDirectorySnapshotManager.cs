@@ -81,9 +81,13 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
                 && row.IsDirectoryListed
                 && row.MarketCountryCode == input.MarketCountryCode
                 && input.MarketIdentifierCodes.Contains(row.MarketIdentifierCode)
+                // Only the share half admits second lines, so it ends one whose security is later classified as a product.
                 && (
-                    row.Security.SecurityType == EquitySecurityKind.ExchangeTradedFund
-                    || row.Security.SecurityType == EquitySecurityKind.ExchangeTradedNote
+                    !row.IsSecondLine
+                    && (
+                        row.Security.SecurityType == EquitySecurityKind.ExchangeTradedFund
+                        || row.Security.SecurityType == EquitySecurityKind.ExchangeTradedNote
+                    )
                 ) == input.ExchangeTradedProducts
             )
             .Include(row => row.Security)
@@ -154,8 +158,8 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
         return recordId;
     }
 
-    // The market's second lines that lost what admitted them: a code on the market's list, or the line of another market
-    // that holds their share.
+    // The market's second lines that lost what admitted them: the ISIN they were admitted under, a code on the market's
+    // list, or the line of another market that holds their share. A line the company requested later still ends with its ISIN.
     private static async Task<HashSet<Guid>> UnanchoredSecondLines(
         EquityIssuerRepository issuers,
         IEnumerable<EquityListing> existing,
@@ -163,7 +167,9 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
         CancellationToken token
     )
     {
-        var seconds = existing.Where(listing => listing.IsSecondLine).ToList();
+        var seconds = existing
+            .Where(listing => listing.IsSecondLine || listing.SecondLineIsin != null)
+            .ToList();
         if (seconds.Count == 0)
             return [];
         var securityIds = seconds.Select(listing => listing.EquitySecurityId).Distinct().ToList();
@@ -176,10 +182,15 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
         ).ToHashSet();
         return seconds
             .Where(listing =>
-                !input.SecondLineMarketIdentifierCodes.Contains(
-                    listing.MarketIdentifierCode,
-                    StringComparer.Ordinal
-                ) || !anchored.Contains(listing.EquitySecurityId)
+                listing.SecondLineIsin == null
+                || listing.SecondLineIsin != listing.Security.Isin
+                || listing.IsSecondLine
+                    && (
+                        !input.SecondLineMarketIdentifierCodes.Contains(
+                            listing.MarketIdentifierCode,
+                            StringComparer.Ordinal
+                        ) || !anchored.Contains(listing.EquitySecurityId)
+                    )
             )
             .Select(listing => listing.Id)
             .ToHashSet();

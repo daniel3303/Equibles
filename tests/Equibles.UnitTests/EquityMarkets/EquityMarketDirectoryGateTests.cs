@@ -587,6 +587,13 @@ public class EquityMarketDirectoryGateTests
     }
 
     [Theory]
+    [InlineData(EquitySecurityKind.ExchangeTradedFund)]
+    [InlineData(EquitySecurityKind.ExchangeTradedNote)]
+    [InlineData(EquitySecurityKind.ClosedEndFund)]
+    public void IsHeldSecondLine_RefusesAKindThatAnchorsNone(EquitySecurityKind kind) =>
+        SecondLine(AppleLine(), Apple(kind: kind)).Should().BeFalse();
+
+    [Theory]
     [InlineData("ESMA", "XETB", "ESVUFR", true)]
     [InlineData("ESMA", "XPAR", "ESVUFR", false)] // a register line on another market only
     [InlineData("FCA", "XETB", "ESVUFR", false)] // another register

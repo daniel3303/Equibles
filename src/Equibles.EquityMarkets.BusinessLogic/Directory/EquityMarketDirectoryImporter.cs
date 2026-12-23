@@ -33,6 +33,8 @@ public class EquityMarketDirectoryImporter(
 {
     internal static readonly TimeSpan ReverificationInterval = TimeSpan.FromDays(30);
 
+    private const string RefusedSecondLineSource = "second-line-gate-refusal";
+
     // New second lines one pass attempts: each takes a source page and a GLEIF request, and one pass must not hold the
     // market's other rows behind a market newly put on the list. Refused attempts count too, so an outage stays bounded.
     internal int MaxNewSecondLinesPerPass { get; set; } = 300;
@@ -161,6 +163,7 @@ public class EquityMarketDirectoryImporter(
         );
         var preparer = new EquityMarketDirectoryRowPreparer(gleifClient, scopeFactory);
         var newSecondLines = 0;
+        var standing = products ? [] : await StandingSecondLines(market, cancellationToken);
         foreach (var row in snapshot.Rows)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -205,6 +208,8 @@ public class EquityMarketDirectoryImporter(
                     );
                 if (admission == null)
                 {
+                    if (standing.Contains((row.Isin, row.MarketIdentifierCode, row.Symbol)))
+                        await WithdrawRefusedSecondLine(market, row, cancellationToken);
                     result.Skipped++;
                     continue;
                 }
@@ -378,6 +383,74 @@ public class EquityMarketDirectoryImporter(
             .ToListAsync(cancellationToken);
     }
 
+    private async Task<HashSet<(string Isin, string Mic, string Symbol)>> StandingSecondLines(
+        EquityMarket market,
+        CancellationToken cancellationToken
+    )
+    {
+        var codes = market.MarketIdentifierCodes.ToArray();
+        using var scope = scopeFactory.CreateScope();
+        var lines = await scope
+            .ServiceProvider.GetRequiredService<EquityListingRepository>()
+            .GetAll()
+            .Where(listing =>
+                listing.Active
+                && listing.IsSecondLine
+                && codes.Contains(listing.MarketIdentifierCode)
+            )
+            .Select(listing => new
+            {
+                listing.Security.Isin,
+                listing.MarketIdentifierCode,
+                listing.Ticker,
+            })
+            .ToListAsync(cancellationToken);
+        return lines
+            .Select(line => (line.Isin, line.MarketIdentifierCode, line.Ticker))
+            .ToHashSet();
+    }
+
+    // The snapshot keeps a second line whose share another market still holds, but only the gate reads the register and the
+    // company's LEI: a line it would refuse today ends today.
+    private async Task WithdrawRefusedSecondLine(
+        EquityMarket market,
+        EquityMarketDirectoryRow row,
+        CancellationToken cancellationToken
+    )
+    {
+        var withdrawn = await snapshotManager.Withdraw(
+            new EquityDirectoryWithdrawalInput
+            {
+                Source = RefusedSecondLineSource,
+                SourceRecordKey = $"{row.Isin}-{row.MarketIdentifierCode}",
+                PayloadJson = JsonSerializer.Serialize(
+                    new
+                    {
+                        Market = market.Code,
+                        row.Isin,
+                        row.MarketIdentifierCode,
+                        row.Symbol,
+                        Reason = "The gate no longer admits the row as a second line.",
+                    }
+                ),
+                MarketCountryCode = market.CountryCode,
+                MarketIdentifierCode = row.MarketIdentifierCode,
+                Isin = row.Isin,
+                Ticker = row.Symbol,
+                ExtendedSessionMarketIdentifierCodes = EquityMarketCatalog.ExtendedSessionCodes,
+                MarketCurrencies = EquityMarketCatalog.MarketCurrencies,
+            },
+            cancellationToken
+        );
+        if (withdrawn)
+            logger.LogInformation(
+                "{Market}: second line {Symbol} of {Isin} withdrawn, the gate no longer admits it",
+                market.Code,
+                row.Symbol,
+                row.Isin
+            );
+    }
+
     private static Task<bool> HoldsSecondLine(
         IServiceProvider services,
         EquityMarketDirectoryRow row,
@@ -525,6 +598,7 @@ public class EquityMarketDirectoryImporter(
                 && listing.MarketIdentifierCode == row.MarketIdentifierCode
                 && listing.Ticker == row.Symbol
                 && listing.Security.Isin == row.Isin
+                && (listing.SecondLineIsin == null || listing.SecondLineIsin == row.Isin)
                 && (!canResolveLei || listing.Security.Issuer.LegalEntityIdentifier != null)
                 && listing.IdentitySourceUrl == url
             )

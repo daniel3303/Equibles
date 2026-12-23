@@ -21,7 +21,7 @@ namespace Equibles.IntegrationTests.EquityMarkets;
 // second line, and changes nothing else of the company. Rows and register lines are Xetra's file and ESMA's register as
 // recorded on 2026-12-22; the companies are held as production held them then.
 [Collection(ParadeDbCollection.Name)]
-public class EquitySecondLineImportTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
+public partial class EquitySecondLineImportTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
 {
     private const string List =
         "https://www.cashmarket.deutsche-boerse.com/cash-en/trading/Tradable-Instruments-Xetra";
@@ -65,6 +65,8 @@ public class EquitySecondLineImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
         [Accenture] = ("5493000EWHDSR3MZWH98", "ESVUFR", "USD", "MUNB"),
         [Nestle] = ("549300PZN3NFSOUXLC42", "ESVTFR", "CHF", "STUB"),
         [Bawag] = ("529900S9YO2JHTIIDG38", "ESVUFB", "EUR", "WBAH"),
+        [AlphabetA] = ("5493006MHB84DD0ZWV18", "ESVUFR", "USD", "MUNB"),
+        [AlphabetC] = ("5493006MHB84DD0ZWV18", "ESNUFR", "USD", "MUNB"),
     };
 
     private static readonly string[] Admitted = ["AMZ", "BRYN", "CBGB", "NOA3", "RIO1"];
@@ -422,12 +424,13 @@ public class EquitySecondLineImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
 
     private static Task<EquityMarketDirectoryImportResult> Import(
         ServiceProvider services,
-        EquityMarket market
+        EquityMarket market,
+        params EquityMarketDirectoryRow[] rows
     )
     {
         var scopes = services.GetRequiredService<IServiceScopeFactory>();
         return new EquityMarketDirectoryImporter(
-            [new XetraRows()],
+            [new XetraRows(rows is { Length: > 0 } ? rows : Rows)],
             [],
             new RegisterGleif(),
             new EquityDirectoryIdentityImporter(scopes),
@@ -525,7 +528,8 @@ public class EquitySecondLineImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
             );
     }
 
-    private sealed class XetraRows : IEquityMarketDirectorySource
+    private sealed class XetraRows(EquityMarketDirectoryRow[] rows)
+        : IEquityMarketDirectorySource
     {
         private readonly XetraEquityMarketDirectorySource _source = new(null);
 
@@ -543,8 +547,8 @@ public class EquitySecondLineImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
                     EvidenceSource = "xetra-all-tradable-instruments-v1",
                     SourceUrl = new Uri(List),
                     CapturedAt = DateTime.UtcNow,
-                    PayloadJson = JsonSerializer.Serialize(Rows),
-                    Rows = [.. Rows],
+                    PayloadJson = JsonSerializer.Serialize(rows),
+                    Rows = [.. rows],
                 }
             );
 

@@ -16,6 +16,13 @@ namespace Equibles.Migrations.Migrations
                 type: "boolean",
                 nullable: false,
                 defaultValue: false);
+
+            migrationBuilder.AddColumn<string>(
+                name: "SecondLineIsin",
+                table: "EquityListing",
+                type: "character varying(12)",
+                maxLength: 12,
+                nullable: true);
         }
 
         /// <inheritdoc />
@@ -23,6 +30,10 @@ namespace Equibles.Migrations.Migrations
         {
             migrationBuilder.DropColumn(
                 name: "IsSecondLine",
+                table: "EquityListing");
+
+            migrationBuilder.DropColumn(
+                name: "SecondLineIsin",
                 table: "EquityListing");
         }
     }

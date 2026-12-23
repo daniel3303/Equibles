@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.Identity;
 using Equibles.EquityMarkets.Data.Catalog;
@@ -108,7 +109,7 @@ public static class EquityMarketDirectoryGate
     // market lists the row's code in SecondLineCodes, the register holds the ISIN as a live share on the market, and
     // exactly one security holds that ISIN on another market (EquityIssuerRepository.GetSecondLineAnchors). The register's
     // issuer and the company must name the same LEI where both state one, and a line the register files as a share never
-    // joins a receipt.
+    // joins a receipt or a fund (EquitySecondLineAnchorKinds).
     public static bool IsHeldSecondLine(
         EquityMarket market,
         EquityMarketDirectoryRow row,
@@ -139,7 +140,7 @@ public static class EquityMarketDirectoryGate
                 || anchor.LegalEntityIdentifier == null
                 || anchor.LegalEntityIdentifier == firds.Lei
             )
-            && anchor.SecurityType != EquitySecurityKind.DepositaryReceipt;
+            && EquitySecondLineAnchorKinds.All.Contains(anchor.SecurityType);
     }
 
     // An exchange-traded product trades as one security on many venues, each line in its own currency, and an investor
