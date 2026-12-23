@@ -62,9 +62,8 @@ internal static class UndeclaredTitle
         if (line.TrimEnd('*', '_', ' ') is [.., '.' or ',' or ';' or ':' or '?'])
             return null;
 
-        foreach (Match kind in Kinds.Matches(key))
+        foreach (var end in Kinds.Matches(key).Select(kind => kind.Index + kind.Length))
         {
-            var end = kind.Index + kind.Length;
             if (!FundReportWords.Only(key[end..]))
                 continue;
             var name = key[..end];
