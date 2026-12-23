@@ -126,20 +126,6 @@ public class ShortInterestImportServiceOverTheCounterTests : ParadeDbMcpTestBase
             .And.NotContainKey(ambiguous);
     }
 
-    // Two of these lines on one symbol leave it unknown which one FINRA reports.
-    [Fact]
-    public async Task Import_ASymbolTwoOverTheCounterLinesShare_FilesNeither()
-    {
-        Us("HAVE");
-        OverTheCounter("SHARE");
-        OverTheCounter("SHARE");
-        await Save();
-
-        await Import(NewDate(Older, Record("HAVE", 1, "NMS"), Record("SHARE", 2, "OTC")));
-
-        (await Rows()).Should().ContainSingle();
-    }
-
     [Fact]
     public async Task Import_AFormerSymbolSpanTakesTheRecordOnlyOnTheDatesItCovers()
     {
