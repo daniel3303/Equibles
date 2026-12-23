@@ -41,12 +41,13 @@ public class EsefReportImportService(
     ILogger<EsefReportImportService> logger
 ) : IImporter
 {
-    // The index serves a hundred rows a page, which is what its own examples use.
-    internal const int IndexPageSize = 100;
+    // The host takes about as long over a thousand rows as over a hundred, so a large page makes the walk ten times
+    // shorter: fewer requests to it, and less to lose when a connection or the process stops midway.
+    internal const int IndexPageSize = 1_000;
 
     // A guard on the enumeration rather than a budget: the whole corpus was 25,912 filings when this was
     // written, so a pass that keeps asking for pages past this is reading something other than that index.
-    internal const int MaxIndexPages = 2_000;
+    internal const int MaxIndexPages = 200;
 
     /// <summary>
     /// The largest report this lane stores, equal to the extraction sweep's own parse ceiling: past it a
@@ -313,7 +314,9 @@ public class EsefReportImportService(
     /// <summary>
     /// Reads the whole index rather than the countries our markets sit in, because a filing's country is
     /// where the report was filed and an issuer may file outside the country it is listed in. Only rows
-    /// matching an issuer we hold are kept, so the corpus is read once and carried small.
+    /// matching an issuer we hold are kept, so the corpus is read once and carried small. A page that cannot be
+    /// read fails the pass: a partial index would pass off an older report as the issuer's latest, and its
+    /// period as the fiscal year end, or another country's filing as its only one.
     /// </summary>
     private async Task<Dictionary<string, List<XbrlFiling>>> ReadCorpus(
         IReadOnlyCollection<string> leis,
