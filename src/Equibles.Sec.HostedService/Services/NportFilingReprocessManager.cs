@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Data;
@@ -29,6 +30,12 @@ namespace Equibles.Sec.HostedService.Services;
 /// Filings that imported before holdings were parsed correctly default to version 0 and are
 /// backfilled on the first pass.
 ///
+/// The newest reports are read first. Downloads go out one at a time, at least
+/// <see cref="RequestInterval"/> apart and behind every other SEC request; the whole run stops at
+/// SEC's first refusal, or when several filings in a row fail. A filing that fails keeps its older
+/// version, because its schedule is still the older reading, and is tried again after every filing
+/// that has not failed.
+///
 /// Filings are processed strictly ONE at a time and the stored schedule is replaced with a
 /// set-based delete: a single filing can carry hundreds of thousands of holdings, so loading a
 /// batch of schedules through the change tracker (or lazy-loading one via the
@@ -43,10 +50,14 @@ public class NportFilingReprocessManager
     // selection (with its growing exclusion list) once per filing.
     private const int BatchSize = 32;
 
-    // After this many failed fetch/parse attempts a filing is advanced to the current version even
-    // though its holdings were never re-derived, so a permanently-unfetchable filing (pulled
-    // submission, missing CIK) can't keep re-selecting itself every cycle.
+    // From this many failed attempts on, a filing is only one of MaxUnreadablePerRun tried again per
+    // run, least tried first, so permanently-unfetchable filings (pulled submission, missing CIK)
+    // cost a few requests a day and are never marked as read.
     internal const int MaxReprocessAttempts = 3;
+    internal const int MaxUnreadablePerRun = 25;
+
+    // This many failures in a row are EDGAR's trouble rather than the filings'.
+    internal const int MaxFailuresInARow = 10;
 
     private readonly NportFilingRepository _filingRepository;
     private readonly EquityIssuerRepository _commonStockRepository;
@@ -59,6 +70,11 @@ public class NportFilingReprocessManager
     // (registrant-only) filings store a CUSIP-filtered schedule, so the set is consulted only when
     // one is re-derived — most runs never touch it.
     private TrackedNportIdentifiers _trackedIdentifiers;
+
+    private long? _lastDownload;
+
+    /// <summary>The shortest pause between two downloads; tests shorten it.</summary>
+    internal TimeSpan RequestInterval { get; set; } = TimeSpan.FromSeconds(1);
 
     public NportFilingReprocessManager(
         NportFilingRepository filingRepository,
@@ -93,9 +109,7 @@ public class NportFilingReprocessManager
 
         var result = new NportFilingReprocessResult
         {
-            Total = await _filingRepository
-                .GetAwaitingReprocess(fullFidelitySeriesIds.ToList())
-                .CountAsync(cancellationToken),
+            Total = await _filingRepository.GetAwaitingReprocess().CountAsync(cancellationToken),
         };
 
         if (result.Total == 0)
@@ -111,12 +125,20 @@ public class NportFilingReprocessManager
         // filter, so each pass takes the next filing. Filings that fail this run are held
         // in-memory and excluded so the run still terminates; they're retried on the next run.
         var failedThisRun = new HashSet<Guid>();
-        while (!cancellationToken.IsCancellationRequested)
+        var failuresInARow = 0;
+        var unreadableTried = 0;
+        while (result.StoppedBecause == null && !cancellationToken.IsCancellationRequested)
         {
             var page = await _filingRepository
-                .GetAwaitingReprocess(fullFidelitySeriesIds.ToList())
+                .GetAwaitingReprocess()
                 .Where(f => !failedThisRun.Contains(f.Id))
-                .OrderBy(f => f.FilingDate)
+                .Where(f =>
+                    f.ReprocessAttempts < MaxReprocessAttempts
+                    || unreadableTried < MaxUnreadablePerRun
+                )
+                .OrderBy(f => f.ReprocessAttempts)
+                .ThenByDescending(f => f.FilingDate)
+                .ThenBy(f => f.Id)
                 .Select(f => f.Id)
                 .Take(BatchSize)
                 .ToListAsync(cancellationToken);
@@ -138,6 +160,12 @@ public class NportFilingReprocessManager
                 if (filing == null || filing.ParserVersion >= NportFiling.CurrentParserVersion)
                     continue;
 
+                if (
+                    filing.ReprocessAttempts >= MaxReprocessAttempts
+                    && ++unreadableTried > MaxUnreadablePerRun
+                )
+                    break;
+
                 try
                 {
                     result.HoldingsAdded += await ReprocessFiling(
@@ -146,6 +174,7 @@ public class NportFilingReprocessManager
                         cancellationToken
                     );
                     result.Processed++;
+                    failuresInARow = 0;
                 }
                 catch (DbUpdateException ex) when (IsUniqueViolation(ex))
                 {
@@ -171,12 +200,17 @@ public class NportFilingReprocessManager
                     // failedThisRun — the same slow filing re-selected first, forever, with no
                     // attempt burned. Only a genuine shutdown (our token cancelled) propagates.
                     // Drop whatever partial graph the failure left tracked, then record the
-                    // attempt on a freshly-loaded row; at the ceiling the filing is stamped
-                    // current so it stops re-selecting itself.
+                    // attempt on a freshly-loaded row. A refused filing counts too: were the
+                    // refusal its own, it would otherwise head every later run and stop it.
                     _dbContext.ChangeTracker.Clear();
                     await RecordFailedAttempt(filing.Id, ex, cancellationToken);
                     failedThisRun.Add(filing.Id);
                     result.Failed++;
+                    if (ex is SecRefusedException refused)
+                        result.StoppedBecause =
+                            $"SEC answered {(int)refused.StatusCode!}: {refused.Words}";
+                    else if (++failuresInARow == MaxFailuresInARow)
+                        result.StoppedBecause = $"{MaxFailuresInARow} filings in a row failed";
                 }
                 finally
                 {
@@ -192,8 +226,18 @@ public class NportFilingReprocessManager
                         result.HoldingsAdded,
                         result.Failed
                     );
+
+                if (result.StoppedBecause != null)
+                    break;
             }
         }
+
+        if (result.StoppedBecause != null)
+            _logger.LogError(
+                "NPORT-P reprocess stopped with {Remaining} filings left for the next run: {Reason}",
+                result.Total - result.Processed,
+                result.StoppedBecause
+            );
 
         _logger.LogInformation(
             "NPORT-P reprocess pass complete: {Processed}/{Total} filings, holdings added={HoldingsAdded}, failed={Failed}",
@@ -210,10 +254,8 @@ public class NportFilingReprocessManager
     // the whole table — a six-figure re-fetch through the shared SEC budget — where the opt-in only
     // invalidates the series it names.
     //
-    // Two guards keep it from looping. The selection is self-clearing: a filing re-derived at full
-    // fidelity ends with its schedule matching its reported count and stops being selected. And a
-    // filing EDGAR will never return advances to the current version at the attempt ceiling, so
-    // this skips it rather than resetting the stamp the ceiling just set.
+    // The selection is self-clearing: a filing re-derived at full fidelity ends with its schedule
+    // matching its reported count and stops being selected.
     private async Task ReenrollNarrowedFullFidelityFilings(
         IReadOnlySet<string> fullFidelitySeriesIds,
         CancellationToken cancellationToken
@@ -225,7 +267,6 @@ public class NportFilingReprocessManager
         var narrowed = await _filingRepository
             .GetNarrowedBelowReportedCount(fullFidelitySeriesIds.ToList())
             .Where(f => f.ParserVersion >= NportFiling.WholeHistoryParserVersion)
-            .Where(f => f.ReprocessAttempts < MaxReprocessAttempts)
             .Select(f => f.Id)
             .ToListAsync(cancellationToken);
 
@@ -284,7 +325,7 @@ public class NportFilingReprocessManager
                 $"NPORT-P filing {filing.AccessionNumber} has no issuer CIK to re-fetch from EDGAR."
             );
 
-        var content = await _secEdgarClient.GetDocumentContent(filing.AccessionNumber, cik);
+        var content = await Download(filing.AccessionNumber, cik, cancellationToken);
         if (string.IsNullOrWhiteSpace(content))
             throw new InvalidOperationException(
                 $"EDGAR returned empty content for NPORT-P {filing.AccessionNumber}."
@@ -399,10 +440,37 @@ public class NportFilingReprocessManager
         }
     }
 
+    private async Task<string> Download(
+        string accessionNumber,
+        string cik,
+        CancellationToken cancellationToken
+    )
+    {
+        if (_lastDownload is { } last)
+        {
+            var left = RequestInterval - Stopwatch.GetElapsedTime(last);
+            if (left > TimeSpan.Zero)
+                await Task.Delay(left, cancellationToken);
+        }
+
+        try
+        {
+            return await _secEdgarClient.GetDocumentContentForReplay(
+                accessionNumber,
+                cik,
+                cancellationToken
+            );
+        }
+        finally
+        {
+            // From the end, so a second try inside the download keeps its distance too.
+            _lastDownload = Stopwatch.GetTimestamp();
+        }
+    }
+
     // Persists a failed attempt against a freshly-loaded filing row — the failed graph was just
-    // dropped from the change tracker, so the stale instance must not be reused. At the attempt
-    // ceiling the filing is advanced to the current version, keeping whatever holdings it already
-    // has, so it can't keep re-selecting itself. Guarded so a failure while recording (row deleted
+    // dropped from the change tracker, so the stale instance must not be reused. The filing keeps
+    // its version and whatever holdings it already has. Guarded so a failure while recording (row deleted
     // concurrently, a save conflict) never aborts the run or masks the original exception.
     private async Task RecordFailedAttempt(
         Guid filingId,
@@ -419,25 +487,13 @@ public class NportFilingReprocessManager
                 return;
 
             filing.ReprocessAttempts++;
-            if (filing.ReprocessAttempts >= MaxReprocessAttempts)
-            {
-                filing.ParserVersion = NportFiling.CurrentParserVersion;
-                _logger.LogWarning(
-                    ex,
-                    "NPORT-P reprocess gave up on {AccessionNumber} after {Attempts} attempts; advancing it to the current version without re-deriving holdings",
-                    filing.AccessionNumber,
-                    filing.ReprocessAttempts
-                );
-            }
-            else
-            {
-                _logger.LogWarning(
-                    ex,
-                    "NPORT-P reprocess failed for {AccessionNumber} (attempt {Attempts}); retrying next run",
-                    filing.AccessionNumber,
-                    filing.ReprocessAttempts
-                );
-            }
+            _logger.LogWarning(
+                ex,
+                "NPORT-P reprocess failed for {AccessionNumber} (attempt {Attempts}); it keeps parser version {ParserVersion} and is retried behind the others",
+                filing.AccessionNumber,
+                filing.ReprocessAttempts,
+                filing.ParserVersion
+            );
 
             await _dbContext.SaveChangesAsync(cancellationToken);
         }

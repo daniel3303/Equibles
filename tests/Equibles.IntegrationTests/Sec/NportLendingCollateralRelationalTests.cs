@@ -65,7 +65,11 @@ public class NportLendingCollateralRelationalTests : ParadeDbMcpTestBase
         DbContext.Add(fund);
         var older = Filing("0001378872-26-000010", parserVersion: 2, issuer: fund);
         var served = Filing("0001378872-26-000011", parserVersion: 2, issuer: fund);
-        var current = Filing("0001378872-26-000012", parserVersion: 3, issuer: fund);
+        var current = Filing(
+            "0001378872-26-000012",
+            NportFiling.CurrentParserVersion,
+            issuer: fund
+        );
         var neverRead = Filing("0001378872-26-000013", parserVersion: 0, issuer: fund);
         var narrowed = Filing("0001100663-26-000014", parserVersion: 2, seriesId: "S000004310");
         var wholeSweep = Filing("0001100663-26-000015", parserVersion: 2, seriesId: "S000004311");
@@ -79,7 +83,7 @@ public class NportLendingCollateralRelationalTests : ParadeDbMcpTestBase
         await DbContext.SaveChangesAsync();
 
         var awaiting = await new NportFilingRepository(DbContext)
-            .GetAwaitingReprocess(["s000004311"])
+            .GetAwaitingReprocess()
             .Select(f => f.AccessionNumber)
             .ToListAsync();
 
@@ -88,6 +92,7 @@ public class NportLendingCollateralRelationalTests : ParadeDbMcpTestBase
             .BeEquivalentTo(
                 served.AccessionNumber,
                 neverRead.AccessionNumber,
+                narrowed.AccessionNumber,
                 wholeSweep.AccessionNumber
             );
     }

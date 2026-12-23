@@ -329,30 +329,18 @@ public class NportFilingRepository : BaseRepository<NportFiling>
     /// The filings the reprocess pass must re-read from EDGAR. Every filing below
     /// <see cref="NportFiling.WholeHistoryParserVersion"/> is one. Above it, a filing short of
     /// <see cref="NportFiling.CurrentParserVersion"/> is one only while a series serves it as its
-    /// latest report and its schedule is stored whole (a tracked issuer's own feed, or a series
-    /// opted into full fidelity), so a version that adds a fact shown for the newest report alone
-    /// re-reads thousands of filings instead of the whole table. A report that becomes a series'
-    /// latest later enrolls by itself.
+    /// latest report, so a version that adds a fact re-reads thousands of filings instead of the
+    /// whole table. A report that becomes a series' latest later enrolls by itself.
     /// </summary>
-    public IQueryable<NportFiling> GetAwaitingReprocess(
-        IReadOnlyCollection<string> fullFidelitySeriesIds
-    )
-    {
-        var wholeSeries = fullFidelitySeriesIds.Select(s => s.ToUpperInvariant()).ToList();
-
-        return GetAll()
+    public IQueryable<NportFiling> GetAwaitingReprocess() =>
+        GetAll()
             .Where(f =>
                 f.ParserVersion < NportFiling.WholeHistoryParserVersion
                 || (
                     f.ParserVersion < NportFiling.CurrentParserVersion
-                    && (
-                        f.EquityIssuerId != null
-                        || (f.SeriesId != null && wholeSeries.Contains(f.SeriesId.ToUpper()))
-                    )
                     && DbContext.Set<FundSeries>().Any(s => s.LatestNportFilingId == f.Id)
                 )
             );
-    }
 
     /// <summary>
     /// Sweep-discovered filings of the given series whose stored schedule is shorter than the row

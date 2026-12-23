@@ -65,7 +65,11 @@ public class NportFilingReprocessManagerRelationalTests : ParadeDbMcpTestBase
         await using var runCtx = Fixture.CreateDbContext();
         var secClient = Substitute.For<ISecEdgarClient>();
         secClient
-            .GetDocumentContent(filing.AccessionNumber, Arg.Any<string>())
+            .GetDocumentContentForReplay(
+                filing.AccessionNumber,
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(ValidNportSubmission);
         var errorReporter = new ErrorReporter(
             ServiceScopeSubstitute.Create(
@@ -168,7 +172,13 @@ public class NportFilingReprocessManagerRelationalTests : ParadeDbMcpTestBase
     )
     {
         var secClient = Substitute.For<ISecEdgarClient>();
-        secClient.GetDocumentContent(accessionNumber, Arg.Any<string>()).Returns(submission);
+        secClient
+            .GetDocumentContentForReplay(
+                accessionNumber,
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(submission);
         return new NportFilingReprocessManager(
             new NportFilingRepository(context),
             new EquityIssuerRepository(context),
