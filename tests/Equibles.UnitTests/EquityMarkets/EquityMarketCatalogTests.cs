@@ -183,15 +183,24 @@ public class EquityMarketCatalogTests
             );
         foreach (var market in EquityMarketCatalog.All)
         {
-            market.FirdsVenueCodes.Should().NotBeEmpty();
+            // Jakarta is already catalogued with session hours. Only the staged metadata entries
+            // that have neither a register authority nor hours carry an empty register-code list.
+            var catalogOnly =
+                market is { AwaitsPrices: true, FirdsAuthority: null, HasSessionTimes: false };
+            if (catalogOnly)
+                market.FirdsVenueCodes.Should().BeEmpty();
+            else
+                market.FirdsVenueCodes.Should().NotBeEmpty();
             market
                 .FirdsVenueCodes.Should()
                 .AllSatisfy(mic => mic.Should().MatchRegex("^[A-Z0-9]{4}$"));
             market.HomeVenueCodes.Should().Contain(market.MarketIdentifierCodes);
-            market.HomeVenueCodes.Should().Contain(market.FirdsVenueCodes);
+            foreach (var mic in market.FirdsVenueCodes)
+                market.HomeVenueCodes.Should().Contain(mic);
             if (!SegmentFiledMarkets.Contains(market.Code))
             {
-                market.FirdsVenueCodes.Should().Equal(market.MarketIdentifierCodes);
+                if (!catalogOnly)
+                    market.FirdsVenueCodes.Should().Equal(market.MarketIdentifierCodes);
                 // SGX alone adds boards of its own that no listing stores: Catalist and the Global Listing board.
                 string[] unstoredBoards = market.Code == "sgx" ? ["XSCA", "XSGL"] : [];
                 market

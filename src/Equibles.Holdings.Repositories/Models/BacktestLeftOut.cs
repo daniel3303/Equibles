@@ -39,7 +39,7 @@ public sealed record BacktestLeftOut(
             return stocks[0];
         var others = stocks.Count - NamedStocks;
         return others > 0
-            ? $"{string.Join(", ", stocks.Take(NamedStocks))} and {others} more"
+            ? $"{stocks.Count} stocks ({string.Join(", ", stocks.Take(NamedStocks))} and {others} more)"
             : $"{string.Join(", ", stocks.SkipLast(1))} and {stocks[^1]}";
     }
 }

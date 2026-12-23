@@ -1,0 +1,3 @@
+### Changed
+
+- State above the rows of `GetInsiderTransactions` how many transactions of each type the filters match, how many insiders made them and what they add up to, over every match rather than the page. Tax payments, awards, exercises, gifts and every other code were left to be counted and added row by row. A type without a price on every transaction gives the value of the priced ones and how many they are. Shares are never added, because a split inside the window would make the sum wrong, and derivative securities have lines of their own. Buy and Sell state their transactions and insiders, and their value stays per insider (`InsiderTransactionTotals`, `InsiderTypeTotal`).

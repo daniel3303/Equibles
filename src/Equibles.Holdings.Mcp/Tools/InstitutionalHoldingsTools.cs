@@ -333,20 +333,8 @@ public class InstitutionalHoldingsTools
             );
 
             // Totals and percentages stay over every institution; a filter only selects rows.
-            var totalShares = holdings.Sum(h => h.Shares);
+            var totals = HeldShareTotals.Of(holdings, h => h.Shares, h => h.OptionType);
             var totalValue = holdings.Sum(h => h.Value);
-            var totalCallShares = holdings
-                .Where(h => h.OptionType == OptionType.Call)
-                .Sum(h => h.Shares);
-            var totalPutShares = holdings
-                .Where(h => h.OptionType == OptionType.Put)
-                .Sum(h => h.Shares);
-            var outrightShares = totalShares - totalCallShares - totalPutShares;
-            var totalComposition = OptionShareComposition(
-                totalShares,
-                totalCallShares,
-                totalPutShares
-            );
             if (typeFilter != null)
             {
                 await LoadEntityTypes(holdings);
@@ -411,10 +399,10 @@ public class InstitutionalHoldingsTools
                     totalInstitutions,
                     totalRows,
                     offset,
-                    totalShares,
+                    totals.TotalShares,
                     totalValue,
-                    totalCallShares,
-                    totalPutShares,
+                    totals.CallShares,
+                    totals.PutShares,
                     filterDescription,
                     styleAsOf,
                     holdings
@@ -425,7 +413,7 @@ public class InstitutionalHoldingsTools
                             h.Cik,
                             h.Shares,
                             h.Value,
-                            PercentOfOutright(h, outrightShares),
+                            totals.PercentOfOutright(h.Shares, h.OptionType),
                             h.ReportDate,
                             h.ListedTicker,
                             h.OptionType,
@@ -447,7 +435,7 @@ public class InstitutionalHoldingsTools
                 ticker,
                 targetDate,
                 totalInstitutions,
-                totalShares,
+                totals,
                 totalValue,
                 holdings,
                 totalRows,
@@ -455,12 +443,10 @@ public class InstitutionalHoldingsTools
                 JoinNotes(dateNote, presentCombined ? CombinedViewNote(targetDate, anchor) : null),
                 filterDescription,
                 styleAsOf,
-                totalComposition,
                 carriedFrom,
                 withheld,
                 withheldCarried,
-                _institutionLinkBuilder,
-                outrightShares
+                _institutionLinkBuilder
             );
             var advisedNote = await AdvisedFundsNote(
                 stock,
@@ -475,11 +461,11 @@ public class InstitutionalHoldingsTools
 
     // The total counts option rows at their underlying share count, so the line says how much of it
     // is held outright, the percent column's denominator, whenever an option row is in it.
-    private static string OptionShareComposition(long totalShares, long callShares, long putShares)
+    private static string OptionShareComposition(HeldShareTotals totals)
     {
-        return callShares == 0 && putShares == 0
+        return totals.CallShares == 0 && totals.PutShares == 0
             ? null
-            : $" ({McpFormat.WholeNumber(totalShares - callShares - putShares)} shares held outright; the total also counts calls on {McpFormat.WholeNumber(callShares)} and puts on {McpFormat.WholeNumber(putShares)} underlying shares)";
+            : $" ({McpFormat.WholeNumber(totals.OutrightShares)} shares held outright; the total also counts calls on {McpFormat.WholeNumber(totals.CallShares)} and puts on {McpFormat.WholeNumber(totals.PutShares)} underlying shares)";
     }
 
     // The registered funds inside the shown filers' positions, a floor: only series whose sole
@@ -651,7 +637,7 @@ public class InstitutionalHoldingsTools
             ticker,
             targetDate,
             totalInstitutions,
-            adjustedTotalShares,
+            new HeldShareTotals(adjustedTotalShares, 0, 0),
             totalValueAll,
             adjustedRows,
             adjustedRows.Count,
@@ -670,7 +656,7 @@ public class InstitutionalHoldingsTools
         string ticker,
         DateOnly targetDate,
         int totalInstitutions,
-        long totalSharesAll,
+        HeldShareTotals totals,
         long totalValueAll,
         List<TopHolderRow> holdings,
         int totalRows,
@@ -678,15 +664,12 @@ public class InstitutionalHoldingsTools
         string combinedNote,
         string filterDescription = null,
         DateOnly? styleAsOf = null,
-        string totalComposition = null,
         DateOnly? carriedFrom = null,
         IReadOnlyList<Equibles.Holdings.BusinessLogic.Models.HoldingsExcludedFiler> withheld = null,
         IReadOnlySet<Guid> withheldCarried = null,
-        IInstitutionLinkBuilder institutionLinkBuilder = null,
-        long? outrightShares = null
+        IInstitutionLinkBuilder institutionLinkBuilder = null
     )
     {
-        var commonShares = outrightShares ?? totalSharesAll;
         IReadOnlySet<Guid> withheldIds = withheldCarried ?? new HashSet<Guid>();
         var first = holdings.Count == 0 ? 0 : offset + 1;
         var last = offset + holdings.Count;
@@ -695,8 +678,8 @@ public class InstitutionalHoldingsTools
                 ? $"Showing rows {first}-{last} of {totalRows} across {totalInstitutions} institutions. Total: "
                 : $"Showing rows {first}-{last} of {totalRows} from {filterDescription}, across {totalInstitutions} institutions. All institutions: ";
         subtitle +=
-            $"{McpFormat.WholeNumber(totalSharesAll)} shares, "
-            + $"${FormatMillions(totalValueAll)}M value{totalComposition}";
+            $"{McpFormat.WholeNumber(totals.TotalShares)} shares, "
+            + $"${FormatMillions(totalValueAll)}M value{OptionShareComposition(totals)}";
         if (combinedNote != null)
             subtitle = $"{subtitle}\n{combinedNote}";
         var links = holdings
@@ -716,7 +699,7 @@ public class InstitutionalHoldingsTools
             holdings,
             (rank, h) =>
             {
-                var pct = PercentOfOutright(h, commonShares);
+                var pct = totals.PercentOfOutright(h.Shares, h.OptionType);
                 // A sibling-class row is a DIFFERENT security of the same issuer; the class
                 // qualifies the type in place so single-class stocks pay no extra column.
                 var positionType =
@@ -795,11 +778,6 @@ public class InstitutionalHoldingsTools
 
         return result.ToString();
     }
-
-    // Null on an option row: the shares under an option are not held, so they are no part of the
-    // common shares held outright.
-    private static double? PercentOfOutright(TopHolderRow row, long outrightShares) =>
-        row.OptionType == null ? Percentage.Of(row.Shares, outrightShares) : null;
 
     private static bool IsCarried(TopHolderRow row, DateOnly? carriedFrom) =>
         carriedFrom is { } previous && row.ReportDate == previous;

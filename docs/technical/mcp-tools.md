@@ -50,7 +50,7 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 
 `InsiderTradingTools`:
 
-- `GetInsiderTransactions` — recent transactions for a ticker, filterable by transaction code. Above the rows it states Buy and Sell totals over every match, not only the page: each insider's days with several prints, holdings combined, and each insider's value over all matching dates (`InsiderTransactionTotals`). A `MIC:TICKER` listing outside the US reads the insider regimes the host's `IListingInsiderSource` covers for it (`monthlyTotals` reads a regime's monthly totals instead), and is answered as uncovered where the host registers no source.
+- `GetInsiderTransactions` — recent transactions for a ticker, filterable by transaction code. Above the rows it states totals over every match, not only the page: each type's transactions, insiders and value (Buy and Sell state their value per insider), then for Buy and Sell each insider's days with several prints, holdings combined, and each insider's value over all matching dates (`InsiderTransactionTotals`). A `MIC:TICKER` listing outside the US reads the insider regimes the host's `IListingInsiderSource` covers for it (`monthlyTotals` reads a regime's monthly totals instead), and is answered as uncovered where the host registers no source.
 - `GetInsiderOwnership` — current insider ownership summary for a ticker.
 - `SearchInsiders` — punctuation-independent all-whole-word search of SEC-filed owner names with a sparse any-word fallback, plus verified public-name aliases such as Jensen Huang → filed `HUANG JEN HSUN`.
 - `GetForm144ProposedSales` — recent proposed insider sales for a ticker from SEC Form 144 notices: seller, relationship to the company, shares and aggregate market value to be sold, percent of shares outstanding, approximate sale date, broker, and filer remarks such as a stated 10b5-1 plan.
@@ -131,7 +131,7 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 - `GetEconomicIndicator` — observations for a FRED series (e.g. `DGS10`, `UNRATE`), with units, frequency, and seasonal-adjustment metadata; `transform` `yoy` adds each observation's change from a year earlier.
 - `GetLatestEconomicIndicators` — latest snapshot across the curated macro indicators.
 - `SearchEconomicIndicators` — punctuation-independent all-token search across tracked series IDs, titles, and categories with a sparse any-token fallback, plus standard aliases such as fed funds rate, jobless claims, payrolls, yield curve, and core CPI. Each result includes seasonal adjustment, latest observation date, and exact UTC series-sync time; an empty result says only that the curated tracked set has no match.
-- `GetEconomicCalendar` — scheduled and recent US and Canadian macro release dates (CPI, Employment Situation, GDP, …), narrowed by `country` and the FRED series each updates; defaults to the next 30 days. A window past the stored dates of a High or Medium release names that release and its last stored date.
+- `GetEconomicCalendar` — scheduled and recent US and Canadian macro release dates (CPI, Employment Situation, GDP, FOMC decision days, …), narrowed by `country` and the FRED series each updates; defaults to the next 30 days. A window past the stored dates of a High or Medium release names that release and its last stored date.
 
 ### `mcp.AddStockPrices()` — daily OHLCV + technical indicators
 
@@ -142,7 +142,7 @@ exchange listings keep independent series, so `GOOG` never substitutes `GOOGL` a
 never substitutes `BRK-B`; dot share-class spelling such as `BRK.A` resolves to `BRK-A`.
 
 - `GetStockPrices` — daily OHLCV + `AdjustedClose` for a ticker over a date range.
-- `GetLatestClosingPrices` — latest close for one or more tickers.
+- `GetLatestClosingPrices` — latest dated close for one or more tickers. A host that supplies missing-session evidence can name that session and omit the day change.
 - `GetDividendHistory` — declared cash-dividend history by ex-date for an exact stock or ETF listing; share classes and fund series of one filer never share payments. Where the source classifies its payments, each row names its kinds and the part that returns capital. A payment converted from the currency it was declared in shows the declared amount and the official rate in a "Converted From" column.
 - `GetTechnicalIndicators` — up to 10 technical indicators for a ticker over a date range, in one table aligned by date: `indicators` takes ids with optional parameters, such as `rsi, sma(50), macd(12,26,9), bbands(period=20,stdDev=2)`. Each indicator warms up on its own fixed span of earlier history, so a value never depends on the range's start or on the other indicators asked for; a value whose look-back crosses a captured split is left out. The catalogue lives in `TechnicalIndicatorCatalog` (`Equibles.Prices.Repositories.Technicals`). `market` (default `stock`) reads another daily market, by its name or one of its aliases, when a deployment registers an `ITechnicalIndicatorMarket` for it; this repository registers none.
 - `ListTechnicalIndicators` — every indicator `GetTechnicalIndicators` serves, with its parameters, bounds, defaults and columns.
