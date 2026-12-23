@@ -5,7 +5,7 @@ Equibles tracks when US and Canadian macro data is published — CPI, the Employ
 ## Before you start
 
 - Connect an AI assistant to the MCP server first — see [Connect an AI assistant](tutorial-connect-ai-assistant.md).
-- The US calendar is built from FRED, so you need a FRED API key set and the worker run at least once; the Canadian calendar needs no key — see [Add a FRED API key](how-to-set-up-fred-api-key.md).
+- The US calendar combines FRED's release calendar with the schedules the agencies publish themselves (the Bureau of Economic Analysis, the Census Bureau, the Federal Reserve Board and the budget office's yearly schedule). The FRED worker reads them all, so you need a FRED API key set and the worker run at least once; the Canadian calendar needs no key — see [Add a FRED API key](how-to-set-up-fred-api-key.md).
 
 ## Ask what's on the calendar
 
@@ -17,7 +17,7 @@ Ask about a time window, or about a specific release:
 
 The assistant calls the `GetEconomicCalendar` tool and replies with one row per release date, in chronological order. Each row shows the date, the release name (for example, "Employment Situation"), and the FRED series that release updates.
 
-If you don't give dates, the assistant defaults to the next 30 days. Mention a range ("between 2026-01-01 and 2026-03-31") to widen or shift the window — the calendar covers both upcoming scheduled dates and recent past ones.
+If you don't give dates, the assistant defaults to the next 30 days. Mention a range ("between 2026-01-01 and 2026-03-31") to widen or shift the window — the calendar covers both upcoming scheduled dates and recent past ones. If the window goes past the last stored date of a High or Medium importance release, the answer names that release and the date.
 
 ## Then read the numbers
 

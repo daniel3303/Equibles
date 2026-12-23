@@ -59,24 +59,42 @@ public class RetireLegacyChartFeedSourceMigrationTests : ParadeDbMcpTestBase
         DbContext.AddRange(split, dividend);
         await DbContext.SaveChangesAsync();
         var migration = new RetireLegacyChartFeedSource();
+        // The database is shared, and this migration's trigger predates later releases' columns.
+        var currentTrigger = await TriggerDefinition();
 
         try
         {
-            await Run(migration.DownOperations);
-            await StoreLegacyName(split.Id, dividend.Id);
+            try
+            {
+                await Run(migration.DownOperations);
+                await StoreLegacyName(split.Id, dividend.Id);
+                await AssertKept(split.Id);
+            }
+            finally
+            {
+                await Run(migration.UpOperations);
+            }
+
+            (await StoredSources(split.Id, dividend.Id)).Should().Be(("ChartFeed", "ChartFeed"));
             await AssertKept(split.Id);
+
+            await StoreLegacyName(split.Id, dividend.Id);
+            (await Stamps(split.Id)).Should().Be((null, null, null, null));
         }
         finally
         {
-            await Run(migration.UpOperations);
+            await DbContext.Database.ExecuteSqlRawAsync(currentTrigger);
         }
-
-        (await StoredSources(split.Id, dividend.Id)).Should().Be(("ChartFeed", "ChartFeed"));
-        await AssertKept(split.Id);
-
-        await StoreLegacyName(split.Id, dividend.Id);
-        (await Stamps(split.Id)).Should().Be((null, null, null, null));
     }
+
+    private Task<string> TriggerDefinition() =>
+        DbContext
+            .Database.SqlQueryRaw<string>(
+                """
+                SELECT pg_get_functiondef('public."InvalidateRevisedStockSplitAdjustment"'::regproc) AS "Value"
+                """
+            )
+            .SingleAsync();
 
     private async Task AssertKept(Guid splitId) =>
         (await Stamps(splitId))

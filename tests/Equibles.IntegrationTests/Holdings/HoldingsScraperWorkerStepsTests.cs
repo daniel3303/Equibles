@@ -161,7 +161,8 @@ public class HoldingsScraperWorkerStepsTests : IAsyncLifetime
     [InlineData("holder-identity", "holder-profiles", "holder-successions", "holder-links")]
     [InlineData("holder-filer-profiles", "holder-profiles", "holder-links")]
     [InlineData("form-13f-notices", "confidential-gap", "holder-successions", "holder-links")]
-    [InlineData("reused-symbol-claims", "listed-cusip-transfer")]
+    [InlineData("listed-cusip-transfer")]
+    [InlineData("reused-symbol-claims")]
     [InlineData("label-convergence")]
     [InlineData("filed-value-repair")]
     public async Task Round_StepThatGaveUp_LeavesOutExactlyItsReaders(

@@ -9,6 +9,7 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.IntegrationTests.Worker;
 using Equibles.Prices.Data.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -299,6 +300,30 @@ public class ReusedSymbolClaimServiceTests : IAsyncLifetime
         own.Shares.Should().Be(664);
         own.Cusip.Should().Be("37960A529");
         own.ListedTicker.Should().Be("SHLD");
+    }
+
+    [Fact]
+    public async Task Reconcile_StoppedBeforeItsStepWasRecorded_QueuesTheFilingOnce()
+    {
+        var globalX = await SeedShld();
+        await SeedHolding(globalX, "SHLD", "37960A529", new DateOnly(2025, 3, 31), lines: 2);
+        async Task<HoldingsImportFailure> Queued()
+        {
+            await using var read = FreshContext();
+            return await read.Set<HoldingsImportFailure>().AsNoTracking().SingleAsync();
+        }
+        HoldingsImportFailure queued = null;
+
+        await StoppedStep.RunTwice(
+            _fixture,
+            token => CreateService().Reconcile(token),
+            async () => queued = await Queued()
+        );
+
+        // Queuing a filing again restarts its attempt, which moves the row's times.
+        (await Queued())
+            .Should()
+            .BeEquivalentTo(queued);
     }
 
     [Fact]

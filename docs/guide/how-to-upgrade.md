@@ -2,7 +2,7 @@
 
 Pull the latest Equibles code, rebuild your containers, and let database migrations apply themselves on startup.
 
-1. Decide if you want to upgrade now. Open [`CHANGELOG.md`](../../CHANGELOG.md) on GitHub (or in your local checkout after step 2) and read the entries between your current version and `main`. Equibles uses semantic versioning, so a major-version bump may include breaking changes — those are called out at the top of each release section.
+1. Decide if you want to upgrade now. Open [`CHANGELOG.md`](../../CHANGELOG.md) on GitHub (or in your local checkout after step 2) and read the entries between your current version and `main`; those since the last release are one file each in [`changelog/`](../../changelog). Equibles uses semantic versioning, so a major-version bump may include breaking changes — those are called out at the top of each release section.
 
 2. From your `Equibles/` directory, pull the latest code:
 

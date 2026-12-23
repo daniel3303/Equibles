@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
 
@@ -9,6 +10,13 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
 /// </summary>
 public interface IAnnualFinancialFactsReader
 {
+    /// <summary>
+    /// Whether the tools read a revenue year a later annual report restates as that report states it
+    /// (<see cref="LaterReportRevenue"/>) where this host leaves the metric to them. False unless the host's other
+    /// surfaces read it so too.
+    /// </summary>
+    bool ReadsLaterReports => false;
+
     /// <summary>
     /// The issuer's annual histories for the metrics the host states, all three read together; null, or a reading
     /// without a metric, where the tools read that metric's facts themselves.

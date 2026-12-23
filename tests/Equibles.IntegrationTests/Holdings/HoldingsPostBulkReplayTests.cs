@@ -4,6 +4,7 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.IntegrationTests.Worker;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -139,6 +140,70 @@ public class HoldingsPostBulkReplayTests : IAsyncLifetime
             .Equal("01jun2026-31aug2026_form13f.zip");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await _signal.WaitAsync(timeout.Token);
+    }
+
+    [Fact]
+    public async Task Replay_StoppedBeforeItsStepWasRecorded_RewindsTheRealtimeSweepOnce()
+    {
+        await Seed();
+        var caughtUp = new DateOnly(2026, 9, 25);
+
+        await StoppedStep.RunTwice(
+            _fixture,
+            token => BuildWorker().ApplyPendingRealtimeReplay(token),
+            async () =>
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await _signal.WaitAsync(timeout.Token);
+                await using var realtime = _fixture.CreateDbContext();
+                var state = await realtime.Set<RealtimeSweepState>().SingleAsync();
+                state.SweptThrough.Should().Be(new DateOnly(2026, 9, 1), "the rewind is stored");
+                // The realtime worker catches up before the restarted process reaches the step.
+                state.SweptThrough = caughtUp;
+                realtime.Add(
+                    new ProcessedFiling
+                    {
+                        AccessionNumber = "newer",
+                        CreationTime = new DateTime(2026, 9, 2, 0, 0, 0, DateTimeKind.Utc),
+                    }
+                );
+                await realtime.SaveChangesAsync();
+            }
+        );
+
+        await using var db = _fixture.CreateDbContext();
+        (await db.Set<RealtimeSweepState>().SingleAsync()).SweptThrough.Should().Be(caughtUp);
+        (await db.Set<ProcessedFiling>().CountAsync()).Should().Be(2);
+        using var none = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        await _signal
+            .Invoking(signal => signal.WaitAsync(none.Token))
+            .Should()
+            .ThrowAsync<OperationCanceledException>("the second run found nothing to replay");
+    }
+
+    // A rescan owes the same replay under a marker of its own, alone or beside a bulk import's.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RescanReplay_ReopensLaterFilings_AndClearsEveryMarker(bool bulkPending)
+    {
+        await Seed(pending: bulkPending);
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            var repository = new ProcessedDataSetRepository(seed);
+            await repository.QueueRescanRealtimeReplay(CancellationToken.None);
+            (await repository.GetRealtimeReplayQueuedAt(CancellationToken.None))
+                .Should()
+                .NotBeNull();
+        }
+        await BuildWorker().ApplyPendingRealtimeReplay(CancellationToken.None);
+        await using var db = _fixture.CreateDbContext();
+        (await db.Set<ProcessedFiling>().Select(f => f.AccessionNumber).ToListAsync())
+            .Should()
+            .Equal("older");
+        (await db.Set<ProcessedDataSet>().Select(f => f.FileName).ToListAsync())
+            .Should()
+            .Equal("01jun2026-31aug2026_form13f.zip");
     }
 
     [Fact]

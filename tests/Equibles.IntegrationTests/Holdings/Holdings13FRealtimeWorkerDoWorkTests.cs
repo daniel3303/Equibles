@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Equibles.Core.Configuration;
 using Equibles.Core.Contracts;
 using Equibles.Data;
@@ -83,7 +84,15 @@ public class Holdings13FRealtimeWorkerDoWorkTests : IAsyncLifetime
 
         public Task InvokeDoWork(CancellationToken ct) => DoWork(ct);
 
+        public TimeSpan? Recheck { get; set; }
+
+        protected override TimeSpan RecoveryRecheckInterval =>
+            Recheck ?? base.RecoveryRecheckInterval;
+
         public Task InvokeWait(CancellationToken ct) => WaitForNextCycle(SleepInterval, ct);
+
+        public Task InvokeWait(TimeSpan interval) =>
+            WaitForNextCycle(interval, CancellationToken.None);
     }
 
     [Theory]
@@ -460,6 +469,118 @@ public class Holdings13FRealtimeWorkerDoWorkTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task WaitForNextCycle_FilingQueuedWithoutASignal_IsRecoveredWithoutASweep()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        await SeedSweep(today);
+        var edgarClient = EmptyEdgar();
+        var worker = Worker(edgarClient, new CapturingLogger<Holdings13FRealtimeWorker>());
+        worker.Recheck = TimeSpan.FromMilliseconds(200);
+        // The first cycle always sweeps, so a second sweep would show.
+        await worker.InvokeDoWork(CancellationToken.None);
+        edgarClient.ClearReceivedCalls();
+        var waiting = worker.InvokeWait(CancellationToken.None);
+        waiting.IsCompleted.Should().BeFalse();
+
+        await using (var queue = _fixture.CreateDbContext())
+            await new HoldingsImportFailureRepository(queue).EnqueueRecovery(
+                "0000009999-26-000001",
+                "9999",
+                today,
+                CancellationToken.None
+            );
+
+        await waiting.WaitAsync(TimeSpan.FromSeconds(30));
+        await worker.InvokeDoWork(CancellationToken.None);
+        await using var verify = _fixture.CreateDbContext();
+        (await verify.Set<HoldingsImportFailure>().SingleAsync()).ResolvedAt.Should().NotBeNull();
+        FetchedDates(edgarClient).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task WaitForNextCycle_NothingDue_LastsItsInterval()
+    {
+        var now = DateTime.UtcNow;
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            seed.AddRange(
+                Failure("resolved", now.AddHours(-1), resolvedAt: now),
+                Failure("due later", now.AddHours(1), resolvedAt: null)
+            );
+            await seed.SaveChangesAsync();
+        }
+        var logger = new CapturingLogger<Holdings13FRealtimeWorker>();
+        var worker = Worker(EmptyEdgar(), logger);
+        worker.Recheck = TimeSpan.FromMilliseconds(100);
+        var interval = TimeSpan.FromSeconds(3);
+        var elapsed = Stopwatch.StartNew();
+
+        await worker.InvokeWait(interval).WaitAsync(TimeSpan.FromSeconds(30));
+
+        elapsed.Elapsed.Should().BeGreaterThan(interval - TimeSpan.FromMilliseconds(100));
+        logger.Messages.Should().BeEmpty("the queue was read without a fault");
+    }
+
+    [Fact]
+    public async Task WaitForNextCycle_QueueCannotBeRead_KeepsWaiting()
+    {
+        // No repository is registered, so every look at the queue throws.
+        await using var services = new ServiceCollection()
+            .AddSingleton<HoldingsRealtimeReplaySignal>()
+            .BuildServiceProvider();
+        var logger = new CapturingLogger<Holdings13FRealtimeWorker>();
+        using var worker = Worker(logger, services.GetRequiredService<IServiceScopeFactory>());
+        worker.Recheck = TimeSpan.FromMilliseconds(100);
+        var interval = TimeSpan.FromSeconds(2);
+        var elapsed = Stopwatch.StartNew();
+
+        await worker.InvokeWait(interval).WaitAsync(TimeSpan.FromSeconds(30));
+
+        elapsed.Elapsed.Should().BeGreaterThan(interval - TimeSpan.FromMilliseconds(100));
+        logger.Messages.Should().NotBeEmpty();
+    }
+
+    private static HoldingsImportFailure Failure(
+        string accession,
+        DateTime nextAttemptAt,
+        DateTime? resolvedAt
+    ) =>
+        new()
+        {
+            AccessionNumber = accession,
+            Cik = "9999",
+            FirstFailedAt = nextAttemptAt,
+            LastAttemptAt = nextAttemptAt,
+            NextAttemptAt = nextAttemptAt,
+            ResolvedAt = resolvedAt,
+        };
+
+    private async Task SeedSweep(DateOnly sweptThrough)
+    {
+        await using var seed = _fixture.CreateDbContext();
+        seed.Add(
+            new RealtimeSweepState
+            {
+                WorkerName = Holdings13FRealtimeWorker.WorkerStateName,
+                SweptThrough = sweptThrough,
+            }
+        );
+        await seed.SaveChangesAsync();
+    }
+
+    private static ISecEdgarClient EmptyEdgar()
+    {
+        var edgarClient = Substitute.For<ISecEdgarClient>();
+        edgarClient
+            .GetCompanyFilings(Arg.Any<string>(), null, Arg.Any<DateOnly?>(), Arg.Any<DateOnly?>())
+            .Returns([]);
+        edgarClient
+            .GetDailyIndex(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns(new List<EdgarDailyIndexEntry>());
+        return edgarClient;
+    }
+
     private TestableHoldings13FRealtimeWorker Worker(
         ISecEdgarClient edgarClient,
         CapturingLogger<Holdings13FRealtimeWorker> logger
@@ -527,7 +648,14 @@ public class Holdings13FRealtimeWorkerDoWorkTests : IAsyncLifetime
                 return scope;
             });
 
-        return new TestableHoldings13FRealtimeWorker(
+        return Worker(logger, scopeFactory);
+    }
+
+    private static TestableHoldings13FRealtimeWorker Worker(
+        CapturingLogger<Holdings13FRealtimeWorker> logger,
+        IServiceScopeFactory scopeFactory
+    ) =>
+        new(
             logger,
             scopeFactory,
             Substitute.For<ErrorReporter>(
@@ -539,7 +667,6 @@ public class Holdings13FRealtimeWorkerDoWorkTests : IAsyncLifetime
                 .AddInMemoryCollection(new Dictionary<string, string>())
                 .Build()
         );
-    }
 
     private static Task<RealtimeSweepState> SweepState(EquiblesFinancialDbContext db) =>
         db.Set<RealtimeSweepState>()

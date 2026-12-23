@@ -14,6 +14,8 @@ public static class EquityMarketCatalog
     // Declared before All, which reads it while the markets are built.
     private static readonly string[] OnlyLineEquityClasses = ["EC", "ED", "EM"];
 
+    public const string RegisterDirectorySource = "register-led";
+
     public static readonly IReadOnlyList<EquityMarket> All =
     [
         Euronext(
@@ -555,9 +557,8 @@ public static class EquityMarketCatalog
         // their ISINs. Only its own code XSTC is catalogued: the Hanoi exchange (HSTC) and its UPCoM market (XHNX) are other
         // venues. Continuous trading runs 09:15 to 11:30 and 13:00 to 14:30 Ho Chi Minh City time after an opening call from
         // 09:00, and the closing call uncrosses at 14:45; put-through trades to 15:00 set no closing price. Typed from the
-        // exchange's investor guide of February 2026, not read from its prints, so provisional until they confirm it:
+        // exchange's investor guide of February 2026. Recorded trades confirm the closing auction and midday break:
         // https://staticfile.hsx.vn/Uploads/UploadDocuments/2453338/HTGD_Quy%20dinh%20can%20biet%20khi%20GDCK%20tren%20HOSE_T2.2026.pdf
-        // It carries no caller suffix: no provider's suffix and exchange code are both established for it.
         // HOSE lines precede London, so a Ho Chi Minh City line holds the presentation over a London line of its share.
         new(
             "hose",
@@ -565,7 +566,7 @@ public static class EquityMarketCatalog
             "VN",
             ["XSTC"],
             "VND",
-            SymbolSuffix: null,
+            ".VN",
             "Asia/Ho_Chi_Minh",
             new(9, 0),
             new(14, 30),
@@ -579,7 +580,6 @@ public static class EquityMarketCatalog
             MiddayBreakStart = new(11, 30),
             MiddayBreakEnd = new(13, 0),
             AllowsRequestedLinesElsewhere = true,
-            AwaitsPrices = true,
         },
         // The lines US dealers trade over the counter in companies whose home line another market here holds, under OTC
         // Markets' operating code (ISO 10383), never a tier's, since a line changes tier without ending. "US" on a stored
@@ -607,6 +607,84 @@ public static class EquityMarketCatalog
             AnswersBareTickers = true,
             AllowsRequestedLinesElsewhere = true,
         },
+        RegisterMarket(
+            "vienna",
+            "Vienna Stock Exchange",
+            "AT",
+            ["WBAH", "WBDM"],
+            "EUR",
+            ".VI",
+            "Europe/Vienna",
+            "XWBO"
+        ),
+        RegisterMarket(
+            "athens",
+            "Athens Exchange",
+            "GR",
+            ["XATH", "ENAX"],
+            "EUR",
+            ".AT",
+            "Europe/Athens"
+        ),
+        RegisterMarket(
+            "bucharest",
+            "Bucharest Stock Exchange",
+            "RO",
+            ["XBSE"],
+            "RON",
+            ".RO",
+            "Europe/Bucharest"
+        ),
+        RegisterMarket(
+            "prague",
+            "Prague Stock Exchange",
+            "CZ",
+            ["XPRA", "XPRM"],
+            "CZK",
+            ".PR",
+            "Europe/Prague"
+        ),
+        RegisterMarket(
+            "vilnius",
+            "Nasdaq Vilnius",
+            "LT",
+            ["XLIT", "FNLT"],
+            "EUR",
+            ".VS",
+            "Europe/Vilnius"
+        ),
+        RegisterMarket(
+            "tallinn",
+            "Nasdaq Tallinn",
+            "EE",
+            ["XTAL", "FNEE"],
+            "EUR",
+            ".TL",
+            "Europe/Tallinn"
+        ),
+        RegisterMarket("riga", "Nasdaq Riga", "LV", ["XRIS", "FNLV"], "EUR", ".RG", "Europe/Riga"),
+        RegisterMarket(
+            "reykjavik",
+            "Nasdaq Iceland",
+            "IS",
+            ["XICE", "FNIS"],
+            "ISK",
+            ".IC",
+            "Atlantic/Reykjavik"
+        ) with
+        {
+            FirdsVenueCodes = ["XICE", "FNIS", "DICE", "MICE"],
+            HomeVenueCodes = ["XICE", "FNIS", "DICE", "MICE"],
+        },
+        RegisterMarket(
+            "budapest",
+            "Budapest Stock Exchange",
+            "HU",
+            ["XBUD"],
+            "HUF",
+            ".BD",
+            "Europe/Budapest"
+        ),
         // Last on purpose: the FCA register homes the EEA issuers' London lines too, so their EEA directories
         // run first and hold the presentation before a London listing of the same share arrives. AIM is its own
         // venue code, so the growth market is a market identifier here rather than a segment of XLON. Trading runs
@@ -629,6 +707,39 @@ public static class EquityMarketCatalog
             FirdsAuthority: "FCA"
         ),
     ];
+
+    // Session times are filled from recorded prints in each opening. While the market is awaiting prices,
+    // none of these defaults can be used to admit or display a daily bar.
+    private static EquityMarket RegisterMarket(
+        string code,
+        string name,
+        string country,
+        IReadOnlyList<string> venues,
+        string currency,
+        string suffix,
+        string timeZone,
+        string operatingCode = null
+    ) =>
+        new(
+            code,
+            name,
+            country,
+            venues,
+            currency,
+            suffix,
+            timeZone,
+            SessionOpen: default,
+            SessionClose: default,
+            ClosingAuctionEnd: default,
+            DirectorySource: RegisterDirectorySource,
+            DelayedTradeSource: null,
+            DelayedTradeLocationCode: null
+        )
+        {
+            AwaitsPrices = true,
+            OperatingCode = operatingCode,
+            AllowsRequestedLinesElsewhere = true,
+        };
 
     private static readonly IReadOnlyDictionary<string, EquityMarket> ByCode = All.ToDictionary(
         market => market.Code,
@@ -660,7 +771,7 @@ public static class EquityMarketCatalog
             .SelectMany(market => market.MarketIdentifierCodes),
     ];
 
-    // The venue codes of the markets whose lines stay unverified and out of every reader until a price source is proven.
+    // The venue codes hidden from customer directories and price readers while their price source is being proven.
     public static readonly IReadOnlyList<string> CodesAwaitingPrices =
     [
         .. All.Where(market => market.AwaitsPrices)
@@ -685,6 +796,14 @@ public static class EquityMarketCatalog
     public static readonly IReadOnlyList<string> NeverPresentingCodes =
     [
         .. All.Where(market => market.NeverPresents)
+            .SelectMany(market => market.MarketIdentifierCodes),
+    ];
+
+    // The venue codes of the markets that trade in the US under a stored country of their own: FINRA reports their lines,
+    // while every read of the SEC directory's "US" listings leaves them out.
+    public static readonly IReadOnlyList<string> UsOverTheCounterCodes =
+    [
+        .. All.Where(market => market.ShownCountryCode == "US" && market.CountryCode != "US")
             .SelectMany(market => market.MarketIdentifierCodes),
     ];
 

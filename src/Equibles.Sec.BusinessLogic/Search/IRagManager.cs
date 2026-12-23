@@ -70,7 +70,8 @@ public interface IRagManager
     );
 
     // query places a length-limited excerpt around the words that matched; without it an excerpt
-    // is cut from the start of its passage.
+    // is cut from the start of its passage. An excerpt that starts inside a table is led by the
+    // table's opening rows, on top of maxExcerptChars.
     public Task<string> BuildContext(
         List<Chunk> chunks,
         bool includeDocumentIds = false,

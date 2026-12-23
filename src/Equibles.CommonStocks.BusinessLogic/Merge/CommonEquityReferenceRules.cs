@@ -70,6 +70,9 @@ public static class CommonEquityReferenceRules
                 "ShareCountEvidence",
                 "ShareCountEvidenceAsOf",
                 "ShareCountEvidenceTime",
+                "PerShareEvidence",
+                "PerShareEvidenceAsOf",
+                "PerShareEvidenceTime",
             ],
         },
         // A reconciliation cursor names its last listing without a foreign key.
@@ -86,7 +89,7 @@ public static class CommonEquityReferenceRules
         // Listing-bound actions are re-inserted once their security belongs to the survivor; issuer-level
         // actions would join the survivor's share-count restatement, so they refuse.
         new("CashDividend") { Reinsert = true, RefuseRowsWithout = "EquityListingId" },
-        // A share-count verdict was judged against the retired issuer's counts, so it is judged again.
+        // Both evidence verdicts were judged against the retired issuer's filings, so they are judged again.
         new("StockSplit")
         {
             Reinsert = true,
@@ -96,6 +99,9 @@ public static class CommonEquityReferenceRules
                 "ShareCountEvidence",
                 "ShareCountEvidenceAsOf",
                 "ShareCountEvidenceTime",
+                "PerShareEvidence",
+                "PerShareEvidenceAsOf",
+                "PerShareEvidenceTime",
             ],
         },
         // Per-issuer state and evidence the survivor already keeps for the same company.
@@ -121,6 +127,8 @@ public static class CommonEquityReferenceRules
         // A book carries the revision of its own issuer's positions, a count per issuer: moved, it could match the
         // survivor's count and be served, or exceed it, which the builder never overwrites.
         new("Stock13FQuarterSummary") { DropRetired = true },
+        // Verdicts weigh all of an issuer's numbers against its main share, so the survivor's are judged again.
+        new("CusipHandoverVerdict") { DropRetired = true },
         new("HoldingsCusipRescan"),
         // A subcontract pair names its prime and its subcontractor without foreign keys, as a party names the company
         // it resolved to; each follows its company.
