@@ -44,6 +44,48 @@ public class NportFilingRepository : BaseRepository<NportFiling>
     }
 
     /// <summary>
+    /// The derivative contracts among the holdings, by holding id. A basket's components stay out:
+    /// one contract can list a thousand of them.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<Guid, NportContract>> GetContracts(
+        IReadOnlyCollection<Guid> holdingIds,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (holdingIds.Count == 0)
+            return new Dictionary<Guid, NportContract>();
+
+        return await ReadContracts(
+            DbContext.Set<NportDerivative>().Where(row => holdingIds.Contains(row.NportHoldingId)),
+            cancellationToken
+        );
+    }
+
+    /// <summary>Every derivative contract of one filing, by holding id.</summary>
+    public async Task<IReadOnlyDictionary<Guid, NportContract>> GetContracts(
+        NportFiling filing,
+        CancellationToken cancellationToken = default
+    ) =>
+        await ReadContracts(
+            GetHoldings(filing).SelectMany(holding => holding.Derivatives),
+            cancellationToken
+        );
+
+    private static async Task<Dictionary<Guid, NportContract>> ReadContracts(
+        IQueryable<NportDerivative> rows,
+        CancellationToken cancellationToken
+    ) =>
+        (
+            await rows.AsNoTracking()
+                .Where(row => row.Part != NportDerivativePart.Component)
+                .ToListAsync(cancellationToken)
+        )
+            .GroupBy(row => row.NportHoldingId)
+            .Select(group => (group.Key, Contract: NportContract.Read(group)))
+            .Where(pair => pair.Contract != null)
+            .ToDictionary(pair => pair.Key, pair => pair.Contract);
+
+    /// <summary>
     /// The filing's holdings a reader ranks and aggregates: every row but the ones the report
     /// marks as mostly lending collateral (<see cref="NportHolding.IsLendingCollateral"/>). A row
     /// with no stated collateral stays, which is every row of a schedule stored before the parser
