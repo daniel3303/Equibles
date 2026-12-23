@@ -346,7 +346,9 @@ public class RegisterSuccessionRecorderTests(ParadeDbFixture fixture) : ParadeDb
         const string old = "DE0008131350";
         const string now = "DE000A41YGH1";
         AddLine(Issuer("medondo holding AG", now, "AMI0", active: true), old, "AMI", active: false);
-        DbContext.Add(Row(old, "ESVUFB", "2021-02-01T06:00:00Z", "2026-10-23T21:59:59Z", MedondoLei, "XETB"));
+        DbContext.Add(
+            Row(old, "ESVUFB", "2021-02-01T06:00:00Z", "2026-10-23T21:59:59Z", MedondoLei, "XETB")
+        );
         DbContext.Add(Row(now, "ESVUFB", "2026-10-26T06:00:00Z", null, MedondoLei, "XETB"));
         await DbContext.SaveChangesAsync();
     }

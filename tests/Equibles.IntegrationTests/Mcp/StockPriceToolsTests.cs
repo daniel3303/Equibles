@@ -547,7 +547,10 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
                 .BuildServiceProvider(),
         };
         var result = await tool.InvokeAsync(request);
-        arguments["ticker"].GetString().Should().Be(ticker, "what the caller sent is what is recorded");
+        arguments["ticker"]
+            .GetString()
+            .Should()
+            .Be(ticker, "what the caller sent is what is recorded");
         return result.Content.OfType<TextContentBlock>().Single().Text;
     }
 

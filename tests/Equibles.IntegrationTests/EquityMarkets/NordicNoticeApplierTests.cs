@@ -848,7 +848,9 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
 
         await Apply(services, Sveafastigheter, Utc("2026-09-18T12:00:00Z"));
 
-        interruption.Pending.Should().BeFalse("the write of the succession was reached and stopped");
+        interruption
+            .Pending.Should()
+            .BeFalse("the write of the succession was reached and stopped");
         var lines = await Lines();
         Line(lines, Sveafastigheter, "XSTO").Active.Should().BeFalse();
         Line(lines, SveafastigheterAfter, "XSTO").Active.Should().BeTrue();
