@@ -7,6 +7,7 @@ namespace Equibles.Holdings.HostedService;
 internal static class HoldingsStepNames
 {
     public const string CusipRescanMarker = "cusip-rescan-marker";
+    public const string ReusedSymbolClaims = "reused-symbol-claims";
     public const string ListedCusipTransfer = "listed-cusip-transfer";
     public const string LabelConvergence = "label-convergence";
     public const string StaleHolderProfiles = "stale-holder-profiles";

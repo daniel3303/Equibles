@@ -143,10 +143,15 @@ public class HoldingsScraperWorker : BaseScraperWorker
     internal IReadOnlyList<WorkerStep> BuildSteps(List<string> fileNames, DateOnly minReportDate) =>
         [
             new(HoldingsStepNames.CusipRescanMarker, ApplyPendingCusipRescan),
+            new(HoldingsStepNames.ReusedSymbolClaims, WithdrawReusedSymbolClaims),
+            // Moves the claims the withdrawal left, so one that was never the fund's must be gone.
             // Before label convergence and the walk, so both find a fund's positions under the
             // issuer that lists it today. Neither requires it: without it they still work under
             // the earlier issuer.
-            new(HoldingsStepNames.ListedCusipTransfer, TransferListedCusips),
+            new(HoldingsStepNames.ListedCusipTransfer, TransferListedCusips)
+            {
+                Requires = [HoldingsStepNames.ReusedSymbolClaims],
+            },
             // Before the walk, so a replay finds each stored position under its current label.
             new(HoldingsStepNames.LabelConvergence, ConvergeHoldingLabels),
             // A profile or link rule change must not wait for the walk, which a parser replay
@@ -465,6 +470,14 @@ public class HoldingsScraperWorker : BaseScraperWorker
             "Bulk replay finished; reopened realtime filings from {From:yyyy-MM-dd}",
             replayFrom
         );
+    }
+
+    private async Task WithdrawReusedSymbolClaims(CancellationToken cancellationToken)
+    {
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<ReusedSymbolClaimService>()
+            .Reconcile(cancellationToken);
     }
 
     private async Task TransferListedCusips(CancellationToken cancellationToken)

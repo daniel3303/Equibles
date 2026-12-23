@@ -121,7 +121,7 @@ public class HoldingsScraperWorkerStepsTests : IAsyncLifetime
     public async Task Round_StoppedInEachStepInTurn_RunsEveryStepOnceInTheDeclaredOrder()
     {
         var names = DeclaredSteps((_, _) => Task.CompletedTask).Select(step => step.Name).ToList();
-        names.Should().HaveCount(21);
+        names.Should().HaveCount(22);
         foreach (var stoppedIn in names)
         {
             _log.Clear();
@@ -161,6 +161,7 @@ public class HoldingsScraperWorkerStepsTests : IAsyncLifetime
     [InlineData("holder-identity", "holder-profiles", "holder-successions", "holder-links")]
     [InlineData("holder-filer-profiles", "holder-profiles", "holder-links")]
     [InlineData("form-13f-notices", "confidential-gap", "holder-successions", "holder-links")]
+    [InlineData("reused-symbol-claims", "listed-cusip-transfer")]
     [InlineData("label-convergence")]
     [InlineData("filed-value-repair")]
     public async Task Round_StepThatGaveUp_LeavesOutExactlyItsReaders(
