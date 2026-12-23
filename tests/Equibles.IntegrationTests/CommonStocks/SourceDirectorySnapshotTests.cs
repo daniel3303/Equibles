@@ -185,7 +185,8 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         listing
             .SourceIdentifiers.Should()
             .ContainSingle(row => row.IsDirectoryListed)
-            .Which.Source.Should().Be(official.Source);
+            .Which.Source.Should()
+            .Be(official.Source);
     }
 
     private static EquityDirectoryListingInput RegisterLine(
