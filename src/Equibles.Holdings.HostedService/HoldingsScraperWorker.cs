@@ -123,12 +123,13 @@ public class HoldingsScraperWorker : BaseScraperWorker
         CoverageAuditDueAt = null;
         await ApplyPendingCusipRescan(stoppingToken);
 
-        // Before the transfer, so a claim that was never the fund's is not moved with its own.
-        await WithdrawReusedSymbolClaims(stoppingToken);
-
         // Before label convergence and the walk, so both find a fund's positions under the
         // issuer that lists it today.
         await TransferListedCusips(stoppingToken);
+
+        // After the transfer: a number of another issuer's fund moves there with its positions,
+        // and only what belongs to no tracked issuer is withdrawn.
+        await WithdrawReusedSymbolClaims(stoppingToken);
 
         // Before the walk, so a replay finds each stored position under its current label.
         await ConvergeHoldingLabels(stoppingToken);

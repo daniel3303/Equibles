@@ -875,11 +875,29 @@ public class FtdImportService
                 stock,
                 candidates,
                 refuse: pairs =>
-                    RefuseReusedSymbolPairs(dbContext, stock.Id, pairs, cancellationToken)
+                    RefuseReusedSymbolPairs(dbContext, stock.Id, pairs, cancellationToken),
+                heldElsewhere: pairs => WarnHeldElsewhere(stock, pairs)
             );
         }
 
         return recorded;
+    }
+
+    // One number has one owner, so a pair another issuer holds is not stored, and the fund's page
+    // stays without those holders until the holdings transfer moves the number.
+    private void WarnHeldElsewhere(
+        EquityIssuer stock,
+        IReadOnlyCollection<(string ListedTicker, string Cusip, Guid HeldBy)> pairs
+    )
+    {
+        foreach (var pair in pairs.Where(pair => WarnedRefusals.TryAdd((stock.Id, pair.Cusip), 0)))
+            _logger.LogWarning(
+                "Listed-CUSIP sweep: did not record {ListedTicker} {Cusip} for {Issuer}, issuer {HeldBy} already holds it",
+                pair.ListedTicker,
+                pair.Cusip,
+                stock.Name,
+                pair.HeldBy
+            );
     }
 
     // The archive goes back years before a fund listed under its symbol, so a read of it offers the

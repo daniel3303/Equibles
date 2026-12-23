@@ -7,6 +7,7 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Configuration;
 using Equibles.Core.Contracts;
 using Equibles.Data;
+using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
@@ -1850,6 +1851,7 @@ public partial class ListedCusipTransferServiceTests : IAsyncLifetime
                 (typeof(EquityIssuerRepository), new EquityIssuerRepository(context))
             ),
             Substitute.For<ILogger<ListedCusipTransferService>>(),
+            HoldingsCorpusCoverage.Default,
             vetoes
         );
     }

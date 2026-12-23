@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Data;
+using Equibles.Holdings.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
@@ -116,25 +117,41 @@ namespace Equibles.Holdings.HostedService.Services;
 /// their positions move in one transaction under the CUSIP identity lock and every involved
 /// issuer's lock, so an import between the two can never split one filer across issuers.
 /// </para>
+/// <para>
+/// All of the above is the second half of the pass. The first moves the numbers
+/// <see cref="MovedSymbolRule"/> proves, one by one, and what it gives an issuer this half never
+/// takes away: a fund that changed trust would otherwise go home to the trust it left.
+/// </para>
 /// </remarks>
 [Service]
-public class ListedCusipTransferService
+public partial class ListedCusipTransferService
 {
     /// <summary>What one pass moved, and what it had to leave behind.</summary>
-    public sealed record Result(int Funds, int Claims, int Positions, int Occupied, int Failed = 0);
+    /// <param name="Queued">Filings queued for another import, for a holder both issuers held.</param>
+    public sealed record Result(
+        int Funds,
+        int Claims,
+        int Positions,
+        int Occupied,
+        int Failed = 0,
+        int Queued = 0
+    );
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<ListedCusipTransferService> _logger;
+    private readonly HoldingsCorpusCoverage _corpusCoverage;
     private readonly IReadOnlyList<IListedCusipTransferVeto> _vetoes;
 
     public ListedCusipTransferService(
         IServiceScopeFactory scopeFactory,
         ILogger<ListedCusipTransferService> logger,
+        HoldingsCorpusCoverage corpusCoverage,
         IEnumerable<IListedCusipTransferVeto> vetoes = null
     )
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _corpusCoverage = corpusCoverage;
         _vetoes = vetoes?.ToList() ?? [];
     }
 
@@ -546,14 +563,16 @@ public class ListedCusipTransferService
     /// <summary>
     /// What a pass read before it took any lock: the admitted claims, the claims the listing
     /// issuers already hold for the same symbols, the positions filed under either's CUSIPs with
-    /// another label, and how many issuers each involved issuer had absorbed.
+    /// another label, how many issuers each involved issuer had absorbed, and the admitted claims
+    /// left out because <see cref="MovedSymbolRule"/> gives their number to another issuer.
     /// </summary>
     internal sealed record Survey(
         List<ListedCusipTransferCandidate> Candidates,
         List<ListedCusipTransferCandidate> Siblings,
         Dictionary<(Guid IssuerId, string ListedTicker), int> Strays,
         Dictionary<Guid, int> Merges,
-        EndedFunds Ended
+        EndedFunds Ended,
+        HashSet<Guid> Elsewhere
     );
 
     /// <summary>
@@ -586,8 +605,19 @@ public class ListedCusipTransferService
     }
 
     /// <summary>Moves every admitted fund and reports what moved.</summary>
-    public async Task<Result> Transfer(CancellationToken cancellationToken) =>
-        await Move(await Read(cancellationToken), cancellationToken);
+    public async Task<Result> Transfer(CancellationToken cancellationToken)
+    {
+        var numbers = await MoveNumbersOfMovedSymbols(cancellationToken);
+        var funds = await Move(await Read(cancellationToken), cancellationToken);
+        return new Result(
+            numbers.Funds + funds.Funds,
+            numbers.Claims + funds.Claims,
+            numbers.Positions + funds.Positions,
+            numbers.Occupied + funds.Occupied,
+            numbers.Failed + funds.Failed,
+            numbers.Queued
+        );
+    }
 
     internal async Task<Survey> Read(CancellationToken cancellationToken)
     {
@@ -595,6 +625,7 @@ public class ListedCusipTransferService
         List<ListedCusipTransferCandidate> siblings;
         Dictionary<Guid, int> merges;
         EndedFunds ended;
+        HashSet<Guid> elsewhere;
         await using (var scope = _scopeFactory.CreateAsyncScope())
         {
             var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
@@ -604,6 +635,8 @@ public class ListedCusipTransferService
             candidates = Admit(
                 await BuildCandidateQuery(dbContext, null, ended).ToListAsync(cancellationToken)
             );
+            elsewhere = await GivenToAnotherIssuer(dbContext, candidates, cancellationToken);
+            candidates.RemoveAll(candidate => elsewhere.Contains(candidate.EvidenceId));
             // Read before the stray labels, never after: a merge this count misses committed later
             // than it, so the transfer's own count under the locks sees it and stands down.
             var issuerIds = candidates
@@ -633,7 +666,7 @@ public class ListedCusipTransferService
         }
         candidates = await WithoutVetoed(candidates, cancellationToken);
         var strays = await CountStrayLabels(candidates, siblings, cancellationToken);
-        return new Survey(candidates, siblings, strays, merges, ended);
+        return new Survey(candidates, siblings, strays, merges, ended, elsewhere);
     }
 
     // A retired security's CUSIP is real only with a valid check digit; a filer's placeholder or
@@ -696,7 +729,7 @@ public class ListedCusipTransferService
 
     internal async Task<Result> Move(Survey survey, CancellationToken cancellationToken)
     {
-        var (candidates, siblings, strays, merges, ended) = survey;
+        var (candidates, siblings, strays, merges, ended, elsewhere) = survey;
         var siblingIds = siblings.ToLookup(
             claim => (claim.ToIssuerId, claim.ListedTicker),
             claim => claim.EvidenceId
@@ -756,6 +789,7 @@ public class ListedCusipTransferService
                         [.. siblingIds[(fund.Key.ToIssuerId, listedTicker)]],
                         mergesSeen,
                         ended,
+                        elsewhere,
                         cancellationToken
                     );
             }
@@ -809,6 +843,7 @@ public class ListedCusipTransferService
         HashSet<Guid> siblingsSeen,
         int mergesSeen,
         EndedFunds ended,
+        HashSet<Guid> elsewhere,
         CancellationToken cancellationToken
     )
     {
@@ -838,7 +873,7 @@ public class ListedCusipTransferService
         var current = (
             await BuildCandidateQuery(dbContext, listedTicker, ended).ToListAsync(cancellationToken)
         )
-            .Where(claim => claim.ToIssuerId == toIssuerId)
+            .Where(claim => claim.ToIssuerId == toIssuerId && !elsewhere.Contains(claim.EvidenceId))
             .ToList();
         if (
             current.Count != claims.Count
