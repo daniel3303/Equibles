@@ -10,6 +10,7 @@ using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
+using Equibles.Holdings.Repositories.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Prices.Data;
 using Equibles.Prices.Data.Models;
@@ -437,6 +438,44 @@ public class FundScoringManagerTests : IDisposable
 
         score.Should().BeNull();
         StoredScores(holder).Should().HaveCount(kept ? 1 : 0);
+    }
+
+    // What a page shows while today's clone is refused. The day the split takes effect must lie
+    // after the window the score measured, and a refusal for want of data is no reason to show it.
+    [Theory]
+    [InlineData(1, 3, true, true)]
+    [InlineData(0, 3, true, false)]
+    [InlineData(1, 5, true, false)]
+    [InlineData(1, 3, false, false)]
+    public async Task GetLastConfirmed_RefusedClone_ReturnsTheScoreThatPrecedesTheSplit(
+        int splitDaysAfterTheWindow,
+        int windowYears,
+        bool refusedBySplit,
+        bool shown
+    )
+    {
+        var holder = SeedDoublingPortfolioAgainstFlatBenchmark();
+        var windowEnd = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-2);
+        _dbContext
+            .Set<FundScore>()
+            .Add(
+                new FundScore
+                {
+                    InstitutionalHolderId = holder.Id,
+                    WindowYears = 3,
+                    BenchmarkTicker = "SPY",
+                    WindowStart = windowEnd.AddYears(-3),
+                    WindowEnd = windowEnd,
+                }
+            );
+        _dbContext.SaveChanges();
+        var refused = new BacktestResult { HasUncertifiedSplitPrices = refusedBySplit };
+        if (refusedBySplit)
+            refused.BlockingSplits.Add(new("AAA", windowEnd.AddDays(splitDaysAfterTheWindow)));
+
+        var score = await _manager.GetLastConfirmed(holder, refused, windowYears);
+
+        (score != null).Should().Be(shown);
     }
 
     [Fact]

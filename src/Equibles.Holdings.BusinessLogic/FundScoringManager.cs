@@ -145,6 +145,32 @@ public class FundScoringManager
         );
     }
 
+    /// <summary>
+    /// What a page can show in place of <paramref name="refused"/>, the filer's backtest over the
+    /// same trailing window that unconfirmed splits refuse today: the stored score, as long as none
+    /// of those splits reaches into what it measured. Null for any other refusal and without a
+    /// current score; a reader states the dates of the score's own window.
+    /// </summary>
+    public async Task<FundScore> GetLastConfirmed(
+        InstitutionalHolder holder,
+        BacktestResult refused,
+        int windowYears = DefaultWindowYears,
+        string benchmarkTicker = DefaultBenchmark
+    )
+    {
+        if (!refused.HasUncertifiedSplitPrices)
+            return null;
+        benchmarkTicker = TickerNormalizer.NormalizeDashListed(benchmarkTicker);
+        var score = await _fundScoreRepository.GetByHolder(holder, windowYears, benchmarkTicker);
+        if (score == null)
+            return null;
+        var benchmarkStock = await _stockRepository.GetUsByTicker(benchmarkTicker);
+        return
+            benchmarkStock != null && await PrecedesSplits(score, holder, benchmarkStock, refused)
+            ? score
+            : null;
+    }
+
     private static DateOnly WindowStart(DateOnly asOf, int windowYears) =>
         asOf.Year > windowYears ? asOf.AddYears(-windowYears) : DateOnly.MinValue;
 

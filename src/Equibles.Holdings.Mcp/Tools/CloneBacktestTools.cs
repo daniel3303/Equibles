@@ -24,12 +24,14 @@ public class CloneBacktestTools
     private const int MaxWindowYears = 20;
 
     private readonly HoldingsCloneBacktestProvider _backtestProvider;
+    private readonly FundScoringManager _scoring;
     private readonly InstitutionalHolderRepository _holderRepository;
     private readonly IInstitutionLinkBuilder _institutionLinkBuilder;
     private readonly McpToolRunner _runner;
 
     public CloneBacktestTools(
         HoldingsCloneBacktestProvider backtestProvider,
+        FundScoringManager scoring,
         InstitutionalHolderRepository holderRepository,
         ErrorManager errorManager,
         ILogger<CloneBacktestTools> logger,
@@ -37,6 +39,7 @@ public class CloneBacktestTools
     )
     {
         _backtestProvider = backtestProvider;
+        _scoring = scoring;
         _holderRepository = holderRepository;
         _institutionLinkBuilder = institutionLinkBuilder;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
@@ -119,6 +122,17 @@ public class CloneBacktestTools
                     var reason =
                         $"Could not backtest {holder.Name} (CIK {holder.Cik}): "
                         + (outcome.Result.Reason ?? "no data available for the requested window.");
+                    // Scores exist for trailing windows only.
+                    var lastConfirmed = explicitFrom.HasValue
+                        ? null
+                        : await _scoring.GetLastConfirmed(
+                            holder,
+                            outcome.Result,
+                            windowYears,
+                            outcome.Benchmark
+                        );
+                    if (lastConfirmed != null)
+                        reason += $"\n{FormatLastConfirmed(lastConfirmed)}";
                     return string.IsNullOrEmpty(missingPage)
                         ? reason
                         : $"{reason}\nPage: {missingPage}";
@@ -164,6 +178,11 @@ public class CloneBacktestTools
         }
         return notes;
     }
+
+    private static string FormatLastConfirmed(FundScore score) =>
+        $"Last confirmed: price return {FormatPercent(score.PortfolioTotalReturnPercent)} from "
+        + $"{FormatDate(score.WindowStart)} to {FormatDate(score.WindowEnd)} "
+        + $"({score.BenchmarkTicker} {FormatPercent(score.BenchmarkTotalReturnPercent)}).";
 
     private static string FormatCandidates(
         IReadOnlyList<InstitutionalHolderSearchMatch> candidates
