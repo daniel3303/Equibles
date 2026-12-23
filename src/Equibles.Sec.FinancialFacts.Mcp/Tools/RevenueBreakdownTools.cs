@@ -528,7 +528,8 @@ public class RevenueBreakdownTools
                     g => g.Key,
                     g =>
                     {
-                        var row = g.First();
+                        // The members are the year's own report's, and so is the total they add up to.
+                        var row = annual.InOwnReport(g.First());
                         return (row.Value, row.DocumentId);
                     }
                 )

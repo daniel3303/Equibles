@@ -122,6 +122,32 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             throw new InvalidDataException(
                 "The share is already listed on this venue by a line that is no second line."
             );
+        var registerLed = input.Source == EquityMarketCatalog.RegisterDirectorySource;
+        var market = registerLed
+            ? EquityMarketCatalog.ByMarketIdentifierCode(input.MarketIdentifierCode)
+            : null;
+        IReadOnlyList<string> symbolVenues =
+            market?.MarketIdentifierCodes ?? [input.MarketIdentifierCode];
+        // A second line belongs to the directory that states it: no register claim takes, moves or reopens one, or opens a
+        // line beside a live one.
+        if (
+            registerLed
+            && (
+                listing is { IsSecondLine: true }
+                || listing == null
+                    && security.Listings.Any(row =>
+                        row.Active && symbolVenues.Contains(row.MarketIdentifierCode)
+                    )
+                || listing != null
+                    && listing.Ticker != input.Ticker
+                    && listing.SourceIdentifiers.Any(claim =>
+                        claim.IsDirectoryListed && claim.Source != input.Source
+                    )
+            )
+        )
+            throw new InvalidDataException(
+                "A register claim cannot displace another directory's line."
+            );
         var retired = input.DelistedOn.HasValue;
         // The register's terminated record and a live line of the share on the venue disagree: a suspension, a return
         // or a reused code, never a delisting to record.
@@ -147,7 +173,7 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 .GetAll()
                 .Where(row =>
                     row.Active
-                    && row.MarketIdentifierCode == input.MarketIdentifierCode
+                    && symbolVenues.Contains(row.MarketIdentifierCode)
                     && row.Ticker == input.Ticker
                     && row.Id != existingListingId
                 )
@@ -162,6 +188,24 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 && EquityDirectoryInstrumentIdentity.QuotedInAnotherUnit(row, input)
             )
             .ToList();
+        if (
+            registerLed
+            && input.TakeSuspendedRegisterTicker
+            && owners is [var prior]
+            && !prior.IsSecondLine
+            && prior.IdentityState != EquityIdentityState.Verified
+            && prior.SourceIdentifiers.Any(claim => claim.IsDirectoryListed)
+            && prior.SourceIdentifiers.All(claim =>
+                !claim.IsDirectoryListed || claim.Source == input.Source
+            )
+        )
+        {
+            // Release the venue's unique symbol before writing its new owner, under the same directory lock.
+            prior.Active = false;
+            prior.IsDirectoryListed = false;
+            await issuers.SaveChanges();
+            owners.Clear();
+        }
         if (owners.Count != requoted.Count)
             throw new InvalidDataException(
                 "Directory symbol is already owned by another listing on this venue."
@@ -196,9 +240,10 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 "Directory quotation units conflict with the existing listing."
             );
         // A register's admission date for a retired line may count from another event than a directory's, so it only fills
-        // a gap.
+        // a gap. A register claim also keeps its first date across a proven share continuation.
         if (
             !retired
+            && !registerLed
             && input.ListedOn.HasValue
             && listing.ListedOn.HasValue
             && input.ListedOn != listing.ListedOn
@@ -214,6 +259,11 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             Withdraw(listing, input, created);
         else
         {
+            if (registerLed)
+            {
+                listing.MarketIdentifierCode = input.MarketIdentifierCode;
+                listing.DelistedOn = null;
+            }
             listing.Ticker = input.Ticker;
             listing.Active = true;
             listing.IsDirectoryListed = true;
@@ -252,7 +302,8 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 EquityPresentationRule.PresentHomeLine(
                     issuer,
                     listing,
-                    input.ExtendedSessionMarketIdentifierCodes
+                    input.ExtendedSessionMarketIdentifierCodes,
+                    registerLed
                 );
             EquityPresentationRule.Apply(
                 [issuer],
@@ -398,14 +449,10 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         : input.Isin != null ? [input.Isin]
         : [];
 
-    // ISO 6166 embeds the national CUSIP only in US/CA ISINs; this never classifies the security.
     internal static List<string> EmbeddedCusips(IEnumerable<string> isins) =>
         isins
-            .Where(isin =>
-                isin.StartsWith("US", StringComparison.Ordinal)
-                || isin.StartsWith("CA", StringComparison.Ordinal)
-            )
-            .Select(isin => isin.Substring(2, 9))
+            .Select(InternationalSecurityIdentifiers.EmbeddedCusip)
+            .Where(cusip => cusip != null)
             .Distinct()
             .ToList();
 

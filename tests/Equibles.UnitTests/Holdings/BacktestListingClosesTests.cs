@@ -12,7 +12,7 @@ public class BacktestListingClosesTests
         var closes = BacktestListingCloses.Create(
             [Segment((0, 10m), (1, 11m)), Segment((8, 20m), (9, 21m))],
             Day(30),
-            splitDates: []
+            splits: []
         );
 
         PricesOf(closes, 0, 1, 7, 8, 9, 30).Should().Equal(10m, 11m, 11m, 20m, 21m, 21m);
@@ -28,7 +28,7 @@ public class BacktestListingClosesTests
                 Segment((5, 50m), (6, 60m), (7, 70m)),
             ],
             Day(5),
-            splitDates: []
+            splits: []
         );
 
         PricesOf(closes, 0, 4, 5, 6, 7, 30).Should().Equal(10m, 10m, 50m, 50m, 50m, 50m);
@@ -40,7 +40,7 @@ public class BacktestListingClosesTests
         var closes = BacktestListingCloses.Create(
             [Segment((0, 10m), (1, 11m), (2, 12m), (3, 13m), (6, 16m))],
             Day(30),
-            splitDates: []
+            splits: []
         );
 
         PricesOf(closes, 6, 1, 0, -1, 3, 2, 5, 6)
@@ -51,7 +51,7 @@ public class BacktestListingClosesTests
     [Fact]
     public void Create_NoCloseUpToTheEnd_IsNoSeries()
     {
-        BacktestListingCloses.Create([Segment((9, 10m))], Day(8), splitDates: []).Should().BeNull();
+        BacktestListingCloses.Create([Segment((9, 10m))], Day(8), splits: []).Should().BeNull();
     }
 
     private static List<decimal?> PricesOf(BacktestListingCloses closes, params int[] days) =>

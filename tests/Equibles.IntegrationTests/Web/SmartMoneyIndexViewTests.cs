@@ -1,5 +1,7 @@
 using System.Net;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.Errors.Data.Models;
+using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Prices.Data.Models;
@@ -61,6 +63,13 @@ public class SmartMoneyIndexViewTests
 
             // SOLO is held by only one fund — below the default consensus threshold.
             db.Add(MakeHolding(soloId, funds[0]));
+            db.Add(
+                new WorkerCycle
+                {
+                    WorkerName = FundScoringManager.RoundName(3, "SPY"),
+                    CompletedAt = DateTimeOffset.UtcNow,
+                }
+            );
             await Task.CompletedTask;
         });
 
@@ -158,8 +167,8 @@ public class SmartMoneyIndexViewTests
             InstitutionalHolderId = holderId,
             BenchmarkTicker = "SPY",
             WindowYears = 3,
-            WindowStart = new DateOnly(2021, 12, 31),
-            WindowEnd = new DateOnly(2024, 12, 31),
+            WindowStart = DateOnly.FromDateTime(DateTime.UtcNow).AddYears(-3),
+            WindowEnd = DateOnly.FromDateTime(DateTime.UtcNow),
             PortfolioCagrPercent = alpha + 8m,
             BenchmarkCagrPercent = 8m,
             PortfolioTotalReturnPercent = (alpha + 8m) * 3m,

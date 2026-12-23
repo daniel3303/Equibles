@@ -94,6 +94,36 @@ public class BacktestPriceLoaderSplitComparabilityTests : IDisposable
         Assert.Equal(10m, result.PortfolioSummary.TotalReturnPercent);
     }
 
+    // ACME is 0.025 percent of what the clone buys.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HeldSplit_OfATinyHolding_IsLeftOutOnlyForACallerThatAsks(bool allowPartial)
+    {
+        var (stock, benchmark) = await SeedStocks();
+        var large = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "LARGE", Name: "Large");
+        _dbContext.Set<EquityIssuer>().Add(large);
+        await SeedSplit(stock, SplitDate, 4m, 1m);
+        await SeedPrices(stock, "ACME", (Start, 500m), (SplitDate, 125m), (End, 125m));
+        await SeedPrices(large, "LARGE", (Start, 100m), (End, 120m));
+        await SeedPrices(benchmark, "SPY", (Start, 100m), (End, 100m));
+        var portfolio = Snapshot(ReportDate);
+        portfolio.Positions.Add(new() { CommonStockId = large.Id, Value = 200_000_000 });
+
+        var result = await _loader.RunBacktest(
+            [portfolio],
+            benchmark,
+            "SPY",
+            Start,
+            End,
+            allowPartial
+        );
+
+        Assert.Equal(!allowPartial, result.HasUncertifiedSplitPrices);
+        Assert.Equal(allowPartial ? 120m : null, result.Points.LastOrDefault()?.PortfolioValue);
+        Assert.Equal(allowPartial ? 0.03m : null, result.LeftOut?.MaximumPercent);
+    }
+
     [Fact]
     public async Task BenchmarkSplit_RefusesReturn()
     {
@@ -156,6 +186,140 @@ public class BacktestPriceLoaderSplitComparabilityTests : IDisposable
             Assert.Equal(10m, result.PortfolioSummary.TotalReturnPercent);
         else
             Assert.Empty(result.Points);
+    }
+
+    // Nothing was compared across the split yet: the holding is valued at its last close until one
+    // of the new basis is stored, which is the day the window becomes unavailable.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task KeptHolding_IsBlockedByASplitOnlyOnceACloseFollowsIt(bool closeAfterSplit)
+    {
+        var (stock, benchmark) = await SeedStocks();
+        await SeedSplit(stock, End.AddDays(-1), 4, 1);
+        await SeedPrices(stock, "ACME", (Start, 100m), (End.AddDays(-2), 110m));
+        if (closeAfterSplit)
+            await SeedPrices(stock, "ACME", (End, 27.5m));
+        await SeedPrices(benchmark, "SPY", (Start, 100m), (End, 100m));
+
+        var result = await Run(benchmark, [Snapshot(ReportDate)]);
+
+        Assert.Equal(closeAfterSplit, result.HasUncertifiedSplitPrices);
+        if (!closeAfterSplit)
+        {
+            Assert.Null(result.Reason);
+            Assert.Equal(End, result.EndDate);
+            Assert.Equal(10m, result.PortfolioSummary.TotalReturnPercent);
+        }
+    }
+
+    // A purchase and a sale happen on their day, so there an old close is refused as soon as the
+    // split is effective, whether or not a new one ever follows.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FirstPortfolio_BoughtAfterTheSplitAtAnOldClose_Refuses(bool laterClose)
+    {
+        var (stock, benchmark) = await SeedStocks();
+        await SeedSplit(stock, Start, 4, 1);
+        await SeedPrices(stock, "ACME", (Start.AddDays(-3), 100m));
+        if (laterClose)
+            await SeedPrices(stock, "ACME", (Start.AddDays(1), 25m));
+        await SeedPrices(benchmark, "SPY", (Start, 100m), (End, 100m));
+
+        var result = await Run(benchmark, [Snapshot(ReportDate)]);
+
+        Assert.True(result.HasUncertifiedSplitPrices);
+        Assert.Empty(result.Points);
+    }
+
+    [Fact]
+    public async Task LaterPortfolio_BoughtAfterTheSplitAtItsLastClose_Refuses()
+    {
+        var (stock, benchmark) = await SeedStocks();
+        await SeedSplit(stock, SplitDate, 4, 1);
+        await SeedPrices(stock, "ACME", (Start, 100m));
+        await SeedPrices(benchmark, "SPY", (Start, 100m), (End, 100m));
+        var cash = new BacktestQuarterSnapshot { ReportDate = ReportDate, Positions = [] };
+
+        var result = await Run(benchmark, [cash, Snapshot(SplitDate.AddDays(-44))]);
+
+        Assert.True(result.HasUncertifiedSplitPrices);
+        Assert.Empty(result.Points);
+    }
+
+    [Fact]
+    public async Task Holding_SoldAfterTheSplitAtItsLastClose_Refuses()
+    {
+        var (stock, benchmark) = await SeedStocks();
+        await SeedSplit(stock, SplitDate, 4, 1);
+        await SeedPrices(stock, "ACME", (Start, 100m));
+        await SeedPrices(benchmark, "SPY", (Start, 100m), (End, 100m));
+        var sold = new BacktestQuarterSnapshot
+        {
+            ReportDate = SplitDate.AddDays(-44),
+            Positions = [],
+        };
+
+        var result = await Run(benchmark, [Snapshot(ReportDate), sold]);
+
+        Assert.True(result.HasUncertifiedSplitPrices);
+        Assert.Empty(result.Points);
+    }
+
+    [Fact]
+    public async Task BenchmarkSplit_WithoutALaterClose_StillRefuses()
+    {
+        var (stock, benchmark) = await SeedStocks();
+        await SeedSplit(benchmark, End, 4, 1);
+        await SeedPrices(stock, "ACME", (Start, 100m), (End, 110m));
+        await SeedPrices(benchmark, "SPY", (Start, 100m), (End.AddDays(-1), 100m));
+
+        var result = await Run(benchmark, [Snapshot(ReportDate)]);
+
+        Assert.Equal(
+            [new BacktestBlockingSplit("SPY", End) { IsBenchmark = true }],
+            result.BlockingSplits
+        );
+        Assert.Contains("the benchmark SPY on 2026-03-23", result.Reason);
+    }
+
+    // The earliest split is in the portfolio bought last, so a simulation that stopped at the first
+    // one it met would name another. The one after the sale is crossed by nobody.
+    [Fact]
+    public async Task BlockingSplits_NamesThoseOfEveryPortfolioOldestFirst()
+    {
+        var (stock, benchmark) = await SeedStocks();
+        EquityIssuer later = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "ZETA",
+            Name: "Zeta Corp"
+        );
+        _dbContext.Set<EquityIssuer>().Add(later);
+        await _dbContext.SaveChangesAsync();
+        var rebalance = SplitDate.AddDays(4);
+        await SeedSplit(stock, rebalance.AddDays(-1), 4, 1);
+        await SeedSplit(stock, rebalance.AddDays(2), 2, 1);
+        await SeedSplit(later, rebalance.AddDays(-2), 1, 10);
+        await SeedPrices(stock, "ACME", (Start, 100m), (End, 100m));
+        await SeedPrices(later, "ZETA", (rebalance.AddDays(-3), 1m), (End, 10m));
+        await SeedPrices(benchmark, "SPY", (Start, 100m), (End, 100m));
+        var second = new BacktestQuarterSnapshot
+        {
+            ReportDate = rebalance.AddDays(-45),
+            Positions = [new BacktestPosition { CommonStockId = later.Id, Value = 50_000 }],
+        };
+
+        var result = await Run(benchmark, [Snapshot(ReportDate), second]);
+
+        Assert.Equal(
+            [
+                new BacktestBlockingSplit("ZETA", rebalance.AddDays(-2)),
+                new BacktestBlockingSplit("ACME", rebalance.AddDays(-1)),
+            ],
+            result.BlockingSplits
+        );
+        Assert.Contains("the captured split of ZETA on 2026-03-12 and 1 more", result.Reason);
     }
 
     [Fact]

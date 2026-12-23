@@ -1,4 +1,5 @@
 using Equibles.Holdings.Repositories;
+using Equibles.Holdings.Repositories.Models;
 
 namespace Equibles.Holdings.BusinessLogic;
 
@@ -12,36 +13,37 @@ internal sealed class BacktestListingCloses : IBacktestPriceSeries
     private readonly DateOnly[] _dates;
     private readonly decimal[] _closes;
     private readonly int _count;
-    private readonly DateOnly[] _splitDates;
+    private readonly BacktestBlockingSplit[] _splits;
     private int _position = -1;
 
     private BacktestListingCloses(
         DateOnly[] dates,
         decimal[] closes,
         int count,
-        DateOnly[] splitDates
+        BacktestBlockingSplit[] splits
     )
     {
         _dates = dates;
         _closes = closes;
         _count = count;
-        _splitDates = splitDates;
+        _splits = splits;
     }
 
     /// <summary>
     /// The closes <paramref name="segments"/> state up to <paramref name="to"/>, or null when they
     /// state none. The cache can hold later ones for a request with a later end.
+    /// <paramref name="splits"/> are the listing's uncertified ones.
     /// </summary>
     public static BacktestListingCloses Create(
         IReadOnlyList<CachedSeriesSegment> segments,
         DateOnly to,
-        DateOnly[] splitDates
+        BacktestBlockingSplit[] splits
     )
     {
         var (dates, closes) =
             segments.Count == 1 ? (segments[0].Dates, segments[0].Closes) : Merge(segments);
         var count = LastOnOrBefore(dates, dates.Length, to) + 1;
-        return count == 0 ? null : new BacktestListingCloses(dates, closes, count, splitDates);
+        return count == 0 ? null : new BacktestListingCloses(dates, closes, count, splits);
     }
 
     public decimal? PriceOn(DateOnly date)
@@ -50,17 +52,20 @@ internal sealed class BacktestListingCloses : IBacktestPriceSeries
         return index < 0 ? null : _closes[index];
     }
 
-    public bool AreComparable(DateOnly earlier, DateOnly later)
+    public DateOnly? CloseDateOn(DateOnly date)
     {
-        var index = IndexOn(earlier);
-        if (index < 0)
-            return false;
-        foreach (var split in _splitDates)
-        {
-            if (split > _dates[index] && split <= later)
-                return false;
-        }
-        return true;
+        var index = IndexOn(date);
+        return index < 0 ? null : _dates[index];
+    }
+
+    public IEnumerable<BacktestBlockingSplit> UncertifiedSplits(DateOnly from, DateOnly to)
+    {
+        if (_splits.Length == 0)
+            return [];
+        var close = CloseDateOn(from);
+        return _splits.Where(split =>
+            (close == null || split.EffectiveDate > close) && split.EffectiveDate <= to
+        );
     }
 
     /// <summary>The first day after <paramref name="date"/> with a close above zero.</summary>

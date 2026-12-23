@@ -50,4 +50,67 @@ public class ChangelogServiceRenderHtmlTests
             }
         }
     }
+
+    // Each change since the last release has a file of its own, so two pull requests never edit the same lines.
+    [Fact]
+    public void RenderHtml_EntryFilesBesideTheChangelog_ShowsThemBySectionUnderUnreleased()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "CHANGELOG.md");
+        var backup = File.Exists(path) ? File.ReadAllText(path) : null;
+        var folder = Path.Combine(AppContext.BaseDirectory, "changelog");
+        Directory.CreateDirectory(folder);
+        var entries = new Dictionary<string, string>
+        {
+            [Path.Combine(folder, "9999-01-01-fix.md")] = "### Fixed\n\n- first fix\n",
+            [Path.Combine(folder, "9999-01-02-both.md")] =
+                "### Fixed\n\n- second fix\n\n### Added\n\n- a feature\n",
+            [Path.Combine(folder, "9999-01-03-bare.md")] = "- no section named\n",
+        };
+
+        try
+        {
+            File.WriteAllText(
+                path,
+                "# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- written before\n\n## [1.0.0]\n"
+            );
+            foreach (var (file, text) in entries)
+            {
+                File.WriteAllText(file, text);
+            }
+
+            var html = new ChangelogService().RenderHtml();
+
+            string[] shown =
+            [
+                "Unreleased",
+                "a feature",
+                "no section named",
+                "second fix",
+                "first fix",
+                "written before",
+                "1.0.0",
+            ];
+            shown
+                .Select(text => html.IndexOf(text, StringComparison.Ordinal))
+                .Should()
+                .BeInAscendingOrder()
+                .And.NotContain(-1);
+        }
+        finally
+        {
+            foreach (var file in entries.Keys)
+            {
+                File.Delete(file);
+            }
+
+            if (backup != null)
+            {
+                File.WriteAllText(path, backup);
+            }
+            else
+            {
+                File.Delete(path);
+            }
+        }
+    }
 }

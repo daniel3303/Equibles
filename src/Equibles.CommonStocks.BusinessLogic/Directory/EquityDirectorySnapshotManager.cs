@@ -201,9 +201,21 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
     /// captured. The line ends as an absence from a capture ends it, undated, so the next capture that states it finds
     /// the same line and its history. Returns false, storing nothing, when no such line is listed.
     /// </summary>
-    public virtual async Task<bool> Withdraw(
+    public virtual Task<bool> Withdraw(
         EquityDirectoryWithdrawalInput input,
         CancellationToken token = default
+    ) => Withdraw(input, null, token);
+
+    public Task<bool> WithdrawRegisterClaim(
+        EquityDirectoryWithdrawalInput input,
+        Func<IServiceProvider, CancellationToken, Task<DateOnly?>> rereadEnd,
+        CancellationToken token = default
+    ) => Withdraw(input, rereadEnd ?? throw new ArgumentNullException(nameof(rereadEnd)), token);
+
+    private async Task<bool> Withdraw(
+        EquityDirectoryWithdrawalInput input,
+        Func<IServiceProvider, CancellationToken, Task<DateOnly?>> rereadEnd,
+        CancellationToken token
     )
     {
         ArgumentNullException.ThrowIfNull(input);
@@ -214,6 +226,8 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
             || string.IsNullOrWhiteSpace(input.MarketCountryCode)
             || string.IsNullOrWhiteSpace(input.MarketIdentifierCode)
             || string.IsNullOrWhiteSpace(input.Ticker)
+            || (rereadEnd != null) != input.EffectiveEnd.HasValue
+            || input.EffectiveEnd.HasValue != !string.IsNullOrWhiteSpace(input.ListingIdentifier)
             || !InternationalSecurityIdentifiers.IsValidIsin(input.Isin)
         )
             throw new InvalidDataException("A withdrawal must name one line and its evidence.");
@@ -227,21 +241,54 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
             throw new InvalidOperationException(
                 "A directory withdrawal requires an independent relational transaction."
             );
-        // The venue and symbol of an active line are unique, so at most one line answers.
-        var listing = await listings
+        var candidates = listings
             .GetAll()
-            .SingleOrDefaultAsync(
-                row =>
-                    row.Active
-                    && row.IsDirectoryListed
-                    && row.MarketCountryCode == input.MarketCountryCode
-                    && row.MarketIdentifierCode == input.MarketIdentifierCode
-                    && row.Ticker == input.Ticker
-                    && row.Security.Isin == input.Isin,
-                token
+            .Where(row =>
+                row.MarketCountryCode == input.MarketCountryCode
+                && row.MarketIdentifierCode == input.MarketIdentifierCode
+                && row.Ticker == input.Ticker
+                && row.Security.Isin == input.Isin
             );
+        // A suspended ticker can already have a new owner. Its old line still carries the register claim.
+        candidates =
+            rereadEnd == null
+                ? candidates.Where(row => row.Active && row.IsDirectoryListed)
+                : candidates.Where(row =>
+                    row.DelistedOn == null
+                    && !row.IsSecondLine
+                    && row.SourceIdentifiers.Any(claim =>
+                        claim.IsDirectoryListed
+                        && claim.Source == input.Source
+                        && claim.Identifier == input.ListingIdentifier
+                    )
+                );
+        var listing = await candidates.SingleOrDefaultAsync(token);
         if (listing == null)
             return false;
+        if (rereadEnd != null)
+        {
+            if (await rereadEnd(scope.ServiceProvider, token) != input.EffectiveEnd)
+                return false;
+            var claim = listing.SourceIdentifiers.SingleOrDefault(row =>
+                row.Source == input.Source && row.Identifier == input.ListingIdentifier
+            );
+            if (claim is not { IsDirectoryListed: true })
+                return false;
+            claim.IsDirectoryListed = false;
+            if (listing.SourceIdentifiers.Any(row => row.IsDirectoryListed))
+            {
+                await evidence.Append(
+                    input.Source,
+                    input.SourceRecordKey,
+                    input.PayloadJson,
+                    token
+                );
+                await issuers.SaveChanges();
+                await transaction.CommitAsync(token);
+                return true;
+            }
+            listing.DelistedOn = input.EffectiveEnd;
+        }
         await evidence.Append(input.Source, input.SourceRecordKey, input.PayloadJson, token);
         listing.Active = false;
         listing.IsDirectoryListed = false;

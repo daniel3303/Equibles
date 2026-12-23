@@ -94,8 +94,11 @@ public static class EquityMarketDirectoryGate
             return false;
         var isin = row.Isin;
         var others = EquityMarketCatalog.All.Where(other => other.Code != market.Code).ToList();
+        // A staged home directory cannot take a requested line's existing route while its own is hidden.
         var homedByRegister = others.Any(other =>
-            other.FirdsAuthority != null && IsHomedByRelevantVenue(other, isin, lines)
+            !other.AwaitsPrices
+            && other.FirdsAuthority != null
+            && IsHomedByRelevantVenue(other, isin, lines)
         );
         var statedPrimaryElsewhere =
             row.StatedPrimaryMarketIdentifierCode is { } primary
@@ -250,6 +253,7 @@ public static class EquityMarketDirectoryGate
             return false;
         return !EquityMarketCatalog.All.Any(other =>
             other.Code != market.Code
+            && !other.AwaitsPrices
             && other.FirdsAuthority != null
             && IsHomedByRelevantVenue(other, isin, lines)
         );

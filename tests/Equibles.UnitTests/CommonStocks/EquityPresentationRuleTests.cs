@@ -624,6 +624,38 @@ public class EquityPresentationRuleTests
         issuer.Presentation.Listing.Should().BeSameAs(presented);
     }
 
+    // The company's Vienna line ended with its ISIN, and the new share's register line takes the page from Xetra. An ended
+    // second line on that market was never the share's home, so it hands nothing over.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void PresentHomeLine_FollowsOnlyAnEndedHomeLineToTheRegistersNewShare(
+        bool secondLine,
+        bool moves
+    )
+    {
+        var issuer = Issuer();
+        var xetra = Line(issuer, "AT0000937503", "DE", "XETR", "VOE");
+        Present(issuer, xetra);
+        var ended = Line(xetra.Security, "AT", "WBAH", "VOE", active: false);
+        ended.DelistedOn = new DateOnly(2026, 12, 19);
+        ended.IsSecondLine = secondLine;
+        ended.SourceIdentifiers.Add(
+            new EquityListingSourceIdentifier
+            {
+                Source = EquityMarketCatalog.RegisterDirectorySource,
+            }
+        );
+        var home = Line(issuer, "AT0000A18XM4", "AT", "WBAH", "VOE");
+
+        EquityPresentationRule
+            .PresentHomeLine(issuer, home, MilanAfterHours, registerLed: true)
+            .Should()
+            .Be(moves);
+
+        issuer.Presentation.Listing.Should().BeSameAs(moves ? home : xetra);
+    }
+
     [Fact]
     public void Apply_PreferredLineBesideItsOrdinaryLine_MovesOnceAndStays()
     {
