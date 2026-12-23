@@ -19,6 +19,7 @@ using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.Prices.Data.Models;
 using Equibles.Prices.Repositories;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
@@ -1119,14 +1120,14 @@ public class StockTabService
             {
                 // A filing states per-share figures on its filing date's share basis; the close is
                 // on today's.
-                var eps = SplitAdjustment.AdjustPerShareValue(
-                    epsFact.Value,
-                    epsFact.FiledDate,
-                    ShareCountSplitScope.ForListing(
+                var eps = FactSplitBasis
+                    .Restate(
+                        epsFact,
+                        FactSplitKind.PerShare,
                         await LoadEffectiveSplits(stock),
                         stock.Presentation.Listing.Id
                     )
-                );
+                    .Value;
                 vm.EpsDiluted = eps;
                 // A loss has no multiple, and a 20-F or 40-F states earnings per ordinary share
                 // while the listing may be a receipt for several.
