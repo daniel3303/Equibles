@@ -9183,6 +9183,62 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("IssuerSecurityRegistration");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatedQuarter", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("BasicEps")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("DilutedEps")
+                        .HasColumnType("numeric");
+
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("FiledDate")
+                        .HasColumnType("date");
+
+                    b.Property<decimal>("Income")
+                        .HasColumnType("numeric");
+
+                    b.Property<DateOnly>("PeriodEnd")
+                        .HasColumnType("date");
+
+                    b.Property<Guid>("ReleaseStatementReadId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("SourceLine")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SourceRow")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<decimal>("YearBasicEps")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("YearDilutedEps")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("YearIncome")
+                        .HasColumnType("numeric");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ReleaseStatementReadId")
+                        .IsUnique();
+
+                    b.HasIndex("EquityIssuerId", "PeriodEnd");
+
+                    b.ToTable("ReleaseStatedQuarter");
+                });
+
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatementFigure", b =>
                 {
                     b.Property<Guid>("Id")
@@ -10733,6 +10789,23 @@ namespace Equibles.Migrations.Migrations
                     b.Navigation("Issuer");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatedQuarter", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", null)
+                        .WithMany()
+                        .HasForeignKey("EquityIssuerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatementRead", "Read")
+                        .WithOne("StatedQuarter")
+                        .HasForeignKey("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatedQuarter", "ReleaseStatementReadId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Read");
+                });
+
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatementFigure", b =>
                 {
                     b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", null)
@@ -10944,6 +11017,8 @@ namespace Equibles.Migrations.Migrations
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatementRead", b =>
                 {
                     b.Navigation("Figures");
+
+                    b.Navigation("StatedQuarter");
                 });
 #pragma warning restore 612, 618
         }
