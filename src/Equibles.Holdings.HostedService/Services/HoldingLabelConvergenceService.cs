@@ -34,6 +34,9 @@ public class HoldingLabelConvergenceService
     /// </summary>
     internal const int IssuerBatchSize = 50;
 
+    // One issuer can hold 16,000 rows to relabel, and one cut short is rolled back and tried again every cycle.
+    private static readonly TimeSpan WriteTimeout = TimeSpan.FromMinutes(10);
+
     internal sealed class CandidateIssuer
     {
         public Guid Id { get; init; }
@@ -836,15 +839,24 @@ public class HoldingLabelConvergenceService
         var identity = await LoadIdentity(dbContext, stockRepo, issuerId, ended, cancellationToken);
         if (identity == null || identity.Fingerprint != plannedFingerprint)
             return null;
-        var applied = await ApplyMoves(
-            dbContext,
-            issuerId,
-            moves,
-            identity.Mapping,
-            cancellationToken
-        );
-        await transaction.CommitAsync(cancellationToken);
-        return applied;
+        var originalTimeout = dbContext.Database.GetCommandTimeout();
+        dbContext.Database.SetCommandTimeout(WriteTimeout);
+        try
+        {
+            var applied = await ApplyMoves(
+                dbContext,
+                issuerId,
+                moves,
+                identity.Mapping,
+                cancellationToken
+            );
+            await transaction.CommitAsync(cancellationToken);
+            return applied;
+        }
+        finally
+        {
+            dbContext.Database.SetCommandTimeout(originalTimeout);
+        }
     }
 
     private static Task LockIssuer(

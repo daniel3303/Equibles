@@ -45,6 +45,7 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
     private readonly IBus _bus = Substitute.For<IBus>();
     private readonly List<StockCusipChanged> _published = [];
     private readonly List<object> _seed = [];
+    private readonly Clock _clock = new();
     private ServiceProvider _services;
     private int _companies;
 
@@ -88,6 +89,7 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
         services.AddScoped<HoldingLabelConvergenceService>();
         services.AddSingleton<CusipHandoverFilingLists>();
         services.AddSingleton<ErrorReporter>();
+        services.AddSingleton<TimeProvider>(_clock);
         services.AddSingleton(_edgar);
         services.AddSingleton(_bus);
         _services = services.BuildServiceProvider();
@@ -404,6 +406,46 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
         await using (var read = Read())
             (await read.Set<EquityIssuerCusipAlias>().AnyAsync()).Should().BeFalse();
         await FinishWork();
+        (await ConvertNow()).Should().Be(1, "a pass that waited has not started the interval");
+    }
+
+    [Fact]
+    public async Task Convert_SoonAfterAnotherPass_ConvertsNothingUntilTheIntervalIsOver()
+    {
+        var first = Renamed();
+        Claim(first, "OLD", first.Old);
+        await SaveSeedAndJudge();
+        (await Convert()).Should().Be(1);
+        _seed.Clear();
+        var second = Renamed();
+        Claim(second, "OLD", second.Old);
+        await SaveSeedAndJudge();
+        await FinishWork();
+        var before = await Identities();
+
+        _clock.Advance(CusipHandoverConversionService.PassInterval - TimeSpan.FromMinutes(1));
+        (await ConvertNow()).Should().Be(0);
+
+        (await Identities()).Should().Equal(before);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        (await ConvertNow()).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Convert_SoonAfterAPassThatMovedNothing_StillWaits()
+    {
+        var company = Renamed();
+        var other = Renamed();
+        Claim(company, "OLD", company.Old);
+        await SaveSeedAndJudge();
+        var block = new EquityIssuerCusipAlias { EquityIssuerId = other.Id, Cusip = company.Old };
+        await Save(block);
+        (await Convert()).Should().Be(0);
+        await using (var edit = _fixture.CreateDbContext())
+            await edit.Set<EquityIssuerCusipAlias>().ExecuteDeleteAsync();
+
+        (await ConvertNow()).Should().Be(0);
+
         (await Convert()).Should().Be(1);
     }
 
@@ -434,9 +476,19 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
         await SaveSeedAndJudge();
 
         (await Convert()).Should().Be(25);
+        (await ConvertNow()).Should().Be(0);
         (await Convert()).Should().Be(200);
         (await Convert()).Should().Be(1);
         await AssertASecondPassWritesNothing();
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        private DateTimeOffset _now = new(2026, 11, 30, 6, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => _now;
+
+        public void Advance(TimeSpan by) => _now += by;
     }
 
     private sealed record Company(
@@ -662,7 +714,14 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
         await context.SaveChangesAsync();
     }
 
-    private async Task<int> Convert()
+    // A pass after the interval, so that only the rows decide what it moves.
+    private Task<int> Convert()
+    {
+        _clock.Advance(CusipHandoverConversionService.PassInterval);
+        return ConvertNow();
+    }
+
+    private async Task<int> ConvertNow()
     {
         await using var scope = _services.CreateAsyncScope();
         return await scope

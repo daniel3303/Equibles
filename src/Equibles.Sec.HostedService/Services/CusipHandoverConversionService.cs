@@ -27,12 +27,22 @@ public class CusipHandoverConversionService
     /// <summary>Every batch costs one rescan of all archives, so later ones are large and few.</summary>
     public const int IssuersPerPass = 200;
 
+    /// <summary>The <see cref="BackfillState"/> row that says when the last pass started.</summary>
+    public const string PassStateName = "Ftd.CusipHandoverConversion";
+
+    /// <summary>
+    /// The worker's cycles can follow each other within seconds, so this leaves a day to look at one
+    /// batch before the next; it is under 24 hours so that a daily cycle never just misses it.
+    /// </summary>
+    public static readonly TimeSpan PassInterval = TimeSpan.FromHours(20);
+
     // A list read for one number can show that another it leads through needs an earlier one.
     private const int MaximumListReads = 3;
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly CusipHandoverFilingLists _filingLists;
     private readonly IEnumerable<ICusipConversionGate> _gates;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger<CusipHandoverConversionService> _logger;
     private readonly ErrorReporter _errorReporter;
 
@@ -40,6 +50,7 @@ public class CusipHandoverConversionService
         IServiceScopeFactory scopeFactory,
         CusipHandoverFilingLists filingLists,
         IEnumerable<ICusipConversionGate> gates,
+        TimeProvider timeProvider,
         ILogger<CusipHandoverConversionService> logger,
         ErrorReporter errorReporter
     )
@@ -47,6 +58,7 @@ public class CusipHandoverConversionService
         _scopeFactory = scopeFactory;
         _filingLists = filingLists;
         _gates = gates;
+        _timeProvider = timeProvider;
         _logger = logger;
         _errorReporter = errorReporter;
     }
@@ -61,6 +73,19 @@ public class CusipHandoverConversionService
         var aliases = await WrongAliases(scope.ServiceProvider, cancellationToken);
         if (proven.Count == 0 && aliases.Count == 0)
             return 0;
+        var states = scope.ServiceProvider.GetRequiredService<BackfillStateRepository>();
+        var state = await states.GetByName(PassStateName);
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        if (state?.LastFullRescanAt is { } lastPass && now - lastPass < PassInterval)
+        {
+            _logger.LogInformation(
+                "CUSIP handover: {Proven} issuers with proven numbers and {Aliases} with wrong aliases wait, the last pass started at {LastPass:u}",
+                proven.Count,
+                aliases.Count,
+                lastPass
+            );
+            return 0;
+        }
         foreach (var gate in _gates)
         {
             if (await gate.WaitingFor(cancellationToken) is not { } reason)
@@ -73,6 +98,16 @@ public class CusipHandoverConversionService
             );
             return 0;
         }
+
+        // LastFullRescanAt is the column that says when a run started; Floor is a position in the data.
+        // Stored before the first issuer, so a pass that stops or moves nothing still counts.
+        if (state == null)
+        {
+            state = new BackfillState { Name = PassStateName };
+            states.Add(state);
+        }
+        state.LastFullRescanAt = now;
+        await states.SaveChanges();
 
         // Only this service stamps an alias with the rule's version.
         var convertedBefore = await scope
