@@ -90,7 +90,9 @@ public class OverTheCounterLineStarts
         var own = spans.SingleOrDefault(span => span.Cusip == cusip);
         if (own == null)
             return null;
-        var othersLast = spans.Where(span => span != own).Max(span => (DateOnly?)span.LastSettledOn);
+        var othersLast = spans
+            .Where(span => span != own)
+            .Max(span => (DateOnly?)span.LastSettledOn);
         if (othersLast is not { } last || last < own.FirstSettledOn)
             return own.FirstSettledOn;
         return last >= own.LastSettledOn ? null : last.AddDays(1);
