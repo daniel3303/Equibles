@@ -7008,6 +7008,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<Guid?>("XbrlContentId")
                         .HasColumnType("uuid");
 
+                    b.Property<int>("XbrlFactsAttemptVersion")
+                        .HasColumnType("integer");
+
                     b.Property<int>("XbrlFactsAttempts")
                         .HasColumnType("integer");
 
