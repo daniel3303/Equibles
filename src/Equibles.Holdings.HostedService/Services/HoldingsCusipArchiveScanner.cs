@@ -34,6 +34,11 @@ internal static class HoldingsCusipArchiveScanner
     {
         public bool IsAmendment { get; init; }
 
+        // The VALUE of each position as filed, summed over the same rows as its quantity. A filing is
+        // in thousands of dollars or in dollars by its date, and nothing is converted here.
+        public IReadOnlyDictionary<Position, long> FiledValues { get; init; } =
+            new Dictionary<Position, long>();
+
         // The scanned CUSIPs whose own rows make PositionsRead false. The others are stated plainly,
         // whatever else was scanned for and found in the same filing.
         public IReadOnlySet<string> UnreadCusips { get; init; } = new HashSet<string>();
@@ -59,6 +64,7 @@ internal static class HoldingsCusipArchiveScanner
         var titles = new Dictionary<string, Dictionary<string, (string Title, long Quantity)>>(
             StringComparer.Ordinal
         );
+        var values = new Dictionary<string, Dictionary<Position, long>>(StringComparer.Ordinal);
         var unread = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         await foreach (
             var row in Read(
@@ -79,9 +85,12 @@ internal static class HoldingsCusipArchiveScanner
                     throw new InvalidDataException("A matching CUSIP has no accession number.");
                 if (!accessions.TryGetValue(accession, out var named))
                     accessions[accession] = named = [];
+                if (!values.TryGetValue(accession, out var valued))
+                    values[accession] = valued = [];
                 // The importer may recover a zero quantity from the listing's price, and rewrites
                 // a share count that repeats the filed value, so neither row says what is stored.
                 var quantity = ParseLong(row.GetValueOrDefault("SSHPRNAMT"));
+                var value = ParseLong(GetValue(row, "VALUE"));
                 var position = new Position(
                     cusip,
                     ParseShareType(GetValue(row, "SSHPRNAMTTYPE")),
@@ -92,10 +101,7 @@ internal static class HoldingsCusipArchiveScanner
                     || row.GetValueOrDefault("PUTCALL") == null
                     || row.GetValueOrDefault("VALUE") == null
                     || quantity <= 0
-                    || (
-                        position.ShareType == ShareType.Shares
-                        && quantity == ParseLong(GetValue(row, "VALUE"))
-                    )
+                    || (position.ShareType == ShareType.Shares && quantity == value)
                 )
                 {
                     if (!unread.TryGetValue(accession, out var odd))
@@ -103,6 +109,7 @@ internal static class HoldingsCusipArchiveScanner
                     odd.Add(cusip);
                 }
                 named[position] = named.GetValueOrDefault(position) + quantity;
+                valued[position] = valued.GetValueOrDefault(position) + value;
                 if (GetValue(row, "TITLEOFCLASS") is { Length: > 0 } title)
                     KeepTitle(titles, accession, position, title, quantity);
             }
@@ -154,6 +161,7 @@ internal static class HoldingsCusipArchiveScanner
             )
             {
                 IsAmendment = form.IsAmendmentFormType(),
+                FiledValues = values[accession],
                 UnreadCusips = unread.GetValueOrDefault(accession) ?? [],
                 ClassTitles = titles.TryGetValue(accession, out var stated)
                     ? stated.ToDictionary(

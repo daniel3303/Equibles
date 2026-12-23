@@ -47,6 +47,10 @@ public class HoldingsCusipArchiveScannerTests
                     Restated: false
                 )
                 {
+                    FiledValues = new Dictionary<HoldingsCusipArchiveScanner.Position, long>
+                    {
+                        [new("320866106", ShareType.Shares, null)] = 0,
+                    },
                     UnreadCusips = new HashSet<string> { "320866106" },
                 },
             ]);

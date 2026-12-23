@@ -35,6 +35,12 @@ public class CusipArchiveFiling
     /// <summary>The shares held outright; null when the filing names the number only as options or principal.</summary>
     public long? Shares { get; set; }
 
+    /// <summary>
+    /// The value the filer gives for <see cref="Shares"/>, as filed: in thousands of dollars or in
+    /// dollars, which <see cref="FilingDate"/> tells. Null whenever they are.
+    /// </summary>
+    public long? FiledValue { get; set; }
+
     /// <summary>The class the filer gives the number; null when it gives none.</summary>
     [MaxLength(150)]
     public string TitleOfClass { get; set; }
