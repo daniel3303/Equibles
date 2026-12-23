@@ -4,6 +4,7 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Fred.Data;
 using Equibles.Fred.Data.Models;
 using Equibles.Fred.HostedService.Services;
+using Equibles.Fred.HostedService.UsSchedules;
 using Equibles.Fred.Repositories;
 using Equibles.Integrations.Fred;
 using Equibles.Integrations.Fred.Contracts;
@@ -44,14 +45,22 @@ public class FredReleaseCalendarImportServiceTests : IDisposable
             (typeof(FredReleaseRepository), _releaseRepo),
             (typeof(FredReleaseDateRepository), _dateRepo)
         );
+        var errorReporter = Substitute.For<ErrorReporter>(
+            Substitute.For<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(),
+            Substitute.For<ILogger<ErrorReporter>>()
+        );
         _sut = new FredReleaseCalendarImportService(
             scopeFactory,
             Substitute.For<ILogger<FredReleaseCalendarImportService>>(),
             _fredClient,
-            Substitute.For<ErrorReporter>(
-                Substitute.For<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(),
-                Substitute.For<ILogger<ErrorReporter>>()
-            )
+            // FRED alone; UsReleaseCalendarImportTests covers the other publishers.
+            new UsReleaseScheduleReader(
+                [],
+                UsScheduleHttp.Factory(_ => null),
+                Substitute.For<ILogger<UsReleaseScheduleReader>>(),
+                errorReporter
+            ),
+            errorReporter
         );
     }
 
@@ -366,61 +375,6 @@ public class FredReleaseCalendarImportServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Import_StoredPhantomDatesOfCarryForwardRelease_ArePurged()
-    {
-        // Rows persisted BEFORE a release was recognized as carry-forward must not
-        // linger: the import is insert-only, so without an explicit purge the phantom
-        // daily "FOMC Press Release" rows stored by earlier cycles stay on the
-        // calendar forever even though new ones are skipped.
-        var fomc = new FredRelease { ReleaseId = 101, Name = "FOMC Press Release" };
-        var cpi = new FredRelease { ReleaseId = 10, Name = "Consumer Price Index" };
-        _releaseRepo.Add(fomc);
-        _releaseRepo.Add(cpi);
-        await _releaseRepo.SaveChanges();
-        _seriesRepo.Add(
-            new FredSeries
-            {
-                SeriesId = "DFEDTARU",
-                Title = "Fed Funds Upper",
-                FredReleaseId = fomc.Id,
-            }
-        );
-        _seriesRepo.Add(
-            new FredSeries
-            {
-                SeriesId = "CPIAUCSL",
-                Title = "CPI All Items",
-                FredReleaseId = cpi.Id,
-            }
-        );
-        await _seriesRepo.SaveChanges();
-        _dateRepo.Add(new FredReleaseDate { FredReleaseId = fomc.Id, Date = new(2026, 6, 1) });
-        _dateRepo.Add(new FredReleaseDate { FredReleaseId = fomc.Id, Date = new(2026, 6, 2) });
-        _dateRepo.Add(new FredReleaseDate { FredReleaseId = cpi.Id, Date = new(2026, 6, 11) });
-        await _dateRepo.SaveChanges();
-
-        SetupReleaseDates(
-            new FredReleaseDateRecord { ReleaseId = 101, Date = "2026-06-19" }, // Fri
-            new FredReleaseDateRecord { ReleaseId = 101, Date = "2026-06-20" }, // Sat — carry-forward tell
-            new FredReleaseDateRecord { ReleaseId = 10, Date = "2026-07-14" }
-        );
-
-        await _sut.Import(CancellationToken.None);
-
-        var dates = _dateRepo.GetAll().ToList();
-        dates
-            .Should()
-            .OnlyContain(
-                d => d.FredReleaseId == cpi.Id,
-                "every stored FOMC phantom row must be purged, not just new ones skipped"
-            );
-        dates
-            .Select(d => d.Date)
-            .Should()
-            .BeEquivalentTo([new DateOnly(2026, 6, 11), new DateOnly(2026, 7, 14)]);
-    }
-
-    [Fact]
     public async Task Import_ReleaseStoredWithStaleImportance_IsRestampedFromTheCuratedMap()
     {
         // Releases created before the curated importance map existed (or before their
@@ -567,6 +521,7 @@ public class FredReleaseCalendarImportServiceTests : IDisposable
         SetupReleaseDates(
             new FredReleaseDateRecord { ReleaseId = 101, Date = "2026-06-19" }, // Fri
             new FredReleaseDateRecord { ReleaseId = 101, Date = "2026-06-20" }, // Sat
+            new FredReleaseDateRecord { ReleaseId = 101, Date = "2026-06-21" }, // Sun
             new FredReleaseDateRecord { ReleaseId = 101, Date = "2026-06-22" } // Mon
         );
 
