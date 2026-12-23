@@ -119,6 +119,10 @@ public class DocumentTextTools
                 result.AppendLine(
                     $"{DocumentTextFormat.Header(document)} — lines {McpFormat.WholeNumber(startLine)} to {McpFormat.WholeNumber(endLine)} of {McpFormat.WholeNumber(totalLines)}:"
                 );
+                if (TableOpeningNotes.TableStartAbove(lines, startLine) is { } tableStart)
+                    result.AppendLine(
+                        $"_Line {startLine} is inside the table that begins on line {tableStart}; start there for the rows that name its period and columns._"
+                    );
                 result.AppendLine();
 
                 for (var i = startLine - 1; i < endLine; i++)

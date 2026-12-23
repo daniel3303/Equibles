@@ -17,6 +17,12 @@ public class BacktestResult
     public bool HasUncertifiedSplitPrices { get; set; }
 
     /// <summary>
+    /// Every split behind <see cref="HasUncertifiedSplitPrices"/>, of all portfolios the window
+    /// would hold and of the benchmark, oldest first.
+    /// </summary>
+    public List<BacktestBlockingSplit> BlockingSplits { get; set; } = [];
+
+    /// <summary>
     /// How much of the filer's reported book the simulation actually tracked. Null when nothing was
     /// simulated. A surface that shows the return must show this too — see
     /// <see cref="BacktestCoverage"/>.

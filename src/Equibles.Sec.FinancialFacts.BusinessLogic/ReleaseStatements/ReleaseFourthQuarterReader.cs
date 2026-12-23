@@ -37,7 +37,7 @@ public static partial class ReleaseFourthQuarterReader
     private static readonly decimal[] Ratios = [1m, 0.001m, 1_000m, 0.000001m, 1_000_000m];
 
     [GeneratedRegex(
-        @"\b(three|3)[\s-]+months?|\bquarters?\s*ended|\b(thirteen|fourteen|13|14)[\s-]+weeks?|\bfourth\s+quarter",
+        @"\b(three|3)[\s-]+months?|\bquarters?\s*ended|\b(thirteen|fourteen|13|14)[\s-]+weeks?|\bfourth\s+quarter\b",
         RegexOptions.IgnoreCase
     )]
     private static partial Regex QuarterPattern();
@@ -48,11 +48,29 @@ public static partial class ReleaseFourthQuarterReader
     )]
     private static partial Regex YearSpanPattern();
 
+    // A span of several quarters, or no span of its own.
     [GeneratedRegex(
-        @"\b(six|nine|6|9)[\s-]+months?|\b(26|39|40)[\s-]+weeks?|\bchange|\bvariance|\bincrease|adjust|non-?gaap|pro\s*forma",
+        @"\b(one|two|four|five|six|seven|eight|nine|ten|eleven|[1245-9]|10|11)[\s-]+months?|\b(2[5-8]|39|4[01]|twenty[\s-]+(five|six|seven|eight)|thirty[\s-]+nine|forty([\s-]+one)?)[\s-]+weeks?|\b(two|three|four|2|3|4|both|all|last|first)\s+((fiscal|consecutive|full)\s+)?quarters\b|\bhalf\b|\bto[\s-]+date\b|\bytd\b|\bchange|\bvariance|\bincrease",
         RegexOptions.IgnoreCase
     )]
     private static partial Regex OtherColumnPattern();
+
+    // "Quarters Ended" names one quarter a column only over columns that end on different days.
+    [GeneratedRegex(@"\bquarters\s*ended", RegexOptions.IgnoreCase)]
+    private static partial Regex PluralQuarterPattern();
+
+    [GeneratedRegex(
+        @"\badjust(ed|ments?)\b|\bnon[\s\-\u2010-\u2015]*gaap|\bpro[\s\-\u2010-\u2015]*forma",
+        RegexOptions.IgnoreCase
+    )]
+    private static partial Regex NonGaapPattern();
+
+    // A section of adjusted figures; "adjustments to reconcile" heads a cash flow statement.
+    [GeneratedRegex(
+        @"\badjusted\b|\bnon[\s\-\u2010-\u2015]*gaap|\bpro[\s\-\u2010-\u2015]*forma",
+        RegexOptions.IgnoreCase
+    )]
+    private static partial Regex NonGaapSectionPattern();
 
     [GeneratedRegex(
         @"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s*(\d{1,2})(?!\d)",
@@ -64,7 +82,7 @@ public static partial class ReleaseFourthQuarterReader
     private static partial Regex YearPattern();
 
     [GeneratedRegex(
-        @"adjusted|non-?gaap|pro\s*forma|\bcore\b|operating (income|earnings|loss)|distribut|dividend|continuing|discontinued|cash (earnings|eps)|excluding|before|book value|tangible|\bffo\b|funds from|\badss?\b|depositary|\bunits?\b|normalized|extraordinary|cumulative|\beffect\b|undistributed|allocat",
+        @"\bcore\b|operating (income|earnings|loss)|distribut|dividend|continuing|discontinued|cash (earnings|eps)|excluding|before|book value|tangible|\bffo\b|funds from|\badss?\b|depositary|\bunits?\b|normalized|extraordinary|cumulative|\beffect\b|undistributed|allocat",
         RegexOptions.IgnoreCase
     )]
     private static partial Regex OtherMeasurePattern();
@@ -90,8 +108,14 @@ public static partial class ReleaseFourthQuarterReader
     [GeneratedRegex(@"\bbasic\b", RegexOptions.IgnoreCase)]
     private static partial Regex BasicPattern();
 
-    [GeneratedRegex("dilut", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(
+        @"(?<!\b(un|non|not|pre|before)[\s\-\u2010-\u2015]*)\bdiluted\b|\bassuming\s+(full\s+)?dilution\b",
+        RegexOptions.IgnoreCase
+    )]
     private static partial Regex DilutedPattern();
+
+    [GeneratedRegex(@"\bbasic\b|dilut", RegexOptions.IgnoreCase)]
+    private static partial Regex NamesKindPattern();
 
     // The words a line changes with the sign of its amounts.
     [GeneratedRegex(@"\(?\b(income|loss|earnings|profit)\b\)?(\s*/\s*)?", RegexOptions.IgnoreCase)]
@@ -173,6 +197,7 @@ public static partial class ReleaseFourthQuarterReader
                 && !row.Is(ShareCountPattern(), null)
                 && IncomePattern().IsMatch(row.Source.Label)
                 && !OtherMeasurePattern().IsMatch(row.Source.Label)
+                && !row.IsNonGaap
                 && row.Quarter is not null
                 && row.Year is not null
             )
@@ -243,11 +268,24 @@ public static partial class ReleaseFourthQuarterReader
     {
         public static Statement Read(ReleaseTable table, ReleaseTable next, DateOnly releaseFiled)
         {
-            var headers = table
+            var columns = table
                 .Rows.SelectMany(row => row.Values.Keys)
                 .Distinct()
                 .Order()
                 .Select(column => ColumnHeader.Read(column, table.HeaderPartsOver(column)))
+                .ToList();
+            var oneQuarterAColumn =
+                columns.Where(header => header.IsQuarter).DistinctBy(header => header.End).Count()
+                > 1;
+            var headers = columns
+                .Select(header =>
+                    header.IsPluralQuarter && !oneQuarterAColumn
+                        ? header with
+                        {
+                            IsQuarter = false,
+                        }
+                        : header
+                )
                 .ToList();
             var ends = headers
                 .Where(header => (header.IsQuarter || header.IsYear) && header.End <= releaseFiled)
@@ -367,6 +405,11 @@ public static partial class ReleaseFourthQuarterReader
         public Printed Quarter => figures.Quarter;
         public Printed Year => figures.Year;
 
+        /// <summary>The row, or a heading it stands under, names an adjusted figure.</summary>
+        public bool IsNonGaap =>
+            NonGaapPattern().IsMatch($"{heading} {source.Label}")
+            || (source.Headings ?? []).Any(NonGaapSectionPattern().IsMatch);
+
         public string SignlessLabel =>
             SpacePattern()
                 .Replace(SignWordPattern().Replace($"{heading} {source.Label}", " "), " ")
@@ -382,12 +425,13 @@ public static partial class ReleaseFourthQuarterReader
                     : $"{heading} {source.Label}";
             return measure.IsMatch(named)
                 && (unless == null || !unless.IsMatch(named))
-                && !OtherMeasurePattern().IsMatch($"{heading} {source.Label}");
+                && !OtherMeasurePattern().IsMatch($"{heading} {source.Label}")
+                && !IsNonGaap;
         }
 
         public bool IsKind(Regex kind) =>
             kind.IsMatch(
-                BasicPattern().IsMatch(source.Label) || DilutedPattern().IsMatch(source.Label)
+                NamesKindPattern().IsMatch(source.Label)
                     ? source.Label
                     : $"{heading} {source.Label}"
             );
@@ -398,6 +442,7 @@ public static partial class ReleaseFourthQuarterReader
         string Text,
         bool IsQuarter,
         bool IsYear,
+        bool IsPluralQuarter,
         DateOnly? End
     )
     {
@@ -410,12 +455,16 @@ public static partial class ReleaseFourthQuarterReader
                     (Quarter: QuarterPattern().IsMatch(part), Year: YearSpanPattern().IsMatch(part))
                 )
                 .LastOrDefault(span => span.Quarter != span.Year);
-            var other = parts.Exists(OtherColumnPattern().IsMatch);
+            // A count can stand a header row above its unit, so the parts are read together too.
+            var other =
+                parts.Append(text).Any(OtherColumnPattern().IsMatch)
+                || NonGaapPattern().IsMatch(text);
             return new ColumnHeader(
                 column,
                 text,
                 spans.Quarter && !other,
                 spans.Year && !other,
+                PluralQuarterPattern().IsMatch(text),
                 EndOf(parts)
             );
         }

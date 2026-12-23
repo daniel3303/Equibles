@@ -54,17 +54,36 @@ public static class HoldingsBacktestCalculator
         );
 
     /// <summary>
-    /// Listing-aware simulation used by production loaders. A sibling share class is priced from
-    /// its own exact series; null <see cref="BacktestPosition.ListedTicker"/> means the primary.
+    /// Listing-aware simulation over price functions. A sibling share class is priced from its
+    /// own exact series; null <see cref="BacktestPosition.ListedTicker"/> means the primary.
     /// </summary>
     public static BacktestResult CalculateByListing(
         IReadOnlyList<BacktestQuarterSnapshot> snapshots,
         DateOnly from,
         DateOnly to,
         Func<Guid, string, DateOnly, decimal?> priceOf,
-        Func<DateOnly, decimal?> benchmarkPriceOf,
-        Func<Guid, string, DateOnly, DateOnly, bool> pricesComparable = null,
-        Func<DateOnly, DateOnly, bool> benchmarkPricesComparable = null
+        Func<DateOnly, decimal?> benchmarkPriceOf
+    ) =>
+        CalculateBySeries(
+            snapshots,
+            from,
+            to,
+            (stockId, listedTicker) =>
+                new DelegateBacktestPriceSeries(date => priceOf(stockId, listedTicker, date)),
+            new DelegateBacktestPriceSeries(benchmarkPriceOf)
+        );
+
+    /// <summary>
+    /// The simulation behind every overload, and the one production loaders call.
+    /// <paramref name="seriesOf"/> is asked for each security of a portfolio; null means the
+    /// security has no series and is not bought.
+    /// </summary>
+    public static BacktestResult CalculateBySeries(
+        IReadOnlyList<BacktestQuarterSnapshot> snapshots,
+        DateOnly from,
+        DateOnly to,
+        Func<Guid, string, IBacktestPriceSeries> seriesOf,
+        IBacktestPriceSeries benchmark
     )
     {
         var result = new BacktestResult { StartDate = from, EndDate = to };
@@ -124,41 +143,42 @@ public static class HoldingsBacktestCalculator
         }
         result.StartDate = startDate;
 
-        var benchStart = benchmarkPriceOf(startDate);
+        var benchStart = benchmark.PriceOn(startDate);
         if (benchStart is null || benchStart.Value <= 0)
         {
             result.Reason = $"no benchmark price at {startDate:yyyy-MM-dd}";
             return result;
         }
 
-        var holdings = new Dictionary<BacktestSecurityKey, decimal>();
+        var blockingSplits = FindBlockingSplits(
+            ordered.Skip(firstSnapshotIdx).Where(x => x.RebalanceDate <= to).ToList(),
+            startDate,
+            to,
+            seriesOf,
+            benchmark
+        );
+        if (blockingSplits.Count > 0)
+            return UnavailableSplitWindow(result, blockingSplits);
+
+        var holdings = new List<(IBacktestPriceSeries Series, decimal Shares)>();
         var portfolioValue = InitialValue;
 
-        Rebalance(holdings, ordered[snapshotIdx].Snapshot, startDate, portfolioValue, priceOf);
+        Rebalance(holdings, ordered[snapshotIdx].Snapshot, startDate, portfolioValue, seriesOf);
 
         for (var day = startDate; ; day = day.AddDays(1))
         {
-            var previousDay = day == startDate ? startDate : day.AddDays(-1);
-            if (
-                !Comparable(holdings, previousDay, day, pricesComparable)
-                || benchmarkPricesComparable?.Invoke(previousDay, day) == false
-            )
-                return UnavailableSplitWindow(result);
-
             // Advance through any rebalance dates that fall on/before `day`. Mark to market
             // with the prior holdings first so the rebalance uses an honest portfolio value.
             while (snapshotIdx + 1 < ordered.Count && ordered[snapshotIdx + 1].RebalanceDate <= day)
             {
                 snapshotIdx++;
-                portfolioValue = MarkToMarket(holdings, day, priceOf, portfolioValue);
-                Rebalance(holdings, ordered[snapshotIdx].Snapshot, day, portfolioValue, priceOf);
-                if (!Comparable(holdings, day, day, pricesComparable))
-                    return UnavailableSplitWindow(result);
+                portfolioValue = MarkToMarket(holdings, day, portfolioValue);
+                Rebalance(holdings, ordered[snapshotIdx].Snapshot, day, portfolioValue, seriesOf);
             }
 
-            portfolioValue = MarkToMarket(holdings, day, priceOf, portfolioValue);
+            portfolioValue = MarkToMarket(holdings, day, portfolioValue);
 
-            var benchPriceToday = benchmarkPriceOf(day) ?? benchStart.Value;
+            var benchPriceToday = benchmark.PriceOn(day) ?? benchStart.Value;
             var benchValue = InitialValue * (benchPriceToday / benchStart.Value);
 
             result.Points.Add(
@@ -193,36 +213,82 @@ public static class HoldingsBacktestCalculator
         return result;
     }
 
-    private static bool Comparable(
-        IReadOnlyDictionary<BacktestSecurityKey, decimal> holdings,
-        DateOnly earlier,
-        DateOnly later,
-        Func<Guid, string, DateOnly, DateOnly, bool> pricesComparable
-    ) =>
-        pricesComparable == null
-        || holdings.Keys.All(key =>
-            pricesComparable(key.CommonStockId, key.ListedTicker, earlier, later)
-        );
+    /// <summary>
+    /// Every uncertified split the simulation would cross, oldest first. A purchase, a sale and the
+    /// benchmark are measured on their day, so a split counts from its effective date even while the
+    /// last close is an older one. The last portfolio is only kept, so what counts for it are the
+    /// closes it is valued at: until one follows the split, nothing was compared across it.
+    /// </summary>
+    private static List<BacktestBlockingSplit> FindBlockingSplits(
+        List<(BacktestQuarterSnapshot Snapshot, DateOnly RebalanceDate)> portfolios,
+        DateOnly startDate,
+        DateOnly to,
+        Func<Guid, string, IBacktestPriceSeries> seriesOf,
+        IBacktestPriceSeries benchmark
+    )
+    {
+        var crossed = benchmark
+            .UncertifiedSplits(startDate, to)
+            .Select(split => split with { IsBenchmark = true })
+            .ToList();
 
-    // Discard the partial path as well as its summaries: publishing a shortened alpha would
-    // replace the requested experiment with a different one.
-    private static BacktestResult UnavailableSplitWindow(BacktestResult result) =>
-        new()
+        for (var index = 0; index < portfolios.Count; index++)
+        {
+            var bought = index == 0 ? startDate : portfolios[index].RebalanceDate;
+            DateOnly? sold =
+                index + 1 < portfolios.Count ? portfolios[index + 1].RebalanceDate : null;
+            var securities = portfolios[index]
+                .Snapshot.Positions.Where(p => p.IsCloneable)
+                .Select(p => new BacktestSecurityKey(p.CommonStockId, p.ListedTicker))
+                .Distinct();
+            foreach (var security in securities)
+            {
+                var series = seriesOf(security.CommonStockId, security.ListedTicker);
+                if (series?.PriceOn(bought) is not > 0)
+                    continue;
+                var lastClose = series.CloseDateOn(to);
+                var heldUntil = sold ?? (lastClose > bought ? lastClose.Value : bought);
+                crossed.AddRange(series.UncertifiedSplits(bought, heldUntil));
+            }
+        }
+
+        // A portfolio may hold the benchmark itself, whose split is then stated once, as its own.
+        return crossed
+            .OrderBy(split => split.EffectiveDate)
+            .ThenByDescending(split => split.IsBenchmark)
+            .ThenBy(split => split.ListedTicker, StringComparer.Ordinal)
+            .DistinctBy(split => (split.ListedTicker, split.EffectiveDate))
+            .ToList();
+    }
+
+    // No partial path either: publishing a shortened alpha would replace the requested experiment
+    // with a different one.
+    private static BacktestResult UnavailableSplitWindow(
+        BacktestResult result,
+        List<BacktestBlockingSplit> blockingSplits
+    )
+    {
+        var named = blockingSplits.Find(split => split.IsBenchmark) ?? blockingSplits[0];
+        var owner = named.IsBenchmark ? $"the benchmark {named.ListedTicker}" : named.ListedTicker;
+        var others = blockingSplits.Count > 1 ? $" and {blockingSplits.Count - 1} more" : "";
+        return new()
         {
             StartDate = result.StartDate,
             EndDate = result.EndDate,
             TruncatedAt = result.TruncatedAt,
             HasUncertifiedSplitPrices = true,
+            BlockingSplits = blockingSplits,
             Reason =
-                "a held security or benchmark crosses a captured split without a certified price basis; returns are unavailable for this window",
+                $"the price history does not confirm the captured split of {owner} on {named.EffectiveDate:yyyy-MM-dd}{others}; returns are unavailable for this window",
         };
+    }
 
     private static void Rebalance(
-        Dictionary<BacktestSecurityKey, decimal> holdings,
+        List<(IBacktestPriceSeries Series, decimal Shares)> holdings,
         BacktestQuarterSnapshot snapshot,
         DateOnly date,
         decimal currentValue,
-        Func<Guid, string, DateOnly, decimal?> priceOf
+        Func<Guid, string, IBacktestPriceSeries> seriesOf
     )
     {
         holdings.Clear();
@@ -242,28 +308,28 @@ public static class HoldingsBacktestCalculator
 
         foreach (var (security, value) in positions)
         {
-            var price = priceOf(security.CommonStockId, security.ListedTicker, date);
+            var series = seriesOf(security.CommonStockId, security.ListedTicker);
+            var price = series?.PriceOn(date);
             if (price is null || price.Value <= 0)
                 continue;
             var weight = (decimal)value / totalValue;
             var allocation = currentValue * weight;
-            holdings[security] = allocation / price.Value;
+            holdings.Add((series, allocation / price.Value));
         }
     }
 
     private static decimal MarkToMarket(
-        Dictionary<BacktestSecurityKey, decimal> holdings,
+        List<(IBacktestPriceSeries Series, decimal Shares)> holdings,
         DateOnly date,
-        Func<Guid, string, DateOnly, decimal?> priceOf,
         decimal fallback
     )
     {
         if (holdings.Count == 0)
             return fallback;
         decimal sum = 0;
-        foreach (var (security, shares) in holdings)
+        foreach (var (series, shares) in holdings)
         {
-            var price = priceOf(security.CommonStockId, security.ListedTicker, date);
+            var price = series.PriceOn(date);
             if (price is null || price.Value <= 0)
                 continue;
             sum += shares * price.Value;

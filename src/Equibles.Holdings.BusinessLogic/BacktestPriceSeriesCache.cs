@@ -68,12 +68,15 @@ public sealed class BacktestPriceSeriesCache : IDisposable
 
 /// <summary>
 /// One listing's cached rows: traded closes above zero, ascending by date, split into runs of
-/// the symbol each row was stored under so the loader's per-row ticker matching is unchanged.
+/// the symbol each row was stored under, so the loader matches a holding's symbol run by run.
 /// </summary>
 public sealed class CachedListingSeries
 {
     /// <summary>When the full window was read; a split captured or applied later evicts it.</summary>
     public required DateTime LoadedAt { get; init; }
+
+    /// <summary>Oldest cached date, or null when the window held no rows.</summary>
+    public DateOnly? FirstDate => Segments.Count == 0 ? null : Segments[0].Dates[0];
 
     /// <summary>Newest cached date, or null when the window held no rows.</summary>
     public required DateOnly? MaxDate { get; init; }
@@ -102,4 +105,8 @@ public sealed class CachedListingSeries
         };
 }
 
+/// <summary>
+/// One symbol's run of closes. Backtests read these arrays in place while other requests replace
+/// the cache entry, so nothing ever writes into them: a changed run is a new segment.
+/// </summary>
 public sealed record CachedSeriesSegment(string SourceTicker, DateOnly[] Dates, decimal[] Closes);

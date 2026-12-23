@@ -14,13 +14,6 @@ internal class TableNormalizationStep : IHtmlNormalizationStep
 
     private static readonly Regex HtmlWhitespaceRun = new(@"[ \t\r\n\f]+", RegexOptions.Compiled);
 
-    // A figure as filings print it: grouped digits or a decimal, signed by parentheses, a dash or a
-    // currency sign, or a lone dash for nil. A bare four-digit year is a header, never a figure.
-    private static readonly Regex Figure = new(
-        @"^\(?[-−–]?\$?\s?(?:\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+\.\d+)\)?%?$|^[-−–—]$",
-        RegexOptions.Compiled
-    );
-
     public void Execute(IHtmlDocument doc)
     {
         var tables = doc.QuerySelectorAll("table").ToList();
@@ -362,5 +355,5 @@ internal class TableNormalizationStep : IHtmlNormalizationStep
     }
 
     private static bool IsFigure(IElement cell) =>
-        Figure.IsMatch(HtmlElementExtensions.TrimBlank(cell.TextContent));
+        TableFigure.IsMatch(HtmlElementExtensions.TrimBlank(cell.TextContent));
 }

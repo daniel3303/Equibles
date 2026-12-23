@@ -11,10 +11,9 @@ using Microsoft.EntityFrameworkCore;
 namespace Equibles.Sec.FinancialFacts.HostedService;
 
 /// <summary>
-/// Reads each recent earnings release once per matcher version for the statement figures it
-/// states before the 10-Q or 10-K, and each older one for the fourth quarter it states. A release with no reading at the current version qualifies,
-/// so raising <see cref="Data.Models.ReleaseStatementRead.CurrentMatcherVersion"/> re-reads the
-/// window.
+/// Reads each recent earnings release once for the statement figures it states before the 10-Q or
+/// 10-K, and each release of a longer window once for the fourth quarter it states. The two are
+/// marked apart, so reading the quarter never replaces a figure already placed.
 /// </summary>
 public class ReleaseStatementsWorker : BaseScraperWorker
 {
@@ -64,7 +63,7 @@ public class ReleaseStatementsWorker : BaseScraperWorker
             var reader = scope.ServiceProvider.GetRequiredService<ReleaseStatementReadService>();
 
             var waiting = _backoff.Waiting(DateTime.UtcNow);
-            var batch = await Unread(documents, reads, since)
+            var batch = await Unread(documents, reads, since, figuresSince)
                 .Where(release => !waiting.Contains(release.Id))
                 .OrderByDescending(release => release.ReportingDate)
                 .Take(batchSize)
@@ -79,7 +78,15 @@ public class ReleaseStatementsWorker : BaseScraperWorker
                 stoppingToken.ThrowIfCancellationRequested();
                 try
                 {
-                    figures += await reader.Read(release, stoppingToken, figuresSince);
+                    if (
+                        release.ReportingDate >= figuresSince
+                        && !await reads
+                            .GetCurrent()
+                            .AnyAsync(read => read.DocumentId == release.Id, stoppingToken)
+                    )
+                        figures += await reader.Read(release, stoppingToken);
+                    else if (await reader.ReadStatedQuarter(release, stoppingToken))
+                        figures++;
                     _backoff.Succeeded(release.Id);
                     failuresInARow = 0;
                 }
@@ -119,18 +126,30 @@ public class ReleaseStatementsWorker : BaseScraperWorker
         }
     }
 
-    /// <summary>Stored earnings releases filed since the date with no reading at the current version.</summary>
+    /// <summary>
+    /// Stored earnings releases filed since the date whose stated quarter is not read, and those
+    /// filed since <paramref name="figuresSince"/> whose statement figures are not.
+    /// </summary>
     internal static IQueryable<Document> Unread(
         DocumentRepository documents,
         ReleaseStatementReadRepository reads,
-        DateOnly since
+        DateOnly since,
+        DateOnly figuresSince
     )
     {
-        var current = reads.GetCurrent();
+        var figuresRead = reads.GetCurrent();
+        var quarterRead = reads.GetStatedQuarterCurrent();
         return documents
             .GetEarningsReleasesSince(since)
             .Where(release =>
-                release.LineCount > 0 && !current.Any(read => read.DocumentId == release.Id)
+                release.LineCount > 0
+                && (
+                    !quarterRead.Any(read => read.DocumentId == release.Id)
+                    || (
+                        release.ReportingDate >= figuresSince
+                        && !figuresRead.Any(read => read.DocumentId == release.Id)
+                    )
+                )
             );
     }
 }
