@@ -34,6 +34,10 @@ internal static class HoldingsCusipArchiveScanner
     {
         public bool IsAmendment { get; init; }
 
+        // The scanned CUSIPs whose own rows make PositionsRead false. The others are stated plainly,
+        // whatever else was scanned for and found in the same filing.
+        public IReadOnlySet<string> UnreadCusips { get; init; } = new HashSet<string>();
+
         // The filer's title of class for each CUSIP: that of its largest outright share row, else of
         // its first row. Absent when the filer gives none.
         public IReadOnlyDictionary<string, string> ClassTitles { get; init; } =
@@ -55,7 +59,7 @@ internal static class HoldingsCusipArchiveScanner
         var titles = new Dictionary<string, Dictionary<string, (string Title, long Quantity)>>(
             StringComparer.Ordinal
         );
-        var unread = new HashSet<string>(StringComparer.Ordinal);
+        var unread = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         await foreach (
             var row in Read(
                 archive,
@@ -93,7 +97,11 @@ internal static class HoldingsCusipArchiveScanner
                         && quantity == ParseLong(GetValue(row, "VALUE"))
                     )
                 )
-                    unread.Add(accession);
+                {
+                    if (!unread.TryGetValue(accession, out var odd))
+                        unread[accession] = odd = new(StringComparer.OrdinalIgnoreCase);
+                    odd.Add(cusip);
+                }
                 named[position] = named.GetValueOrDefault(position) + quantity;
                 if (GetValue(row, "TITLEOFCLASS") is { Length: > 0 } title)
                     KeepTitle(titles, accession, position, title, quantity);
@@ -141,11 +149,12 @@ internal static class HoldingsCusipArchiveScanner
                 filed,
                 report,
                 named,
-                PositionsRead: !unread.Contains(accession),
+                PositionsRead: !unread.ContainsKey(accession),
                 Restated: false
             )
             {
                 IsAmendment = form.IsAmendmentFormType(),
+                UnreadCusips = unread.GetValueOrDefault(accession) ?? [],
                 ClassTitles = titles.TryGetValue(accession, out var stated)
                     ? stated.ToDictionary(
                         entry => entry.Key,

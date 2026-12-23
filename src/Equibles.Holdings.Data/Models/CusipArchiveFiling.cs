@@ -29,7 +29,7 @@ public class CusipArchiveFiling
     /// <summary>A restatement in the same archive replaces this filing.</summary>
     public bool IsRestated { get; set; }
 
-    /// <summary>False when the archive does not state the filing's quantities plainly.</summary>
+    /// <summary>False when the archive does not state the filing's quantities of this number plainly.</summary>
     public bool PositionsRead { get; set; }
 
     /// <summary>The shares held outright; null when the filing names the number only as options or principal.</summary>

@@ -114,6 +114,25 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
         rows["c-1"].TitleOfClass.Should().Be("COM NEW");
     }
 
+    // The archive states a value of 5000 for every row, and a share count that repeats it is odd.
+    [Fact]
+    public async Task Read_OneNumberOfAFilingIsNotStatedPlainly_LeavesTheOtherRead()
+    {
+        Serve(
+            Second,
+            [("a-3", "0000123", "02-MAY-2023", "31-MAR-2023", "13F-HR")],
+            [("a-3", Old, "COM", "", 5000), ("a-3", Next, "COM", "", 160)]
+        );
+
+        await Read();
+
+        (await Filings())
+            .Where(row => row.AccessionNumber == "a-3")
+            .Select(row => (row.Cusip, row.PositionsRead))
+            .Should()
+            .BeEquivalentTo([(Old, false), (Next, true)]);
+    }
+
     [Fact]
     public async Task Read_MoreArchivesThanAPassTakes_GoesOnAndEndsTheNextNumberWithTheWindow()
     {
