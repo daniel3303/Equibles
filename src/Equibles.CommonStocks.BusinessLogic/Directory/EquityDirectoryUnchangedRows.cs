@@ -132,6 +132,8 @@ internal sealed class EquityDirectoryUnchangedRows(IServiceScopeFactory scopeFac
 
     private static bool HoldsListing(EquityDirectoryListingInput input, EquityListing listing) =>
         listing is { Active: true, IsDirectoryListed: true, DelistedOn: null }
+        && listing.IsSecondLine == input.SecondLine
+        && (listing.SecondLineIsin == null || listing.SecondLineIsin == input.Isin)
         && listing.MarketIdentifierCode == input.MarketIdentifierCode
         && listing.MarketCountryCode == input.MarketCountryCode
         && listing.Ticker == input.Ticker
