@@ -17,7 +17,7 @@ public static class RevenueTotalFacts
     /// The verdict over each issuer's whole history, whatever slice of it the caller reads, so a
     /// one-year statement and the fact series agree. The evidence is loaded only for the filings that
     /// state two revenue figures for one period, which few issuers have. It says which figure to read; a
-    /// reader that compares figures asks <see cref="LoadComparable"/> too.
+    /// reader that compares figures asks <see cref="LoadComparable"/> instead.
     /// </summary>
     /// <param name="optIn">The host's registration; null, for a host without one, proves nothing.</param>
     public static async Task<RevenueTotals> Load(
@@ -26,10 +26,87 @@ public static class RevenueTotalFacts
         FinancialConceptRepository financialConceptRepository,
         IReadOnlyCollection<Guid> issuerIds,
         CancellationToken cancellationToken = default
+    ) =>
+        (
+            await Prove(
+                optIn,
+                financialFactRepository,
+                financialConceptRepository,
+                issuerIds,
+                cancellationToken
+            )
+        )?.Totals
+        ?? RevenueTotals.None;
+
+    /// <summary>
+    /// The same totals with the evidence a comparison takes, off one read of the history. That evidence is
+    /// nearly half the cost of the verdict, so a reader that only shows figures asks <see cref="Load"/>; an
+    /// issuer without a proven total costs nothing more.
+    /// </summary>
+    /// <param name="optIn">The host's registration; null, for a host without one, proves nothing.</param>
+    public static async Task<ComparableRevenueTotals> LoadComparable(
+        RevenueTotalsOptIn optIn,
+        FinancialFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var proven = await Prove(
+            optIn,
+            financialFactRepository,
+            financialConceptRepository,
+            issuerIds,
+            cancellationToken
+        );
+        if (proven == null)
+            return ComparableRevenueTotals.None;
+
+        var totals = proven.Totals;
+        var issuers = totals.Claims.Select(claim => claim.Filing.IssuerId).ToHashSet();
+        var history = proven.History.Where(f => issuers.Contains(f.EquityIssuerId)).ToList();
+        // What the part's tag is in the filings that stay on it. Their statements are always asked: one
+        // that names another total outweighs any other sign that the figure is one.
+        var readings = RevenueTotalProof.PartReadings(totals, history);
+        var restatements = RevenueTotalProof.Restatements(totals, readings, history);
+        var filings = readings.Select(filing => filing.Key).ToList();
+        return RevenueTotalProof.Weigh(
+            totals,
+            readings,
+            restatements,
+            await LoadEvidence(
+                financialFactRepository,
+                filings,
+                proven.EvidenceIds,
+                cancellationToken
+            ),
+            proven.Concepts,
+            await LoadStatements(
+                financialFactRepository,
+                [.. filings, .. restatements.SelectMany(witnesses => witnesses)],
+                cancellationToken
+            )
+        );
+    }
+
+    private sealed record Proven(
+        RevenueTotals Totals,
+        List<FinancialFact> History,
+        Dictionary<Guid, (FactTaxonomy Taxonomy, string Tag)> Concepts,
+        List<Guid> EvidenceIds
+    );
+
+    // Null where no total is proven.
+    private static async Task<Proven> Prove(
+        RevenueTotalsOptIn optIn,
+        FinancialFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken
     )
     {
         if (optIn == null || issuerIds.Count == 0)
-            return RevenueTotals.None;
+            return null;
 
         var (concepts, revenueIds, evidenceIds) = await ResolveConcepts(
             financialConceptRepository,
@@ -43,7 +120,7 @@ public static class RevenueTotalFacts
         );
         var competing = RevenueTotalProof.Competing(history);
         if (competing.Count == 0)
-            return RevenueTotals.None;
+            return null;
 
         var claims = RevenueTotalProof.Claims(
             competing,
@@ -56,7 +133,7 @@ public static class RevenueTotalFacts
             concepts
         );
         if (claims.Count == 0)
-            return RevenueTotals.None;
+            return null;
 
         var totals = RevenueTotalProof.Settle(
             claims,
@@ -67,51 +144,7 @@ public static class RevenueTotalFacts
             ),
             history
         );
-        return totals.Claims.Count == 0 ? RevenueTotals.None : totals;
-    }
-
-    /// <summary>
-    /// <paramref name="totals"/> with the evidence a comparison takes, read from the same repository. Nearly
-    /// half the cost of the verdict, so a reader that only shows figures never asks; an issuer without a
-    /// proven total costs nothing.
-    /// </summary>
-    public static async Task<ComparableRevenueTotals> LoadComparable(
-        RevenueTotals totals,
-        FinancialFactRepository financialFactRepository,
-        FinancialConceptRepository financialConceptRepository,
-        CancellationToken cancellationToken = default
-    )
-    {
-        if (totals.Claims.Count == 0)
-            return ComparableRevenueTotals.None;
-
-        var (concepts, revenueIds, evidenceIds) = await ResolveConcepts(
-            financialConceptRepository,
-            cancellationToken
-        );
-        var history = await LoadHistory(
-            financialFactRepository,
-            totals.Claims.Select(claim => claim.Filing.IssuerId).Distinct().ToList(),
-            revenueIds,
-            cancellationToken
-        );
-        // What the part's tag is in the filings that stay on it. Their statements are always asked: one
-        // that names another total outweighs any other sign that the figure is one.
-        var readings = RevenueTotalProof.PartReadings(totals, history);
-        var restatements = RevenueTotalProof.Restatements(totals, readings, history);
-        var filings = readings.Select(filing => filing.Key).ToList();
-        return RevenueTotalProof.Weigh(
-            totals,
-            readings,
-            restatements,
-            await LoadEvidence(financialFactRepository, filings, evidenceIds, cancellationToken),
-            concepts,
-            await LoadStatements(
-                financialFactRepository,
-                [.. filings, .. restatements.SelectMany(witnesses => witnesses)],
-                cancellationToken
-            )
-        );
+        return totals.Claims.Count == 0 ? null : new Proven(totals, history, concepts, evidenceIds);
     }
 
     private static async Task<(

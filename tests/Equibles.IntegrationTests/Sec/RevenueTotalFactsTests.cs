@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text;
 using System.Text.Json;
 using Equibles.CommonStocks.Data.Models;
@@ -20,6 +21,7 @@ using Equibles.Sec.Repositories;
 using Equibles.Web.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 using File = Equibles.Media.Data.Models.File;
@@ -307,6 +309,55 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                 .Rows.Select(row =>
                     (row.FiscalYear, row.YearChangeRefusal, row.FiveYearChangeRefusal)
                 );
+    }
+
+    // A host may read later annual reports and prove no totals. Naming why the change into a year such a
+    // report restates is not shown costs it nothing: the figures are the ones already read.
+    [Fact]
+    public async Task GetFinancialFact_ARestatedYearWithoutProvenTotals_RunsNoQueryForTheReason()
+    {
+        const string contract = "RevenueFromContractWithCustomerExcludingAssessedTax";
+        const string later = "0000000001-25-000001";
+        var issuer = AddIssuer();
+        Annual(issuer, "0000000001-23-000001", 2022, ("Revenues", 110_000));
+        Annual(issuer, "0000000001-24-000001", 2023, ("Revenues", 120_000));
+        Annual(issuer, later, 2024, (contract, 80_000));
+        Figures(
+            issuer,
+            (later, new(2025, 3, 1), SecFiscalPeriod.FullYear),
+            new(2023, 1, 1),
+            new(2023, 12, 31),
+            (contract, 70_000)
+        );
+        AddStatement(issuer, later, new(2025, 3, 1), new(2024, 12, 31), contract, 80_000, 70_000);
+        await DbContext.SaveChangesAsync();
+        var queries = new QueryCounter();
+        await using var db = Fixture.CreateDbContext(options => options.AddInterceptors(queries));
+
+        using var captured = McpResultCapture.Begin();
+        await new FinancialFactsTools(
+            new StatementFactRepository(db),
+            new FinancialConceptRepository(db),
+            new EquityIssuerRepository(db),
+            new StockSplitRepository(db),
+            ErrorManager,
+            NullLogger<FinancialFactsTools>(),
+            new DocumentRepository(db),
+            annualFactsReader: AnnualReader(Host.SilentAnnualReader),
+            reportedStatementRepository: new ReportedFinancialStatementRepository(db)
+        ).GetFinancialFact("LE", "revenue");
+
+        captured
+            .Get<FinancialFactHistoryCapture>()
+            .Rows.Select(row => (row.FiscalYear, row.Value, row.YearChangeRefusal))
+            .Should()
+            .Equal(
+                (2024, 80_000_000m, null),
+                (2023, 70_000_000m, ChangeRefusal.YearRestatedByLaterReport),
+                (2022, 110_000_000m, null)
+            );
+        // As many as the same answer took before it named the reason.
+        queries.Count.Should().Be(12);
     }
 
     // Lichen's 2024 report adds up to the same tag that names a part a year later.
@@ -730,11 +781,11 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         EquityIssuer issuer
     )
     {
-        var concepts = new FinancialConceptRepository(DbContext);
         return await RevenueTotalFacts.LoadComparable(
-            await RevenueTotalFacts.Load(OptIn, repository, concepts, [issuer.Id]),
+            OptIn,
             repository,
-            concepts
+            new FinancialConceptRepository(DbContext),
+            [issuer.Id]
         );
     }
 
@@ -946,16 +997,18 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             );
     }
 
-    // The annual report's only revenue line.
+    // The annual report's only revenue line, with the year before beside it where it states one.
     private void AddStatement(
         EquityIssuer issuer,
         string accession,
         DateOnly filed,
         DateOnly yearEnd,
         string tag,
-        decimal thousands
+        decimal thousands,
+        decimal? yearBefore = null
     )
     {
+        var years = yearBefore == null ? new[] { yearEnd } : [yearEnd, yearEnd.AddYears(-1)];
         var content = new FileContent { Bytes = Encoding.UTF8.GetBytes("10-K") };
         DbContext.Add(
             new ReportedFinancialStatement
@@ -992,14 +1045,14 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                     {
                         Columns =
                         [
-                            new()
+                            .. years.Select(end => new ReportedStatementColumn
                             {
                                 Label = "Year",
-                                PeriodEnd = yearEnd,
+                                PeriodEnd = end,
                                 Duration = "12 Months Ended",
                                 Currency = "USD",
                                 Scale = 1_000,
-                            },
+                            }),
                         ],
                         Rows =
                         [
@@ -1008,12 +1061,28 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                                 Label = "Net revenue",
                                 Taxonomy = "us-gaap",
                                 Concept = tag,
-                                Values = [thousands],
+                                Values = yearBefore == null ? [thousands] : [thousands, yearBefore],
                             },
                         ],
                     }
                 ),
             }
         );
+    }
+
+    private sealed class QueryCounter : DbCommandInterceptor
+    {
+        public int Count { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Count++;
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
     }
 }

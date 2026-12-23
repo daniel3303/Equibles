@@ -107,40 +107,4 @@ public static class LaterReportRevenueFacts
                 ))
         );
     }
-
-    /// <summary>
-    /// The years of one issuer's shown series whose change compares two bases
-    /// (<see cref="RestatedYearBreaks"/>); reads nothing where no year is restated.
-    /// </summary>
-    /// <param name="shown">The whole series, its restated years replaced.</param>
-    /// <param name="filed">Each restated row with the figure the year's own report filed.</param>
-    /// <param name="conceptIds">The revenue alias's concepts.</param>
-    public static async Task<List<FinancialFact>> Breaks(
-        FinancialFactRepository factRepository,
-        IReadOnlyCollection<FinancialFact> shown,
-        IReadOnlyDictionary<FinancialFact, decimal> filed,
-        IReadOnlyCollection<Guid> conceptIds,
-        CancellationToken cancellationToken = default
-    )
-    {
-        if (filed.Count == 0)
-            return [];
-        var issuerIds = filed.Keys.Select(f => f.EquityIssuerId).Distinct().ToList();
-        // A figure a host states can name no filing.
-        var accessions = filed
-            .Keys.Select(f => f.AccessionNumber)
-            .Where(accession => !string.IsNullOrEmpty(accession))
-            .Distinct()
-            .ToList();
-        var reports = await factRepository
-            .GetConsolidatedByIssuerIds(issuerIds)
-            .AsNoTracking()
-            .Where(f =>
-                accessions.Contains(f.AccessionNumber)
-                && conceptIds.Contains(f.FinancialConceptId)
-                && f.PeriodType == FactPeriodType.Duration
-            )
-            .ToListAsync(cancellationToken);
-        return RestatedYearBreaks.Find(shown, filed, reports);
-    }
 }

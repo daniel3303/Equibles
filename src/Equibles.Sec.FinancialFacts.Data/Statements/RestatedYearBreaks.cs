@@ -21,7 +21,7 @@ public static class RestatedYearBreaks
     /// <summary>The first year on the far side of each break, as rows of <paramref name="shown"/>.</summary>
     /// <param name="shown">One issuer's series as shown, its restated years replaced; quarters are ignored.</param>
     /// <param name="filed">Each restated row of <paramref name="shown"/> with the figure the year's own report filed.</param>
-    /// <param name="reports">The revenue facts of the filings the restated rows come from, every period they state.</param>
+    /// <param name="reports">The issuer's revenue facts as filed, those of the filings the restated rows come from among them.</param>
     public static List<FinancialFact> Find(
         IEnumerable<FinancialFact> shown,
         IReadOnlyDictionary<FinancialFact, decimal> filed,
@@ -32,6 +32,7 @@ public static class RestatedYearBreaks
             return [];
         // A tag a filing states at two figures for one period states neither.
         var stated = reports
+            .Where(f => f.PeriodType == FactPeriodType.Duration)
             .GroupBy(f =>
                 (f.AccessionNumber, f.Unit, f.PeriodStart, f.PeriodEnd, f.FinancialConceptId)
             )
@@ -50,9 +51,13 @@ public static class RestatedYearBreaks
 
         bool OneBasis(FinancialFact year, FinancialFact before) =>
             !filed.ContainsKey(year) && !filed.ContainsKey(before)
-            || filed.ContainsKey(year) && States(year.AccessionNumber, before)
-            || filed.ContainsKey(before) && States(before.AccessionNumber, year)
+            || RestatesBeside(year, before)
+            || RestatesBeside(before, year)
             || SameGrowth(year, before);
+
+        // The report that restates one year states the other as shown.
+        bool RestatesBeside(FinancialFact restated, FinancialFact other) =>
+            filed.ContainsKey(restated) && States(restated.AccessionNumber, other);
 
         bool States(string report, FinancialFact year) =>
             !string.IsNullOrEmpty(report)

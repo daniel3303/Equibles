@@ -4,4 +4,4 @@
 
 ### Changed
 
-- Load the evidence behind `Comparable` only for a reader that compares. `RevenueTotalFacts.Load` now gives the totals to read, and `RevenueTotalFacts.LoadComparable` adds the evidence as `ComparableRevenueTotals`, which carries `Comparable` and `AsOriginallyReported`. Peer comparisons, statements, breakdowns and the Financials tab no longer load it.
+- Load the evidence behind `Comparable` only for a reader that compares. `RevenueTotalFacts.Load` now gives the totals to read, and `RevenueTotalFacts.LoadComparable` gives them with the evidence, from one read, as `ComparableRevenueTotals`, which carries `Comparable` and `AsOriginallyReported`. Peer comparisons, statements, breakdowns and the Financials tab no longer load it.

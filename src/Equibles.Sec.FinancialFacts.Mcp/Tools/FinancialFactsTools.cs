@@ -275,18 +275,16 @@ public class FinancialFactsTools
                 }
                 if (noOwnConcepts && facts.Count == 0)
                     return NothingIngested();
+                // The alias's rows as filed, before any reading below replaces one.
+                var filedFacts = facts;
                 var revenueTotals = ComparableRevenueTotals.None;
                 if (BankTopLine.IsRevenue(conceptRefs))
                 {
                     revenueTotals = await RevenueTotalFacts.LoadComparable(
-                        await RevenueTotalFacts.Load(
-                            _revenueTotalsOptIn,
-                            _financialFactRepository,
-                            _financialConceptRepository,
-                            [stock.Id]
-                        ),
+                        _revenueTotalsOptIn,
                         _financialFactRepository,
-                        _financialConceptRepository
+                        _financialConceptRepository,
+                        [stock.Id]
                     );
                     if (asOriginallyReported)
                         revenueTotals = revenueTotals.AsOriginallyReported();
@@ -403,12 +401,7 @@ public class FinancialFactsTools
                 var changeRefusals = new ChangeRefusals(
                     picked,
                     revenueTotals,
-                    await LaterReportRevenueFacts.Breaks(
-                        _financialFactRepository,
-                        picked,
-                        restatedYears,
-                        conceptPriority.Keys.ToList()
-                    )
+                    RestatedYearBreaks.Find(picked, restatedYears, filedFacts)
                 );
                 var aliasLatestPeriodEnd =
                     statedAnnual != null
