@@ -155,7 +155,8 @@ internal static class DocumentKeywordScan
     // Renders each match with one line of context on each side, merging overlapping and
     // adjacent blocks grep-style so a document line never prints twice; a blank line
     // separates non-contiguous blocks. When a link builder is registered, each block ends
-    // with a link anchored on the block's line span and its first matched line's full text.
+    // with a link anchored on the block's line span and its first matched line's full text. A block
+    // that starts inside a table is led by that table's opening rows.
     // A positive maxExcerptChars cuts every printed line to it (a filing whose lines are whole
     // paragraphs otherwise prints thousands of characters per match); returns whether it cut one.
     internal static bool AppendMatchBlocks(
@@ -183,6 +184,7 @@ internal static class DocumentKeywordScan
         int? previous = null;
         int? blockStart = null;
         int? blockFirstMatch = null;
+        var tableNotes = new TableOpeningNotes(lines);
         foreach (var lineIndex in linesToPrint)
         {
             if (previous.HasValue && lineIndex > previous.Value + 1)
@@ -201,7 +203,11 @@ internal static class DocumentKeywordScan
                 blockFirstMatch = null;
             }
 
-            blockStart ??= lineIndex;
+            if (blockStart == null)
+            {
+                blockStart = lineIndex;
+                result.Append(tableNotes.Above(lineIndex + 1));
+            }
             var isMatch = matchSet.Contains(lineIndex);
             if (isMatch && blockFirstMatch == null)
                 blockFirstMatch = lineIndex;
