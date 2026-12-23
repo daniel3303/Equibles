@@ -224,7 +224,8 @@ public class MovedSymbolFacts
 
     internal IEnumerable<string> Family(string cusip) => _family[IssuerNumber(cusip)];
 
-    internal IEnumerable<Listing> Listings(string symbol) => _listings[symbol];
+    /// <summary>The US listings of a symbol, live or not.</summary>
+    public IEnumerable<Listing> Listings(string symbol) => _listings[symbol];
 
     /// <summary>The directory's funds of a symbol by owner, or null when it names none.</summary>
     internal IReadOnlyDictionary<Guid, HashSet<string>> Directory(string symbol) =>

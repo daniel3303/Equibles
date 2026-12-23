@@ -139,6 +139,16 @@ public class ReusedSymbolClaimService(
             .ToList();
         if (claims.Count == 0)
             return null;
+        // A fund that changed trust keeps its earlier numbers, and its new listing's prices can
+        // start after they stopped settling, which looks like an earlier user.
+        var facts = await MovedSymbolNumbers.Load(
+            dbContext,
+            [.. claims.Select(claim => claim.Cusip)],
+            cancellationToken
+        );
+        claims.RemoveAll(claim => MovedSymbolRule.OwnerOf(facts, claim.Cusip) == issuerId);
+        if (claims.Count == 0)
+            return null;
 
         var removed = new List<RemovedPosition>();
         foreach (var claim in claims)
@@ -260,7 +270,7 @@ public class ReusedSymbolClaimService(
                 && position.FundTraded
                 && position.Lines != 1
             )
-            .Select(position => new MergedFiling(
+            .Select(position => new HoldingsReplayQueue.Filing(
                 position.AccessionNumber,
                 position.Cik,
                 position.FilingDate
@@ -275,44 +285,14 @@ public class ReusedSymbolClaimService(
                     && holding.FilingType == FilingType.Form13F
                     && holding.ManagerEntries.Count > 1
                 )
-                .Select(holding => new MergedFiling(
+                .Select(holding => new HoldingsReplayQueue.Filing(
                     holding.AccessionNumber,
                     holding.InstitutionalHolder.Cik,
                     holding.FilingDate
                 ))
                 .ToListAsync(cancellationToken)
         );
-        var due = filings
-            .Where(filing =>
-                !string.IsNullOrWhiteSpace(filing.AccessionNumber)
-                && !string.IsNullOrWhiteSpace(filing.Cik)
-            )
-            .DistinctBy(filing => filing.AccessionNumber)
-            .ToList();
-        if (due.Count == 0)
-            return 0;
-
-        var accessions = due.Select(filing => filing.AccessionNumber).ToList();
-        var stored = await dbContext
-            .Set<InstitutionalHolding>()
-            .Where(holding => accessions.Contains(holding.AccessionNumber))
-            .Select(holding => holding.AccessionNumber)
-            .Distinct()
-            .ToHashSetAsync(cancellationToken);
-        var failures = new HoldingsImportFailureRepository(dbContext);
-        foreach (var filing in due)
-            await failures.EnqueueRecovery(
-                filing.AccessionNumber,
-                filing.Cik,
-                filing.FilingDate,
-                cancellationToken,
-                // Whatever attempt is already waiting may have read the claim this pass withdrew.
-                supersedesActiveAttempt: true,
-                reason: stored.Contains(filing.AccessionNumber)
-                    ? HoldingsImportFailureReason.StoredReplay
-                    : HoldingsImportFailureReason.PendingRecovery
-            );
-        return due.Count;
+        return await HoldingsReplayQueue.Enqueue(dbContext, filings, cancellationToken);
     }
 
     private sealed record RemovedPosition(
@@ -328,6 +308,4 @@ public class ReusedSymbolClaimService(
         int Lines,
         bool FundTraded
     );
-
-    private sealed record MergedFiling(string AccessionNumber, string Cik, DateOnly FilingDate);
 }

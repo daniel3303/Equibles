@@ -361,6 +361,10 @@ public class EquityIdentityManager
     /// to store. It runs under the CUSIP identity lock, so what it reads cannot change before the
     /// commit, and never sees a pair this method would reject anyway.
     /// </para>
+    /// <para>
+    /// <paramref name="heldElsewhere"/> gets the pairs left out because another issuer already holds
+    /// the number, with that issuer, so the caller can say what stayed unrecorded.
+    /// </para>
     /// </summary>
     public async Task<int> RecordListedTickerCusips(
         EquityIssuer commonStock,
@@ -369,7 +373,10 @@ public class EquityIdentityManager
         Func<
             IReadOnlyCollection<(string ListedTicker, string Cusip)>,
             Task<IReadOnlySet<string>>
-        > refuse = null
+        > refuse = null,
+        Action<
+            IReadOnlyCollection<(string ListedTicker, string Cusip, Guid HeldBy)>
+        > heldElsewhere = null
     )
     {
         ArgumentNullException.ThrowIfNull(commonStock);
@@ -427,32 +434,46 @@ public class EquityIdentityManager
 
         await using var transaction = await _commonStockRepository.BeginCusipIdentityWrite();
         var candidateCusips = cleaned.Select(c => c.Cusip).ToList();
-        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        taken.UnionWith(
+        var taken = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
+        void Take(IEnumerable<KeyValuePair<string, Guid>> held)
+        {
+            foreach (var (cusip, holder) in held)
+                taken.TryAdd(cusip, holder);
+        }
+        Take(
             await _commonStockRepository
                 .GetListedCusips()
                 .Where(l => candidateCusips.Contains(l.Cusip.ToUpper()))
-                .Select(l => l.Cusip)
+                .Select(l => new KeyValuePair<string, Guid>(l.Cusip, l.EquityIssuerId))
                 .ToListAsync()
         );
-        taken.UnionWith(
+        Take(
             await _commonStockRepository
                 .GetCusipAliases()
                 .Where(a => candidateCusips.Contains(a.Cusip.ToUpper()))
-                .Select(a => a.Cusip)
+                .Select(a => new KeyValuePair<string, Guid>(a.Cusip, a.EquityIssuerId))
                 .ToListAsync()
         );
-        taken.UnionWith(
+        Take(
             await _commonStockRepository
                 .GetSecurities()
                 .Where(security =>
                     security.Cusip != null && candidateCusips.Contains(security.Cusip.ToUpper())
                 )
-                .Select(security => security.Cusip)
+                .Select(security => new KeyValuePair<string, Guid>(
+                    security.Cusip,
+                    security.EquityIssuerId
+                ))
                 .ToListAsync()
         );
 
-        var storable = cleaned.Where(c => !taken.Contains(c.Cusip)).ToList();
+        var storable = cleaned.Where(c => !taken.ContainsKey(c.Cusip)).ToList();
+        var elsewhere = cleaned
+            .Where(c => taken.TryGetValue(c.Cusip, out var holder) && holder != commonStock.Id)
+            .Select(c => (c.Ticker, c.Cusip, taken[c.Cusip]))
+            .ToList();
+        if (elsewhere.Count > 0)
+            heldElsewhere?.Invoke(elsewhere);
         if (refuse != null && storable.Count > 0)
         {
             var refused = await refuse(storable);
