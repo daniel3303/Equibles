@@ -61,14 +61,16 @@ public class HoldingsCusipRescanRepository(EquiblesFinancialDbContext dbContext)
         IReadOnlyCollection<HoldingsRescanFiling> filings,
         CancellationToken cancellationToken
     ) =>
-        DbContext.Database.ExecuteSqlInterpolatedAsync(
-            $"""
+        DbContext.Database.ExecuteSqlRawAsync(
+            """
             INSERT INTO "HoldingsRescanFiling" ("RescanId", "AccessionNumber")
-            SELECT * FROM unnest(
-                {filings.Select(row => row.RescanId).ToArray()},
-                {filings.Select(row => row.AccessionNumber).ToArray()})
+            SELECT * FROM unnest({0}, {1})
             ON CONFLICT DO NOTHING
             """,
+            [
+                filings.Select(row => row.RescanId).ToArray(),
+                filings.Select(row => row.AccessionNumber).ToArray(),
+            ],
             cancellationToken
         );
 }
