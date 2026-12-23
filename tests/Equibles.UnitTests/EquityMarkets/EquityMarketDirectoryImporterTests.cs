@@ -558,6 +558,59 @@ public class EquityMarketDirectoryImporterTests
     // ABN AMRO lists certificates of its shares on Amsterdam and no share (FIRDS row read on 2026-12-02). The second
     // receipt is not a register row: its issuer also lists a share, so the receipt is a second line of the company.
     [Fact]
+    public async Task CasaDeBucovinaWaitsWhenTheHomeRegisterNamesTheInactiveIssuer()
+    {
+        const string isin = "ROBUCMACNOR5";
+        const string homeLei = "2549003JCE4UBBB88S53";
+        const string reporterLei = "213800D1EI4B9WTWWD28";
+        var market = EquityMarketCatalog.TryGet("bucharest");
+        var london = EquityMarketCatalog.TryGet("lse");
+        var url = new Uri("https://bvb.ro/");
+        var row = new EquityMarketDirectoryRow
+        {
+            Isin = isin,
+            MarketIdentifierCode = "XBSE",
+            Symbol = "BCM",
+            ReportedCurrency = "RON",
+            SourceUrl = url,
+        };
+        await using var context = NewContext(NewDbOptions());
+        context.AddRange(
+            new FirdsInstrumentRecord
+            {
+                Authority = "ESMA", Isin = isin, Cfi = "ESVUFR", Lei = homeLei,
+                Mic = "XBSE", RelevantTradingVenue = "XBSE", Currency = "RON",
+            },
+            new FirdsInstrumentRecord
+            {
+                Authority = "FCA", Isin = isin, Cfi = "ESVUFR", Lei = reporterLei,
+                Mic = "XLOM", RelevantTradingVenue = "XLOM",
+            }
+        );
+        await context.SaveChangesAsync();
+        var register = new FirdsInstrumentRecordRepository(context);
+        var now = DateTime.UtcNow;
+        var home = await register.GetLiveShare(isin, market.FirdsAuthority, market.FirdsVenueCodes, now);
+        Assert.Equal(homeLei, home.Lei);
+        Assert.True(EquityMarketDirectoryGate.IsHomeShare(market, row, home));
+        Assert.Null(await register.GetLiveShare(isin, london.FirdsAuthority, london.FirdsVenueCodes, now));
+
+        var gleif = new GleifIssuerIdentity
+        {
+            RequestedIsin = isin,
+            LegalEntityIdentifier = homeLei,
+            EntityStatus = "INACTIVE",
+            RegistrationStatus = "RETIRED",
+        };
+        Assert.False(FirdsIssuerDisagreement.Applies(home, gleif));
+        var product = new EquityMarketDirectoryProduct { SourceIssuerIdentifier = homeLei, SourceUrl = url };
+        var refusal = Assert.Throws<InvalidDataException>(() => EquityMarketDirectoryImporter.CreateInput(
+            market, EquityMarketCatalog.RegisterDirectorySource, row, product, home, gleif
+        ));
+        Assert.Equal("GLEIF issuer is not a current legal identity.", refusal.Message);
+    }
+
+    [Fact]
     public async Task AReceiptThatIsItsIssuersOnlyLine_IsImportedAsADepositaryReceipt()
     {
         const string abnAmro = "BFXS5XCH7N0Y05NIXW11";
