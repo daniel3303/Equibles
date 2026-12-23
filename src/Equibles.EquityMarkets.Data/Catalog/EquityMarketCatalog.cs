@@ -746,16 +746,7 @@ public static class EquityMarketCatalog
             "CLP",
             "America/Santiago"
         ),
-        StagedMarket(
-            "dfm",
-            "Dubai Financial Market",
-            "AE",
-            "XDFM",
-            "AED",
-            "Asia/Dubai",
-            EquityTradingWeek.SundayToThursday,
-            [new EquityTradingWeekChange(new DateOnly(2022, 1, 1), EquityTradingWeek.MondayToFriday)]
-        ),
+        StagedMarket("dfm", "Dubai Financial Market", "AE", "XDFM", "AED", "Asia/Dubai"),
         // Last on purpose: the FCA register homes the EEA issuers' London lines too, so their EEA directories
         // run first and hold the presentation before a London listing of the same share arrives. AIM is its own
         // venue code, so the growth market is a market identifier here rather than a segment of XLON. Trading runs
@@ -819,8 +810,7 @@ public static class EquityMarketCatalog
         string mic,
         string currency,
         string timeZone,
-        EquityTradingWeek week = EquityTradingWeek.MondayToFriday,
-        IReadOnlyList<EquityTradingWeekChange> changes = null
+        EquityTradingWeek week = EquityTradingWeek.MondayToFriday
     ) =>
         new(
             code,
@@ -843,7 +833,6 @@ public static class EquityMarketCatalog
             AwaitsPrices = true,
             AllowsRequestedLinesElsewhere = true,
             RegularTradingWeek = week,
-            RegularTradingWeekChanges = changes ?? [],
         };
 
     private static readonly IReadOnlyDictionary<string, EquityMarket> ByCode = All.ToDictionary(

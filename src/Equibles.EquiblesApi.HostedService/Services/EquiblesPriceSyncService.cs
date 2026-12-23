@@ -755,7 +755,9 @@ public class EquiblesPriceSyncService : IImporter
     private bool HasSupportedWholeMarket(string country)
     {
         var date = DateOnly.FromDateTime(Now());
-        var markets = EquityMarketCatalog.All.Where(market => market.CountryCode == country).ToList();
+        var markets = EquityMarketCatalog
+            .All.Where(market => market.CountryCode == country)
+            .ToList();
         return markets.Count == 0
             || markets.Any(market =>
                 !market.AwaitsPrices

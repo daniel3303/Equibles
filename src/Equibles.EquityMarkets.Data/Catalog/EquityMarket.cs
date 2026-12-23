@@ -47,7 +47,7 @@ public sealed record EquityMarket(
     public EquityTradingWeek RegularTradingWeek { private get; init; }
 
     public IReadOnlyList<EquityTradingWeekChange> RegularTradingWeekChanges { private get; init; } =
-        [];
+    [];
 
     public EquityTradingWeek WeekOn(DateOnly date)
     {

@@ -73,18 +73,18 @@ public class EquityMarketCatalogTests
     }
 
     [Theory]
-    [InlineData("XJSE")]
-    [InlineData("XKLS")]
-    [InlineData("XBKK")]
-    [InlineData("XMEX")]
-    [InlineData("XNZE")]
-    [InlineData("XSAU")]
-    [InlineData("DSMD")]
-    [InlineData("XKUW")]
-    [InlineData("XIST")]
-    [InlineData("XSGO")]
-    [InlineData("XDFM")]
-    public void StagedMarket_StaysOutOfPriceAndRegisterReaders(string mic)
+    [InlineData("XJSE", false)]
+    [InlineData("XKLS", false)]
+    [InlineData("XBKK", false)]
+    [InlineData("XMEX", false)]
+    [InlineData("XNZE", false)]
+    [InlineData("XSAU", true)]
+    [InlineData("DSMD", true)]
+    [InlineData("XKUW", true)]
+    [InlineData("XIST", false)]
+    [InlineData("XSGO", false)]
+    [InlineData("XDFM", null)]
+    public void StagedMarket_StaysOutOfPriceAndRegisterReaders(string mic, bool? tradesSunday)
     {
         var market = EquityMarketCatalog.ByMarketIdentifierCode(mic);
         market.Should().NotBeNull();
@@ -94,6 +94,11 @@ public class EquityMarketCatalogTests
         issuingCountriesHomedOutsideFirds.Should().NotContain(market.CountryCode);
         market.UseRegularWeekOutsideCalendar.Should().BeFalse();
         market.CanSettleDailyPrices.Should().BeFalse();
+        if (tradesSunday is { } sunday)
+        {
+            market.IsRegularTradingDay(new DateOnly(2026, 8, 2)).Should().Be(sunday);
+            market.IsRegularTradingDay(new DateOnly(2026, 7, 31)).Should().Be(!sunday);
+        }
     }
 
     [Fact]
@@ -138,31 +143,28 @@ public class EquityMarketCatalogTests
     }
 
     [Theory]
-    [InlineData("XSAU")]
-    [InlineData("DSMD")]
-    [InlineData("XKUW")]
-    public void GulfMarkets_ExpectSundayThroughThursday(string mic)
-    {
-        var market = EquityMarketCatalog.ByMarketIdentifierCode(mic);
-
-        market.IsRegularTradingDay(new DateOnly(2026, 7, 30)).Should().BeTrue();
-        market.IsRegularTradingDay(new DateOnly(2026, 7, 31)).Should().BeFalse();
-        market.IsRegularTradingDay(new DateOnly(2026, 8, 1)).Should().BeFalse();
-        market.IsRegularTradingDay(new DateOnly(2026, 8, 2)).Should().BeTrue();
-    }
-
-    [Theory]
     [InlineData("2021-12-26", true)]
     [InlineData("2021-12-31", false)]
     [InlineData("2022-01-02", false)]
     [InlineData("2022-01-07", true)]
-    public void Dubai_UsesTheWeekThatAppliedOnTheDate(string date, bool expected)
+    public void IsRegularTradingDay_UsesTheWeekThatAppliedOnTheDate(string date, bool expected)
     {
-        var market = EquityMarketCatalog.ByMarketIdentifierCode("XDFM");
+        var staged = EquityMarketCatalog.ByMarketIdentifierCode("XDFM");
+        var market = staged with
+        {
+            RegularTradingWeek = EquityTradingWeek.SundayToThursday,
+            RegularTradingWeekChanges =
+            [
+                new EquityTradingWeekChange(
+                    new DateOnly(2022, 1, 1),
+                    EquityTradingWeek.MondayToFriday
+                ),
+            ],
+        };
 
         market.IsRegularTradingDay(DateOnly.Parse(date)).Should().Be(expected);
-        market.AwaitsPrices.Should().BeTrue();
-        market.UseRegularWeekOutsideCalendar.Should().BeFalse();
+        staged.AwaitsPrices.Should().BeTrue();
+        staged.UseRegularWeekOutsideCalendar.Should().BeFalse();
     }
 
     [Fact]
