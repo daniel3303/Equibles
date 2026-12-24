@@ -93,7 +93,8 @@ public sealed class ReportedStatementProjection(
 
         foreach (var row in rows)
             row.Values = provenColumns.Select(index => row.Values[index]).ToList();
-        payload.Rows = rows;
+        payload.Rows = rows.Where(row => row.IsAbstract || row.Values.Any(value => value != null))
+            .ToList();
         payload.Columns = provenColumns.Select(index => payload.Columns[columns[index]]).ToList();
         for (var index = 0; index < provenColumns.Count; index++)
             payload.Columns[index].ProvenPeriodStart = starts[provenColumns[index]];
