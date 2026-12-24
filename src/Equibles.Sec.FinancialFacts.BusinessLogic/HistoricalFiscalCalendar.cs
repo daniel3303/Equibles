@@ -7,16 +7,23 @@ using Equibles.Sec.FinancialFacts.Data.FiscalPeriods;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 
-/// <summary>Uses a reported annual span or exact-period filing metadata before current metadata.</summary>
+/// <summary>
+/// Uses a reported annual span or exact-period filing metadata before current metadata. A company with
+/// no current metadata takes the calendars its annual reports agree on (<see cref="AnnualReportEvidence"/>).
+/// </summary>
 public sealed class HistoricalFiscalCalendar(
     IReadOnlyCollection<(DateOnly Start, DateOnly End)> annualPeriods,
     IReadOnlyCollection<ParsedFiscalYearEnd> reportedYearEnds,
     int? currentMonth,
     int? currentDay,
-    bool requiresHistoricalEvidence = false
+    bool requiresHistoricalEvidence = false,
+    IReadOnlyList<FiscalCalendarEra> eras = null
 )
 {
     public bool RequiresHistoricalEvidence { get; } = requiresHistoricalEvidence;
+
+    /// <summary>Whether part of the history is placed by calendars read from the annual reports.</summary>
+    public bool HasEras => eras is { Count: > 0 };
 
     // After a calendar change, the newest annual span that already ends on the current calendar shows the change is
     // done, so a period starting after it follows that calendar. A fund that files only N-CSR, N-CSRS and prospectuses
@@ -133,6 +140,13 @@ public sealed class HistoricalFiscalCalendar(
                                         )
                                     )
                             )
+                            .Concat(
+                                (eras ?? []).Select(era =>
+                                    FormattableString.Invariant(
+                                        $"E:{era.From:yyyy-MM-dd}:{era.To:yyyy-MM-dd}:{era.Month}:{era.Day}"
+                                    )
+                                )
+                            )
                     )
                 )
             )
@@ -172,7 +186,8 @@ public sealed class HistoricalFiscalCalendar(
         var (month, day) =
             sourceCalendars.Length == 1
                 ? ((int?)sourceCalendars[0].Month, (int?)sourceCalendars[0].Day)
-                : (currentMonth, currentDay);
+            : currentMonth == null && EraOf(start, end) is { } era ? (era.Month, era.Day)
+            : (currentMonth, currentDay);
         return ReportedFiscalPeriodResolver.Resolve(
             start,
             end,
@@ -180,6 +195,13 @@ public sealed class HistoricalFiscalCalendar(
             day,
             classifyInterimInstants: true
         );
+    }
+
+    // A period that crosses from one calendar into the next, or that two of them hold, has none.
+    private FiscalCalendarEra EraOf(DateOnly start, DateOnly end)
+    {
+        var holding = (eras ?? []).Where(era => start >= era.From && end <= era.To).ToArray();
+        return holding.Length == 1 ? holding[0] : null;
     }
 
     private static bool Applies(ParsedFiscalYearEnd observation, DateOnly start, DateOnly end) =>

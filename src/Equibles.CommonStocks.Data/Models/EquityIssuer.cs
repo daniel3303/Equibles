@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
 using Equibles.CommonStocks.Data.Models.Taxonomies;
 using Microsoft.EntityFrameworkCore;
 
@@ -60,12 +61,21 @@ public class EquityIssuer
     /// <summary>
     /// When an already recorded <see cref="FiscalYearEndMonth"/> last changed, and the month it
     /// replaced as lanes read it (an early-January year end was read as December, so storing it
-    /// as December is no change); both null while the first value stands. Lanes that stored
-    /// labels under the replaced month read them to redo those labels.
+    /// as December is no change); both null while the first value stands. A year end filled in from
+    /// the annual reports after statements were stored without one is stamped too, with no month
+    /// before it. Lanes that stored labels under the replaced month read them to redo those labels.
     /// </summary>
     public DateTime? FiscalYearEndMonthChangedAt { get; set; }
 
     public int? FiscalYearEndMonthBeforeChange { get; set; }
+
+    /// <summary>
+    /// Whether the year end was filled in from the company's annual reports and no other source has
+    /// changed its month since.
+    /// </summary>
+    [NotMapped]
+    public bool FiscalYearEndFromReports =>
+        FiscalYearEndMonthChangedAt != null && FiscalYearEndMonthBeforeChange == null;
 
     /// <summary>
     /// How the company names its fiscal year against the calendar year that year ends in: 0 when
