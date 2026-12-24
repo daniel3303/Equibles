@@ -88,7 +88,7 @@ public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
         var client = Substitute.For<IFinraClient>();
         Page(client, 0, 4, Row(1), Row(2));
         client
-            .GetOtcDailyListPage(2, Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .GetOtcDailyListPage(Arg.Is(2), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(
                 new FinraDailyListPage(
                     returnedOffset,
@@ -162,7 +162,7 @@ public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
         Page(client, 0, 2, Row(1, digest: "different"));
         using var cts = new CancellationTokenSource();
         client
-            .GetOtcDailyListPage(1, Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .GetOtcDailyListPage(Arg.Is(1), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(async info =>
             {
                 await using var observer = fixture.CreateNativeDbContext();
@@ -247,7 +247,7 @@ public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var arrived = 0;
         client
-            .GetOtcDailyListPage(0, Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .GetOtcDailyListPage(Arg.Is(0), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(async _ =>
             {
                 if (Interlocked.Increment(ref arrived) == 2)
@@ -276,7 +276,7 @@ public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondClient = Substitute.For<IFinraClient>();
         secondClient
-            .GetOtcDailyListPage(0, Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .GetOtcDailyListPage(Arg.Is(0), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(async _ =>
             {
                 waiting.SetResult();
@@ -335,7 +335,7 @@ public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
     )
     {
         client
-            .GetOtcDailyListPage(offset, Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .GetOtcDailyListPage(Arg.Is(offset), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(new FinraDailyListPage(offset, total, "1", null, rows));
     }
 

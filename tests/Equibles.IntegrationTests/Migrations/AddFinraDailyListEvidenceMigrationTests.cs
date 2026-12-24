@@ -31,7 +31,7 @@ public class AddFinraDailyListEvidenceMigrationTests(ParadeDbFixture fixture)
             """
             INSERT INTO "FinraDailyListSnapshot"
                 ("Id", "ScopeHash", "ThroughDate", "RetrievedAt", "SourceTotal", "ReceivedTotal", "PageManifestJson", "Digest", "State")
-            VALUES (gen_random_uuid(), 'synthetic', '2026-03-05', now(), 0, 0, '{}', 'synthetic', 1)
+            VALUES (gen_random_uuid(), 'synthetic', '2026-03-05', now(), 0, 0, json_build_object()::text, 'synthetic', 1)
             """
         );
 
