@@ -1,0 +1,14 @@
+namespace Equibles.Sec.FinancialFacts.Data.Enums;
+
+/// <summary>
+/// Why a figure may not be set against the same period of an earlier year. The figures stay shown; only
+/// the change between them is refused. A new cause is a new value here, never another member beside it.
+/// </summary>
+public enum ChangeRefusal
+{
+    /// <summary>One figure is a proven revenue total and the other a part of revenue (<see cref="Statements.ComparableRevenueTotals"/>).</summary>
+    RevenuePartBesideProvenTotal = 1,
+
+    /// <summary>A later annual report restates a year between the two, and no one report states both sides of it (<see cref="Statements.RestatedYearBreaks"/>).</summary>
+    YearRestatedByLaterReport = 2,
+}

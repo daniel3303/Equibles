@@ -187,7 +187,10 @@ public static class EquityMarketCatalog
                 "XGRM",
             ],
             HomeRequiresIssuerRequest: true
-        ),
+        )
+        {
+            SecondLineCodes = ["XETR"],
+        },
         // FIRDS files a Nasdaq main-market share under the lit book and its Nordic@Mid and Auction on Demand
         // segments, and a First North share under those two segments and the SME growth-market code; the home is any.
         Nasdaq(
@@ -691,6 +694,65 @@ public static class EquityMarketCatalog
             ".BD",
             "Europe/Budapest"
         ),
+        // ISO 10383 venue identifiers and IANA market-city time zones.
+        // Session times are set with each opening.
+        // https://www.iso20022.org/market-identifier-codes
+        StagedMarket(
+            "jse",
+            "Johannesburg Stock Exchange",
+            "ZA",
+            "XJSE",
+            "ZAR",
+            "Africa/Johannesburg"
+        ),
+        StagedMarket("bursa", "Bursa Malaysia", "MY", "XKLS", "MYR", "Asia/Kuala_Lumpur"),
+        StagedMarket("set", "Stock Exchange of Thailand", "TH", "XBKK", "THB", "Asia/Bangkok"),
+        StagedMarket(
+            "bmv",
+            "Bolsa Mexicana de Valores",
+            "MX",
+            "XMEX",
+            "MXN",
+            "America/Mexico_City"
+        ),
+        StagedMarket("nzx", "NZX", "NZ", "XNZE", "NZD", "Pacific/Auckland"),
+        StagedMarket(
+            "tadawul",
+            "Saudi Exchange",
+            "SA",
+            "XSAU",
+            "SAR",
+            "Asia/Riyadh",
+            EquityTradingWeek.SundayToThursday
+        ),
+        StagedMarket(
+            "qse",
+            "Qatar Stock Exchange",
+            "QA",
+            "DSMD",
+            "QAR",
+            "Asia/Qatar",
+            EquityTradingWeek.SundayToThursday
+        ),
+        StagedMarket(
+            "kuwait",
+            "Boursa Kuwait",
+            "KW",
+            "XKUW",
+            "KWD",
+            "Asia/Kuwait",
+            EquityTradingWeek.SundayToThursday
+        ),
+        StagedMarket("bist", "Borsa Istanbul", "TR", "XIST", "TRY", "Europe/Istanbul"),
+        StagedMarket(
+            "santiago",
+            "Santiago Stock Exchange",
+            "CL",
+            "XSGO",
+            "CLP",
+            "America/Santiago"
+        ),
+        StagedMarket("dfm", "Dubai Financial Market", "AE", "XDFM", "AED", "Asia/Dubai"),
         // Last on purpose: the FCA register homes the EEA issuers' London lines too, so their EEA directories
         // run first and hold the presentation before a London listing of the same share arrives. AIM is its own
         // venue code, so the growth market is a market identifier here rather than a segment of XLON. Trading runs
@@ -745,6 +807,38 @@ public static class EquityMarketCatalog
             AwaitsPrices = true,
             OperatingCode = operatingCode,
             AllowsRequestedLinesElsewhere = true,
+        };
+
+    private static EquityMarket StagedMarket(
+        string code,
+        string name,
+        string country,
+        string mic,
+        string currency,
+        string timeZone,
+        EquityTradingWeek week = EquityTradingWeek.MondayToFriday
+    ) =>
+        new(
+            code,
+            name,
+            country,
+            [mic],
+            currency,
+            SymbolSuffix: null,
+            timeZone,
+            SessionOpen: default,
+            SessionClose: default,
+            ClosingAuctionEnd: default,
+            DirectorySource: null,
+            DelayedTradeSource: null,
+            DelayedTradeLocationCode: null,
+            FirdsVenueCodes: [],
+            FirdsAuthority: null
+        )
+        {
+            AwaitsPrices = true,
+            AllowsRequestedLinesElsewhere = true,
+            RegularTradingWeek = week,
         };
 
     private static readonly IReadOnlyDictionary<string, EquityMarket> ByCode = All.ToDictionary(

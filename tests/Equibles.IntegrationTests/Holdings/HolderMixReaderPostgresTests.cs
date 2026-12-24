@@ -118,6 +118,24 @@ public class HolderMixReaderPostgresTests(ParadeDbFixture fixture) : IAsyncLifet
             .Single(b => b.Token == "adv")
             .Shares.Should()
             .Be(1_200);
+
+        // The first request reads the quarters' filers and the second takes them from it.
+        await new HolderListChangeRepository(db).Heartbeat();
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        for (var request = 0; request < 2; request++)
+            (
+                await new HolderMixReader(
+                    new(db),
+                    new(db),
+                    new(db),
+                    new StockCombinedQuarterService(new(db), new(db)),
+                    HoldingsCorpusCoverage.Default,
+                    quarterFilers: new QuarterFilersReader(new(db), new(db), cache)
+                ).Read(stock, [Prior, Current], [])
+            )
+                .Single()
+                .Should()
+                .BeEquivalentTo(mix);
     }
 
     [Fact]
