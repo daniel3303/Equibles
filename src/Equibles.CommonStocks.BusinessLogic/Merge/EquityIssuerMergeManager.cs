@@ -400,7 +400,10 @@ public class EquityIssuerMergeManager
                     cancellationToken
                 );
             foreach (var reference in references)
+            {
                 await rekeyer.Rekey(reference, from.Id, to.Id, cancellationToken);
+                await rekeyer.ResetSurvivor(reference, to.Id, cancellationToken);
+            }
             if (!report.IsClean)
                 return;
             await rekeyer.Reattach(to.Id, cancellationToken);

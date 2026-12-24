@@ -67,8 +67,31 @@ public class StockSplit
     public DateTime? PerShareEvidenceTime { get; set; }
 
     /// <summary>
+    /// Whether the listing's stored closes run through this split on one basis; null while nobody
+    /// judged them as they are now. The database clears it, with its days and its time, when this split
+    /// is revised or another split of the listing enters or leaves those days. A host that judges closes
+    /// clears it itself in every transaction that changes one, because a trigger on daily bars would make
+    /// each rewrite of a history about a third slower.
+    /// </summary>
+    public StockSplitPriceHistoryEvidence? PriceHistoryEvidence { get; set; }
+
+    /// <summary>
+    /// The first day the evidence covers: the previous split's day when it reaches back that far,
+    /// otherwise the first session it rests on.
+    /// </summary>
+    public DateOnly? PriceHistoryEvidenceFrom { get; set; }
+
+    public DateOnly? PriceHistoryEvidenceTo { get; set; }
+
+    /// <summary>
+    /// When the evidence was recorded. A judge sets it with the two days and no verdict before it reads
+    /// the closes, and records the verdict only while it still stands: a write in between cleared it.
+    /// </summary>
+    public DateTime? PriceHistoryEvidenceTime { get; set; }
+
+    /// <summary>
     /// Mirrors the revision trigger: a changed event definition needs another price reconciliation
-    /// and both evidence verdicts.
+    /// and every evidence verdict.
     /// </summary>
     public void InvalidateRevisedDefinition()
     {
@@ -79,6 +102,10 @@ public class StockSplit
         PerShareEvidence = null;
         PerShareEvidenceAsOf = null;
         PerShareEvidenceTime = null;
+        PriceHistoryEvidence = null;
+        PriceHistoryEvidenceFrom = null;
+        PriceHistoryEvidenceTo = null;
+        PriceHistoryEvidenceTime = null;
     }
 
     /// <summary>
@@ -89,5 +116,16 @@ public class StockSplit
     {
         return PriceAdjustmentAppliedTime != null
             && DateOnly.FromDateTime(PriceAdjustmentAppliedTime.Value) > EffectiveDate;
+    }
+
+    /// <summary>
+    /// True when the stored closes of <paramref name="listingId"/> were judged to run through this split
+    /// on one basis, from <see cref="PriceHistoryEvidenceFrom"/> on.
+    /// </summary>
+    public bool HasContinuousPriceHistory(Guid listingId)
+    {
+        return EquityListingId == listingId
+            && PriceHistoryEvidence == StockSplitPriceHistoryEvidence.Continuous
+            && PriceHistoryEvidenceFrom != null;
     }
 }

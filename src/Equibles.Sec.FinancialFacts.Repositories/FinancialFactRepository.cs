@@ -225,7 +225,8 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     /// The period's own consolidated flow facts that measure the requested granularity, the
     /// spans the flow statements render at (<see cref="StatementLineFacts.MeasuresGranularity"/>
     /// in SQL). Where these end is where the period ends, and the only evidence of it that a
-    /// balance sheet, which has no span of its own, can be dated by.
+    /// balance sheet, which has no span of its own, can be dated by. A half-year is read where it is
+    /// stored: a first half under the second quarter's stamp, a second half as the end of its year.
     /// </summary>
     public IQueryable<FinancialFact> GetMeasuredFlows(
         Guid issuerId,
@@ -234,13 +235,19 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
         IReadOnlyCollection<Guid> flowConceptIds
     )
     {
+        var (stamp, span) = fiscalPeriod switch
+        {
+            SecFiscalPeriod.H1 => (SecFiscalPeriod.Q2, SecFiscalPeriod.H1),
+            SecFiscalPeriod.H2 => (SecFiscalPeriod.FullYear, SecFiscalPeriod.FullYear),
+            _ => (fiscalPeriod, fiscalPeriod),
+        };
         return ConsolidatedByIssuerId(issuerId)
             .Where(f =>
                 f.FiscalYear == fiscalYear
-                && f.FiscalPeriod == fiscalPeriod
+                && f.FiscalPeriod == stamp
                 && flowConceptIds.Contains(f.FinancialConceptId)
             )
-            .Where(StatementLineFacts.MeasuresGranularityInSql(fiscalPeriod));
+            .Where(StatementLineFacts.MeasuresGranularityInSql(span));
     }
 
     /// <summary>

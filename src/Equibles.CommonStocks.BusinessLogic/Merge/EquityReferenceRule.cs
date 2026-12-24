@@ -41,6 +41,10 @@ public sealed record EquityReferenceRule(string Table)
     // Columns a re-inserted row leaves at their default, as an owner change through an update would reset them.
     public IReadOnlyList<string> ReinsertResets { get; init; } = [];
 
+    // Columns the survivor's own rows return to their default when two listings fold, because they were judged on
+    // its series as it was before the retired listing's days joined it.
+    public IReadOnlyList<string> SurvivorResets { get; init; } = [];
+
     // Rows with this column null are scoped to the issuer itself and never follow a merge.
     public string RefuseRowsWithout { get; init; }
 
