@@ -3,7 +3,7 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// <summary>A fiscal year judged by <see cref="FirstFiledFourthQuarter"/>.</summary>
 /// <param name="Outcome">The verdict.</param>
 /// <param name="Year">The year as its own annual report first stated it; null unless the quarter is read as first filed.</param>
-/// <param name="Subtracted">What is taken off it: the three quarters as they stood that day, or a cumulative figure over some of them.</param>
+/// <param name="Subtracted">What is taken off it: the three quarters as first filed, or a cumulative figure over some of them.</param>
 public sealed record FirstFiledYear<T>(
     FirstFiledOutcome Outcome,
     T Year,
@@ -16,7 +16,10 @@ public sealed record FirstFiledYear<T>(
         Outcome
             is FirstFiledOutcome.OriginalReportNotOnRecord
                 or FirstFiledOutcome.QuarterFiledAfterOriginalReport
-                or FirstFiledOutcome.OriginalReportRecastsPriorYear;
+                or FirstFiledOutcome.OriginalReportRecastsPriorYear
+                or FirstFiledOutcome.QuarterRevisedBeforeOriginalReport
+                or FirstFiledOutcome.ScaleBreak
+                or FirstFiledOutcome.SignsDiffer;
 
     public bool IsAsFirstFiled => Outcome == FirstFiledOutcome.AsFirstFiled;
 

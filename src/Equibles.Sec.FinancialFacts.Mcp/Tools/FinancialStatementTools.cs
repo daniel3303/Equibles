@@ -843,8 +843,8 @@ public class FinancialStatementTools
 
     private const string AsFirstFiledNote =
         "As first filed: a later annual report restated the year but not its quarters. The figure is the "
-        + "year as its own annual report first stated it, less the first three quarters as they stood that "
-        + "day, so the four quarters need not add up to the restated year.";
+        + "year as its own annual report first stated it, less the first three quarters as first "
+        + "filed, so the four quarters need not add up to the restated year.";
 
     private const string AsFirstFiledCardNote =
         "Revenue as first filed comes from the year's own report and need not add up to a year restated later.";

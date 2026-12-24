@@ -44,7 +44,7 @@ public static class FourthQuarterProof
     /// <param name="quarters">The shown first, second and third quarters, in order.</param>
     /// <param name="stated">Every filed version the rows were picked from.</param>
     /// <param name="asFirstFiled">Reads a restated year's quarter as first filed; false keeps it withheld.</param>
-    /// <param name="laterReports">The line's figures under later fiscal stamps, for a caller whose <paramref name="stated"/> holds one year only: a later year's report is known by them.</param>
+    /// <param name="laterReports">What else the same reports state of the line, for a caller whose <paramref name="stated"/> holds one tag or one year only: its other tags, and its figures under later fiscal stamps, by which a later year's report is known.</param>
     public static FourthQuarterReading Read(
         FinancialFact year,
         IReadOnlyList<FinancialFact> quarters,
@@ -75,7 +75,14 @@ public static class FourthQuarterProof
             .Concat(filed.Select(f => f.FinancialConceptId).Order())
             .Distinct();
         var reports = asFirstFiled
-            ? filed.Concat(laterReports ?? []).Select(f => new FiledFactVersion(f)).ToList()
+            ? filed
+                .Concat(
+                    (laterReports ?? []).Where(f =>
+                        f.PeriodEnd > year.PeriodEnd || f.Unit == year.Unit
+                    )
+                )
+                .Select(f => new FiledFactVersion(f))
+                .ToList()
             : null;
         FourthQuarterReading plain = null;
         foreach (var concept in concepts)

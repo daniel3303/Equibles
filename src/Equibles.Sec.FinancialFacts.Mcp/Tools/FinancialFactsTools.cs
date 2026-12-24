@@ -1287,7 +1287,7 @@ public class FinancialFactsTools
         "\n_"
         + AsFirstFiledMarker
         + ": a later annual report restated the year but not its quarters. This fourth quarter is the year "
-        + "as its own annual report first stated it, less the first three quarters as they stood that day, so "
+        + "as its own annual report first stated it, less the first three quarters as first filed, so "
         + "the four quarters need not add up to a restated year._\n";
 
     private const string AsFirstFiledFootnoteCardText =

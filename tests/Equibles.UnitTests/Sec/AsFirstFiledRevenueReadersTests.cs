@@ -167,11 +167,13 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
     // The total's own report is not on record, so its quarter is withheld. A tag stating the year at another
     // figure is a part of it and must not take the line; one stating the same year may.
     [Theory]
-    [InlineData(40, null)]
-    [InlineData(90, 20)]
+    [InlineData(40, 5, null)]
+    [InlineData(90, 20, 20d)]
+    [InlineData(90.1, 20.1, 20.1)]
     public async Task Statement_TheTotalIsWithheld_OnlyATagOfTheSameYearStandsIn(
-        int otherYear,
-        int? shown
+        double otherYear,
+        double today,
+        double? shown
     )
     {
         var issuer = Issuer("PART");
@@ -182,12 +184,30 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
         Year(issuer, _revenue, 90m, 2023, "2027-02-14");
         var other = Concept("RealEstateRevenueNet");
         SeedQuarters(issuer, other, 2023, share: otherYear == 40 ? 0.5m : 1m);
-        Year(issuer, other, otherYear, 2023, "2026-02-14");
+        Year(issuer, other, (decimal)otherYear, 2023, "2026-02-14");
         await _db.SaveChangesAsync();
 
-        (await RevenueLine("PART", optedIn: false)).Value.Should().Be(20_000_000m);
-        (await RevenueLine("PART", optedIn: true))?.Value.Should().Be(shown * 1_000_000m);
+        (await RevenueLine("PART", optedIn: false)).Value.Should().Be((decimal)today * 1_000_000m);
+        (await RevenueLine("PART", optedIn: true))?.Value.Should().Be((decimal?)shown * 1_000_000m);
         ((await RevenueLine("PART", optedIn: true)) == null).Should().Be(shown == null);
+    }
+
+    // The year's own report states 90 under a second tag beside the 100 it corrects later.
+    [Fact]
+    public async Task Statement_TheReportStatesTheShownYearUnderAnotherTag_KeepsItsQuarter()
+    {
+        var issuer = Issuer("SLIP");
+        SeedQuarters(issuer, _revenue, 2023);
+        Year(issuer, _revenue, 100m, 2023, "2024-02-14");
+        Year(issuer, _revenue, 90m, 2023, "2025-02-14");
+        var other = Concept("RealEstateRevenueNet");
+        SeedQuarters(issuer, other, 2023);
+        Year(issuer, other, 90m, 2023, "2024-02-14");
+        await _db.SaveChangesAsync();
+
+        (await RevenueLine("SLIP", optedIn: true))
+            .Should()
+            .Match<FinancialFactCaptureRow>(row => row.Value == 20_000_000m && !row.AsFirstFiled);
     }
 
     // The filing states the quarter's interest and other income, whose sum is a stated quarter.

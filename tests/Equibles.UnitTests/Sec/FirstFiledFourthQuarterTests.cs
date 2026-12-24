@@ -48,11 +48,11 @@ public class FirstFiledFourthQuarterTests
         "-",
         "300*"
     )]
-    // The report after the restating one repeats it, so nothing differs from the version just before.
+    // The report after the restating one repeats it, and the year still counts as restated.
     [InlineData(
         "once, then repeated",
         Quarters + Original + Next + "FY24 900 2026-02-20|" + AfterNext + "FY24 900 2027-02-20",
-        "200",
+        "-",
         "300*"
     )]
     [InlineData(
@@ -60,6 +60,26 @@ public class FirstFiledFourthQuarterTests
         Quarters + Original + Next + "FY24 900 2026-02-20|" + AfterNext + "FY24 1000 2027-02-20",
         "-",
         "300*"
+    )]
+    [InlineData(
+        "restated back, then repeated",
+        Quarters
+            + Original
+            + Next
+            + "FY24 900 2026-02-20|"
+            + AfterNext
+            + "FY24 1000 2027-02-20|FY24 1000 2028-02-20",
+        "-",
+        "300*"
+    )]
+    [InlineData(
+        "the restating report states the quarters alike",
+        Quarters
+            + Original
+            + Next
+            + "FY24 900 2026-02-20|Q1 200 2026-02-20|Q2 250 2026-02-20|Q3 250 2026-02-20",
+        "200",
+        "200"
     )]
     [InlineData(
         "an amendment after the original",
@@ -80,14 +100,14 @@ public class FirstFiledFourthQuarterTests
         "a quarter corrected before the original",
         Quarters + "Q1 210 2024-09-03 10-Q/A|" + Original + Next + "FY24 900 2026-02-20",
         "-",
-        "290*"
+        "-"
     )]
     // The third quarter's report recasts the nine months and leaves the first two quarters as filed.
     [InlineData(
         "nine months recast by the third quarter",
         Quarters + "9M 680 2024-11-07|" + Original + Next + "FY24 900 2026-02-20",
         "-",
-        "320*"
+        "-"
     )]
     [InlineData(
         "nine months that agree",
@@ -102,7 +122,7 @@ public class FirstFiledFourthQuarterTests
             + "FY24 900 2026-02-20|"
             + AfterNext
             + "FY24 850 2027-02-20|FY24 850 2028-02-20",
-        "150",
+        "-",
         "-"
     )]
     [InlineData(
@@ -113,7 +133,7 @@ public class FirstFiledFourthQuarterTests
             + "FY24 900 2026-02-20|"
             + AfterNext
             + "FY24 900 2027-02-20",
-        "200",
+        "-",
         "-"
     )]
     // An earnings release states the year first and is no annual report.
@@ -131,7 +151,7 @@ public class FirstFiledFourthQuarterTests
             + "FY24 900 2026-02-20|"
             + AfterNext
             + "FY24 900 2027-02-20",
-        "200",
+        "-",
         "-"
     )]
     [InlineData(
@@ -142,7 +162,7 @@ public class FirstFiledFourthQuarterTests
             + "FY24 900 2026-02-20|"
             + AfterNext
             + "FY24 900 2027-02-20",
-        "200",
+        "-",
         "-"
     )]
     [InlineData(
@@ -154,10 +174,19 @@ public class FirstFiledFourthQuarterTests
             + "FY24 900 2026-02-20|"
             + AfterNext
             + "FY24 900 2027-02-20",
-        "200",
+        "-",
         "-"
     )]
-    // The next 10-Qs state the quarters alike after that original, so they are on its basis.
+    // Filed figures, in thousands: the 10-K of March 2025 moves 2023 from 16,868 to 15,142, so its 9,680
+    // less the 7,526 of the earlier 10-Qs would mix two bases before anything restates 2024.
+    [InlineData(
+        "an original that recasts the year before, as filed",
+        "FY23 16868 2024-04-15|Q1 2598 2024-05-21|Q2 2994 2024-08-14|Q3 1934 2024-11-14|"
+            + "FY24 9680 2025-03-21|FY23 15142 2025-03-21|FY24 18 2026-03-03",
+        "-",
+        "-"
+    )]
+    // Even where the next 10-Qs state the quarters alike after that original.
     [InlineData(
         "the original recasts the year before and the quarters stand",
         Quarters
@@ -167,7 +196,7 @@ public class FirstFiledFourthQuarterTests
             + Next
             + "FY24 900 2026-02-20",
         "-",
-        "300*"
+        "-"
     )]
     [InlineData(
         "one quarter restated too",
@@ -183,8 +212,8 @@ public class FirstFiledFourthQuarterTests
             + "FY24 900 2026-02-20|Q1 180 2026-02-20|Q2 230 2026-02-20|"
             + AfterNext
             + "FY24 900 2027-02-20",
-        "240",
-        "240"
+        "-",
+        "-"
     )]
     [InlineData(
         "three quarters restated after the year",
@@ -206,6 +235,44 @@ public class FirstFiledFourthQuarterTests
         Quarters + Original + Next + "FY24 1001 2026-02-20",
         "301",
         "301"
+    )]
+    // Filed figures from here to the rounding case, moved to this calendar. A 10-Q/A filed with the 10-K
+    // corrects two quarters.
+    [InlineData(
+        "quarters revised by the original's day",
+        "Q1 154907 2024-05-04|Q2 166532 2024-08-07|Q3 166763 2024-11-07|"
+            + "Q2 163107 2025-03-29 10-Q/A|Q3 162484 2025-03-29 10-Q/A|"
+            + "FY24 687584 2025-03-29|FY24 588430 2026-03-11",
+        "-",
+        "-"
+    )]
+    [InlineData(
+        "a nine-month figure that is not its quarters' sum",
+        "Q1 100000 2024-05-14|Q2 87155 2024-08-15|Q3 161025 2024-11-14|9M 354180 2024-11-14|"
+            + "FY24 526319 2025-01-16|FY24 346942 2026-01-22",
+        "-",
+        "-"
+    )]
+    [InlineData(
+        "a year of another entity",
+        "Q1 24124 2024-05-14|Q2 9875 2024-08-12|Q3 3426 2024-11-12|"
+            + "FY24 525954 2025-03-30|FY24 40138 2026-03-30",
+        "-",
+        "-"
+    )]
+    [InlineData(
+        "a year that changes sign",
+        "Q1 11292 2024-05-07|Q2 16767 2024-08-29|Q3 18518 2024-11-14|"
+            + "FY24 59444 2025-02-13|FY24 -946 2026-06-04",
+        "-",
+        "-"
+    )]
+    [InlineData(
+        "quarters that add up within their printed millions",
+        "Q1 119000000 2024-05-10|Q2 86000000 2024-08-08|Q3 80000000 2024-11-08|"
+            + "9M 286000000 2024-11-08|FY24 505000000 2025-03-01|FY24 53612000 2026-03-06",
+        "-",
+        "220000000*"
     )]
     // A year of other dates is another period: a filer that moved its year end restates nothing.
     [InlineData(
@@ -230,13 +297,11 @@ public class FirstFiledFourthQuarterTests
     [Fact]
     public void Append_ARestatedYear_NamesTheFiguresTheQuarterComesFrom()
     {
-        var stated = Read(
-            Quarters + "9M 680 2024-11-07|" + Original + Next + "FY24 900 2026-02-20"
-        );
+        var stated = Read(Quarters + Original + Next + "FY24 900 2026-02-20");
 
         var fourth = Append(stated, asFirstFiled: true).Single();
 
-        fourth.WorkedOutFrom.Select(f => f.Value).Should().Equal(1_000m, 680m);
+        fourth.WorkedOutFrom.Select(f => f.Value).Should().Equal(1_000m, 200m, 250m, 250m);
         fourth.FiledDate.Should().Be(new DateOnly(2025, 2, 20));
         fourth.PeriodStart.Should().Be(new DateOnly(2024, 10, 1));
         fourth.PeriodEnd.Should().Be(new DateOnly(2024, 12, 31));
@@ -277,6 +342,24 @@ public class FirstFiledFourthQuarterTests
         stated.AddRange(old);
 
         Answer(stated, asFirstFiled).Should().Be(expected);
+    }
+
+    // Filed figures, in thousands: a 10-K tags its year 30,290 under one tag, a slip of the 3,029 under
+    // another, and the next 10-K corrects it. Nothing was restated, so today's quarter stands.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Append_TheOriginalAlsoStatesTheShownYear_ReadsNoRestatement(bool slipFirst)
+    {
+        const string quarters = "Q1 952 2024-05-13|Q2 844 2024-08-12|Q3 666 2024-11-10|";
+        var slip = Read(quarters + "FY24 30290 2025-02-24|FY24 3029 2026-02-23");
+        var right = Read(quarters + "FY24 3029 2025-02-24|FY24 3029 2026-02-23");
+        var other = Guid.NewGuid();
+        (slipFirst ? right : slip).ForEach(f => f.FinancialConceptId = other);
+        List<FinancialFact> stated = slipFirst ? [.. slip, .. right] : [.. right, .. slip];
+
+        Answer(stated, asFirstFiled: false).Should().Be("567");
+        Answer(stated, asFirstFiled: true).Should().Be("567");
     }
 
     // The two reports carry one fiscal stamp each; the next year's, held apart, shows the earliest to be
