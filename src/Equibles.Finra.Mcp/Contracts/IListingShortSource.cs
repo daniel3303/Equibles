@@ -3,11 +3,11 @@ using Equibles.CommonStocks.Data.Models;
 namespace Equibles.Finra.Mcp.Contracts;
 
 /// <summary>
-/// Optional reader of the short interest published outside the US, for <c>GetShortInterest</c> on a listing outside the
-/// US. FINRA's short interest covers US listings only; a deployment that holds other regimes' reports registers one
-/// source, which picks the regimes a listing reads (by the listing's country, or by the security's ISIN or the company's
-/// LEI for a register keyed that way, wherever the listing trades) and answers a listing no regime covers itself,
-/// naming what is covered. The ticker or the company name never picks a regime.
+/// Optional reader for <c>GetShortInterest</c> on a listing the SEC directory does not hold: one outside the US, or a
+/// foreign company's US over-the-counter line, whose FINRA rows it reads by listing id. A deployment that holds such
+/// rows registers one source, which picks the regimes a listing reads (by the listing's market or country, or by the
+/// security's ISIN or the company's LEI for a register keyed that way, wherever the listing trades) and answers a
+/// listing no regime covers itself, naming what is covered. The ticker or the company name never picks a regime.
 ///
 /// Nothing is registered by default and none is required: without a source, a <c>MIC:TICKER</c> symbol is answered
 /// that only US listings are covered, never with an empty table that would read as no short interest.

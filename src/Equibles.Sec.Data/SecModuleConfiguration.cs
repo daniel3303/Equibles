@@ -57,6 +57,17 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasFilter("\"SentAt\" IS NULL");
         });
 
+        builder
+            .Entity<SecArchiveProgress>()
+            .Property(e => e.Phase)
+            .HasConversion<string>()
+            .HasMaxLength(32);
+        builder
+            .Entity<SecSubmissionParty>()
+            .Property(e => e.Role)
+            .HasConversion<string>()
+            .HasMaxLength(32);
+
         builder.Entity<Models.Chunks.Chunk>(b =>
         {
             b.Property(e => e.DocumentType).HasConversion(docTypeConversion);
@@ -121,6 +132,20 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
             b.Property(row => row.ProofKind).HasConversion<string>().HasMaxLength(32);
             b.Property(row => row.WithdrawalProof).HasConversion<string>().HasMaxLength(32);
         });
+        builder.Entity<CusipHandoverCandidate>(b =>
+        {
+            b.HasOne(row => row.Issuer)
+                .WithMany()
+                .HasForeignKey(row => row.EquityIssuerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            b.Property(row => row.ClosedReason).HasConversion<string>().HasMaxLength(32);
+        });
+        builder
+            .Entity<CusipSubjectRead>()
+            .Property(row => row.Status)
+            .HasConversion<string>()
+            .HasMaxLength(16);
+        builder.Entity<CusipSubjectFiling>();
         builder.Entity<FailedFilingIngest>();
         builder.Entity<EsefOversizedReport>();
         builder.Entity<FormAdvAdviser>();

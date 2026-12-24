@@ -16,7 +16,8 @@ namespace Equibles.Holdings.BusinessLogic;
 /// <summary>
 /// Loads exact-listing price returns. A captured split across an actual holding or benchmark
 /// comparison makes the result unavailable unless <see cref="CertifiedSplitBasis"/> certifies
-/// that the listing's stored series was rebased across it.
+/// that the listing's stored series was rebased across it, or the caller accepts a partial result
+/// and the holding is only a trace of the portfolio.
 /// </summary>
 [Service]
 public class BacktestPriceLoader
@@ -49,7 +50,9 @@ public class BacktestPriceLoader
 
     /// <summary>
     /// Runs a price-return backtest over raw closes. The result intentionally excludes dividends;
-    /// callers must label it price return rather than total return.
+    /// callers must label it price return rather than total return. Only a surface that shows
+    /// <see cref="BacktestLeftOut.Note"/> beside the figures asks for
+    /// <paramref name="allowPartial"/>: scores, rankings and blends of several filers never do.
     /// </summary>
     public async Task<BacktestResult> RunBacktest(
         IReadOnlyList<BacktestQuarterSnapshot> snapshots,
@@ -57,6 +60,7 @@ public class BacktestPriceLoader
         string benchmarkListedTicker,
         DateOnly from,
         DateOnly to,
+        bool allowPartial = false,
         CancellationToken cancellationToken = default
     )
     {
@@ -93,17 +97,11 @@ public class BacktestPriceLoader
             listingKeys.Add(benchmarkKey);
 
         var priceWindowFrom = PriceWindowStart(from);
-        var splits = await _splitRepository
-            .GetAll()
-            .Where(split =>
-                stockIds.Contains(split.EquityIssuerId)
-                && split.EffectiveDate > priceWindowFrom
-                && split.EffectiveDate <= to
-            )
+        var splits = await SplitsInWindow(stockIds, priceWindowFrom, to)
             .ToListAsync(cancellationToken);
         var splitsByIssuer = new IssuerSplitIndex(splits);
 
-        var splitDatesByListing = new Dictionary<ListingKey, DateOnly[]>();
+        var uncertifiedSplits = new Dictionary<ListingKey, BacktestBlockingSplit[]>();
         foreach (var key in listingKeys)
         {
             var scoped = CertifiedSplitBasis.RemainingBoundaries(
@@ -113,10 +111,9 @@ public class BacktestPriceLoader
                 ),
                 key.ListedTicker
             );
-            splitDatesByListing[key] = scoped
-                .Select(split => split.EffectiveDate)
+            uncertifiedSplits[key] = scoped
+                .Select(split => new BacktestBlockingSplit(key.ListedTicker, split.EffectiveDate))
                 .Distinct()
-                .Order()
                 .ToArray();
         }
 
@@ -168,7 +165,7 @@ public class BacktestPriceLoader
             var closes = BacktestListingCloses.Create(
                 segments.ToList(),
                 to,
-                splitDatesByListing[segments.Key]
+                uncertifiedSplits[segments.Key]
             );
             if (closes != null)
                 closesByListing[segments.Key] = closes;
@@ -277,7 +274,8 @@ public class BacktestPriceLoader
                         new ListingKey(stockId, NormalizeTicker(listedTicker ?? primaryTicker))
                     )
                     : null,
-            benchmark: benchmarkCloses
+            benchmark: benchmarkCloses,
+            allowPartial: allowPartial
         );
     }
 
@@ -317,6 +315,40 @@ public class BacktestPriceLoader
         from > DateOnly.MinValue.AddDays(PriceLookbackDays)
             ? from.AddDays(-PriceLookbackDays)
             : DateOnly.MinValue;
+
+    // A split up to the first loaded day leaves every close of the window on one basis.
+    private IQueryable<StockSplit> SplitsInWindow(
+        IReadOnlyCollection<Guid> stockIds,
+        DateOnly priceWindowFrom,
+        DateOnly to
+    ) =>
+        _splitRepository
+            .GetAll()
+            .Where(split =>
+                stockIds.Contains(split.EquityIssuerId)
+                && split.EffectiveDate > priceWindowFrom
+                && split.EffectiveDate <= to
+            );
+
+    /// <summary>
+    /// Whether a backtest over <paramref name="from"/>..<paramref name="to"/> would read other
+    /// closes of <paramref name="stockIds"/> now than at <paramref name="calculatedAt"/>: a split
+    /// inside its price window was captured or confirmed since.
+    /// </summary>
+    public async Task<bool> RestatedSince(
+        IReadOnlyCollection<Guid> stockIds,
+        DateOnly from,
+        DateOnly to,
+        DateTime calculatedAt,
+        CancellationToken cancellationToken = default
+    ) =>
+        await SplitsInWindow(stockIds, PriceWindowStart(from), to)
+            .AnyAsync(
+                split =>
+                    split.CreationTime > calculatedAt
+                    || split.PriceAdjustmentAppliedTime > calculatedAt,
+                cancellationToken
+            );
 
     /// <summary>
     /// Whether the <paramref name="listedTicker"/> listing of <paramref name="stock"/> has any

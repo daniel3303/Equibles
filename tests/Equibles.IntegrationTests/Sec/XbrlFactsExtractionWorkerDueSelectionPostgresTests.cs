@@ -140,6 +140,52 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
     }
 
     [Fact]
+    public async Task SelectDueDocuments_FilingBehindAStoredSplitTitle_IsDue()
+    {
+        var splitTrailingWord = await SeedCapturedFiling("WTFCN", "0000000011-26-000001");
+        var bareDepositary = await SeedCapturedFiling("BWBBP", "0000000012-26-000001");
+        var unclosedParen = await SeedCapturedFiling("RILYL", "0000000013-26-000001");
+        var complete = await SeedCapturedFiling("WHOLE", "0000000014-26-000001");
+        foreach (
+            var (document, title) in new[]
+            {
+                (
+                    splitTrailingWord,
+                    "Depositary Shares, Each Representing a 1/125th Interest in a Share of"
+                ),
+                (bareDepositary, "Depositary Shares"),
+                (unclosedParen, "6.75% Senior Notes due 2024 ("),
+                (complete, "Common Stock, par value $1.00 per share"),
+            }
+        )
+        {
+            document.XbrlFactsVersion = XbrlFactExtractionService.SplitTitleReplayVersion - 1;
+            DbContext.Add(
+                new IssuerSecurityRegistration
+                {
+                    EquityIssuerId = document.EquityIssuerId,
+                    TradingSymbol = "ACME",
+                    Title = title,
+                    AccessionNumber = document.AccessionNumber,
+                    FiledDate = document.ReportingDate,
+                }
+            );
+        }
+        await DbContext.SaveChangesAsync();
+
+        var due = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new DocumentRepository(DbContext),
+            DbContext.Set<FinancialFactsSyncStatus>(),
+            DbContext.Set<IssuerSecurityRegistration>()
+        );
+
+        (await due.Select(d => d.Id).ToListAsync())
+            .Should()
+            .BeEquivalentTo([splitTrailingWord.Id, bareDepositary.Id, unclosedParen.Id]);
+        due.ToQueryString().Should().NotContain("\"AccessionNumber\" IS NULL");
+    }
+
+    [Fact]
     public async Task TradingPlanSelection_OnlySchedulesLiveCapturedAnnualFilings()
     {
         var live = await SeedCapturedFiling("LIVE", "0000000001-26-000001");

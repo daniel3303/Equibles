@@ -10,15 +10,23 @@ namespace Equibles.CorporateActions.Data;
 public static class ShareCountSplitScope
 {
     public static List<StockSplit> ForListing(IEnumerable<StockSplit> splits, Guid listingId) =>
+        ForListing(splits, listingId, IsContradicted);
+
+    /// <summary>
+    /// <see cref="ForListing(IEnumerable{StockSplit}, Guid)"/> for a caller with its own rule for
+    /// the rows its evidence refutes.
+    /// </summary>
+    public static List<StockSplit> ForListing(
+        IEnumerable<StockSplit> splits,
+        Guid listingId,
+        Func<StockSplit, bool> isRefuted
+    ) =>
         SplitEvents
             .Group(splits ?? [])
             .SelectMany(rows =>
             {
                 // Group before filtering: a dropped row can be the link that makes rows one event.
-                var standing = rows.Where(split =>
-                        split.ShareCountEvidence != StockSplitShareCountEvidence.Contradicted
-                    )
-                    .ToList();
+                var standing = rows.Where(split => !isRefuted(split)).ToList();
                 var own = standing.Where(split => split.EquityListingId == listingId).ToList();
                 return own.Count > 0
                     ? own
@@ -29,6 +37,9 @@ public static class ShareCountSplitScope
                         .Take(1);
             })
             .ToList();
+
+    private static bool IsContradicted(StockSplit split) =>
+        split.ShareCountEvidence == StockSplitShareCountEvidence.Contradicted;
 
     /// <summary>
     /// Selects the splits that changed a count observed on one listed series (13F, insider, short),
@@ -109,6 +120,17 @@ public static class ShareCountSplitScope
         IEnumerable<StockSplit> splits,
         Guid listingId,
         DateOnly asOf
+    ) => HasUnresolvedBasis(splits, listingId, asOf, IsContradicted);
+
+    /// <summary>
+    /// <see cref="HasUnresolvedBasis(IEnumerable{StockSplit}, Guid, DateOnly)"/> for a caller with
+    /// its own rule for the rows its evidence refutes; a refuted row leaves nothing to attribute.
+    /// </summary>
+    public static bool HasUnresolvedBasis(
+        IEnumerable<StockSplit> splits,
+        Guid listingId,
+        DateOnly asOf,
+        Func<StockSplit, bool> isRefuted
     )
     {
         var all = splits?.ToList() ?? [];
@@ -117,10 +139,13 @@ public static class ShareCountSplitScope
                 split.EffectiveDate > asOf
                 && split.EquityListingId == null
                 && split.ShareCountEvidence == null
+                && !isRefuted(split)
             )
         )
             return true;
-        var after = ForListing(all, listingId).Where(split => split.EffectiveDate > asOf).ToList();
+        var after = ForListing(all, listingId, isRefuted)
+            .Where(split => split.EffectiveDate > asOf)
+            .ToList();
         return after.Any(split => SplitEvents.Ratio(split) == null)
             || after.GroupBy(split => split.EffectiveDate).Any(group => group.Count() > 1);
     }

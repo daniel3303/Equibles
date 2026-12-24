@@ -1,5 +1,5 @@
-using System.Collections.Concurrent;
 using Equibles.Integrations.Common.RateLimiter;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Equibles.UnitTests.Integrations;
 
@@ -32,42 +32,72 @@ public class RateLimiterReservedShareTests
     [Fact]
     public async Task BackgroundCallersKeepTheirReserveWhileUrgentOnesQueue()
     {
+        var clock = new FakeTimeProvider();
+        var window = TimeSpan.FromSeconds(1);
         var limiter = new RateLimiter(
+            clock,
             maxRequests: 3,
-            timeWindow: TimeSpan.FromMilliseconds(600),
+            timeWindow: window,
             backgroundReserve: 1
         );
         for (var index = 0; index < 3; index++)
             await limiter.WaitAsync(urgent: true);
 
-        // The window is full. One background caller queues first, then three urgent ones: when
-        // the window reopens, urgent may take two slots and the third belongs to the reserve.
-        var background = limiter.WaitAsync(urgent: false);
-        await Task.Delay(100);
-        var urgent = Enumerable.Range(0, 3).Select(_ => limiter.WaitAsync(urgent: true)).ToArray();
+        var background = new ManualTaskScheduler();
+        var urgent = new ManualTaskScheduler();
+        var backgroundWait = background.Start(() => limiter.WaitAsync(urgent: false));
+        var urgentWaits = Enumerable
+            .Range(0, 3)
+            .Select(_ => urgent.Start(() => limiter.WaitAsync(urgent: true)))
+            .ToArray();
 
-        await background;
+        // Urgent callers wake first, so the background caller can get a slot only if the
+        // limiter holds back the reserve.
+        clock.Advance(window);
+        urgent.RunReady();
+        urgentWaits.Count(task => task.IsCompletedSuccessfully).Should().Be(2);
 
-        urgent.Count(task => task.IsCompleted).Should().BeLessThan(3);
-        await Task.WhenAll(urgent);
+        background.RunReady();
+        backgroundWait.IsCompletedSuccessfully.Should().BeTrue();
+
+        clock.Advance(window);
+        urgent.RunReady();
+        urgentWaits.Should().OnlyContain(task => task.IsCompletedSuccessfully);
     }
 
     [Fact]
     public async Task WithoutAReserveABackgroundCallerWaitsBehindEveryUrgentOne()
     {
-        var limiter = new RateLimiter(maxRequests: 1, timeWindow: TimeSpan.FromMilliseconds(400));
+        var clock = new FakeTimeProvider();
+        var window = TimeSpan.FromSeconds(1);
+        var limiter = new RateLimiter(clock, maxRequests: 1, timeWindow: window);
         await limiter.WaitAsync(urgent: true);
-        var served = new ConcurrentQueue<string>();
-        async Task Take(bool urgent)
-        {
-            await limiter.WaitAsync(urgent);
-            served.Enqueue(urgent ? "urgent" : "background");
-        }
 
-        // All three queue at once, the background caller first.
-        await Task.WhenAll(Take(urgent: false), Take(urgent: true), Take(urgent: true));
+        var background = new ManualTaskScheduler();
+        var urgent = new ManualTaskScheduler();
+        var backgroundWait = background.Start(() => limiter.WaitAsync(urgent: false));
+        var firstUrgent = urgent.Start(() => limiter.WaitAsync(urgent: true));
+        var secondUrgent = urgent.Start(() => limiter.WaitAsync(urgent: true));
 
-        served.Should().Equal("urgent", "urgent", "background");
+        clock.Advance(window);
+        background.RunReady();
+        backgroundWait.IsCompleted.Should().BeFalse();
+        urgent.RunReady();
+        new[] { firstUrgent, secondUrgent }
+            .Count(task => task.IsCompletedSuccessfully)
+            .Should()
+            .Be(1);
+
+        clock.Advance(window);
+        background.RunReady();
+        backgroundWait.IsCompleted.Should().BeFalse();
+        urgent.RunReady();
+        firstUrgent.IsCompletedSuccessfully.Should().BeTrue();
+        secondUrgent.IsCompletedSuccessfully.Should().BeTrue();
+
+        clock.Advance(window);
+        background.RunReady();
+        backgroundWait.IsCompletedSuccessfully.Should().BeTrue();
     }
 
     [Fact]

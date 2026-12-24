@@ -62,17 +62,20 @@ public class CloneBacktestToolsCalendarDaysTests
         var stockRepo = new EquityIssuerRepository(db);
         var holderRepo = new InstitutionalHolderRepository(db);
         using var priceCache = new BacktestPriceSeriesCache();
+        var holdingRepo = new InstitutionalHoldingRepository(db);
+        var priceLoader = new BacktestPriceLoader(
+            new EquityDailyStockPriceRepository(db),
+            stockRepo,
+            new StockSplitRepository(db),
+            priceCache
+        );
         var tools = new CloneBacktestTools(
-            new HoldingsCloneBacktestProvider(
-                holderRepo,
-                new InstitutionalHoldingRepository(db),
+            new HoldingsCloneBacktestProvider(holderRepo, holdingRepo, stockRepo, priceLoader),
+            new FundScoringManager(
+                holdingRepo,
                 stockRepo,
-                new BacktestPriceLoader(
-                    new EquityDailyStockPriceRepository(db),
-                    stockRepo,
-                    new StockSplitRepository(db),
-                    priceCache
-                )
+                priceLoader,
+                new FundScoreRepository(db)
             ),
             holderRepo,
             new ErrorManager(new ErrorRepository(db)),

@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.EquityMarkets.Data.Catalog;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.CommonStocks.BusinessLogic.Directory;
@@ -113,8 +114,12 @@ internal sealed class EquityDirectoryInstrumentIdentity(
             var bound = listingIdentifier.Listing;
             if (
                 bound.EquitySecurityId != security.Id
-                || bound.MarketIdentifierCode != input.MarketIdentifierCode
-                || bound.DelistedOn != null
+                || (
+                    bound.MarketIdentifierCode != input.MarketIdentifierCode
+                    && !MayMoveRegisterListing(bound)
+                )
+                || bound.DelistedOn != null && !RegisterLed
+                || !ServesIsin(bound)
             )
                 throw new InvalidDataException(
                     "Directory listing identifier conflicts with its security or venue history."
@@ -134,13 +139,30 @@ internal sealed class EquityDirectoryInstrumentIdentity(
             .Where(row => input.SourceListingIdentifier == null || row.Ticker == input.Ticker)
             // A line the venue quotes in another unit is another line: prices in two units never share one history.
             .Where(row => !QuotedInAnotherUnit(row, input))
+            .Where(ServesIsin)
+            // A withdrawn line without a recorded ISIN may have traded under another one, so no second line takes it over.
+            .Where(row => !input.SecondLine || row.Active || row.SecondLineIsin != null)
             .ToList();
-        if (candidates.Count > 1)
+        var regular = candidates.Where(row => row.SecondLineIsin == null).ToList();
+        if (regular.Count > 1)
             throw new InvalidDataException(
                 "Directory security has multiple eligible listing identities on this venue."
             );
-        return candidates.SingleOrDefault();
+        // A share can have a withdrawn line of its own beside the one it was admitted under as a second line: the live one
+        // goes on.
+        var second = candidates
+            .Where(row => row.SecondLineIsin != null)
+            .OrderByDescending(row => row.Active)
+            .ThenBy(row => row.Id)
+            .FirstOrDefault();
+        var line = regular.SingleOrDefault();
+        return line == null || !line.Active && second is { Active: true } ? second : line;
     }
+
+    // A line once admitted as a second line is the quotation of that ISIN for good, whatever its security holds now and
+    // whatever the line qualifies as later.
+    private bool ServesIsin(EquityListing listing) =>
+        listing.SecondLineIsin == null || listing.SecondLineIsin == input.Isin;
 
     private bool ConflictsWithSecurity(
         EquitySecurity security,
@@ -181,13 +203,25 @@ internal sealed class EquityDirectoryInstrumentIdentity(
     // Only a security bound to this venue code may take the code's reissued ISIN: one under the same issuer number, or
     // one the source itself proved replaced the recorded number.
     private bool Reissued(EquitySecurity security) =>
-        securityIdentifier?.Security == security
+        !RegisterLed
+        && securityIdentifier?.Security == security
         && (
             EquityDirectoryIsinReissue.Proves(security.Isin, input.Isin)
             || input.IsinSupersedesRecorded
                 && security.Isin != null
                 && input.Isin != null
                 && security.Isin != input.Isin
+        );
+
+    private bool RegisterLed => input.Source == EquityMarketCatalog.RegisterDirectorySource;
+
+    private bool MayMoveRegisterListing(EquityListing bound) =>
+        RegisterLed
+        && bound.Ticker == input.Ticker
+        && EquityMarketCatalog.ByMarketIdentifierCode(bound.MarketIdentifierCode) is { } market
+        && market.Contains(input.MarketIdentifierCode)
+        && !bound.SourceIdentifiers.Any(claim =>
+            claim.IsDirectoryListed && claim.Source != input.Source
         );
 
     public void Bind(EquityIssuerRepository repository, EquityListing listing, Guid recordId)

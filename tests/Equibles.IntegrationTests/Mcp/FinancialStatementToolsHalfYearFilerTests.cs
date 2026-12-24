@@ -6,6 +6,7 @@ using Equibles.Mcp;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Mcp.Captures;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
@@ -15,7 +16,8 @@ using Xunit;
 namespace Equibles.IntegrationTests.Mcp;
 
 // HSBC's recorded shape: a 20-F full year, then a 6-K half year whose income flows are six-month spans
-// stamped Q2 with no Q1 to subtract, so no discrete second quarter exists.
+// stamped Q2 with no Q1 to subtract, so no discrete second quarter exists. Alone, without the half of the
+// year before beside it, such a 6-K does not show that the company reports by half-years.
 [Collection(ParadeDbCollection.Name)]
 public class FinancialStatementToolsHalfYearFilerTests : ParadeDbMcpTestBase
 {
@@ -75,8 +77,254 @@ public class FinancialStatementToolsHalfYearFilerTests : ParadeDbMcpTestBase
             .Be(
                 "HSBC has no discrete-quarter income statement line items for FY2026 Q2: its flows are "
                     + "cumulative spans from which no discrete quarter can be formed. Use period 'FY' for "
-                    + "annual figures, or GetFinancialFact for one cumulative line."
+                    + "annual figures."
             );
+    }
+
+    // HSBC's own filings: each half-year report states the half beside the one a year earlier.
+    [Fact]
+    public async Task DefaultIncomeStatement_ReportedHalfYear_IsTheNewestStatement()
+    {
+        await SeedRecorded("HSBC", "HSBC");
+
+        var result = await Sut().GetFinancialStatement("HSBC", statement: "income");
+
+        result
+            .Should()
+            .Contain("— FY2026 H1:")
+            .And.Contain(
+                "| Net Income | $15,321,000,000 | USD | Reported | 2026-01-01 | 2026-06-30 |"
+            )
+            .And.Contain("_All flow rows span one half-year._")
+            .And.NotContain("is newer but");
+    }
+
+    [Fact]
+    public async Task ExplicitSecondQuarter_ReportedHalfYear_NamesTheHalfOnRecord()
+    {
+        await SeedRecorded("HSBC", "HSBC");
+
+        var result = await Sut()
+            .GetFinancialStatement("HSBC", statement: "income", year: 2026, period: "Q2");
+
+        result
+            .Should()
+            .Be(
+                "HSBC has no discrete-quarter income statement line items for FY2026 Q2: its flows are "
+                    + "cumulative spans from which no discrete quarter can be formed. The half-year from "
+                    + "2026-01-01 to 2026-06-30 is on record: use period 'H1'."
+            );
+    }
+
+    // HSBC states the second half of its profit and not that of its revenue.
+    [Fact]
+    public async Task SecondHalf_IsStatedOrWorkedOutLineByLine()
+    {
+        await SeedRecorded("HSBC", "HSBC");
+
+        var result = await Sut()
+            .GetFinancialStatement("HSBC", statement: "income", year: 2025, period: "H2");
+
+        result
+            .Should()
+            .Contain("— FY2025 H2:")
+            .And.Contain(
+                "| Net Income | $10,690,000,000 | USD | Reported | 2025-07-01 | 2025-12-31 |"
+            )
+            .And.Contain(
+                "| Revenue | $34,152,000,000 | USD | Derived half-year | 2025-07-01 | 2025-12-31 |"
+            )
+            .And.Contain("Derived half-year figures are the fiscal year less its first half.");
+    }
+
+    // The year and the first half show the owners' profit, so their second half does too, though the filing states
+    // the whole group's (2,014) and not theirs.
+    [Fact]
+    public async Task SecondHalf_StatedForAnotherMeasureOnly_IsWorkedOutForTheOneShown()
+    {
+        await SeedRecorded("Sanofi", "SNY");
+
+        var result = await Sut()
+            .GetFinancialStatement("SNY", statement: "income", year: 2025, period: "H2");
+
+        result
+            .Should()
+            .Contain(
+                "| Net Income | 2,001,000,000 | EUR | Derived half-year | 2025-07-01 | 2025-12-31 |"
+            );
+    }
+
+    [Fact]
+    public async Task SecondHalf_YearNotYetReported_NamesTheFirstHalfAsTheNewest()
+    {
+        await SeedRecorded("HSBC", "HSBC");
+
+        var result = await Sut()
+            .GetFinancialStatement("HSBC", statement: "income", year: 2026, period: "H2");
+
+        result
+            .Should()
+            .Be("HSBC has no income statement data for 2026 H2. Latest available: FY2026 H1.");
+    }
+
+    // Diversified Energy moved to 10-Qs in 2026, and they state 2025 by quarters: only a reader of an earlier day
+    // gets the first half of 2025.
+    [Fact]
+    public async Task FirstHalf_CompanyThatMovedToTenQs_StandsOnlyBeforeTheyWereFiled()
+    {
+        await SeedRecorded("Diversified Energy", "DEC");
+
+        var then = await Sut()
+            .GetFinancialStatement("DEC", statement: "income", asOf: "2025-12-31");
+        var now = await Sut()
+            .GetFinancialStatement("DEC", statement: "income", year: 2025, period: "H1");
+
+        then.Should()
+            .Contain("— FY2025 H1:")
+            .And.Contain("| Revenue | $778,065,000 | USD | Reported | 2025-01-01 | 2025-06-30 |");
+        now.Should()
+            .Be("DEC has no income statement data for 2025 H1. Latest available: FY2026 Q3.");
+    }
+
+    // With a first quarter of the profit on record the year reads by quarters, and its half shows on request the
+    // lines that have no quarter.
+    [Fact]
+    public async Task DefaultIncomeStatement_YearWithAQuarterBesideItsHalf_StaysOnTheQuarter()
+    {
+        var hsbc = await SeedRecorded("HSBC", "HSBC");
+        DbContext
+            .Set<FinancialFact>()
+            .Add(
+                Fact(
+                    hsbc,
+                    DbContext.Set<FinancialConcept>().Local.Single(c => c.Tag == "ProfitLoss"),
+                    2026,
+                    SecFiscalPeriod.Q1,
+                    new(2026, 1, 1),
+                    new(2026, 3, 31),
+                    7_000_000_000m,
+                    (DocumentType.SixK, new DateOnly(2026, 5, 5), "0001089113-26-000018")
+                )
+            );
+        await DbContext.SaveChangesAsync();
+
+        var latest = await Sut().GetFinancialStatement("HSBC", statement: "income");
+        var half = await Sut()
+            .GetFinancialStatement("HSBC", statement: "income", year: 2026, period: "H1");
+
+        latest
+            .Should()
+            .Contain("— FY2026 Q2:")
+            .And.Contain(
+                "| Net Income | $8,321,000,000 | USD | Derived quarter | 2026-04-01 | 2026-06-30 |"
+            )
+            .And.NotContain("is newer but");
+        half.Should().Contain("| Revenue | $37,742,000,000 |").And.NotContain("| Net Income |");
+    }
+
+    // A balance has no span: the first half's sheet is the one at its end, the second half's the year-end one.
+    [Theory]
+    [InlineData(null, null, "FY2026 H1", "3,438,161,000,000")]
+    [InlineData(2026, "H1", "FY2026 H1", "3,438,161,000,000")]
+    [InlineData(2025, "H2", "FY2025 H2", "3,233,034,000,000")]
+    public async Task BalanceSheet_ReportedHalfYear_IsTheSheetAtTheEndOfTheHalf(
+        int? year,
+        string period,
+        string shown,
+        string totalAssets
+    )
+    {
+        var hsbc = await SeedRecorded("HSBC", "HSBC");
+        var assets = Ifrs("Assets");
+        DbContext.Set<FinancialConcept>().Add(assets);
+        DbContext
+            .Set<FinancialFact>()
+            .AddRange(
+                Fact(
+                    hsbc,
+                    assets,
+                    2025,
+                    SecFiscalPeriod.FullYear,
+                    new(2025, 12, 31),
+                    new(2025, 12, 31),
+                    3_233_034_000_000m,
+                    FullYear
+                ),
+                Fact(
+                    hsbc,
+                    assets,
+                    2026,
+                    SecFiscalPeriod.Q2,
+                    new(2026, 6, 30),
+                    new(2026, 6, 30),
+                    3_438_161_000_000m,
+                    HalfYear
+                )
+            );
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut()
+            .GetFinancialStatement("HSBC", statement: "balance", year: year, period: period);
+
+        result
+            .Should()
+            .Contain($"— {shown}:")
+            .And.Contain($"| Total Assets | ${totalAssets} |")
+            .And.NotContain("span one half-year");
+    }
+
+    // The owners' profit is tagged as a loss that the report's own total and minority share refute: the half-year row
+    // is a copy of the corrected figure and says so too.
+    [Fact]
+    public async Task FirstHalf_OwnersProfitTaggedWithTheOppositeSign_SaysItsSignWasCorrected()
+    {
+        var filer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "SIGN",
+            Name: "Mis-signed Filer PLC",
+            Cik: "0000000779"
+        );
+        var owners = Ifrs("ProfitLossAttributableToOwnersOfParent");
+        var total = Ifrs("ProfitLoss");
+        var minority = Ifrs("ProfitLossAttributableToNoncontrollingInterests");
+        DbContext.Set<EquityIssuer>().Add(filer);
+        DbContext.Set<FinancialConcept>().AddRange(owners, total, minority);
+        void Add(int year, SecFiscalPeriod period, DateOnly end, decimal ownersProfit) =>
+            DbContext
+                .Set<FinancialFact>()
+                .AddRange(
+                    new[]
+                    {
+                        (Concept: owners, Value: -ownersProfit),
+                        (Concept: total, Value: ownersProfit + 5m),
+                        (Concept: minority, Value: 5m),
+                    }.Select(figure =>
+                        Fact(
+                            filer,
+                            figure.Concept,
+                            year,
+                            period,
+                            new(year, 1, 1),
+                            end,
+                            figure.Value * 1_000_000m,
+                            period == SecFiscalPeriod.FullYear
+                                ? (DocumentType.TwentyF, new DateOnly(2025, 3, 20), "sign-20f")
+                                : (DocumentType.SixK, new DateOnly(2025, 8, 20), "sign-6k")
+                        )
+                    )
+                );
+        Add(2024, SecFiscalPeriod.FullYear, new(2024, 12, 31), 190m);
+        Add(2024, SecFiscalPeriod.Q2, new(2024, 6, 30), 85m);
+        Add(2025, SecFiscalPeriod.Q2, new(2025, 6, 30), 95m);
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut()
+            .GetFinancialStatement("SIGN", statement: "income", year: 2025, period: "H1");
+
+        result
+            .Should()
+            .Contain("| Net Income | $95,000,000 | USD | Reported | 2025-01-01 | 2025-06-30 |")
+            .And.Contain(OwnersProfitSign.NegatedNote);
     }
 
     // The half-year balance sheet is a real point-in-time statement, so the default keeps it.
@@ -295,6 +543,22 @@ public class FinancialStatementToolsHalfYearFilerTests : ParadeDbMcpTestBase
         result
             .Should()
             .StartWith("HSBC has no discrete-quarter income statement line items for FY2026 Q2:");
+    }
+
+    private async Task<EquityIssuer> SeedRecorded(string company, string ticker)
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: ticker,
+            Name: company,
+            Cik: "0000000780"
+        );
+        var recorded = Equibles.TestSupport.RecordedHalfYears.Of(company, issuerId: issuer.Id);
+        DbContext.Set<EquityIssuer>().Add(issuer);
+        DbContext.Set<FinancialConcept>().AddRange(recorded.Concepts);
+        DbContext.Set<FinancialFact>().AddRange(recorded.Facts);
+        await DbContext.SaveChangesAsync();
+        return issuer;
     }
 
     private async Task SeedHsbc()

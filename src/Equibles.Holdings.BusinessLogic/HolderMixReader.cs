@@ -32,6 +32,7 @@ public class HolderMixReader
     private readonly StockCombinedQuarterService _combinedQuarterService;
     private readonly HoldingsCorpusCoverage _corpusCoverage;
     private readonly IMemoryCache _memoryCache;
+    private readonly QuarterFilersReader _quarterFilers;
 
     public HolderMixReader(
         InstitutionalHoldingRepository holdingRepository,
@@ -39,7 +40,8 @@ public class HolderMixReader
         StockSplitRepository stockSplitRepository,
         StockCombinedQuarterService combinedQuarterService,
         HoldingsCorpusCoverage corpusCoverage,
-        IMemoryCache memoryCache = null
+        IMemoryCache memoryCache = null,
+        QuarterFilersReader quarterFilers = null
     )
     {
         _holdingRepository = holdingRepository;
@@ -48,6 +50,7 @@ public class HolderMixReader
         _combinedQuarterService = combinedQuarterService;
         _corpusCoverage = corpusCoverage;
         _memoryCache = memoryCache;
+        _quarterFilers = quarterFilers ?? new QuarterFilersReader(holdingRepository);
     }
 
     /// <summary>
@@ -195,7 +198,8 @@ public class HolderMixReader
             _holdingRepository,
             ordered,
             holdersByDate,
-            cancellationToken
+            cancellationToken,
+            _quarterFilers.Read
         );
 
         var primaryTicker = stock.Presentation.Listing.Ticker;

@@ -1,6 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <InternalsVisibleTo Include="Equibles.UnitTests" />
+    <EmbeddedResource
+      Include="Directory/Reference/mic-lei-20261214.csv"
+      LogicalName="Firds.MicLei.20261214.csv"
+    />
   </ItemGroup>
 
   <ItemGroup>

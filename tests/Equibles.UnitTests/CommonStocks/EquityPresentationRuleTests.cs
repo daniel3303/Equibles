@@ -116,6 +116,27 @@ public class EquityPresentationRuleTests
         EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
     }
 
+    // Carlsberg's Copenhagen line is withdrawn: the company waits without a live line rather than being presented by a
+    // Xetra quotation it never requested, and moves to a full line as soon as one trades.
+    [Fact]
+    public void Replacement_SecondLine_IsNeverChosen()
+    {
+        var issuer = Issuer();
+        var home = Line(issuer, "DK0010181759", "DK", "XCSE", "CARL-B", active: false);
+        var xetra = Line(home.Security, "DE", "XETR", "CBGB");
+        xetra.IsSecondLine = true;
+        Present(issuer, home);
+
+        EquityPresentationRule.IsEligible(home.Security, xetra, MilanAfterHours).Should().BeFalse();
+        EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
+
+        var paris = Line(home.Security, "FR", "XPAR", "CARLB");
+        EquityPresentationRule
+            .Replacement(issuer, MilanAfterHours, Currencies)
+            .Should()
+            .BeSameAs(paris);
+    }
+
     [Fact]
     public void Replacement_ExchangeTradedProduct_IsNeverChosen()
     {
@@ -601,6 +622,38 @@ public class EquityPresentationRuleTests
         issuer.Cik = "0001234567";
         EquityPresentationRule.PresentHomeLine(issuer, home, MilanAfterHours).Should().BeFalse();
         issuer.Presentation.Listing.Should().BeSameAs(presented);
+    }
+
+    // The company's Vienna line ended with its ISIN, and the new share's register line takes the page from Xetra. An ended
+    // second line on that market was never the share's home, so it hands nothing over.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void PresentHomeLine_FollowsOnlyAnEndedHomeLineToTheRegistersNewShare(
+        bool secondLine,
+        bool moves
+    )
+    {
+        var issuer = Issuer();
+        var xetra = Line(issuer, "AT0000937503", "DE", "XETR", "VOE");
+        Present(issuer, xetra);
+        var ended = Line(xetra.Security, "AT", "WBAH", "VOE", active: false);
+        ended.DelistedOn = new DateOnly(2026, 12, 19);
+        ended.IsSecondLine = secondLine;
+        ended.SourceIdentifiers.Add(
+            new EquityListingSourceIdentifier
+            {
+                Source = EquityMarketCatalog.RegisterDirectorySource,
+            }
+        );
+        var home = Line(issuer, "AT0000A18XM4", "AT", "WBAH", "VOE");
+
+        EquityPresentationRule
+            .PresentHomeLine(issuer, home, MilanAfterHours, registerLed: true)
+            .Should()
+            .Be(moves);
+
+        issuer.Presentation.Listing.Should().BeSameAs(moves ? home : xetra);
     }
 
     [Fact]

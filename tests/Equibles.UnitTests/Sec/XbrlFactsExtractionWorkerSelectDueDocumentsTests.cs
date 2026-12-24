@@ -188,6 +188,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     {
         var document = Filing(XbrlFactExtractionService.TargetedReplayFloor, "TenQ", "2026-07-29");
         document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        document.XbrlFactsAttemptVersion = XbrlFactExtractionService.CurrentVersion;
 
         XbrlFactsExtractionWorker
             .SelectDueDocuments(
@@ -284,11 +285,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     [Theory]
     [InlineData("EightK", 0)]
     [InlineData("EightKa", 0)]
-    [InlineData("TenQ", Document.MaxXbrlFactsAttempts)]
-    public void SelectDueDocuments_EightKOrExhaustedPeriodicReport_IsNotPrecisionReplayed(
-        string form,
-        int attempts
-    )
+    public void SelectDueDocuments_EightK_IsNotPrecisionReplayed(string form, int attempts)
     {
         var document = Filing(
             XbrlFactExtractionService.PrecisionReplayVersion - 1,
@@ -306,6 +303,54 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             )
             .Should()
             .BeEmpty();
+    }
+
+    // A report whose calendar evidence is still missing for one old period stops at the retry limit
+    // with the rest of its facts saved, so an earlier reading's limit cannot hold for a new one.
+    [Theory]
+    [InlineData("TenK", XbrlFactExtractionService.PrecisionReplayVersion - 1)]
+    [InlineData("TenQ", 0)]
+    [InlineData("TwentyF", 8)]
+    [InlineData("EsefAnnualReport", 0)]
+    public void SelectDueDocuments_PeriodicReportAnEarlierVersionGaveUpOn_IsReplayed(
+        string form,
+        int version
+    )
+    {
+        var document = Filing(version, form, "2019-03-01");
+        document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+
+        XbrlFactsExtractionWorker
+            .SelectDueDocuments(
+                new[] { document }.AsQueryable(),
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+                Array.Empty<IssuerSecurityRegistration>().AsQueryable()
+            )
+            .Should()
+            .Equal(document);
+    }
+
+    [Fact]
+    public void BeginAttempt_GivesAnEarlierVersionsStopOneNewBudget()
+    {
+        var document = Filing(0, "TenQ", "2019-03-01");
+        document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+
+        XbrlFactExtractionService.BeginAttempt(document, null);
+        document.XbrlFactsAttempts.Should().Be(0);
+
+        // The evidence is still missing, so this version stops at the limit too, for good.
+        document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        XbrlFactsExtractionWorker
+            .SelectDueDocuments(
+                new[] { document }.AsQueryable(),
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+                Array.Empty<IssuerSecurityRegistration>().AsQueryable()
+            )
+            .Should()
+            .BeEmpty();
+        XbrlFactExtractionService.BeginAttempt(document, null);
+        document.XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
     }
 
     // The filing behind a stored 12(b) row naming a right re-reads once, whatever its form or age; one behind any
@@ -343,6 +388,126 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         {
             EquityIssuerId = ofTheSameIssuer ? IssuerId : Guid.NewGuid(),
             TradingSymbol = "ACME",
+            Title = title,
+            AccessionNumber = document.AccessionNumber,
+        };
+
+        XbrlFactsExtractionWorker
+            .SelectDueDocuments(
+                new[] { document }.AsQueryable(),
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+                new[] { registration }.AsQueryable()
+            )
+            .Should()
+            .HaveCount(due ? 1 : 0);
+    }
+
+    // A filing behind a stored 12(b) row whose title stopped at a split boundary, stands as bare
+    // "Depositary Shares", or leaves an unclosed parenthesis re-reads once below SplitTitleReplayVersion.
+    [Theory]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Depositary Shares, Each Representing a 1/125th Interest in a Share of",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Depositary Shares, Each Representing a 1/125th Interest in a Share Of",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "5.250% Senior Notes due",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "5.250% Senior Notes Due",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Depositary Shares,",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Common Stock, par value $0.01 per",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Common Stock, par value $1.00 per sha",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "2.676% Fixed/Floating Rate",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Depositary Shares",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "depositary share",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "6.75% Senior Notes due 2024 (",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Common Stock, par value $1.00 per share",
+        true,
+        false
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Depositary Shares (each representing 1/1,000th of Series A Preferred Stock)",
+        true,
+        false
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Depositary Shares, Each Representing a 1/125th Interest in a Share of",
+        false,
+        false
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion,
+        "Depositary Shares, Each Representing a 1/125th Interest in a Share of",
+        true,
+        false
+    )]
+    public void SelectDueDocuments_FilingBehindAStoredSplitTitle_IsReplayed(
+        int version,
+        string title,
+        bool ofTheSameIssuer,
+        bool due
+    )
+    {
+        var document = Filing(version, "EightK", "2019-03-01");
+        document.AccessionNumber = "0001193125-19-000002";
+        var registration = new IssuerSecurityRegistration
+        {
+            EquityIssuerId = ofTheSameIssuer ? IssuerId : Guid.NewGuid(),
+            TradingSymbol = "WTFCN",
             Title = title,
             AccessionNumber = document.AccessionNumber,
         };

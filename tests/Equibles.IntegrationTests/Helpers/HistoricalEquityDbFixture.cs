@@ -17,7 +17,8 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     // is read by the fails-to-deliver CUSIP seeder and every CUSIP write; MarkRepeatedInsiderReports' column is written by
     // every insider trade insert; AddCrowdfundingOfferingsAndMarketWideFormD's FormDFiling columns are written by every
     // Form D insert; AddEquityIssuerPreviousPresentation's column is written by every presentation insert;
-    // AddInsiderTradingPlans' Document columns are written by every document insert.
+    // AddInsiderTradingPlans' Document columns are written by every document insert;
+    // AddReportedStatementKindVersion's columns are written by every statement insert.
     // Current XBRL cover extraction checks SecArchiveDocument when it compares filing copies.
     // The FTD sweep reads and writes its claim dates and span table on the same historical schema.
     protected override string PostMigrationSql =>
@@ -47,7 +48,11 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "PRIMARY KEY (\"Cusip\", \"Symbol\"));"
         + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansAttempts\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansVersion\" integer NOT NULL DEFAULT 0;"
+        + "ALTER TABLE \"Document\" ADD COLUMN \"XbrlFactsAttemptVersion\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"FinancialFact\" ADD COLUMN \"Decimals\" integer NULL;"
+        + "ALTER TABLE \"ReportedFinancialStatement\" ADD COLUMN \"KindVersion\" integer NOT NULL DEFAULT 0;"
+        + "ALTER TABLE \"ReportedFinancialStatement\" ADD COLUMN \"IsLimitedScope\" boolean NOT NULL DEFAULT false;"
+        + "ALTER TABLE \"ReportedFinancialStatement\" ADD COLUMN \"TitleKind\" integer NULL;"
         + """
             CREATE TABLE "SecArchiveDocument" (
                 "DocumentId" uuid PRIMARY KEY REFERENCES "Document" ("Id") ON DELETE CASCADE,

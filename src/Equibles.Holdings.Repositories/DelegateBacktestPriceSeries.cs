@@ -1,13 +1,14 @@
+using Equibles.Holdings.Repositories.Models;
+
 namespace Equibles.Holdings.Repositories;
 
-/// <summary>A price series answered by the caller's functions; without a second one every pair of days is comparable.</summary>
-internal sealed class DelegateBacktestPriceSeries(
-    Func<DateOnly, decimal?> priceOn,
-    Func<DateOnly, DateOnly, bool> areComparable
-) : IBacktestPriceSeries
+/// <summary>A price series answered by the caller's function, which knows of no split.</summary>
+internal sealed class DelegateBacktestPriceSeries(Func<DateOnly, decimal?> priceOn)
+    : IBacktestPriceSeries
 {
     public decimal? PriceOn(DateOnly date) => priceOn(date);
 
-    public bool AreComparable(DateOnly earlier, DateOnly later) =>
-        areComparable == null || areComparable(earlier, later);
+    public DateOnly? CloseDateOn(DateOnly date) => priceOn(date) == null ? null : date;
+
+    public IEnumerable<BacktestBlockingSplit> UncertifiedSplits(DateOnly from, DateOnly to) => [];
 }

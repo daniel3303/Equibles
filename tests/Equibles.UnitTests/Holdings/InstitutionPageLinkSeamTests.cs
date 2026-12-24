@@ -486,6 +486,12 @@ public class InstitutionPageLinkSeamTests
         );
         var tools = new CloneBacktestTools(
             new HoldingsCloneBacktestProvider(holderRepo, holdingRepo, stockRepo, priceLoader),
+            new FundScoringManager(
+                holdingRepo,
+                stockRepo,
+                priceLoader,
+                new FundScoreRepository(db)
+            ),
             holderRepo,
             new ErrorManager(new ErrorRepository(db)),
             NullLogger<CloneBacktestTools>.Instance,

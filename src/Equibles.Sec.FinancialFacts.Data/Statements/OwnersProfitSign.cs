@@ -234,6 +234,19 @@ public static class OwnersProfitSign
         return copy;
     }
 
+    /// <summary>
+    /// Whether the row shows a figure <see cref="Read"/> negated: the figure itself, or the copy of it
+    /// a half-year row is (<see cref="HalfYearReporting"/>).
+    /// </summary>
+    public static bool ShowsNegated(IReadOnlySet<FinancialFact> negated, FinancialFact row) =>
+        negated.Contains(row)
+        || row.FiscalPeriod is SecFiscalPeriod.H1 or SecFiscalPeriod.H2
+            && negated.Any(f =>
+                f.PeriodStart == row.PeriodStart
+                && f.PeriodEnd == row.PeriodEnd
+                && f.AccessionNumber == row.AccessionNumber
+            );
+
     /// <summary>A reading that changed nothing.</summary>
     public static Reading Unchanged(IReadOnlyCollection<FinancialFact> facts) =>
         new([.. facts], new HashSet<FinancialFact>(), new HashSet<(DateOnly, DateOnly, string)>());
