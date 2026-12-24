@@ -2291,38 +2291,30 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                     var parts = reused.Contains(issuerId, ticker)
                         ? group
                             .Where(row => row.SourceReportDate == current)
-                            .Select(row =>
-                                (
-                                    row.SourceReportDate,
-                                    SecurityId: (Guid?)null,
-                                    row.Shares,
-                                    row.UnmatchedShares
-                                )
-                            )
+                            .Select(row => new CountedShares(
+                                current,
+                                null,
+                                row.Shares,
+                                row.UnmatchedShares
+                            ))
                             .Concat(
                                 carriedUnderReused[(issuerId, ticker)]
                                     .GroupBy(row =>
                                         reused.SecurityOf(issuerId, ticker, row.Cusip, previous)
                                     )
-                                    .Select(security =>
-                                        (
-                                            SourceReportDate: previous,
-                                            SecurityId: security.Key,
-                                            Shares: security.Sum(row => row.Shares),
-                                            UnmatchedShares: security.Sum(row =>
-                                                row.UnmatchedShares
-                                            )
-                                        )
-                                    )
+                                    .Select(security => new CountedShares(
+                                        previous,
+                                        security.Key,
+                                        security.Sum(row => row.Shares),
+                                        security.Sum(row => row.UnmatchedShares)
+                                    ))
                             )
-                        : group.Select(row =>
-                            (
-                                row.SourceReportDate,
-                                SecurityId: (Guid?)null,
-                                row.Shares,
-                                row.UnmatchedShares
-                            )
-                        );
+                        : group.Select(row => new CountedShares(
+                            row.SourceReportDate,
+                            null,
+                            row.Shares,
+                            row.UnmatchedShares
+                        ));
                     var restated = parts
                         .Select(part =>
                         {
@@ -2424,6 +2416,14 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             ))
             .ToListAsync(cancellationToken);
     }
+
+    // Shares of one split history: the security is named only where the symbol does not name it.
+    private readonly record struct CountedShares(
+        DateOnly SourceReportDate,
+        Guid? SecurityId,
+        long Shares,
+        long UnmatchedShares
+    );
 
     private record CarriedCusipShares(
         Guid EquityIssuerId,
