@@ -151,7 +151,7 @@ public class PrintedPerShareUnitReaderTests
         Equibles.Sec.FinancialFacts.BusinessLogic.PerShareScale.Judges(fact);
 
     private static List<ParsedXbrlFact> Excerpt(string report) =>
-        new InlineXbrlParser().Parse(
+        EsefInlineXbrlParser.Parse(
             File.ReadAllText(
                 Path.Combine(
                     AppContext.BaseDirectory,

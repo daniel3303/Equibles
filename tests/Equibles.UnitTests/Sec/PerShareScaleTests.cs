@@ -127,7 +127,7 @@ public class PerShareScaleTests
             .Equal(
                 (PerShareScaleProof.SameLine, true, 2.29m),
                 (PerShareScaleProof.OtherFiling, true, 1.47m),
-                (PerShareScaleProof.None, false, 2.27m)
+                (PerShareScaleProof.None, false, 2270m)
             );
     }
 

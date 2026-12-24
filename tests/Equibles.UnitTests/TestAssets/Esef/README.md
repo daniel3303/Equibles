@@ -152,7 +152,7 @@ they reference and the namespace declarations those need; everything else is lef
 Excerpts of annual reports downloaded on 2026-12-24 (UTC). Each is one unbroken piece of the income statement's markup,
 from a few printed lines above the first tagged earnings per share to the last one, with the contexts and units it
 references. The page layout is what they are here for, so nothing inside that piece is changed; tags opened before or
-closed after it are missing. SHA-256 is of the report as downloaded, for Rainbow of the page inside the downloaded zip.
+closed after it stand around it without their attributes. SHA-256 is of the report as downloaded, for Rainbow of the page inside the downloaded zip.
 
 | Fixture | Report | Original SHA-256 | What it states |
 |---|---|---|---|
