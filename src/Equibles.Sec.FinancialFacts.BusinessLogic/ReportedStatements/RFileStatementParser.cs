@@ -31,6 +31,18 @@ public static class RFileStatementParser
         RegexOptions.Compiled
     );
 
+    private static readonly Regex HeadingReferencePattern = new(
+        @"^\s*(?:top\.)?Show\.showAR\s*\(\s*this\s*,\s*'(?<reference>defref_[^']+)'\s*,\s*window\s*\)\s*;?\s*$",
+        RegexOptions.Compiled
+    );
+
+    private static readonly Regex PlainDuration = new(
+        @"^(?:\d{1,2} (?:Months?|Weeks?)|Years?) Ended$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase
+    );
+
+    internal const string LegalEntityReferencePrefix = "defref_dei_LegalEntityAxis=";
+
     private static readonly Regex DurationMonthsPattern = new(
         @"(\d+)\s+Month",
         RegexOptions.Compiled | RegexOptions.IgnoreCase
@@ -89,8 +101,8 @@ public static class RFileStatementParser
         }
 
         var (scaleNote, currency, scale) = ParseTitle(table);
-        var columns = ParseColumns(table, scaleNote, out var durationByColumn);
-        var rows = ParseRows(table);
+        var columns = ParseColumns(table, scaleNote, out var plainPeriodColumns);
+        var rows = ParseRows(table, out var headings);
         if (rows.Count == 0)
         {
             return result;
@@ -104,6 +116,13 @@ public static class RFileStatementParser
         };
         result.Currency = currency;
         result.Scale = scale;
+        result.RowHeadings = headings;
+        result.PlainPeriodColumns = plainPeriodColumns;
+        result.HasLegalEntityReference = table.QuerySelectorAll("a[onclick]")
+            .Any(link =>
+                HeadingReference(link.GetAttribute("onclick"))
+                    ?.StartsWith(LegalEntityReferencePrefix, StringComparison.Ordinal) == true
+            );
         SetPrimaryPeriod(result, columns);
         return result;
     }
@@ -174,10 +193,11 @@ public static class RFileStatementParser
     private static List<ReportedStatementColumn> ParseColumns(
         IElement table,
         string scaleNote,
-        out List<string> durationByColumn
+        out List<bool> plainPeriodColumns
     )
     {
-        durationByColumn = [];
+        plainPeriodColumns = [];
+        var durationByColumn = new List<string>();
         var headerRows = table
             .QuerySelectorAll("tr")
             .Where(r => r.QuerySelectorAll("th.th").Length > 0)
@@ -197,6 +217,7 @@ public static class RFileStatementParser
                 .Any(c => !IsDate(c.TextContent) && !string.IsNullOrWhiteSpace(c.TextContent))
         );
         var hasDurations = durationRow != null;
+        var hasOtherHeader = headerRows.Any(row => row != dateRow && row != durationRow);
         if (hasDurations)
         {
             foreach (var cell in durationRow.QuerySelectorAll("th.th"))
@@ -247,6 +268,17 @@ public static class RFileStatementParser
             var explicitCurrency = ParseColumnCurrency(header);
             var unit = columnUnits[i];
             var ambiguousCurrency = explicitCurrency == null && titleCurrencies.Count > 1;
+            var duration = periodCells[i].Start < durationByColumn.Count
+                ? durationByColumn[periodCells[i].Start]
+                : null;
+            plainPeriodColumns.Add(
+                !hasOtherHeader
+                && dateCells[i].QuerySelector("a[onclick]") == null
+                && periodEnd != null
+                && header == label
+                && (!hasDurations || (duration != null && PlainDuration.IsMatch(duration)))
+                && durationRow?.QuerySelector("a[onclick]") == null
+            );
             columns.Add(
                 new ReportedStatementColumn
                 {
@@ -259,10 +291,7 @@ public static class RFileStatementParser
                     PerShareScale = ambiguousCurrency
                         ? null
                         : ParseColumnPerShareScale(header, unit, units, scaleNote),
-                    Duration =
-                        periodCells[i].Start < durationByColumn.Count
-                            ? durationByColumn[periodCells[i].Start]
-                            : null,
+                    Duration = duration,
                     IsInstant = !hasDurations,
                 }
             );
@@ -495,11 +524,16 @@ public static class RFileStatementParser
         return result;
     }
 
-    private static List<ReportedStatementRow> ParseRows(IElement table)
+    private static List<ReportedStatementRow> ParseRows(
+        IElement table,
+        out List<RFileHeading> headings
+    )
     {
+        headings = [];
         var rows = new List<ReportedStatementRow>();
         var inSection = false;
         string presentationContext = null;
+        RFileHeading heading = null;
 
         foreach (var tr in table.QuerySelectorAll("tr"))
         {
@@ -508,6 +542,7 @@ public static class RFileStatementParser
                 var contextCell = tr.QuerySelector("td.pl");
                 var onclick = contextCell?.QuerySelector("a")?.GetAttribute("onclick");
                 var match = PresentationContextPattern.Match(onclick ?? string.Empty);
+                heading = new RFileHeading(HeadingReference(onclick), Clean(contextCell?.TextContent));
                 presentationContext = match.Success
                     ? match.Value
                     : $"r-file-heading:{Clean(contextCell?.TextContent)}";
@@ -570,6 +605,7 @@ public static class RFileStatementParser
                     Values = values,
                 }
             );
+            headings.Add(heading);
         }
         return rows;
     }
@@ -577,7 +613,7 @@ public static class RFileStatementParser
     // The statement reports the current period of its shortest-duration column (a 10-Q's discrete
     // quarter, not the year-to-date), or the newest instant for a balance sheet. Used to resolve
     // the statement's fiscal identity.
-    private static void SetPrimaryPeriod(
+    internal static void SetPrimaryPeriod(
         RFileStatement result,
         List<ReportedStatementColumn> columns
     )
@@ -609,6 +645,9 @@ public static class RFileStatementParser
         // Column.Scale; zero records that the primary column's scale was ambiguous.
         result.Scale = primary.Column.Scale ?? 0L;
     }
+
+    private static string HeadingReference(string onclick) =>
+        onclick == null ? null : HeadingReferencePattern.Match(onclick).Groups["reference"].Value;
 
     private static (string Taxonomy, string Concept) ParseConcept(string onclick)
     {
@@ -753,7 +792,7 @@ public static class RFileStatementParser
         return months * 31;
     }
 
-    private static DateOnly DurationStart(DateOnly end, string duration)
+    internal static DateOnly DurationStart(DateOnly end, string duration)
     {
         var weeks = DurationWeeks(duration);
         return weeks > 0

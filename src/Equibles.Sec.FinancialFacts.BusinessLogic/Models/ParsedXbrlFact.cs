@@ -13,6 +13,9 @@ public class ParsedXbrlFact
     /// <summary>Source entity identifier, present only for an unqualified SEC CIK context.</summary>
     public string ConsolidatedCik { get; init; }
 
+    /// <summary>Source SEC entity identifier, also present on dimensional contexts.</summary>
+    public string ContextCik { get; init; }
+
     public string ConsolidatedLei { get; init; }
 
     /// <summary>
@@ -59,6 +62,9 @@ public class ParsedXbrlFact
     /// </summary>
     public List<ParsedXbrlDimension> Dimensions { get; init; } = [];
 
+    /// <summary>Duplicate context ID or segment/scenario content beyond the parsed explicit dimensions.</summary>
+    public bool HasUnparsedContext { get; init; }
+
     /// <summary>
     /// XBRL <c>decimals</c> attribute, when present — the reported
     /// precision (positive for fractional digits, negative for rounding
@@ -84,6 +90,7 @@ public class ParsedXbrlFact
         new()
         {
             ConsolidatedCik = consolidatedCik,
+            ContextCik = ContextCik,
             ConsolidatedLei = ConsolidatedLei,
             Taxonomy = Taxonomy,
             Tag = Tag,
@@ -94,6 +101,7 @@ public class ParsedXbrlFact
             PeriodStart = PeriodStart,
             PeriodEnd = PeriodEnd,
             Dimensions = dimensions,
+            HasUnparsedContext = HasUnparsedContext,
             Decimals = Decimals,
             ChosenAmongRoundings = ChosenAmongRoundings,
             HasRestatedUnit = HasRestatedUnit,

@@ -322,9 +322,11 @@ public class StandaloneXbrlParser
         var identifier = contextElement
             .Element(XName.Get("entity", XbrliNamespace))
             ?.Element(XName.Get("identifier", XbrliNamespace));
-        var unqualified =
-            !contextElement.Descendants(XName.Get("segment", XbrliNamespace)).Any()
-            && !contextElement.Descendants(XName.Get("scenario", XbrliNamespace)).Any();
+        var qualifiers = contextElement.Descendants(XName.Get("segment", XbrliNamespace))
+            .Concat(contextElement.Descendants(XName.Get("scenario", XbrliNamespace)))
+            .ToList();
+        var unqualified = qualifiers.Count == 0;
+        var unparsed = qualifiers.Sum(group => group.Elements().Count()) != dimensions.Count;
         var scheme = (string)identifier?.Attribute("scheme");
         var cik =
             unqualified && scheme == "http://www.sec.gov/CIK" ? identifier?.Value.Trim() : null;
@@ -333,12 +335,15 @@ public class StandaloneXbrlParser
             unqualified && scheme == "http://standards.iso.org/iso/17442"
                 ? identifier?.Value.Trim()
                 : null;
+        var filerCik = scheme == "http://www.sec.gov/CIK" ? identifier?.Value.Trim() : null;
         if (contexts.ContainsKey(id))
         {
             cik = null;
             lei = null;
+            filerCik = null;
+            unparsed = true;
         }
-        contexts[id] = new ParsedContext(isInstant, start, end, dimensions, cik, lei);
+        contexts[id] = new ParsedContext(isInstant, start, end, dimensions, cik, lei, filerCik, unparsed);
     }
 
     private static bool TryParsePeriod(
@@ -652,7 +657,9 @@ public class StandaloneXbrlParser
             PeriodStart = context.Start,
             PeriodEnd = context.End,
             Dimensions = context.Dimensions,
+            HasUnparsedContext = context.HasUnparsedContext,
             ConsolidatedCik = context.ConsolidatedCik,
+            ContextCik = context.FilerCik,
             ConsolidatedLei = context.ConsolidatedLei,
             Decimals = decimals,
         };

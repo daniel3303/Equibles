@@ -1,0 +1,88 @@
+using System.IO.Compression;
+using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
+using Equibles.Sec.FinancialFacts.BusinessLogic.ReportedStatements;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+
+namespace Equibles.UnitTests.Sec;
+
+public class ReportedStatementProjectionTests
+{
+    // Byte-for-byte SEC artifacts from accession 0000827052-26-000059.
+    private static string Load(string name)
+    {
+        using var file = File.OpenRead(Path.Combine("TestAssets", "ReportedStatements", "combined", name + ".gz"));
+        using var gzip = new GZipStream(file, CompressionMode.Decompress);
+        using var text = new StreamReader(gzip);
+        return text.ReadToEnd();
+    }
+
+    [Fact]
+    public void Keep_CombinedFiling_ProjectsEachRegistrantBeforeChoosingTheFace()
+    {
+        var filing = new InlineXbrlParser().ParseEnvelope(Load("cover.htm"));
+        var reports = FilingSummaryParser.StatementReports(Load("FilingSummary.xml"));
+        string StatementFile(string file) => Load(reports.Single(report => report.HtmlFileName == file).HtmlFileName);
+        var parentTable = StatementFile("R4.htm");
+        var mixedTable = StatementFile("R10.htm");
+
+        var child = RegistrantOwnership.Resolve(filing.Registrants, ["92103"], null, true);
+        child.Role.Should().Be(FilingRegistrantRole.CoRegistrant);
+        var project = new ReportedStatementProjection(child, filing.Registrants.FilerCik, filing.Facts);
+
+        var mixed = RFileStatementParser.Parse(mixedTable);
+        mixed.Payload.Rows.First(row => row.Concept == "Assets").Values[0].Should().Be(96_171m);
+        project.Keep(RFileStatementParser.Parse(parentTable)).Should().BeFalse();
+        project.Keep(mixed).Should().BeTrue();
+        mixed.Payload.Rows.Single(row => row.Concept == "Assets").Values[0].Should().Be(96_018m);
+        mixed.Payload.Rows.Single(row => row.Concept == "LiabilitiesAndStockholdersEquity").Values[0].Should().Be(96_018m);
+        var detail = mixed.Payload.Rows.Where(row => row.Concept == "InsuranceSettlementsReceivableNoncurrent");
+        detail.Select(row => row.Values[0]).Should().Equal(697m, 118m);
+        detail.Select(row => row.PresentationContext).Should().OnlyHaveUniqueItems()
+            .And.OnlyContain(context => context != null);
+
+        var parent = RegistrantOwnership.Resolve(filing.Registrants, ["827052"], null, true);
+        var parentProjection = new ReportedStatementProjection(parent, filing.Registrants.FilerCik, filing.Facts);
+        var ownTable = RFileStatementParser.Parse(parentTable);
+        parentProjection.Keep(ownTable).Should().BeTrue();
+        ownTable.Payload.Rows.Single(row => row.Concept == "Assets").Values[0].Should().Be(96_171m);
+    }
+
+    [Fact]
+    public void Keep_EntityInColumnLabel_DoesNotMergeItIntoTheCompany()
+    {
+        const string html = """
+            <table class="report">
+              <tr><th class="tl">Balance Sheets - USD ($)</th>
+                <th class="th">Jun. 30, 2026</th>
+                <th class="th">Dec. 31, 2025 | Segment</th></tr>
+              <tr class="rh"><td class="pl">
+                <a onclick="Show.showAR( this, 'defref_dei_LegalEntityAxis=filer_OwnMember', window );">Registrant</a>
+              </td></tr>
+              <tr class="re"><td class="pl">
+                <a onclick="Show.showAR( this, 'defref_us-gaap_Assets', window );">Assets</a>
+              </td><td class="num">500</td><td class="num">250</td></tr>
+            </table>
+            """;
+        var statement = RFileStatementParser.Parse(html);
+        var claim = new RegistrantClaim(FilingRegistrantRole.CoRegistrant, "filer:OwnMember", true);
+        var end = new DateOnly(2026, 6, 30);
+        var fact = new ParsedXbrlFact
+        {
+            Taxonomy = "us-gaap",
+            Tag = "Assets",
+            PeriodStart = end,
+            PeriodEnd = end,
+            IsInstant = true,
+            Unit = "USD",
+            Value = 500m,
+            Dimensions = [new ParsedXbrlDimension { Axis = "dei:LegalEntityAxis", Member = claim.Member }],
+        };
+        var projection = new ReportedStatementProjection(claim, "1234", [fact]);
+
+        projection.Keep(statement).Should().BeTrue();
+        statement.Payload.Columns.Should().ContainSingle().Which.PeriodEnd.Should().Be(end);
+        statement.Payload.Rows.Should().ContainSingle().Which.Values.Should().Equal(500m);
+    }
+}

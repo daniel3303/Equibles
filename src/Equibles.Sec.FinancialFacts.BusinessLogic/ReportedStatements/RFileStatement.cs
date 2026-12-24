@@ -12,6 +12,10 @@ public class RFileStatement
 {
     public ReportedStatementPayload Payload { get; set; }
 
+    internal IReadOnlyList<RFileHeading> RowHeadings { get; set; } = [];
+    internal IReadOnlyList<bool> PlainPeriodColumns { get; set; } = [];
+    public bool HasLegalEntityReference { get; internal set; }
+
     /// <summary>Period end of the primary (current, shortest-duration) column — the period this statement reports.</summary>
     public DateOnly PrimaryPeriodEnd { get; set; }
 
@@ -30,3 +34,5 @@ public class RFileStatement
     /// <summary>True when no statement table or no data rows were found — the R-file carried nothing usable.</summary>
     public bool IsEmpty => Payload == null || Payload.Rows.Count == 0;
 }
+
+internal sealed record RFileHeading(string Reference, string Label);

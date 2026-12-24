@@ -906,9 +906,11 @@ public partial class InlineXbrlParser
             var entity = FindFirstChildByLocalName(contextElement, "xbrli:entity");
             var identifier =
                 entity == null ? null : FindFirstChildByLocalName(entity, "xbrli:identifier");
-            var unqualified =
-                !FindByLocalName(contextElement, "xbrli:segment").Any()
-                && !FindByLocalName(contextElement, "xbrli:scenario").Any();
+            var qualifiers = FindByLocalName(contextElement, "xbrli:segment")
+                .Concat(FindByLocalName(contextElement, "xbrli:scenario"))
+                .ToList();
+            var unqualified = qualifiers.Count == 0;
+            var unparsed = qualifiers.Sum(group => group.Children.Length) != dimensions.Count;
             var scheme = identifier?.GetAttribute("scheme");
             var cik =
                 unqualified && scheme == "http://www.sec.gov/CIK"
@@ -927,8 +929,9 @@ public partial class InlineXbrlParser
                 cik = null;
                 lei = null;
                 filerCik = null;
+                unparsed = true;
             }
-            contexts[id] = new ParsedContext(isInstant, start, end, dimensions, cik, lei, filerCik);
+            contexts[id] = new ParsedContext(isInstant, start, end, dimensions, cik, lei, filerCik, unparsed);
         }
 
         return contexts;
@@ -1121,7 +1124,9 @@ public partial class InlineXbrlParser
             PeriodStart = context.Start,
             PeriodEnd = context.End,
             Dimensions = context.Dimensions,
+            HasUnparsedContext = context.HasUnparsedContext,
             ConsolidatedCik = context.ConsolidatedCik,
+            ContextCik = context.FilerCik,
             ConsolidatedLei = context.ConsolidatedLei,
             Decimals = XbrlValueParser.ParseDecimals(element.GetAttribute("decimals")),
         };
