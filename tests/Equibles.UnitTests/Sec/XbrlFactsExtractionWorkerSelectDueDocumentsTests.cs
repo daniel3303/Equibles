@@ -317,7 +317,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     [InlineData("SixK", XbrlType.InlineIxbrl)]
     [InlineData("SixKa", XbrlType.InlineIxbrl)]
     [InlineData("EsefAnnualReport", XbrlType.JsonXbrl)]
-    [InlineData("EsefReport", XbrlType.InlineIxbrl)]
+    [InlineData("EsefReport", XbrlType.JsonXbrl)]
     public void SelectDueDocuments_PeriodicReportBelowThePrecisionReplayVersion_IsReplayed(
         string form,
         XbrlType type
