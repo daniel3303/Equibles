@@ -9728,6 +9728,10 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasIndex("EquityIssuerId", "Kind", "FiscalYear", "FiscalPeriod");
 
+                    b.HasIndex(new[] { "DocumentId" }, "IX_ReportedFinancialStatement_LegacyEntityHeading")
+                        .HasFilter("\"OwnershipKey\" IS NULL AND \"Payload\" @? 'strict $ ? (@.type() == \"object\" && exists(@.Rows) && @.Rows.type() == \"array\").Rows[*] ? (@.type() == \"object\" && exists(@.PresentationContext)).PresentationContext ? (@.type() == \"string\" && @ starts with \"defref_dei_LegalEntityAxis=\")'::jsonpath")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
                     b.ToTable("ReportedFinancialStatement");
                 });
 

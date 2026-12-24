@@ -82,6 +82,7 @@ public class ReportedStatementOwnershipTests(ParadeDbFixture fixture) : ParadeDb
         var statements = new ReportedFinancialStatementRepository(DbContext);
         var ownership = statements.GetOwnership(DbContext.Set<Document>());
         IQueryable<Document> Due() => ReportedStatementsParseWorker.DueOwnership(ownership);
+        (await statements.HasTrackedOwnership(issuer.Id, CancellationToken.None)).Should().BeTrue();
         (await statements.GetAll().CountAsync()).Should().Be(0);
         (await Due().Select(row => row.Id).ToListAsync()).Should().Equal(document.Id);
 
@@ -146,7 +147,12 @@ public class ReportedStatementOwnershipTests(ParadeDbFixture fixture) : ParadeDb
                 Payload = "{}",
             };
         var sharedStatement = Statement(shared);
-        DbContext.AddRange(firstIssuer, secondIssuer, sharedStatement, Statement(ordinary));
+        var ordinaryStatement = Statement(ordinary);
+        ordinaryStatement.Payload = """
+            {"Rows":[{},null,{"PresentationContext":null},{"PresentationContext":{}},
+            {"PresentationContext":["defref_dei_LegalEntityAxis=example"]}]}
+            """;
+        DbContext.AddRange(firstIssuer, secondIssuer, sharedStatement, ordinaryStatement);
         await DbContext.SaveChangesAsync();
 
         var statements = new ReportedFinancialStatementRepository(DbContext);
@@ -156,6 +162,9 @@ public class ReportedStatementOwnershipTests(ParadeDbFixture fixture) : ParadeDb
         Task<List<Guid>> Visible() =>
             statements.GetAll().Select(row => row.DocumentId).ToListAsync();
         (await Visible()).Should().BeEquivalentTo(new[] { shared.Id, ordinary.Id });
+        (await statements.HasTrackedOwnership(firstIssuer.Id, CancellationToken.None))
+            .Should()
+            .BeFalse();
 
         if (secondCopy)
         {

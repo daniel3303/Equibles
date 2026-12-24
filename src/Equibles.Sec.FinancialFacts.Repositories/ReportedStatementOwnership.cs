@@ -15,11 +15,6 @@ public sealed class ReportedStatementOwnership
     public const string AwaitingCover = "waiting";
     private const string FilerKey = "2:filer:";
     private const string MemberKey = "2:member:";
-    private const string LegacyEntityHeadingPath =
-        "$.Rows[*].PresentationContext ? (@ starts with \""
-        + ReportedStatementRow.LegalEntityReferencePrefix
-        + "\")";
-
     public Document Document { get; init; }
     public bool RequiresProof { get; init; }
     public FilingRegistrantRole Role { get; init; }
@@ -34,17 +29,15 @@ public sealed class ReportedStatementOwnership
     {
         var covers = db.Set<IssuerCoverStatement>();
         var stored = db.Set<ReportedFinancialStatement>();
-        // The old parser captured SEC entity handles in its JSON. Probe by DocumentId
-        // so an already parsed singleton can be repaired without reopening ordinary bundles.
+        // The partial index holds only the legacy payloads that captured SEC entity handles.
+        // Use the literal predicate so prepared plans can use it without scanning ordinary payloads.
         IQueryable<ReportedFinancialStatement> legacyShared = db.Database.IsNpgsql()
-            ? stored.FromSqlInterpolated(
-                $"""
-                SELECT * FROM "ReportedFinancialStatement"
-                WHERE "OwnershipKey" IS NULL
-                  AND "Payload" @? CAST({LegacyEntityHeadingPath} AS jsonpath)
-                """
+            ? stored.FromSqlRaw(
+                """SELECT * FROM "ReportedFinancialStatement" WHERE """
+                    + ReportedFinancialStatement.LegacyEntityHeadingPredicate
             )
             : stored.Where(row => row.OwnershipKey == null && HasEntityHeading(row.Payload));
+        var legacyDocuments = legacyShared.Select(row => row.DocumentId);
         var archive = db.Set<SecArchiveDocument>();
         var live = db.Set<Document>().Where(copy => !archive.Any(row => row.DocumentId == copy.Id));
         var parties = db.Set<SecSubmissionParty>()
@@ -90,7 +83,7 @@ public sealed class ReportedStatementOwnership
                         || role == FilingRegistrantRole.CoRegistrant
                         || role == FilingRegistrantRole.Unresolved
                         || knownShared
-                        || legacyShared.Any(row => row.DocumentId == document.Id)
+                        || legacyDocuments.Contains(document.Id)
                     ),
                 Role = role,
                 Member = member,
@@ -105,22 +98,39 @@ public sealed class ReportedStatementOwnership
     {
         if (string.IsNullOrEmpty(payload))
             return false;
-        using var json = JsonDocument.Parse(payload);
-        return json.RootElement.ValueKind == JsonValueKind.Object
-            && json.RootElement.TryGetProperty("Rows", out var rows)
-            && rows.ValueKind == JsonValueKind.Array
-            && rows.EnumerateArray()
-                .Any(row =>
-                    row.ValueKind == JsonValueKind.Object
-                    && row.TryGetProperty("PresentationContext", out var context)
-                    && context.ValueKind == JsonValueKind.String
-                    && context
-                        .GetString()
-                        .StartsWith(
-                            ReportedStatementRow.LegalEntityReferencePrefix,
-                            StringComparison.Ordinal
-                        )
-                );
+        try
+        {
+            using var json = JsonDocument.Parse(payload);
+            return json.RootElement.ValueKind == JsonValueKind.Object
+                && json.RootElement.TryGetProperty("Rows", out var rows)
+                && rows.ValueKind == JsonValueKind.Array
+                && rows.EnumerateArray().Any(IsLegacyEntityHeading);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsLegacyEntityHeading(JsonElement row)
+    {
+        try
+        {
+            return row.ValueKind == JsonValueKind.Object
+                && row.TryGetProperty("PresentationContext", out var context)
+                && context.ValueKind == JsonValueKind.String
+                && context
+                    .GetString()
+                    .StartsWith(
+                        ReportedStatementRow.LegalEntityReferencePrefix,
+                        StringComparison.Ordinal
+                    );
+        }
+        catch (InvalidOperationException)
+        {
+            // JsonDocument defers decoding escaped strings until GetString.
+            return false;
+        }
     }
 
     internal static IQueryable<ReportedFinancialStatement> Readable(

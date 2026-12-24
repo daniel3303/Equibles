@@ -670,23 +670,22 @@ public static class RFileStatementParser
             return;
         }
 
-        var maxEnd = dated.Max(x => x.End.Value);
+        var maxEnd = dated.Max(x => x.End.GetValueOrDefault());
         var primary = dated
-            .Where(x => x.End.Value == maxEnd)
+            .Where(x => x.End == maxEnd)
             .OrderBy(x =>
                 x.Column.ProvenPeriodStart is { } start
-                    ? x.End.Value.DayNumber - start.DayNumber
+                    ? maxEnd.DayNumber - start.DayNumber
                     : DurationDays(x.Column.Duration)
             )
             .First();
 
-        var end = primary.End.Value;
         var durationDays = DurationDays(primary.Column.Duration);
-        result.PrimaryPeriodEnd = end;
+        result.PrimaryPeriodEnd = maxEnd;
         result.PrimaryIsInstant = primary.Column.IsInstant || durationDays == 0;
         result.PrimaryPeriodStart = result.PrimaryIsInstant
-            ? end
-            : primary.Column.ProvenPeriodStart ?? DurationStart(end, primary.Column.Duration);
+            ? maxEnd
+            : primary.Column.ProvenPeriodStart ?? DurationStart(maxEnd, primary.Column.Duration);
         result.Currency ??= primary.Column.Currency;
         // Statement.Scale remains compatibility/display metadata. Current consumers bind to
         // Column.Scale; zero records that the primary column's scale was ambiguous.

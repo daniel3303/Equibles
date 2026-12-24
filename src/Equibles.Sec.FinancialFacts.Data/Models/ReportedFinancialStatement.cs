@@ -3,6 +3,7 @@ using System.ComponentModel.DataAnnotations.Schema;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.FinancialFacts.Data.Models;
@@ -30,6 +31,15 @@ namespace Equibles.Sec.FinancialFacts.Data.Models;
 [Index(nameof(DocumentId), nameof(RoleUri), IsUnique = true)]
 public class ReportedFinancialStatement
 {
+    // Keep the query and partial index predicates identical so PostgreSQL can use the index.
+    public const string LegacyEntityHeadingPredicate =
+        "\"OwnershipKey\" IS NULL AND \"Payload\" @? "
+        + "'strict $ ? (@.type() == \"object\" && exists(@.Rows) && @.Rows.type() == \"array\")"
+        + ".Rows[*] ? (@.type() == \"object\" && exists(@.PresentationContext))"
+        + ".PresentationContext ? (@.type() == \"string\" && @ starts with \""
+        + ReportedStatementRow.LegalEntityReferencePrefix
+        + "\")'::jsonpath";
+
     // Client-generated Guid key, matching FinancialFact: without
     // DatabaseGeneratedOption.None EF marks it store-generated and the upsert
     // omits it from the INSERT, which Postgres (no column default) rejects.
