@@ -6,6 +6,23 @@ internal static class EquityDirectoryListingInputValidator
 {
     public static void Validate(EquityDirectoryListingInput input)
     {
+        if (
+            input is { ProvisionalIssuer: true }
+            && (
+                input.ConfirmedIssuerByBothSources
+                || input.SecondLine
+                || input.DelistedOn.HasValue
+                || input.ReplacesIsin != null
+                || input.IsinSupersedesRecorded
+                || input.TakeSuspendedRegisterTicker
+                || !InternationalSecurityIdentifiers.IsValidIsin(input.Isin)
+                || !InternationalSecurityIdentifiers.IsValidLei(input.LegalEntityIdentifier)
+            )
+        )
+            throw new InvalidDataException(
+                "A provisional issuer requires a live share and one exact legal entity."
+            );
+
         if (input == null)
             throw Invalid();
         if (!Source(input) || !Instruments(input) || !LegalIdentity(input))
@@ -77,8 +94,25 @@ internal static class EquityDirectoryListingInputValidator
     {
         if (!Identifier(input.MarketIdentifierCode, 4) || !Identifier(input.MarketCountryCode, 2))
             return false;
-        return Text(input.Ticker, 32) && input.Ticker == input.Ticker.Trim() && Withdrawal(input);
+        return Text(input.Ticker, 32)
+            && input.Ticker == input.Ticker.Trim()
+            && Withdrawal(input)
+            && SecondLine(input);
     }
+
+    // A second line joins one proven security by its ISIN, and is neither home, retired nor a renumbered share's line.
+    private static bool SecondLine(EquityDirectoryListingInput input) =>
+        !input.SecondLine
+        || input
+            is {
+                ProvenSecurityId: not null,
+                Isin: not null,
+                HomeListing: false,
+                DelistedOn: null,
+                ReplacesIsin: null,
+                IsinSupersedesRecorded: false,
+                SecurityType: null
+            };
 
     // A retired line comes from no directory snapshot, is no home line, and was listed before it was delisted.
     private static bool Withdrawal(EquityDirectoryListingInput input)

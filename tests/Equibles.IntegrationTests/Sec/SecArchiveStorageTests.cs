@@ -35,6 +35,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using NSubstitute;
@@ -45,7 +46,7 @@ using File = Equibles.Media.Data.Models.File;
 namespace Equibles.IntegrationTests.Sec;
 
 [Collection(ParadeDbCollection.Name)]
-public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
+public partial class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
 {
     private const string ArchiveCik = "0001234567";
     private const string OtherCik = "0007654321";
@@ -1244,7 +1245,12 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         services.AddScoped<ISecEdgarClient>(provider => new SecEdgarClient(
             provider.GetRequiredService<HttpClient>(),
             NullLogger<SecEdgarClient>(),
-            new ConfigurationBuilder().Build()
+            new ConfigurationBuilder()
+                .AddInMemoryCollection(
+                    new Dictionary<string, string> { ["Sec:ArchiveRequestsPerSecond"] = "1000" }
+                )
+                .Build(),
+            hostLifetime: provider.GetService<IHostApplicationLifetime>()
         ));
         services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<DocumentRepository>();
@@ -1399,6 +1405,7 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         public List<string> Documents { get; } = [];
         public int ListingRequests { get; private set; }
         public List<string> OtherRequests { get; } = [];
+        public Action OnListing { get; set; }
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
@@ -1412,6 +1419,7 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             if (listingCik != null)
             {
                 ListingRequests++;
+                OnListing?.Invoke();
                 var listed = rows.Where(row => row.Cik == listingCik).ToArray();
                 return Task.FromResult(
                     new HttpResponseMessage(HttpStatusCode.OK)

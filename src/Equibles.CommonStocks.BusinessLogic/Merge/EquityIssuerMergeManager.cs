@@ -297,7 +297,8 @@ public class EquityIssuerMergeManager
     // listing takes the live directory designation and the retired listing's current identity (venue,
     // verification), and a retired security emptied by the folds passes its identity (ISIN, CUSIP,
     // registration, source identifiers) to the security that absorbed its listings, the predecessor's
-    // CUSIP staying resolvable as an alias.
+    // CUSIP staying resolvable as an alias. Second lines decide nothing here: they follow their security
+    // with their own rows and prices.
     private async Task FoldListings(
         EquityIssuer retired,
         EquityIssuer survivor,
@@ -350,8 +351,10 @@ public class EquityIssuerMergeManager
         var absorbed = new List<(EquitySecurity From, EquitySecurity To)>();
         foreach (
             var security in retired.Securities.Where(security =>
-                security.Listings.Count > 0
-                && security.Listings.All(listing => folds.Any(fold => fold.From.Id == listing.Id))
+                security.Listings.Any(listing => !listing.IsSecondLine)
+                && security
+                    .Listings.Where(listing => !listing.IsSecondLine)
+                    .All(listing => folds.Any(fold => fold.From.Id == listing.Id))
             )
         )
         {
@@ -397,7 +400,10 @@ public class EquityIssuerMergeManager
                     cancellationToken
                 );
             foreach (var reference in references)
+            {
                 await rekeyer.Rekey(reference, from.Id, to.Id, cancellationToken);
+                await rekeyer.ResetSurvivor(reference, to.Id, cancellationToken);
+            }
             if (!report.IsClean)
                 return;
             await rekeyer.Reattach(to.Id, cancellationToken);
@@ -445,6 +451,16 @@ public class EquityIssuerMergeManager
                 $"UPDATE \"EquityIssuerCusipAlias\" SET \"EquitySecurityId\" = {to.Id} WHERE \"EquitySecurityId\" = {from.Id}",
                 cancellationToken
             );
+            var secondLines = from
+                .Listings.Where(listing => listing.IsSecondLine)
+                .Select(listing => listing.Id)
+                .ToList();
+            if (secondLines.Count > 0)
+                await new EquityListingRepository(_context).MoveToSecurity(
+                    secondLines,
+                    to.Id,
+                    cancellationToken
+                );
             // Deleted first, so the unique ISIN is free for the security that continues.
             await _context.Database.ExecuteSqlInterpolatedAsync(
                 $"DELETE FROM \"EquitySecurity\" WHERE \"Id\" = {from.Id}",

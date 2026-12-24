@@ -24,11 +24,14 @@ public class FinancialFactComparisonReader
     private readonly FinancialConceptCalculationRepository _financialConceptCalculationRepository;
     private readonly IReadOnlyList<IStandInFactSource> _standInSources;
     private readonly IAnnualFinancialFactsReader _annualFactsReader;
+    private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
+    private readonly RevenueTotalsOptIn _revenueTotalsOptIn;
 
     // The net income reader is optional: a host without one reads every issuer's filed net income. The anchor
     // repository is optional too: without it, capital expenditures read only the lines the alias names. Without a host
     // source, a stand-in that reads no anchors gives nothing. Without an annual facts reader, every issuer's annual
-    // figures are its facts'.
+    // figures are its facts', where the statement repository proves the years later reports restated. Without the
+    // opt-in, revenue keeps the figure under the alias's first tag.
     public FinancialFactComparisonReader(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
@@ -36,9 +39,13 @@ public class FinancialFactComparisonReader
         FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
         IEnumerable<IStandInFactSource> standInSources = null,
         FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
-        IAnnualFinancialFactsReader annualFactsReader = null
+        IAnnualFinancialFactsReader annualFactsReader = null,
+        ReportedFinancialStatementRepository reportedStatementRepository = null,
+        RevenueTotalsOptIn revenueTotalsOptIn = null
     )
     {
+        _revenueTotalsOptIn = revenueTotalsOptIn;
+        _reportedStatementRepository = reportedStatementRepository;
         _annualFactsReader = annualFactsReader;
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
         _financialConceptCalculationRepository = financialConceptCalculationRepository;
@@ -104,6 +111,16 @@ public class FinancialFactComparisonReader
                 NoninterestIncome: new HashSet<Guid>(),
                 InterestExpense: new HashSet<Guid>()
             );
+        // A total proven against a part tagged above it is judged on each issuer's whole history, so the
+        // period compared shows the figure GetFinancialFact shows (RevenueTotalProof).
+        var revenueTotals = foldsRevenue
+            ? await RevenueTotalFacts.Load(
+                _revenueTotalsOptIn,
+                _financialFactRepository,
+                _financialConceptRepository,
+                stockIds
+            )
+            : RevenueTotals.None;
         // The cost lines continue through operating costs per issuer
         // (OperatingCostsContinuation); gross profit loads what proves a mis-tag.
         var claimableAlias = OperatingCostsContinuation.ClaimableAlias(conceptRefs);
@@ -343,7 +360,8 @@ public class FinancialFactComparisonReader
                             g.Where(f =>
                                     bankComponentIds.InterestExpense.Contains(f.FinancialConceptId)
                                 )
-                                .ToList()
+                                .ToList(),
+                            revenueTotals
                         );
                     (candidates, priority) = OperatingCostsContinuation.Fold(
                         claimableAlias,
@@ -363,6 +381,8 @@ public class FinancialFactComparisonReader
                 })
                 .Where(item => item.Fact != null)
                 .ToDictionary(item => item.StockId, item => item.Fact);
+            if (foldsRevenue && period == SecFiscalPeriod.FullYear)
+                best = await WithLaterReports(best, conceptPriority.Keys.ToList(), conceptsById);
             // The stated figure replaces the pick, also for an issuer the facts gave none; a year the host withholds
             // leaves the issuer without one, never with the facts' pick.
             if (annualMetric is { } metric)
@@ -436,6 +456,27 @@ public class FinancialFactComparisonReader
         {
             Annual = annual,
         };
+    }
+
+    // A year a later annual report restates under another tag reads that report's figure, as GetFinancialFact shows it
+    // (LaterReportRevenue). A host that states annual figures its own way says whether they do.
+    private async Task<Dictionary<Guid, FinancialFact>> WithLaterReports(
+        Dictionary<Guid, FinancialFact> best,
+        List<Guid> conceptIds,
+        IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById
+    )
+    {
+        if (_annualFactsReader is { ReadsLaterReports: false })
+            return best;
+        return (
+            await LaterReportRevenueFacts.Replace(
+                _financialFactRepository,
+                _reportedStatementRepository?.GetAll(),
+                best.Values,
+                conceptIds,
+                conceptsById
+            )
+        ).ToDictionary(f => f.EquityIssuerId);
     }
 
     private Task<NetIncomeReading> ReadHostNetIncome(EquityIssuer stock) =>

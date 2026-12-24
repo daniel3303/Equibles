@@ -65,7 +65,7 @@ public static partial class FilingWebsiteExtractor
     /// </summary>
     public static bool Disowns(IReadOnlyList<string> chunks, string host)
     {
-        var site = RegistrableDomain.Of(host.ToLowerInvariant());
+        var site = RegistrableDomain.Of(host);
         var mentions = Disclosures(chunks)
             .Where(d => RegistrableDomain.Of(d.Host) == site)
             .ToList();
@@ -83,7 +83,7 @@ public static partial class FilingWebsiteExtractor
     /// </summary>
     public static bool Names(IReadOnlyList<string> chunks, string host)
     {
-        var site = RegistrableDomain.Of(host.ToLowerInvariant());
+        var site = RegistrableDomain.Of(host);
         return Disclosures(chunks).Any(d => d.NamesUrl && RegistrableDomain.Of(d.Host) == site);
     }
 

@@ -8,6 +8,7 @@ public sealed class LseInstrument
     public string InstrumentName { get; set; }
     public string Isin { get; set; }
     public string MifirIdentifier { get; set; }
+    public string MarketSegmentCode { get; set; }
     public string TradingCurrency { get; set; }
     public string LseMarket { get; set; }
 

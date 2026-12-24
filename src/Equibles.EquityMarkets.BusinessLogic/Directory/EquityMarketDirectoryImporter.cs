@@ -16,9 +16,10 @@ using Microsoft.Extensions.Logging;
 namespace Equibles.EquityMarkets.BusinessLogic.Directory;
 
 // One pass over a market: the venue's directory is reconciled whole, then each row the gate confirms as the
-// market's own share listing, or as a line its company requested beside the share's other markets or where the store
-// holds it nowhere else, is verified against the source product and GLEIF before it becomes a listing. A venue's
-// exchange-traded products take a second pass of their own, admitted on every venue that lists them.
+// market's own share listing, as a line its company requested beside the share's other markets or where the store
+// holds it nowhere else, or as a second line of a share held on another market, is verified against the source product
+// and GLEIF before it becomes a listing. A venue's exchange-traded products take a second pass of their own, admitted on
+// every venue that lists them.
 [Service]
 public class EquityMarketDirectoryImporter(
     IEnumerable<IEquityMarketDirectorySource> sources,
@@ -32,6 +33,14 @@ public class EquityMarketDirectoryImporter(
 {
     internal static readonly TimeSpan ReverificationInterval = TimeSpan.FromDays(30);
 
+    private const string RefusedSecondLineSource = "second-line-gate-refusal";
+
+    // New second lines one pass attempts: each takes a source page and a GLEIF request, and one pass must not hold the
+    // market's other rows behind a market newly put on the list. Refused attempts count too, so an outage stays bounded.
+    internal int MaxNewSecondLinesPerPass { get; set; } = 300;
+
+    public bool HasDirectorySource(EquityMarket market) => FindSource(market) != null;
+
     public async Task<EquityMarketDirectoryImportResult> Import(
         EquityMarket market,
         CancellationToken cancellationToken
@@ -39,9 +48,7 @@ public class EquityMarketDirectoryImporter(
     {
         ArgumentNullException.ThrowIfNull(market);
         var source =
-            sources.FirstOrDefault(candidate =>
-                candidate.SourceKey == market.DirectorySource && candidate.Supports(market)
-            )
+            FindSource(market)
             ?? throw new InvalidOperationException(
                 $"No directory source serves {market.Code} ({market.DirectorySource ?? "none"})."
             );
@@ -54,6 +61,11 @@ public class EquityMarketDirectoryImporter(
             cancellationToken
         );
     }
+
+    private IEquityMarketDirectorySource FindSource(EquityMarket market) =>
+        sources.FirstOrDefault(candidate =>
+            candidate.SourceKey == market.DirectorySource && candidate.Supports(market)
+        );
 
     // Whether the market's venue publishes a list of exchange-traded products a pass reads.
     public bool HasProductSource(EquityMarket market) =>
@@ -126,34 +138,42 @@ public class EquityMarketDirectoryImporter(
                 return result;
             }
         }
+        var registerLed = !products && sourceKey == EquityMarketCatalog.RegisterDirectorySource;
         var snapshot = await capture(cancellationToken);
         result.Listings = snapshot.Rows.Count;
         result.Excluded = snapshot.Excluded;
         var ended = products
             ? await EndedCommoditiesAndNotes(market, snapshot.Rows, cancellationToken)
             : [];
-        var snapshotId = await snapshotManager.Reconcile(
-            new EquityDirectorySnapshotInput
-            {
-                Source = sourceKey,
-                EvidenceSource = snapshot.EvidenceSource,
-                SourceRecordKey = snapshot.SourceUrl.AbsoluteUri,
-                PayloadJson = snapshot.PayloadJson,
-                ObservedAt = snapshot.CapturedAt,
-                MarketCountryCode = market.CountryCode,
-                MarketIdentifierCodes = market.MarketIdentifierCodes,
-                ExchangeTradedProducts = products,
-                ProvesNoListing = snapshot.ProvesNoListing,
-                ExtendedSessionMarketIdentifierCodes = EquityMarketCatalog.ExtendedSessionCodes,
-                MarketCurrencies = EquityMarketCatalog.MarketCurrencies,
-                Listings = snapshot
-                    .Rows.Where(row => !ended.Contains(row.Isin))
-                    .Select(ListingKey)
-                    .ToList(),
-            },
-            cancellationToken
-        );
+        // A missing second statement says nothing about a register line's departure.
+        Guid? snapshotId = registerLed
+            ? null
+            : await snapshotManager.Reconcile(
+                new EquityDirectorySnapshotInput
+                {
+                    Source = sourceKey,
+                    EvidenceSource = snapshot.EvidenceSource,
+                    SourceRecordKey = snapshot.SourceUrl.AbsoluteUri,
+                    PayloadJson = snapshot.PayloadJson,
+                    ObservedAt = snapshot.CapturedAt,
+                    MarketCountryCode = market.CountryCode,
+                    MarketIdentifierCodes = market.MarketIdentifierCodes,
+                    ExchangeTradedProducts = products,
+                    ProvesNoListing = snapshot.ProvesNoListing,
+                    SecondLineMarketIdentifierCodes = market.SecondLineCodes,
+                    ExtendedSessionMarketIdentifierCodes = EquityMarketCatalog.ExtendedSessionCodes,
+                    MarketCurrencies = EquityMarketCatalog.MarketCurrencies,
+                    Listings = snapshot
+                        .Rows.Where(row => !ended.Contains(row.Isin))
+                        .Select(ListingKey)
+                        .ToList(),
+                },
+                cancellationToken
+            );
         var preparer = new EquityMarketDirectoryRowPreparer(gleifClient, scopeFactory);
+        var newSecondLines = 0;
+        var standing =
+            products || registerLed ? [] : await StandingSecondLines(market, cancellationToken);
         foreach (var row in snapshot.Rows)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -196,26 +216,55 @@ public class EquityMarketDirectoryImporter(
                         now,
                         cancellationToken
                     );
-                if (admission == null)
+                // A register-led pass admits home lines only.
+                if (
+                    admission == null
+                    || registerLed
+                        && (
+                            admission.Requested
+                            || admission.SecondLineOf != null
+                            || row.SourceListingIdentifier == null
+                        )
+                )
                 {
+                    if (standing.Contains((row.Isin, row.MarketIdentifierCode, row.Symbol)))
+                        await WithdrawRefusedSecondLine(market, row, cancellationToken);
                     result.Skipped++;
                     continue;
                 }
                 if (admission.Requested)
                     result.Requested++;
+                if (admission.SecondLineOf != null)
+                    result.SecondLines++;
                 if (
                     await IsCurrent(
                         scope.ServiceProvider,
                         market,
                         sourceKey,
                         row,
-                        admission.Firds.Lei,
+                        admission,
                         now,
                         cancellationToken
                     )
                 )
                 {
                     result.Current++;
+                    continue;
+                }
+                if (
+                    admission.SecondLineOf != null
+                    && !await HoldsSecondLine(
+                        scope.ServiceProvider,
+                        row,
+                        admission.SecondLineOf,
+                        cancellationToken
+                    )
+                    && ++newSecondLines > MaxNewSecondLinesPerPass
+                )
+                {
+                    result.SecondLines--;
+                    result.Deferred++;
+                    result.Skipped++;
                     continue;
                 }
             }
@@ -232,10 +281,11 @@ public class EquityMarketDirectoryImporter(
                     await resolve(row, admission.Firds, attempt.Token),
                     admission,
                     products,
+                    FirdsIssuerDisagreement.Enabled,
                     now,
-                    attempt.Token
+                    attempt.Token,
+                    snapshotId
                 );
-                input.DirectorySnapshotId = snapshotId;
                 await identityImporter.ImportListing(input, attempt.Token);
                 result.Imported++;
             }
@@ -265,14 +315,16 @@ public class EquityMarketDirectoryImporter(
             }
         }
         logger.LogInformation(
-            "{Market} {Kind} directory cycle complete ({Source}): {Imported} imported, {Current} current, {Requested} of them lines their company requested on a market that does not home the share, {Skipped} refused by the gate, {Failed} unresolved, {Excluded} lines the source could not carry, {Total} source listings",
+            "{Market} {Kind} directory cycle complete ({Source}): {Imported} imported, {Current} current, {Requested} of them lines their company requested on a market that does not home the share, {SecondLines} second lines of shares held on another market, {Skipped} refused by the gate or left for a later pass ({Deferred} second lines), {Failed} unresolved, {Excluded} lines the source could not carry, {Total} source listings",
             market.Code,
             products ? "product" : "share",
             sourceKey,
             result.Imported,
             result.Current,
             result.Requested,
+            result.SecondLines,
             result.Skipped,
+            result.Deferred,
             result.Failed,
             result.Excluded,
             result.Listings
@@ -322,9 +374,125 @@ public class EquityMarketDirectoryImporter(
                 row.SourceListingIdentifier
             );
 
+    // The held shares a second line of this ISIN may join. A share the market already lists by a line of another standing,
+    // or whose company is presented by a line here, has none, so an admission never turns such a line into a second line.
+    internal static async Task<IReadOnlyCollection<EquitySecondLineAnchor>> SecondLineAnchors(
+        IServiceProvider services,
+        EquityMarket market,
+        string isin,
+        CancellationToken cancellationToken
+    )
+    {
+        var codes = market.MarketIdentifierCodes.ToArray();
+        return await services
+            .GetRequiredService<EquityIssuerRepository>()
+            .GetSecondLineAnchors(codes)
+            .Where(security =>
+                security.Isin == isin
+                && !security.Listings.Any(listing =>
+                    codes.Contains(listing.MarketIdentifierCode)
+                    && (listing.Active && !listing.IsSecondLine || listing.Presentation != null)
+                )
+            )
+            .Select(security => new EquitySecondLineAnchor(
+                security.Id,
+                security.Isin,
+                security.Issuer.LegalEntityIdentifier,
+                security.SecurityType
+            ))
+            .ToListAsync(cancellationToken);
+    }
+
+    private async Task<HashSet<(string Isin, string Mic, string Symbol)>> StandingSecondLines(
+        EquityMarket market,
+        CancellationToken cancellationToken
+    )
+    {
+        var codes = market.MarketIdentifierCodes.ToArray();
+        using var scope = scopeFactory.CreateScope();
+        var lines = await scope
+            .ServiceProvider.GetRequiredService<EquityListingRepository>()
+            .GetAll()
+            .Where(listing =>
+                listing.Active
+                && listing.IsSecondLine
+                && codes.Contains(listing.MarketIdentifierCode)
+            )
+            .Select(listing => new
+            {
+                listing.Security.Isin,
+                listing.MarketIdentifierCode,
+                listing.Ticker,
+            })
+            .ToListAsync(cancellationToken);
+        return lines
+            .Select(line => (line.Isin, line.MarketIdentifierCode, line.Ticker))
+            .ToHashSet();
+    }
+
+    // The snapshot keeps a second line whose share another market still holds, but only the gate reads the register and the
+    // company's LEI: a line it would refuse today ends today.
+    private async Task WithdrawRefusedSecondLine(
+        EquityMarket market,
+        EquityMarketDirectoryRow row,
+        CancellationToken cancellationToken
+    )
+    {
+        var withdrawn = await snapshotManager.Withdraw(
+            new EquityDirectoryWithdrawalInput
+            {
+                Source = RefusedSecondLineSource,
+                SourceRecordKey = $"{row.Isin}-{row.MarketIdentifierCode}",
+                PayloadJson = JsonSerializer.Serialize(
+                    new
+                    {
+                        Market = market.Code,
+                        row.Isin,
+                        row.MarketIdentifierCode,
+                        row.Symbol,
+                        Reason = "The gate no longer admits the row as a second line.",
+                    }
+                ),
+                MarketCountryCode = market.CountryCode,
+                MarketIdentifierCode = row.MarketIdentifierCode,
+                Isin = row.Isin,
+                Ticker = row.Symbol,
+                ExtendedSessionMarketIdentifierCodes = EquityMarketCatalog.ExtendedSessionCodes,
+                MarketCurrencies = EquityMarketCatalog.MarketCurrencies,
+            },
+            cancellationToken
+        );
+        if (withdrawn)
+            logger.LogInformation(
+                "{Market}: second line {Symbol} of {Isin} withdrawn, the gate no longer admits it",
+                market.Code,
+                row.Symbol,
+                row.Isin
+            );
+    }
+
+    private static Task<bool> HoldsSecondLine(
+        IServiceProvider services,
+        EquityMarketDirectoryRow row,
+        EquitySecondLineAnchor anchor,
+        CancellationToken cancellationToken
+    ) =>
+        services
+            .GetRequiredService<EquityListingRepository>()
+            .GetAll()
+            .AnyAsync(
+                listing =>
+                    listing.Active
+                    && listing.IsSecondLine
+                    && listing.EquitySecurityId == anchor.SecurityId
+                    && listing.MarketIdentifierCode == row.MarketIdentifierCode,
+                cancellationToken
+            );
+
     // Whether the store holds this same share on another market, the US included: the requested line then joins that
     // security as one more listing, and the line already held keeps the company's presentation. A company held only under
-    // another security never counts, since a second share would arrive without its home line.
+    // another security never counts, since a second share would arrive without its home line, and neither does a second
+    // line, which holds a share only through the line it was admitted beside.
     internal static Task<bool> IsShareHeldOnAnotherMarket(
         IServiceProvider services,
         EquityMarket market,
@@ -339,6 +507,7 @@ public class EquityMarketDirectoryImporter(
             .AnyAsync(
                 listing =>
                     listing.Active
+                    && !listing.IsSecondLine
                     && listing.Security.Isin == isin
                     && !codes.Contains(listing.MarketIdentifierCode),
                 cancellationToken
@@ -348,7 +517,7 @@ public class EquityMarketDirectoryImporter(
     // Whether the store holds the company on another market: an active listing outside this market's venues of a security
     // with this ISIN, or of an issuer with the register's LEI. The row's own listing is on this market, so it never
     // counts and every later pass answers the same; the first market to admit an unheld company keeps it. A listing on a
-    // market that allows requested lines elsewhere never counts either.
+    // market that allows requested lines elsewhere never counts either, and nor does a second line.
     internal static Task<bool> IsHeldOnAnotherMarket(
         IServiceProvider services,
         EquityMarket market,
@@ -369,6 +538,7 @@ public class EquityMarketDirectoryImporter(
             .AnyAsync(
                 listing =>
                     listing.Active
+                    && !listing.IsSecondLine
                     && !codes.Contains(listing.MarketIdentifierCode)
                     && (
                         listing.Security.Isin == isin
@@ -379,7 +549,8 @@ public class EquityMarketDirectoryImporter(
     }
 
     // Where GLEIF maps an ISIN to no issuer, registers can file it under different LEIs: the issuer a verified listing holds
-    // the security under stands when another register names it, since one register alone never proves another company.
+    // the security under stands when another register names it, since one register alone never proves another company. A
+    // second line proves nothing here: it joined the security without stating its issuer.
     internal static async Task<DisputedIssuerEvidence> DisputedIssuer(
         IServiceProvider services,
         FirdsInstrumentRecord firds,
@@ -392,6 +563,7 @@ public class EquityMarketDirectoryImporter(
             .GetAll()
             .Where(listing =>
                 listing.IdentityState == EquityIdentityState.Verified
+                && !listing.IsSecondLine
                 && listing.Security.Isin == firds.Isin
                 && listing.Security.Issuer.LegalEntityIdentifier != null
             )
@@ -418,29 +590,35 @@ public class EquityMarketDirectoryImporter(
     }
 
     // A verified listing whose directory row is unchanged is re-verified monthly, not daily: GLEIF and the
-    // product page are the expensive calls, and a changed symbol, ISIN, venue or URL always re-verifies.
+    // product page are the expensive calls, and a changed symbol, ISIN, venue or URL always re-verifies. A line whose
+    // standing changed (a second line now home or requested) re-verifies too. A second line never writes its company's LEI
+    // or names, so neither missing from the company makes it due again.
     private static async Task<bool> IsCurrent(
         IServiceProvider services,
         EquityMarket market,
         string sourceKey,
         EquityMarketDirectoryRow row,
-        string firdsLei,
+        EquityMarketDirectoryAdmission admission,
         DateTime now,
         CancellationToken cancellationToken
     )
     {
         var listings = services.GetRequiredService<EquityListingRepository>();
         var url = row.SourceUrl.AbsoluteUri;
-        var directoryName = row.Name?.Trim();
-        var canResolveLei = InternationalSecurityIdentifiers.IsValidLei(firdsLei);
+        var secondLine = admission.SecondLineOf != null;
+        var directoryName = secondLine ? null : row.Name?.Trim();
+        var canResolveLei =
+            !secondLine && InternationalSecurityIdentifiers.IsValidLei(admission.Firds.Lei);
         var verified = await listings
             .GetAll()
             .Where(listing =>
                 listing.Active
+                && listing.IsSecondLine == secondLine
                 && listing.IdentityState == EquityIdentityState.Verified
                 && listing.MarketIdentifierCode == row.MarketIdentifierCode
                 && listing.Ticker == row.Symbol
                 && listing.Security.Isin == row.Isin
+                && (listing.SecondLineIsin == null || listing.SecondLineIsin == row.Isin)
                 && (!canResolveLei || listing.Security.Issuer.LegalEntityIdentifier != null)
                 && listing.IdentitySourceUrl == url
             )
@@ -492,7 +670,57 @@ public class EquityMarketDirectoryImporter(
         GleifIssuerIdentity receiptIssuer = null,
         ReceiptRegistrarEvidence registrar = null,
         bool requestedLine = false,
-        DisputedIssuerEvidence disputed = null
+        DisputedIssuerEvidence disputed = null,
+        EquitySecondLineAnchor secondLineOf = null,
+        FirdsIssuerResolution resolution = null
+    )
+    {
+        var input = ReadInput(
+            market,
+            sourceKey,
+            row,
+            product,
+            firds,
+            issuer,
+            firdsIssuer,
+            firdsLines,
+            exchangeTradedProduct,
+            subFund,
+            subFundUmbrella,
+            receiptIssuer,
+            registrar,
+            requestedLine,
+            disputed,
+            secondLineOf,
+            resolution,
+            out var inactiveIssuer
+        );
+        if (inactiveIssuer)
+            throw new InvalidDataException(InactiveIssuerMessage);
+        return input;
+    }
+
+    internal const string InactiveIssuerMessage = "GLEIF issuer is not a current legal identity.";
+
+    internal static EquityDirectoryListingInput ReadInput(
+        EquityMarket market,
+        string sourceKey,
+        EquityMarketDirectoryRow row,
+        EquityMarketDirectoryProduct product,
+        FirdsInstrumentRecord firds,
+        GleifIssuerIdentity issuer,
+        GleifIssuerIdentity firdsIssuer,
+        IReadOnlyCollection<FirdsInstrumentRecord> firdsLines,
+        bool exchangeTradedProduct,
+        GleifIssuerIdentity subFund,
+        string subFundUmbrella,
+        GleifIssuerIdentity receiptIssuer,
+        ReceiptRegistrarEvidence registrar,
+        bool requestedLine,
+        DisputedIssuerEvidence disputed,
+        EquitySecondLineAnchor secondLineOf,
+        FirdsIssuerResolution resolution,
+        out bool inactiveIssuer
     )
     {
         ArgumentNullException.ThrowIfNull(market);
@@ -514,7 +742,20 @@ public class EquityMarketDirectoryImporter(
             throw new InvalidDataException(
                 "A disputed issuer requires another register naming the issuer the security is verified under."
             );
-        var issuerLei = disputed?.IssuerLine.Lei ?? firds.Lei;
+        if (
+            resolution != null
+            && (
+                exchangeTradedProduct
+                || requestedLine
+                || secondLineOf != null
+                || !FirdsIssuerDisagreement.Applies(firds, issuer)
+            )
+        )
+            throw new InvalidDataException(
+                "Issuer disagreement can be decided only for a homed share."
+            );
+        var issuerLei =
+            resolution?.Winner.LegalEntityIdentifier ?? disputed?.IssuerLine.Lei ?? firds.Lei;
         if (
             firdsIssuer != null
             && (
@@ -571,7 +812,8 @@ public class EquityMarketDirectoryImporter(
             throw new InvalidDataException(
                 "A receipt issuer requires the company FIRDS names beside a registrar GLEIF maps the ISIN to."
             );
-        var confirmedIssuer = subFund ?? receiptIssuer ?? firdsIssuer ?? issuer;
+        var confirmedIssuer =
+            resolution?.Winner ?? subFund ?? receiptIssuer ?? firdsIssuer ?? issuer;
         if (
             row.SourceUrl == null
             || product.SourceUrl != row.SourceUrl
@@ -583,10 +825,19 @@ public class EquityMarketDirectoryImporter(
             || (
                 exchangeTradedProduct
                     ? requestedLine
+                        || secondLineOf != null
                         || !EquityMarketDirectoryGate.IsExchangeTradedProductLine(
                             market,
                             row,
                             firds
+                        )
+                : secondLineOf != null
+                    ? requestedLine
+                        || !EquityMarketDirectoryGate.IsHeldSecondLine(
+                            market,
+                            row,
+                            firds,
+                            [secondLineOf]
                         )
                 : requestedLine
                     ? !EquityMarketDirectoryGate.IsRequestedLine(market, row, firds, firdsLines)
@@ -596,20 +847,38 @@ public class EquityMarketDirectoryImporter(
             throw new InvalidDataException(
                 "Directory identity sources disagree on the requested security."
             );
-        if (
+        var confirmedByBothSources =
+            !exchangeTradedProduct
+            && !requestedLine
+            && secondLineOf == null
+            && issuer.LegalEntityIdentifier != null
+            && issuer.LegalEntityIdentifier == firds.Lei;
+        inactiveIssuer =
             confirmedIssuer.LegalEntityIdentifier != null
             && (
                 confirmedIssuer.EntityStatus != "ACTIVE"
                 || confirmedIssuer.RegistrationStatus is not ("ISSUED" or "LAPSED")
-            )
-        )
-            throw new InvalidDataException("GLEIF issuer is not a current legal identity.");
+            );
         if (
             confirmedIssuer.LegalEntityIdentifier != null
             && issuerLei != null
             && confirmedIssuer.LegalEntityIdentifier != issuerLei
         )
-            throw new InvalidDataException("FIRDS and GLEIF disagree on the security's issuer.");
+            throw new InvalidDataException(
+                inactiveIssuer
+                    ? InactiveIssuerMessage
+                    : "FIRDS and GLEIF disagree on the security's issuer."
+            );
+        if (
+            secondLineOf?.LegalEntityIdentifier != null
+            && confirmedIssuer.LegalEntityIdentifier != null
+            && secondLineOf.LegalEntityIdentifier != confirmedIssuer.LegalEntityIdentifier
+        )
+            throw new InvalidDataException(
+                inactiveIssuer
+                    ? InactiveIssuerMessage
+                    : "GLEIF names another issuer than the company holding the security."
+            );
         var token = product.ReportedCurrency ?? row.ReportedCurrency;
         var quoted = EquityQuotationUnits.TryResolve(token, out var currency, out var multiplier);
         return new EquityDirectoryListingInput
@@ -618,25 +887,35 @@ public class EquityMarketDirectoryImporter(
             // A source keyed on its register's LEI is keyed on the one that decided, so the disputed LEI keeps naming only
             // the issuer it already names for the source.
             SourceIssuerIdentifier =
-                disputed != null && product.SourceIssuerIdentifier == firds.Lei
+                (disputed != null || resolution != null)
+                && product.SourceIssuerIdentifier == firds.Lei
                     ? issuerLei
                     : product.SourceIssuerIdentifier,
             // The write refuses the row unless the security still resolves to the issuer the evidence names.
             ProvenIssuerId = disputed?.IssuerId,
+            ProvenSecurityId = secondLineOf?.SecurityId,
+            SecondLine = secondLineOf != null,
             SourceSecurityIdentifier = row.SourceSecurityIdentifier,
             SourceListingIdentifier = row.SourceListingIdentifier,
+            TakeSuspendedRegisterTicker =
+                resolution == null
+                && sourceKey == EquityMarketCatalog.RegisterDirectorySource
+                && row.TakeSuspendedRegisterTicker,
             IssuerName = confirmedIssuer.LegalName ?? product.Name ?? row.Name,
             IssuerNameAliases = new[] { row.Name, product.Name }
                 .Concat(product.NameAliases)
                 .Where(name => !string.IsNullOrWhiteSpace(name))
                 .ToList(),
             LegalEntityIdentifier = confirmedIssuer.LegalEntityIdentifier,
+            ProvisionalIssuer = resolution != null,
+            ConfirmedIssuerByBothSources = confirmedByBothSources,
             // A fund issuer's GLEIF ISINs are its sibling funds (an umbrella lists every sub-fund), and a registrar's
             // are other companies' receipts, never this line's own securities, so such a line claims only its ISIN.
             RelatedIsins =
                 firdsIssuer == null
                 && subFund == null
                 && receiptIssuer == null
+                && resolution == null
                 && !exchangeTradedProduct
                     ? issuer.RelatedIsins
                     : [row.Isin],
@@ -646,13 +925,19 @@ public class EquityMarketDirectoryImporter(
             MarketCountryCode = market.CountryCode,
             // A row the home rule admitted may take its company's presentation from a line of its share in another
             // country, such as a requested line admitted before this home market joined the catalog.
-            HomeListing = !exchangeTradedProduct && !requestedLine,
+            HomeListing = !exchangeTradedProduct && !requestedLine && secondLineOf == null,
+            ListedOn =
+                sourceKey == EquityMarketCatalog.RegisterDirectorySource
+                && firds.FirstTradeDate is { } first
+                    ? DateOnly.FromDateTime(first)
+                    : null,
             ExtendedSessionMarketIdentifierCodes = [.. EquityMarketCatalog.ExtendedSessionCodes],
             MarketCurrencies = new(EquityMarketCatalog.MarketCurrencies, StringComparer.Ordinal),
             TradingCurrency = quoted ? currency : null,
             QuoteUnitMultiplier = quoted ? multiplier : null,
-            SecurityType = exchangeTradedProduct
-                ? EquityMarketDirectoryGate.ProductKind(row, firds.Cfi)
+            SecurityType =
+                exchangeTradedProduct ? EquityMarketDirectoryGate.ProductKind(row, firds.Cfi)
+                : secondLineOf != null ? null
                 : EquityMarketDirectoryGate.ShareKind(firds.Cfi),
             SourceUrl = product.SourceUrl.AbsoluteUri,
             PayloadJson = JsonSerializer.Serialize(
@@ -678,9 +963,22 @@ public class EquityMarketDirectoryImporter(
                     },
                     Issuer = issuer,
                     FirdsIssuer = firdsIssuer,
+                    IssuerDisagreement = resolution == null
+                        ? null
+                        : new
+                        {
+                            Lei = resolution.Winner.LegalEntityIdentifier,
+                            resolution.Reason,
+                            resolution.OtherIsin,
+                            resolution.RegisterIssuer,
+                            resolution.Corroboration,
+                            resolution.RepeatedDisagreement,
+                            FirdsIssuerDisagreement.MappingVersion,
+                        },
                     SubFund = subFund,
                     SubFundUmbrella = subFundUmbrella,
                     ReceiptIssuer = receiptIssuer,
+                    SecondLineOf = secondLineOf,
                     DisputedIssuerLine = disputed == null
                         ? null
                         : new

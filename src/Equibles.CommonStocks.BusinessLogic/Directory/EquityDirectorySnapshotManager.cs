@@ -81,9 +81,13 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
                 && row.IsDirectoryListed
                 && row.MarketCountryCode == input.MarketCountryCode
                 && input.MarketIdentifierCodes.Contains(row.MarketIdentifierCode)
+                // Only the share half admits second lines, so it ends one whose security is later classified as a product.
                 && (
-                    row.Security.SecurityType == EquitySecurityKind.ExchangeTradedFund
-                    || row.Security.SecurityType == EquitySecurityKind.ExchangeTradedNote
+                    !row.IsSecondLine
+                    && (
+                        row.Security.SecurityType == EquitySecurityKind.ExchangeTradedFund
+                        || row.Security.SecurityType == EquitySecurityKind.ExchangeTradedNote
+                    )
                 ) == input.ExchangeTradedProducts
             )
             .Include(row => row.Security)
@@ -108,17 +112,22 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
                         .ToListAsync(token)
                 ).ToHashSet()
                 : [];
+        var unanchored = await UnanchoredSecondLines(issuers, existing, input, token);
         var withdrawn = new List<Guid>();
         foreach (var listing in existing)
         {
-            if (listedElsewhere.Contains(listing.Id))
+            var stands = !unanchored.Contains(listing.Id);
+            if (stands && listedElsewhere.Contains(listing.Id))
                 continue;
             if (
-                retained != null
-                    ? retained.Contains(listing.Id)
-                    : current.Contains(
-                        (listing.Security.Isin, listing.MarketIdentifierCode, listing.Ticker)
-                    )
+                stands
+                && (
+                    retained != null
+                        ? retained.Contains(listing.Id)
+                        : current.Contains(
+                            (listing.Security.Isin, listing.MarketIdentifierCode, listing.Ticker)
+                        )
+                )
             )
                 continue;
             // Absence withdraws current capture eligibility; it supplies no effective delisting date.
@@ -149,14 +158,64 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
         return recordId;
     }
 
+    // The market's second lines that lost what admitted them: the ISIN they were admitted under, a code on the market's
+    // list, or the line of another market that holds their share. A line the company requested later still ends with its ISIN.
+    private static async Task<HashSet<Guid>> UnanchoredSecondLines(
+        EquityIssuerRepository issuers,
+        IEnumerable<EquityListing> existing,
+        EquityDirectorySnapshotInput input,
+        CancellationToken token
+    )
+    {
+        var seconds = existing
+            .Where(listing => listing.IsSecondLine || listing.SecondLineIsin != null)
+            .ToList();
+        if (seconds.Count == 0)
+            return [];
+        var securityIds = seconds.Select(listing => listing.EquitySecurityId).Distinct().ToList();
+        var anchored = (
+            await issuers
+                .GetSecondLineAnchors(input.MarketIdentifierCodes)
+                .Where(security => securityIds.Contains(security.Id))
+                .Select(security => security.Id)
+                .ToListAsync(token)
+        ).ToHashSet();
+        return seconds
+            .Where(listing =>
+                listing.SecondLineIsin == null
+                || listing.SecondLineIsin != listing.Security.Isin
+                || listing.IsSecondLine
+                    && (
+                        !input.SecondLineMarketIdentifierCodes.Contains(
+                            listing.MarketIdentifierCode,
+                            StringComparer.Ordinal
+                        ) || !anchored.Contains(listing.EquitySecurityId)
+                    )
+            )
+            .Select(listing => listing.Id)
+            .ToHashSet();
+    }
+
     /// <summary>
     /// Withdraws exactly one named line on evidence that speaks of it alone, for a market whose directory cannot be
     /// captured. The line ends as an absence from a capture ends it, undated, so the next capture that states it finds
     /// the same line and its history. Returns false, storing nothing, when no such line is listed.
     /// </summary>
-    public virtual async Task<bool> Withdraw(
+    public virtual Task<bool> Withdraw(
         EquityDirectoryWithdrawalInput input,
         CancellationToken token = default
+    ) => Withdraw(input, null, token);
+
+    public Task<bool> WithdrawRegisterClaim(
+        EquityDirectoryWithdrawalInput input,
+        Func<IServiceProvider, CancellationToken, Task<DateOnly?>> rereadEnd,
+        CancellationToken token = default
+    ) => Withdraw(input, rereadEnd ?? throw new ArgumentNullException(nameof(rereadEnd)), token);
+
+    private async Task<bool> Withdraw(
+        EquityDirectoryWithdrawalInput input,
+        Func<IServiceProvider, CancellationToken, Task<DateOnly?>> rereadEnd,
+        CancellationToken token
     )
     {
         ArgumentNullException.ThrowIfNull(input);
@@ -167,6 +226,8 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
             || string.IsNullOrWhiteSpace(input.MarketCountryCode)
             || string.IsNullOrWhiteSpace(input.MarketIdentifierCode)
             || string.IsNullOrWhiteSpace(input.Ticker)
+            || (rereadEnd != null) != input.EffectiveEnd.HasValue
+            || input.EffectiveEnd.HasValue != !string.IsNullOrWhiteSpace(input.ListingIdentifier)
             || !InternationalSecurityIdentifiers.IsValidIsin(input.Isin)
         )
             throw new InvalidDataException("A withdrawal must name one line and its evidence.");
@@ -180,21 +241,54 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
             throw new InvalidOperationException(
                 "A directory withdrawal requires an independent relational transaction."
             );
-        // The venue and symbol of an active line are unique, so at most one line answers.
-        var listing = await listings
+        var candidates = listings
             .GetAll()
-            .SingleOrDefaultAsync(
-                row =>
-                    row.Active
-                    && row.IsDirectoryListed
-                    && row.MarketCountryCode == input.MarketCountryCode
-                    && row.MarketIdentifierCode == input.MarketIdentifierCode
-                    && row.Ticker == input.Ticker
-                    && row.Security.Isin == input.Isin,
-                token
+            .Where(row =>
+                row.MarketCountryCode == input.MarketCountryCode
+                && row.MarketIdentifierCode == input.MarketIdentifierCode
+                && row.Ticker == input.Ticker
+                && row.Security.Isin == input.Isin
             );
+        // A suspended ticker can already have a new owner. Its old line still carries the register claim.
+        candidates =
+            rereadEnd == null
+                ? candidates.Where(row => row.Active && row.IsDirectoryListed)
+                : candidates.Where(row =>
+                    row.DelistedOn == null
+                    && !row.IsSecondLine
+                    && row.SourceIdentifiers.Any(claim =>
+                        claim.IsDirectoryListed
+                        && claim.Source == input.Source
+                        && claim.Identifier == input.ListingIdentifier
+                    )
+                );
+        var listing = await candidates.SingleOrDefaultAsync(token);
         if (listing == null)
             return false;
+        if (rereadEnd != null)
+        {
+            if (await rereadEnd(scope.ServiceProvider, token) != input.EffectiveEnd)
+                return false;
+            var claim = listing.SourceIdentifiers.SingleOrDefault(row =>
+                row.Source == input.Source && row.Identifier == input.ListingIdentifier
+            );
+            if (claim is not { IsDirectoryListed: true })
+                return false;
+            claim.IsDirectoryListed = false;
+            if (listing.SourceIdentifiers.Any(row => row.IsDirectoryListed))
+            {
+                await evidence.Append(
+                    input.Source,
+                    input.SourceRecordKey,
+                    input.PayloadJson,
+                    token
+                );
+                await issuers.SaveChanges();
+                await transaction.CommitAsync(token);
+                return true;
+            }
+            listing.DelistedOn = input.EffectiveEnd;
+        }
         await evidence.Append(input.Source, input.SourceRecordKey, input.PayloadJson, token);
         listing.Active = false;
         listing.IsDirectoryListed = false;
@@ -212,7 +306,7 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
 
     // A company whose presented line was withdrawn here moves to another line that can present it, or the live
     // directory would drop it. The withdrawal is not saved yet, so the rule reads the tracked graph, never the database.
-    private static async Task RepresentWithdrawnPresentations(
+    internal static async Task RepresentWithdrawnPresentations(
         EquityIssuerRepository issuers,
         IReadOnlyCollection<Guid> withdrawn,
         IReadOnlyCollection<string> extendedSessionCodes,

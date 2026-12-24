@@ -32,7 +32,8 @@ public static class EquityPresentationRule
 
     /// <summary>
     /// A line that can present a company: active, still in its directory, verified, a company share rather than an
-    /// exchange-traded product, on a regular session and on a market whose lines may present one.
+    /// exchange-traded product, on a regular session and on a market whose lines may present one. A second line
+    /// (<see cref="EquityListing.IsSecondLine"/>) never can, even when no other line of the company is left.
     /// </summary>
     public static bool IsEligible(
         EquitySecurity security,
@@ -40,6 +41,7 @@ public static class EquityPresentationRule
         IReadOnlyCollection<string> extendedSessionCodes
     ) =>
         IsHealthy(listing)
+        && !listing.IsSecondLine
         && security.SecurityType
             is not (EquitySecurityKind.ExchangeTradedFund or EquitySecurityKind.ExchangeTradedNote)
         && !extendedSessionCodes.Contains(listing.MarketIdentifierCode, StringComparer.Ordinal)
@@ -130,12 +132,14 @@ public static class EquityPresentationRule
     /// presentation. Returns whether it moved. A US presentation, another share's line and a line that cannot present
     /// are never moved or taken, and neither is a line outside the issuing country, so two home lines of one share in
     /// two countries never take the company from each other. The caller offers a line only in the pass that makes it
-    /// presentable, so a company already presented beside its home line stays where it is.
+    /// presentable, so a company already presented beside its home line stays where it is. A register home line
+    /// can also take over from a foreign line whose share's previous home line ended on this market.
     /// </summary>
     public static bool PresentHomeLine(
         EquityIssuer issuer,
         EquityListing home,
-        IReadOnlyCollection<string> extendedSessionCodes
+        IReadOnlyCollection<string> extendedSessionCodes,
+        bool registerLed = false
     )
     {
         var presented = Presented(issuer);
@@ -151,7 +155,18 @@ public static class EquityPresentationRule
             || !Lines(issuer)
                 .Any(line =>
                     ReferenceEquals(line.Listing, presented)
-                    && ReferenceEquals(line.Security, home.Security)
+                    && (
+                        ReferenceEquals(line.Security, home.Security)
+                        || registerLed
+                            && line.Security.Listings.Any(old =>
+                                old.DelistedOn != null
+                                && !old.IsSecondLine
+                                && old.MarketCountryCode == home.MarketCountryCode
+                                && old.SourceIdentifiers.Any(claim =>
+                                    claim.Source == EquityMarketCatalog.RegisterDirectorySource
+                                )
+                            )
+                    )
                 )
         )
             return false;

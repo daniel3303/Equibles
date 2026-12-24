@@ -26,6 +26,11 @@ public static class HoldingsBacktestCalculator
     // eight months as though they were still his book.
     public const int StaleTailDays = 150;
 
+    // How much of any one portfolio a partial result may leave out. A product decision about what
+    // still counts as the filer's return, not a measured threshold, so never raise it to make a
+    // filer pass. The assistant tool's description and the docs state it too.
+    public const decimal MaxLeftOutPercent = 0.05m;
+
     // Shift a 13F ReportDate forward to its rebalance date (+RebalanceDelayDays). A ReportDate
     // within RebalanceDelayDays of DateOnly.MaxValue would overflow the calendar, so cap the
     // shift at MaxValue instead of throwing — a far-future date then reads as out-of-window.
@@ -76,16 +81,41 @@ public static class HoldingsBacktestCalculator
     /// <summary>
     /// The simulation behind every overload, and the one production loaders call.
     /// <paramref name="seriesOf"/> is asked for each security of a portfolio; null means the
-    /// security has no series and is not bought.
+    /// security has no series and is not bought. With <paramref name="allowPartial"/>, a window
+    /// refused only for the splits of a trace of the holdings is simulated without them, and
+    /// <see cref="BacktestResult.LeftOut"/> says which.
     /// </summary>
     public static BacktestResult CalculateBySeries(
         IReadOnlyList<BacktestQuarterSnapshot> snapshots,
         DateOnly from,
         DateOnly to,
         Func<Guid, string, IBacktestPriceSeries> seriesOf,
-        IBacktestPriceSeries benchmark
+        IBacktestPriceSeries benchmark,
+        bool allowPartial = false
     )
     {
+        var complete = Simulate(snapshots, from, to, seriesOf, benchmark, out var crossings);
+        if (!allowPartial || LeaveOut(snapshots, crossings) is not { } reduced)
+            return complete;
+
+        // The same rules check what remains, and whatever they still refuse stays refused.
+        var partial = Simulate(reduced.Portfolios, from, to, seriesOf, benchmark, out _);
+        if (partial.Points.Count == 0)
+            return complete;
+        partial.LeftOut = reduced.LeftOut;
+        return partial;
+    }
+
+    private static BacktestResult Simulate(
+        IReadOnlyList<BacktestQuarterSnapshot> snapshots,
+        DateOnly from,
+        DateOnly to,
+        Func<Guid, string, IBacktestPriceSeries> seriesOf,
+        IBacktestPriceSeries benchmark,
+        out List<SplitCrossing> crossings
+    )
+    {
+        crossings = [];
         var result = new BacktestResult { StartDate = from, EndDate = to };
 
         if (from > to)
@@ -150,15 +180,15 @@ public static class HoldingsBacktestCalculator
             return result;
         }
 
-        var blockingSplits = FindBlockingSplits(
+        crossings = FindSplitCrossings(
             ordered.Skip(firstSnapshotIdx).Where(x => x.RebalanceDate <= to).ToList(),
             startDate,
             to,
             seriesOf,
             benchmark
         );
-        if (blockingSplits.Count > 0)
-            return UnavailableSplitWindow(result, blockingSplits);
+        if (crossings.Count > 0)
+            return UnavailableSplitWindow(result, BlockingSplits(crossings));
 
         var holdings = new List<(IBacktestPriceSeries Series, decimal Shares)>();
         var portfolioValue = InitialValue;
@@ -214,12 +244,12 @@ public static class HoldingsBacktestCalculator
     }
 
     /// <summary>
-    /// Every uncertified split the simulation would cross, oldest first. A purchase, a sale and the
-    /// benchmark are measured on their day, so a split counts from its effective date even while the
-    /// last close is an older one. The last portfolio is only kept, so what counts for it are the
-    /// closes it is valued at: until one follows the split, nothing was compared across it.
+    /// Every uncertified split the simulation would cross. A purchase, a sale and the benchmark are
+    /// measured on their day, so a split counts from its effective date even while the last close
+    /// is an older one. The last portfolio is only kept, so what counts for it are the closes it is
+    /// valued at: until one follows the split, nothing was compared across it.
     /// </summary>
-    private static List<BacktestBlockingSplit> FindBlockingSplits(
+    private static List<SplitCrossing> FindSplitCrossings(
         List<(BacktestQuarterSnapshot Snapshot, DateOnly RebalanceDate)> portfolios,
         DateOnly startDate,
         DateOnly to,
@@ -227,9 +257,9 @@ public static class HoldingsBacktestCalculator
         IBacktestPriceSeries benchmark
     )
     {
-        var crossed = benchmark
+        var crossings = benchmark
             .UncertifiedSplits(startDate, to)
-            .Select(split => split with { IsBenchmark = true })
+            .Select(split => new SplitCrossing(split with { IsBenchmark = true }, null, default))
             .ToList();
 
         for (var index = 0; index < portfolios.Count; index++)
@@ -237,10 +267,8 @@ public static class HoldingsBacktestCalculator
             var bought = index == 0 ? startDate : portfolios[index].RebalanceDate;
             DateOnly? sold =
                 index + 1 < portfolios.Count ? portfolios[index + 1].RebalanceDate : null;
-            var securities = portfolios[index]
-                .Snapshot.Positions.Where(p => p.IsCloneable)
-                .Select(p => new BacktestSecurityKey(p.CommonStockId, p.ListedTicker))
-                .Distinct();
+            var portfolio = portfolios[index].Snapshot;
+            var securities = portfolio.Positions.Where(p => p.IsCloneable).Select(KeyOf).Distinct();
             foreach (var security in securities)
             {
                 var series = seriesOf(security.CommonStockId, security.ListedTicker);
@@ -248,21 +276,105 @@ public static class HoldingsBacktestCalculator
                     continue;
                 var lastClose = series.CloseDateOn(to);
                 var heldUntil = sold ?? (lastClose > bought ? lastClose.Value : bought);
-                crossed.AddRange(series.UncertifiedSplits(bought, heldUntil));
+                crossings.AddRange(
+                    series
+                        .UncertifiedSplits(bought, heldUntil)
+                        .Select(split => new SplitCrossing(split, portfolio, security))
+                );
             }
         }
+        return crossings;
+    }
 
-        // A portfolio may hold the benchmark itself, whose split is then stated once, as its own.
-        return crossed
+    // Oldest first. A portfolio may hold the benchmark itself, whose split is then stated once, as
+    // its own.
+    private static List<BacktestBlockingSplit> BlockingSplits(List<SplitCrossing> crossings) =>
+        crossings
+            .Select(crossing => crossing.Split)
             .OrderBy(split => split.EffectiveDate)
             .ThenByDescending(split => split.IsBenchmark)
             .ThenBy(split => split.ListedTicker, StringComparer.Ordinal)
             .DistinctBy(split => (split.ListedTicker, split.EffectiveDate))
             .ToList();
+
+    /// <summary>
+    /// The portfolios without the holdings that would cross a split in them, or null when nothing
+    /// crosses one, the benchmark does, or the holdings are more than
+    /// <see cref="MaxLeftOutPercent"/> of what the clone could buy in a portfolio. The caller's own
+    /// positions stay unmarked, because other runs read them.
+    /// </summary>
+    private static (List<BacktestQuarterSnapshot> Portfolios, BacktestLeftOut LeftOut)? LeaveOut(
+        IReadOnlyList<BacktestQuarterSnapshot> snapshots,
+        List<SplitCrossing> crossings
+    )
+    {
+        if (crossings.Count == 0 || crossings.Exists(crossing => crossing.Split.IsBenchmark))
+            return null;
+
+        var crossingIn = crossings.ToLookup(
+            crossing => crossing.Portfolio,
+            crossing => crossing.Security
+        );
+        var maximumPercent = 0m;
+        var portfolios = new List<BacktestQuarterSnapshot>(snapshots.Count);
+        foreach (var snapshot in snapshots)
+        {
+            var securities = crossingIn[snapshot].ToHashSet();
+            if (securities.Count == 0)
+            {
+                portfolios.Add(snapshot);
+                continue;
+            }
+
+            decimal total = 0;
+            decimal leftOut = 0;
+            var positions = new List<BacktestPosition>(snapshot.Positions.Count);
+            foreach (var position in snapshot.Positions)
+            {
+                if (position.IsCloneable)
+                    total += position.Value;
+                if (!position.IsCloneable || !securities.Contains(KeyOf(position)))
+                {
+                    positions.Add(position);
+                    continue;
+                }
+                leftOut += position.Value;
+                positions.Add(
+                    new BacktestPosition
+                    {
+                        CommonStockId = position.CommonStockId,
+                        ListedTicker = position.ListedTicker,
+                        Shares = position.Shares,
+                        Value = position.Value,
+                        LeftOut = true,
+                    }
+                );
+            }
+
+            var percent = leftOut / total * 100m;
+            if (percent > MaxLeftOutPercent)
+                return null;
+            maximumPercent = Math.Max(maximumPercent, percent);
+            portfolios.Add(
+                new BacktestQuarterSnapshot
+                {
+                    ReportDate = snapshot.ReportDate,
+                    Positions = positions,
+                }
+            );
+        }
+
+        return (
+            portfolios,
+            new BacktestLeftOut(
+                BlockingSplits(crossings),
+                Math.Ceiling(maximumPercent * 100m) / 100m
+            )
+        );
     }
 
-    // No partial path either: publishing a shortened alpha would replace the requested experiment
-    // with a different one.
+    // The window is never shortened to end before the split: a shortened alpha would replace the
+    // requested experiment with a different one.
     private static BacktestResult UnavailableSplitWindow(
         BacktestResult result,
         List<BacktestBlockingSplit> blockingSplits
@@ -299,7 +411,7 @@ public static class HoldingsBacktestCalculator
         // several managers share discretion. Sibling classes never share a price series.
         var positions = snapshot
             .Positions.Where(p => p.IsCloneable)
-            .GroupBy(p => new BacktestSecurityKey(p.CommonStockId, p.ListedTicker))
+            .GroupBy(KeyOf)
             .Select(g => (Security: g.Key, Value: g.Sum(p => p.Value)))
             .ToList();
         var totalValue = positions.Sum(p => p.Value);
@@ -360,7 +472,7 @@ public static class HoldingsBacktestCalculator
                 total += position.Value;
                 if (position.IsCloneable)
                     longValue += position.Value;
-                else if (!position.IsOption)
+                else if (position.Unpriced && !position.IsOption)
                     unpricedValue += position.Value;
             }
 
@@ -448,5 +560,18 @@ public static class HoldingsBacktestCalculator
         return maxDrawdown;
     }
 
+    private static BacktestSecurityKey KeyOf(BacktestPosition position) =>
+        new(position.CommonStockId, position.ListedTicker);
+
     public readonly record struct BacktestSecurityKey(Guid CommonStockId, string ListedTicker);
+
+    /// <summary>
+    /// One uncertified split a simulation would cross, and the holding that would cross it in one
+    /// portfolio. The benchmark's own split belongs to no portfolio.
+    /// </summary>
+    private readonly record struct SplitCrossing(
+        BacktestBlockingSplit Split,
+        BacktestQuarterSnapshot Portfolio,
+        BacktestSecurityKey Security
+    );
 }

@@ -24,8 +24,9 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     // SEC has undocumented rolling-window rate limits beyond the 10 req/s rule; 5 req/s stays
     // comfortably under the documented ceiling while still leaving headroom before the 403
     // "Request Rate Threshold Exceeded" page (handled below via the penalty pause).
-    // No background reserve: a request sent behind others takes a slot only while none of them waits.
-    private static readonly RateLimiter RateLimiter = new(
+    // With no reserve, a background caller takes a slot only while no ordinary caller is waiting.
+    // The HTTP continuations run independently after admission.
+    private static readonly RateLimiter SharedRateLimiter = new(
         maxRequests: 5,
         timeWindow: TimeSpan.FromSeconds(1)
     );
@@ -41,6 +42,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     private static readonly TimeSpan DefaultRateLimitPause = TimeSpan.FromMinutes(10);
     private readonly TimeSpan _rateLimitPause;
 
+    private readonly RateLimiter _rateLimiter = SharedRateLimiter;
     private readonly HttpClient _httpClient;
     private readonly ILogger<SecEdgarClient> _logger;
     private readonly ISecRateLimitNotifier _rateLimitNotifier;
@@ -100,6 +102,19 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             int.TryParse(pauseSeconds, out var seconds) && seconds >= 0
                 ? TimeSpan.FromSeconds(seconds)
                 : DefaultRateLimitPause;
+        _archiveRequestsPerSecond = ReadArchiveRate(configuration);
+        _archiveMaxOutstanding = ReadArchiveMaxOutstanding(configuration);
+    }
+
+    internal SecEdgarClient(
+        RateLimiter rateLimiter,
+        HttpClient httpClient,
+        ILogger<SecEdgarClient> logger,
+        IConfiguration configuration
+    )
+        : this(httpClient, logger, configuration)
+    {
+        _rateLimiter = rateLimiter;
     }
 
     public async Task<List<CompanyInfo>> GetActiveCompanies()
@@ -448,6 +463,15 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         {
             _submissionsCache = new();
             _submissionsCacheMainUrl = url;
+        }
+    }
+
+    private void ForgetCachedSubmissions()
+    {
+        lock (_submissionsCacheLock)
+        {
+            _submissionsCache = new();
+            _submissionsCacheMainUrl = null;
         }
     }
 
@@ -1209,9 +1233,18 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         );
         cancellationToken = stopOrCaller.Token;
 
+        // Inside an archive slice every request, retries included, waits behind all others and
+        // under the background ceiling, whatever the caller asked for.
+        using var archive = ArchiveLane.Value?.Start(url, completionOption);
+        Task Pause(TimeSpan delay) =>
+            archive?.Pause(delay, cancellationToken) ?? Task.Delay(delay, cancellationToken);
+
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
         {
-            await RateLimiter.WaitAsync(urgent: !behindOthers, cancellationToken);
+            await (
+                archive?.Admit(_rateLimiter, cancellationToken)
+                ?? _rateLimiter.WaitAsync(urgent: !behindOthers, cancellationToken)
+            );
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
             HttpResponseMessage response;
@@ -1241,7 +1274,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                     attempt + 1,
                     MaxRetries
                 );
-                await Task.Delay(delay, cancellationToken);
+                await Pause(delay);
                 continue;
             }
             sw.Stop();
@@ -1258,7 +1291,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             // Skip while the limiter is still throttled: a request that was
             // already in flight when a sibling tripped a block can return 200
             // here, and announcing "cleared" then would be a false signal.
-            if (response.IsSuccessStatusCode && !RateLimiter.IsThrottled)
+            if (response.IsSuccessStatusCode && !_rateLimiter.IsThrottled)
             {
                 await _rateLimitNotifier.Reachable(url);
             }
@@ -1278,13 +1311,13 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 // Pause first so the limiter (the source of truth) reflects the
                 // block before we announce it — a concurrent success then sees
                 // IsThrottled and won't publish a premature "cleared".
-                RateLimiter.PauseFor(delay);
+                _rateLimiter.PauseFor(delay);
                 await _rateLimitNotifier.RateLimited(delay, url);
 
                 if (attempt < MaxRetries)
                 {
                     response.Dispose();
-                    await Task.Delay(delay, cancellationToken);
+                    await Pause(delay);
                     continue;
                 }
             }
@@ -1324,12 +1357,12 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                         MaxRetries
                     );
 
-                    RateLimiter.PauseFor(delay);
+                    _rateLimiter.PauseFor(delay);
                     await _rateLimitNotifier.RateLimited(delay, url);
                     if (attempt == MaxRetries || canRetryForbidden?.Invoke() == false)
                         return response;
                     response.Dispose();
-                    await Task.Delay(delay, cancellationToken);
+                    await Pause(delay);
                     continue;
                 }
             }
@@ -1348,7 +1381,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 );
 
                 response.Dispose();
-                await Task.Delay(delay, cancellationToken);
+                await Pause(delay);
                 continue;
             }
 
