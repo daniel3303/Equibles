@@ -117,9 +117,6 @@ public static class PerShareScale
         ),
     };
 
-    /// <summary>The earnings-per-share lines: figures per share even where a filer tags them in plain money.</summary>
-    public static IReadOnlyCollection<string> EarningsLines => Statements.Keys;
-
     /// <summary>
     /// True for a consolidated IFRS figure stated in money per share, whichever line it is. Boreo's FY2021 report tags
     /// its EPS in plain euros; a dividend so tagged can be the whole amount paid, so only earnings count without the

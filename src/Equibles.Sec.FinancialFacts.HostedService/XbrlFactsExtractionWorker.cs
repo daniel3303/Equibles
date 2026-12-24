@@ -102,7 +102,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         {
             Logger.LogWarning(
                 ex,
-                "Scan for European reports with misfiled per-share figures failed; will retry next cycle."
+                "Scan for European JSON reports with misfiled per-share figures failed; will retry next cycle."
             );
             await ErrorReporter.Report(
                 ErrorSource,
@@ -417,7 +417,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     )
                 )
             )
-            // The European reports whose stored per-share figures can carry a scale fault, once each.
+            // Every European inline report, and the JSON ones whose per-share figures another report contradicts, once
+            // each. They take their turn by date like everything else, so a new filing waits for one batch at most.
             || (
                 d.XbrlFactsVersion < XbrlFactExtractionService.PerShareScaleReplayVersion
                 && (
@@ -425,7 +426,14 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     || d.XbrlFactsAttemptVersion
                         < XbrlFactExtractionService.PerShareScaleReplayVersion
                 )
-                && perShareScale.Contains(d.Id)
+                && (
+                    (d.XbrlType == null || d.XbrlType == XbrlType.InlineIxbrl)
+                        && (
+                            d.DocumentType == DocumentType.EsefAnnualReport
+                            || d.DocumentType == DocumentType.EsefReport
+                        )
+                    || perShareScale.Contains(d.Id)
+                )
             )
             || checkpoints.Any(s =>
                 s.EquityIssuerId == d.EquityIssuerId

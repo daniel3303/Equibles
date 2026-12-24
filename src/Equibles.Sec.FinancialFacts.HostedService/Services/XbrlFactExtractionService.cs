@@ -113,11 +113,15 @@ public class XbrlFactExtractionService
     // Version 21: a European report's per-share figure filed with a scale of thousands or millions loses it once proven
     // wrong and is withheld until then (PerShareScaleGate), and a decimal separator the declared format does not have
     // is read as one. A text that fits its format in no single way gives no fact, and a European report's row an
-    // earlier read stored from it is withdrawn (UnreadableFigureGate). The replay is the European reports whose stored
-    // per-share figures show one of these faults (PerShareScaleReplay).
+    // earlier read stored from it is withdrawn (UnreadableFigureGate). The replay is every European inline report: a
+    // stored figure does not tell whether its text fitted its format. A JSON report has no such text, so of those only
+    // the ones another report contradicts (PerShareScaleReplay).
     public const int CurrentVersion = 21;
 
-    /// <summary>The version the reports <see cref="PerShareScaleReplay"/> picks were last re-read at.</summary>
+    /// <summary>
+    /// The version every European inline report, and the JSON ones <see cref="PerShareScaleReplay"/> picks, were last
+    /// re-read at.
+    /// </summary>
     public const int PerShareScaleReplayVersion = 21;
 
     /// <summary>The version the filings behind stored 12(b) rows with a split-truncated title were last re-read at.</summary>

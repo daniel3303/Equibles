@@ -200,77 +200,35 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
         (await Stored(scaled)).Should().BeEmpty();
     }
 
-    // Only what an earlier version read and stored with a fault's trace goes back, so a release that already read a
-    // report with this rule does not read it twice.
-    [Theory]
-    [InlineData("2290.00", 19, true)]
-    [InlineData("116", 19, true)]
-    [InlineData("1.16", 19, false)]
-    [InlineData("2290.00", XbrlFactExtractionService.PerShareScaleReplayVersion, false)]
-    public async Task Replay_PicksEarlierReadsWhoseStoredFigureShowsAFault(
-        string stored,
-        int version,
-        bool due
-    )
-    {
-        var report = await Seed(2025, Scaled().Build(Lei));
-        report.XbrlFactsVersion = version;
-        await StoreConcept();
-        await Store(report, 2025, decimal.Parse(stored), FinancialFactSource.CompanyFacts);
-        var json = await Seed(2024, Json(2024, stored), XbrlType.JsonXbrl);
-        await Store(json, 2024, decimal.Parse(stored), FinancialFactSource.CompanyFacts);
-
-        (await Due()).Should().Equal(due ? [report.Id] : []);
-    }
-
-    // Earnings are per share in plain euros too; a dividend so tagged can be the whole amount paid.
-    [Theory]
-    [InlineData(Eps, true)]
-    [InlineData("DividendsRecognisedAsDistributionsToOwnersPerShare", false)]
-    public async Task Replay_FigureInPlainMoney_IsPickedOnlyForEarnings(string tag, bool due)
-    {
-        var report = await Seed(2021, Scaled().Build(Lei));
-        await StoreConcept(tag);
-        await Store(report, 2021, 1_990_000m, FinancialFactSource.CompanyFacts, tag, "EUR");
-
-        (await Due()).Should().Equal(due ? [report.Id] : []);
-    }
-
-    // The worker reads a report whose type was never recorded as an inline one.
-    [Fact]
-    public async Task Replay_ReportWithoutARecordedType_IsPicked()
-    {
-        var report = await Seed(2025, Scaled().Build(Lei));
-        report.XbrlType = null;
-        await StoreConcept();
-        await Store(report, 2025, 2290m, FinancialFactSource.CompanyFacts);
-
-        (await Due()).Should().Equal(report.Id);
-    }
-
     // The list leaves out what the worker's own selection would pass over, or it would never empty.
     [Theory]
-    [InlineData(0, 0, false, true)]
-    [InlineData(Document.MaxXbrlFactsAttempts, 20, false, true)]
+    [InlineData(20, 0, 0, false, true)]
+    [InlineData(XbrlFactExtractionService.PerShareScaleReplayVersion, 0, 0, false, false)]
+    [InlineData(20, Document.MaxXbrlFactsAttempts, 20, false, true)]
     [InlineData(
+        20,
         Document.MaxXbrlFactsAttempts,
         XbrlFactExtractionService.PerShareScaleReplayVersion,
         false,
         false
     )]
-    [InlineData(0, 0, true, false)]
+    [InlineData(20, 0, 0, true, false)]
     public async Task Replay_ReportTheWorkerWouldNotRead_IsNotPicked(
+        int version,
         int attempts,
         int attemptVersion,
         bool archived,
         bool due
     )
     {
-        var report = await Seed(2025, Scaled().Build(Lei));
+        var right = await Seed(2024, Right().Build(Lei));
+        var report = await Seed(2025, Json(2024, "1470"), XbrlType.JsonXbrl);
         report.XbrlFactsAttempts = attempts;
         report.XbrlFactsAttemptVersion = attemptVersion;
+        report.XbrlFactsVersion = version;
         await StoreConcept();
-        await Store(report, 2025, 2290m, FinancialFactSource.CompanyFacts);
+        await Store(right, 2024, 1.47m, FinancialFactSource.FilingXbrl);
+        await Store(report, 2024, 1470m, FinancialFactSource.FilingXbrl);
         if (archived)
         {
             DbContext.Add(
