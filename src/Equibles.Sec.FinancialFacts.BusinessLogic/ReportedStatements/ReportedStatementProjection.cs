@@ -98,7 +98,10 @@ public sealed class ReportedStatementProjection(
         var left = mixed.Payload;
         var right = standalone.Payload;
         if (
-            !left.Columns.Select(ColumnIdentity).SequenceEqual(right.Columns.Select(ColumnIdentity))
+            mixed.ShareScale != standalone.ShareScale
+            || !left
+                .Columns.Select(ColumnIdentity)
+                .SequenceEqual(right.Columns.Select(ColumnIdentity))
         )
             return false;
 
