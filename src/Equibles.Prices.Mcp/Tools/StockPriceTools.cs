@@ -331,8 +331,8 @@ public class StockPriceTools
 
                 var result = StartTable(
                     "Latest prices:",
-                    "| Ticker | Date | Close | Change | Change % | Volume | 52W High | 52W Low | Off High | Above Low | 52W High Date | 52W Low Date |",
-                    "|--------|------|-------|--------|----------|--------|----------|---------|----------|-----------|---------------|--------------|"
+                    "| Ticker | Date | Close | Change | Change % | Volume | 52W High | 52W Low | Off High (% of High) | Above Low (% of Low) | 52W High Date | 52W Low Date |",
+                    "|--------|------|-------|--------|----------|--------|----------|---------|----------------------|----------------------|---------------|--------------|"
                 );
 
                 // Set when at least one ticker's change columns were withheld because its

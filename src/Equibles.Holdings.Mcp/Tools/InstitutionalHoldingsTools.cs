@@ -102,6 +102,7 @@ public class InstitutionalHoldingsTools
     private readonly MarketActivityShareRestater _marketActivityShareRestater;
     private readonly InstitutionPortfolioSummaryProvider _summaryProvider;
     private readonly HolderMixReader _holderMixReader;
+    private readonly QuarterFilersReader _quarterFilers;
     private readonly FundOwnershipReader _fundOwnershipReader;
     private readonly McpToolRunner _runner;
 
@@ -142,10 +143,12 @@ public class InstitutionalHoldingsTools
         HolderBeneficialOwnershipReader holderBeneficialOwnershipReader = null,
         IInstitutionLinkBuilder institutionLinkBuilder = null,
         IRetiredTickerSource retiredTickers = null,
-        FundSeriesRepository fundSeriesRepository = null
+        FundSeriesRepository fundSeriesRepository = null,
+        QuarterFilersReader quarterFilers = null
     )
     {
         _fundSeriesRepository = fundSeriesRepository;
+        _quarterFilers = quarterFilers ?? new QuarterFilersReader(holdingRepository);
         _retiredTickers = retiredTickers;
         _strategyStatements = strategyStatements?.FirstOrDefault();
         _holderSignalsReader = holderSignalsReader;
@@ -902,7 +905,8 @@ public class InstitutionalHoldingsTools
                 selected.Select(row => row.ReportDate).ToList(),
                 splits,
                 exactListingScope ? listedTicker : null,
-                anchor is { IsCombined: true } ? anchor.ReportDate : null
+                anchor is { IsCombined: true } ? anchor.ReportDate : null,
+                readFilers: _quarterFilers.Read
             );
             var withheld = await HoldingsComparisonCoverage.WithheldFilersByQuarter(
                 _holdingRepository,
@@ -2050,7 +2054,8 @@ public class InstitutionalHoldingsTools
                     _holdingRepository,
                     activity,
                     targetDate,
-                    previousDate.Value
+                    previousDate.Value,
+                    readFilers: _quarterFilers.Read
                 )
                 : null;
 

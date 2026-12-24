@@ -8,6 +8,14 @@ using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Extensions;
 using Equibles.Holdings.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
+using QuarterFilersRead = System.Func<
+    System.Collections.Generic.IReadOnlyCollection<System.DateOnly>,
+    System.Threading.CancellationToken,
+    System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<
+        System.DateOnly,
+        Equibles.Holdings.BusinessLogic.Models.QuarterFilers
+    >>
+>;
 
 namespace Equibles.Holdings.BusinessLogic;
 
@@ -227,7 +235,8 @@ public static class HoldingsComparisonCoverage
         IReadOnlyList<StockSplit> splits,
         string listedTicker = null,
         DateOnly? combinedReportDate = null,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        QuarterFilersRead readFilers = null
     )
     {
         var ordered = dates.Distinct().Order().ToArray();
@@ -282,7 +291,13 @@ public static class HoldingsComparisonCoverage
         var byDate = shares
             .Keys.GroupBy(key => key.ReportDate)
             .ToDictionary(g => g.Key, g => g.Select(key => key.InstitutionalHolderId).ToHashSet());
-        var resolved = await CompareQuarters(repository, ordered, byDate, cancellationToken);
+        var resolved = await CompareQuarters(
+            repository,
+            ordered,
+            byDate,
+            cancellationToken,
+            readFilers
+        );
         var compared = resolved.ToDictionary(
             entry => entry.Key,
             entry =>
@@ -302,13 +317,16 @@ public static class HoldingsComparisonCoverage
     /// the holders of the stock on either side with no observed 13F on the other side, and the
     /// succession groups compared across a CIK change. Keyed by the later quarter.
     /// </summary>
+    /// <param name="readFilers">
+    /// <see cref="QuarterFilersReader.Read"/>, to share the quarters' filers between requests; without it they are read
+    /// for this call alone.
+    /// </param>
     public static async Task<Dictionary<DateOnly, HoldingsComparisonStatus>> CompareQuarters(
         InstitutionalHoldingRepository repository,
         IReadOnlyList<DateOnly> ordered,
         IReadOnlyDictionary<DateOnly, HashSet<Guid>> holdersByDate,
         CancellationToken cancellationToken = default,
-        Func<DateOnly[], CancellationToken, Task<List<QuarterFilingEvidence>>> readFilingEvidence =
-            null
+        QuarterFilersRead readFilers = null
     )
     {
         var pending = new List<HoldingsComparisonStatus>();
@@ -325,7 +343,7 @@ public static class HoldingsComparisonCoverage
                 )
             );
         }
-        return await Resolve(repository, pending, cancellationToken, readFilingEvidence);
+        return await Resolve(repository, pending, cancellationToken, readFilers);
     }
 
     // Sums each side over filers with an observed 13F in both quarters. The combined view
@@ -430,7 +448,8 @@ public static class HoldingsComparisonCoverage
         IReadOnlyCollection<HolderStockActivity> activity,
         DateOnly current,
         DateOnly previous,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        QuarterFilersRead readFilers = null
     )
     {
         var pending = Compare(
@@ -445,7 +464,7 @@ public static class HoldingsComparisonCoverage
                 .Select(row => row.InstitutionalHolderId)
                 .ToHashSet()
         );
-        return (await Resolve(repository, [pending], cancellationToken))[current];
+        return (await Resolve(repository, [pending], cancellationToken, readFilers))[current];
     }
 
     private static HoldingsComparisonStatus Compare(
@@ -465,8 +484,7 @@ public static class HoldingsComparisonCoverage
         InstitutionalHoldingRepository repository,
         IReadOnlyList<HoldingsComparisonStatus> pending,
         CancellationToken cancellationToken,
-        Func<DateOnly[], CancellationToken, Task<List<QuarterFilingEvidence>>> readFilingEvidence =
-            null
+        QuarterFilersRead readFilers
     )
     {
         // Read evidence for every missing side in one command; per-quarter reads amplify
@@ -497,34 +515,24 @@ public static class HoldingsComparisonCoverage
             .SelectMany(p => new[] { p.PreviousReportDate, p.ReportDate })
             .Distinct()
             .ToArray();
-        var filedAny = new HashSet<(DateOnly ReportDate, Guid HolderId)>();
-        var filedEvidence = new HashSet<(DateOnly ReportDate, Guid HolderId)>();
-        if (filingDates.Length > 0)
-        {
-            // One index-only read of the quarters' 13F rollups confirms almost every filer that
-            // actually reported (avoiding hundreds of probes into the positions table) and lets
-            // live-succession filtering run in memory instead of per-pair anti-joins.
-            var evidence =
-                readFilingEvidence == null
-                    ? await repository
-                        .Get13FFilingEvidence(filingDates)
-                        .ToListAsync(cancellationToken)
-                    : await readFilingEvidence(filingDates, cancellationToken);
-            foreach (var row in evidence)
-            {
-                var key = (row.ReportDate, row.InstitutionalHolderId);
-                filedAny.Add(key);
-                if (row.HasFiledEvidence)
-                    filedEvidence.Add(key);
-            }
-        }
-        var remaining = requested
-            .Where(p => !filedEvidence.Contains((p.ReportDate, p.InstitutionalHolderId)))
-            .ToList();
+        // One index-only read of the quarters' 13F rollups confirms almost every filer that
+        // actually reported (avoiding hundreds of probes into the positions table) and lets
+        // live-succession filtering run in memory instead of per-pair anti-joins.
+        var filers =
+            filingDates.Length == 0
+                ? new Dictionary<DateOnly, QuarterFilers>()
+                : await (readFilers ?? new QuarterFilersReader(repository).Read)(
+                    filingDates,
+                    cancellationToken
+                );
+        bool HasFiledEvidence(HoldingsFilingPresence presence) =>
+            filers.TryGetValue(presence.ReportDate, out var quarter)
+            && quarter.HasFiledEvidence(presence.InstitutionalHolderId);
+        var remaining = requested.Where(p => !HasFiledEvidence(p)).ToList();
         var query = EvidenceQuery(repository, remaining);
         var observed = query == null ? [] : await query.ToListAsync(cancellationToken);
         var byDate = requested
-            .Where(p => filedEvidence.Contains((p.ReportDate, p.InstitutionalHolderId)))
+            .Where(HasFiledEvidence)
             .Concat(observed)
             .ToLookup(p => p.ReportDate, p => p.InstitutionalHolderId);
         var resolved = pending
@@ -540,7 +548,7 @@ public static class HoldingsComparisonCoverage
                 }
             )
             .ToList();
-        var successions = await Successions(repository, resolved, filedAny, cancellationToken);
+        var successions = await Successions(repository, resolved, filers, cancellationToken);
         var confidential = await ConfidentialFilers(repository, resolved, cancellationToken);
         return resolved.ToDictionary(
             p => p.ReportDate,
@@ -588,7 +596,7 @@ public static class HoldingsComparisonCoverage
     private static async Task<ILookup<DateOnly, HoldingsSuccessionGroup>> Successions(
         InstitutionalHoldingRepository repository,
         IReadOnlyList<HoldingsComparisonStatus> resolved,
-        HashSet<(DateOnly ReportDate, Guid HolderId)> filedAny,
+        IReadOnlyDictionary<DateOnly, QuarterFilers> filers,
         CancellationToken cancellationToken
     )
     {
@@ -616,7 +624,7 @@ public static class HoldingsComparisonCoverage
                     SuccessorGroupValue = succession.SuccessorGroupValue,
                 })
                 .ToListAsync(cancellationToken)
-        ).Where(pair => !filedAny.Contains((pair.SuccessorFirstReportDate, pair.PredecessorHolderId))).ToList();
+        ).Where(pair => !filers[pair.SuccessorFirstReportDate].HasFiled(pair.PredecessorHolderId)).ToList();
         return HoldingsSuccessionGroups.Build(pairs).ToLookup(group => group.ReportDate);
     }
 

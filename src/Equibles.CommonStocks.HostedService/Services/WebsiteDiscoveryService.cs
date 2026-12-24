@@ -991,7 +991,7 @@ public class WebsiteDiscoveryService : IImporter
         if (!url.Contains("://", StringComparison.Ordinal))
             url = "https://" + url;
         return Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Host.Contains('.')
-            ? RegistrableDomain.Of(uri.Host.ToLowerInvariant())
+            ? RegistrableDomain.Of(uri.Host)
             : null;
     }
 
