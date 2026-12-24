@@ -788,8 +788,9 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         if (balanceSheetConceptIds.Count == 0)
             return null;
         // A sheet dated after the count belongs to a report of a later period. A row dated after the report's own
-        // period is a subsequent event.
-        var report = await _financialFactRepository
+        // period is a subsequent event. Whether the filing was read is picked from the issuer's few rows: as a filter it
+        // draws the planner to the version index, and so through every filing read since the version changed.
+        var reports = await _financialFactRepository
             .GetByIssuerId(stock.Id)
             .Where(f =>
                 balanceSheetConceptIds.Contains(f.FinancialConceptId)
@@ -800,8 +801,6 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                 && f.FiledDate > cover.Filed
                 && (f.Form == DocumentType.TenQ || f.Form == DocumentType.TenK)
                 && f.PeriodEnd <= f.Document.ReportingForDate
-                && f.Document.XbrlFactsVersion >= XbrlFilingRead.CoverCountVersion
-                && f.Document.XbrlUncompressedSize <= XbrlFilingRead.MaxParseableEnvelopeBytes
             )
             .OrderByDescending(f => f.PeriodEnd)
             .ThenByDescending(f => f.FiledDate)
@@ -811,8 +810,11 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                 f.PeriodEnd,
                 f.FiledDate,
                 f.Form,
+                IsRead = f.Document.XbrlFactsVersion >= XbrlFilingRead.CoverCountVersion
+                    && f.Document.XbrlUncompressedSize <= XbrlFilingRead.MaxParseableEnvelopeBytes,
             })
-            .FirstOrDefaultAsync(cancellationToken);
+            .ToListAsync(cancellationToken);
+        var report = reports.FirstOrDefault(candidate => candidate.IsRead);
         if (report == null)
             return null;
 
