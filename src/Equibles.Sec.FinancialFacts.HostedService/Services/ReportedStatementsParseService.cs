@@ -194,11 +194,7 @@ public class ReportedStatementsParseService
             return null;
         if (ownership.Role == FilingRegistrantRole.CoRegistrant)
         {
-            var own = RegistrantOwnership.OwnFigures(
-                facts.Where(fact => !fact.HasUnparsedContext),
-                ownership.Member,
-                issuer.Cik
-            );
+            var own = RegistrantOwnership.OwnFigures(facts, ownership.Member, issuer.Cik);
             if (!RegistrantOwnership.StatesBalanceSheet(own, document.ReportingForDate))
                 return null;
         }

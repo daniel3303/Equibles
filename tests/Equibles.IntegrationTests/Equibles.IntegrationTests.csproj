@@ -6,6 +6,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <None
+      Include="../Equibles.UnitTests/TestAssets/ReportedStatements/combined/*.gz"
+      Link="TestAssets/ReportedStatements/combined/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
     <None Update="Mcp/Fixtures/RevenueBreakdown/*" CopyToOutputDirectory="PreserveNewest" />
     <Content
       Include="../Equibles.UnitTests/TestAssets/Holdings/13f-zero-position-submission.txt"

@@ -29,6 +29,8 @@ public sealed class ReportedStatementProjection(
             return false;
 
         var rows = new List<ReportedStatementRow>();
+        var starts = new DateOnly?[columns.Count];
+        var conflictingStarts = new bool[columns.Count];
         RFileHeading previousHeading = null;
         for (var index = 0; index < payload.Rows.Count; index++)
         {
@@ -61,15 +63,19 @@ public sealed class ReportedStatementProjection(
             source.Values =
                 source.Values.Count == payload.Columns.Count
                     ? columns
-                        .Select(column =>
-                            ProvenValue(
-                                source,
-                                column,
-                                payload.Columns[column],
-                                statement.ShareScale,
-                                detail,
-                                heading
-                            )
+                        .Select(
+                            (column, position) =>
+                                AcceptCell(
+                                    position,
+                                    ProvenCell(
+                                        source,
+                                        column,
+                                        payload.Columns[column],
+                                        statement.ShareScale,
+                                        detail,
+                                        heading
+                                    )
+                                )
                         )
                         .ToList()
                     : columns.Select(_ => (decimal?)null).ToList();
@@ -80,7 +86,7 @@ public sealed class ReportedStatementProjection(
         var face = rows.Where(row => row.PresentationContext == null).ToList();
         var provenColumns = Enumerable
             .Range(0, columns.Count)
-            .Where(index => face.Any(row => row.Values[index] != null))
+            .Where(index => !conflictingStarts[index] && face.Any(row => row.Values[index] != null))
             .ToList();
         if (provenColumns.Count == 0)
             return false;
@@ -89,8 +95,22 @@ public sealed class ReportedStatementProjection(
             row.Values = provenColumns.Select(index => row.Values[index]).ToList();
         payload.Rows = rows;
         payload.Columns = provenColumns.Select(index => payload.Columns[columns[index]]).ToList();
+        for (var index = 0; index < provenColumns.Count; index++)
+            payload.Columns[index].ProvenPeriodStart = starts[provenColumns[index]];
         RFileStatementParser.SetPrimaryPeriod(statement, payload.Columns);
         return true;
+
+        decimal? AcceptCell(int column, (decimal Value, DateOnly Start)? cell)
+        {
+            if (cell is not { } proven)
+                return null;
+            // A rendered date is shared by the whole column. Conflicting instance starts
+            // make its span ambiguous even where every individual cell is attributable.
+            if (starts[column] is { } start && start != proven.Start)
+                conflictingStarts[column] = true;
+            starts[column] = proven.Start;
+            return proven.Value;
+        }
     }
 
     public static bool IsCoveredBy(RFileStatement mixed, RFileStatement standalone)
@@ -116,9 +136,17 @@ public sealed class ReportedStatementProjection(
             );
     }
 
-    private static (DateOnly?, string, string, long?, long?) ColumnIdentity(
+    private static (DateOnly?, DateOnly?, string, string, long?, long?) ColumnIdentity(
         ReportedStatementColumn column
-    ) => (column.PeriodEnd, column.Duration, column.Currency, column.Scale, column.PerShareScale);
+    ) =>
+        (
+            column.ProvenPeriodStart,
+            column.PeriodEnd,
+            column.Duration,
+            column.Currency,
+            column.Scale,
+            column.PerShareScale
+        );
 
     private static string MemberReference(string member, IReadOnlyCollection<ParsedXbrlFact> facts)
     {
@@ -154,7 +182,7 @@ public sealed class ReportedStatementProjection(
             _ => false,
         };
 
-    private decimal? ProvenValue(
+    private (decimal Value, DateOnly Start)? ProvenCell(
         ReportedStatementRow row,
         int index,
         ReportedStatementColumn column,
@@ -189,7 +217,7 @@ public sealed class ReportedStatementProjection(
                 && fact.Unit == candidates[0].Unit
                 && ProvesContext(fact, detail)
             )
-            ? value
+            ? (value, candidates[0].PeriodStart)
             : null;
     }
 

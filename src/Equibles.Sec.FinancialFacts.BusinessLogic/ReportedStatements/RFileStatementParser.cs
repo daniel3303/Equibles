@@ -51,7 +51,8 @@ public static class RFileStatementParser
         RegexOptions.Compiled | RegexOptions.IgnoreCase
     );
 
-    internal const string LegalEntityReferencePrefix = "defref_dei_LegalEntityAxis=";
+    internal const string LegalEntityReferencePrefix =
+        ReportedStatementRow.LegalEntityReferencePrefix;
 
     private static readonly Regex DurationMonthsPattern = new(
         @"(\d+)\s+Month",
@@ -672,7 +673,11 @@ public static class RFileStatementParser
         var maxEnd = dated.Max(x => x.End.Value);
         var primary = dated
             .Where(x => x.End.Value == maxEnd)
-            .OrderBy(x => DurationDays(x.Column.Duration))
+            .OrderBy(x =>
+                x.Column.ProvenPeriodStart is { } start
+                    ? x.End.Value.DayNumber - start.DayNumber
+                    : DurationDays(x.Column.Duration)
+            )
             .First();
 
         var end = primary.End.Value;
@@ -681,7 +686,7 @@ public static class RFileStatementParser
         result.PrimaryIsInstant = primary.Column.IsInstant || durationDays == 0;
         result.PrimaryPeriodStart = result.PrimaryIsInstant
             ? end
-            : DurationStart(end, primary.Column.Duration);
+            : primary.Column.ProvenPeriodStart ?? DurationStart(end, primary.Column.Duration);
         result.Currency ??= primary.Column.Currency;
         // Statement.Scale remains compatibility/display metadata. Current consumers bind to
         // Column.Scale; zero records that the primary column's scale was ambiguous.

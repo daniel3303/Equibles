@@ -13,6 +13,9 @@ public class ReportedStatementColumn
     /// <summary>The parsed period end carried by <see cref="Label"/>.</summary>
     public DateOnly? PeriodEnd { get; set; }
 
+    /// <summary>The start shared by the instance facts that prove this projected column.</summary>
+    public DateOnly? ProvenPeriodStart { get; set; }
+
     /// <summary>
     /// The column's proven ISO monetary unit: explicit header currency first, otherwise the title's
     /// single unambiguous currency. Null is ambiguous and consumers must fail closed.

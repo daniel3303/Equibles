@@ -147,6 +147,50 @@ public class ReportedStatementProjectionTests
         ReportedStatementProjection.IsCoveredBy(second, first).Should().Be(expected);
     }
 
+    [Fact]
+    public void Keep_MixedStartsCannotShareOneColumnAndDeduplicationUsesTheProvenStart()
+    {
+        const string html = """
+            <table class="report">
+              <tr><th class="tl">Statements of Income - USD ($)</th>
+                <th class="th">3 Months Ended</th></tr>
+              <tr><th class="th">Jun. 30, 2026</th></tr>
+              <tr class="re"><td class="pl">
+                <a onclick="Show.showAR( this, 'defref_us-gaap_Revenues', window );">Revenue</a>
+              </td><td class="num">500</td></tr>
+              <tr class="ro"><td class="pl">
+                <a onclick="Show.showAR( this, 'defref_us-gaap_NetIncomeLoss', window );">Net income</a>
+              </td><td class="num">125</td></tr>
+            </table>
+            """;
+        ParsedXbrlFact Fact(string tag, int start, decimal value) =>
+            new()
+            {
+                Taxonomy = "us-gaap",
+                Tag = tag,
+                PeriodStart = new DateOnly(2026, 4, start),
+                PeriodEnd = new DateOnly(2026, 6, 30),
+                Unit = "USD",
+                Value = value,
+                ConsolidatedCik = "1234",
+            };
+        var claim = new RegistrantClaim(FilingRegistrantRole.Filer, null, true);
+        ReportedStatementProjection Projection(int revenueStart, int incomeStart) =>
+            new(
+                claim,
+                "1234",
+                [Fact("Revenues", revenueStart, 500m), Fact("NetIncomeLoss", incomeStart, 125m)]
+            );
+
+        Projection(1, 4).Keep(RFileStatementParser.Parse(html)).Should().BeFalse();
+        var first = RFileStatementParser.Parse(html);
+        var second = RFileStatementParser.Parse(html);
+        Projection(1, 1).Keep(first).Should().BeTrue();
+        Projection(4, 4).Keep(second).Should().BeTrue();
+        second.PrimaryPeriodStart.Should().Be(new DateOnly(2026, 4, 4));
+        ReportedStatementProjection.IsCoveredBy(second, first).Should().BeFalse();
+    }
+
     private static (RFileStatement Statement, bool Kept) ProjectFilerShareStatement(
         string note,
         long shares

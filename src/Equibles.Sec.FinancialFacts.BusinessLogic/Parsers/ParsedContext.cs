@@ -17,4 +17,15 @@ internal record struct ParsedContext(
     // The SEC-scheme entity CIK of any context, dimensioned or not; ConsolidatedCik is set only unqualified.
     string FilerCik = null,
     bool HasUnparsedContext = false
-);
+)
+{
+    // Repeated IDs cannot establish an identity, even when one occurrence has no usable period.
+    internal readonly ParsedContext WithoutIdentity() =>
+        this with
+        {
+            ConsolidatedCik = null,
+            ConsolidatedLei = null,
+            FilerCik = null,
+            HasUnparsedContext = true,
+        };
+}

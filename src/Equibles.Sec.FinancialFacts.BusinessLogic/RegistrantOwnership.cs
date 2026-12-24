@@ -87,6 +87,7 @@ public static class RegistrantOwnership
         if (member == null)
             return [];
         return facts
+            .Where(fact => !fact.HasUnparsedContext)
             .Select(fact =>
                 (
                     Fact: fact,

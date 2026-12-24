@@ -1,11 +1,17 @@
+using System.Text;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Media.BusinessLogic;
 using Equibles.Media.Data.Models;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.ReportedStatements;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.HostedService;
+using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Newtonsoft.Json;
+using NSubstitute;
 using MediaFile = Equibles.Media.Data.Models.File;
 
 namespace Equibles.IntegrationTests.Sec;
@@ -13,6 +19,91 @@ namespace Equibles.IntegrationTests.Sec;
 [Collection(ParadeDbCollection.Name)]
 public class ReportedStatementOwnershipTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
 {
+    [Fact]
+    public async Task LegacySingleCopy_RecognizesTheStoredEntityHeadingAndReplaysLocalBundleOnce()
+    {
+        var files = new[] { "FilingSummary.xml", "R4.htm", "R10.htm" }.ToDictionary(
+            name => name,
+            name => Encoding.UTF8.GetString(GzipCompressor.Decompress(Recorded(name)))
+        );
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "FIRST", Cik: "827052");
+        var envelope = new MediaFile
+        {
+            StorageProvider = StorageProvider.FileSystem,
+            RelativePath = "xbrl/cover.gz",
+        };
+        var bundle = new MediaFile
+        {
+            StorageProvider = StorageProvider.FileSystem,
+            RelativePath = "xbrl/statements.gz",
+        };
+        var document = new Document
+        {
+            Issuer = issuer,
+            Content = envelope,
+            XbrlContent = envelope,
+            ReportedStatementsContent = bundle,
+            AccessionNumber = "0000827052-26-000059",
+            DocumentType = DocumentType.TenQ,
+            ReportingDate = new DateOnly(2026, 7, 30),
+            ReportingForDate = new DateOnly(2026, 6, 30),
+            ReportedStatementsStatus = XbrlCaptureStatus.Captured,
+            ReportedStatementsParseVersion = Document.ReportedStatementsParserVersion,
+            ReportedStatementsParseAttemptVersion = Document.ReportedStatementsParserVersion,
+        };
+        var legacy = RFileStatementParser.Parse(files["R10.htm"]);
+        legacy
+            .Payload.Rows.Where(row => row.Concept == "Assets")
+            .Select(row => row.Values[0])
+            .Should()
+            .Equal(96_171m, 96_018m);
+        DbContext.AddRange(
+            document,
+            new IssuerCoverStatement
+            {
+                Document = document,
+                EquityIssuerId = issuer.Id,
+                AccessionNumber = document.AccessionNumber,
+                Form = document.DocumentType,
+                RegistrantRole = FilingRegistrantRole.Filer,
+            },
+            new ReportedFinancialStatement
+            {
+                Document = document,
+                EquityIssuerId = issuer.Id,
+                AccessionNumber = document.AccessionNumber,
+                Form = document.DocumentType,
+                RoleUri = "balance",
+                Payload = JsonConvert.SerializeObject(legacy.Payload),
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        var statements = new ReportedFinancialStatementRepository(DbContext);
+        var ownership = statements.GetOwnership(DbContext.Set<Document>());
+        IQueryable<Document> Due() => ReportedStatementsParseWorker.DueOwnership(ownership);
+        (await statements.GetAll().CountAsync()).Should().Be(0);
+        (await Due().Select(row => row.Id).ToListAsync()).Should().Equal(document.Id);
+
+        var blobs = Substitute.For<IFileManager>();
+        blobs.GetContent(bundle).Returns(ReportedStatementsBundle.Pack(files).Compressed);
+        blobs.GetContent(envelope).Returns(Recorded("cover.htm"));
+        var service = new ReportedStatementsParseService(statements, blobs);
+        (await service.Parse(document, CancellationToken.None)).Should().Be(1);
+        ReportedStatementsParseWorker.CompleteCurrentParserAttempt(document);
+        await DbContext.SaveChangesAsync();
+
+        var visible = await statements.GetAll().SingleAsync();
+        visible.ReportFileName.Should().Be("R4.htm");
+        visible.Payload.Should().Contain("96171").And.NotContain("96018");
+        (await Due().CountAsync()).Should().Be(0);
+    }
+
+    private static byte[] Recorded(string name) =>
+        System.IO.File.ReadAllBytes(
+            Path.Combine("TestAssets", "ReportedStatements", "combined", name + ".gz")
+        );
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

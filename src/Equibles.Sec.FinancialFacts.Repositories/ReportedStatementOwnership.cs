@@ -1,7 +1,10 @@
+using System.Text.Json;
 using Equibles.Data;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
+using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.FinancialFacts.Repositories;
 
@@ -10,8 +13,12 @@ public sealed class ReportedStatementOwnership
 {
     // A render can establish that a filing is shared before its cover establishes whose figures it holds.
     public const string AwaitingCover = "waiting";
-    private const string FilerKey = "1:filer:";
-    private const string MemberKey = "1:member:";
+    private const string FilerKey = "2:filer:";
+    private const string MemberKey = "2:member:";
+    private const string LegacyEntityHeadingPath =
+        "$.Rows[*].PresentationContext ? (@ starts with \""
+        + ReportedStatementRow.LegalEntityReferencePrefix
+        + "\")";
 
     public Document Document { get; init; }
     public bool RequiresProof { get; init; }
@@ -27,6 +34,17 @@ public sealed class ReportedStatementOwnership
     {
         var covers = db.Set<IssuerCoverStatement>();
         var stored = db.Set<ReportedFinancialStatement>();
+        // The old parser captured SEC entity handles in its JSON. Probe by DocumentId
+        // so an already parsed singleton can be repaired without reopening ordinary bundles.
+        IQueryable<ReportedFinancialStatement> legacyShared = db.Database.IsNpgsql()
+            ? stored.FromSqlInterpolated(
+                $"""
+                SELECT * FROM "ReportedFinancialStatement"
+                WHERE "OwnershipKey" IS NULL
+                  AND "Payload" @? CAST({LegacyEntityHeadingPath} AS jsonpath)
+                """
+            )
+            : stored.Where(row => row.OwnershipKey == null && HasEntityHeading(row.Payload));
         var archive = db.Set<SecArchiveDocument>();
         var live = db.Set<Document>().Where(copy => !archive.Any(row => row.DocumentId == copy.Id));
         var parties = db.Set<SecSubmissionParty>()
@@ -72,6 +90,7 @@ public sealed class ReportedStatementOwnership
                         || role == FilingRegistrantRole.CoRegistrant
                         || role == FilingRegistrantRole.Unresolved
                         || knownShared
+                        || legacyShared.Any(row => row.DocumentId == document.Id)
                     ),
                 Role = role,
                 Member = member,
@@ -80,6 +99,28 @@ public sealed class ReportedStatementOwnership
                     row.DocumentId == document.Id && row.OwnershipKey != key
                 ),
             };
+    }
+
+    private static bool HasEntityHeading(string payload)
+    {
+        if (string.IsNullOrEmpty(payload))
+            return false;
+        using var json = JsonDocument.Parse(payload);
+        return json.RootElement.ValueKind == JsonValueKind.Object
+            && json.RootElement.TryGetProperty("Rows", out var rows)
+            && rows.ValueKind == JsonValueKind.Array
+            && rows.EnumerateArray()
+                .Any(row =>
+                    row.ValueKind == JsonValueKind.Object
+                    && row.TryGetProperty("PresentationContext", out var context)
+                    && context.ValueKind == JsonValueKind.String
+                    && context
+                        .GetString()
+                        .StartsWith(
+                            ReportedStatementRow.LegalEntityReferencePrefix,
+                            StringComparison.Ordinal
+                        )
+                );
     }
 
     internal static IQueryable<ReportedFinancialStatement> Readable(

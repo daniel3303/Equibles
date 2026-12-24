@@ -166,6 +166,7 @@ public class StandaloneXbrlParser
                         reader.GetAttribute("contextRef") ?? "",
                         out var context
                     )
+                    || context.HasUnparsedContext
                 )
                 {
                     reader.Skip();
@@ -274,6 +275,7 @@ public class StandaloneXbrlParser
     )
     {
         contexts = new Dictionary<string, ParsedContext>(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         units = new Dictionary<string, string>(StringComparer.Ordinal);
 
         using var reader = CreateReader(xml);
@@ -290,7 +292,7 @@ public class StandaloneXbrlParser
             if (reader.LocalName == ContextElement.LocalName)
             {
                 using var subtree = reader.ReadSubtree();
-                AddContext(contexts, XElement.Load(subtree));
+                AddContext(contexts, seen, XElement.Load(subtree));
             }
             else if (reader.LocalName == UnitElement.LocalName)
             {
@@ -304,12 +306,16 @@ public class StandaloneXbrlParser
 
     private static void AddContext(
         Dictionary<string, ParsedContext> contexts,
+        HashSet<string> seen,
         XElement contextElement
     )
     {
         var id = (string)contextElement.Attribute("id");
         if (string.IsNullOrEmpty(id))
             return;
+        var duplicate = !seen.Add(id);
+        if (duplicate && contexts.TryGetValue(id, out var earlier))
+            contexts[id] = earlier.WithoutIdentity();
 
         var period = contextElement.Element(PeriodElement);
         if (period == null)
@@ -337,14 +343,7 @@ public class StandaloneXbrlParser
                 ? identifier?.Value.Trim()
                 : null;
         var filerCik = scheme == "http://www.sec.gov/CIK" ? identifier?.Value.Trim() : null;
-        if (contexts.ContainsKey(id))
-        {
-            cik = null;
-            lei = null;
-            filerCik = null;
-            unparsed = true;
-        }
-        contexts[id] = new ParsedContext(
+        var context = new ParsedContext(
             isInstant,
             start,
             end,
@@ -354,6 +353,7 @@ public class StandaloneXbrlParser
             filerCik,
             unparsed
         );
+        contexts[id] = duplicate ? context.WithoutIdentity() : context;
     }
 
     private static bool TryParsePeriod(
