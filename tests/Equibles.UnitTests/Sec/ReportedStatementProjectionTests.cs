@@ -122,6 +122,36 @@ public class ReportedStatementProjectionTests
         bool expected
     )
     {
+        var (statement, kept) = ProjectFilerShareStatement(note, shares);
+
+        kept.Should().Be(expected);
+        if (kept)
+            statement.Payload.Rows.Single().Values.Should().Equal(125m);
+    }
+
+    [Theory]
+    [InlineData("$ in Millions", 125, true)]
+    [InlineData("shares in Thousands, $ in Millions", 125_000, false)]
+    public void IsCoveredBy_SameDisplayedShares_DistinguishesDifferentShareScales(
+        string note,
+        long shares,
+        bool expected
+    )
+    {
+        var (first, firstKept) = ProjectFilerShareStatement("$ in Millions", 125);
+        var (second, secondKept) = ProjectFilerShareStatement(note, shares);
+
+        firstKept.Should().BeTrue();
+        secondKept.Should().BeTrue();
+        second.Payload.Rows.Single().Values.Should().Equal(first.Payload.Rows.Single().Values);
+        ReportedStatementProjection.IsCoveredBy(second, first).Should().Be(expected);
+    }
+
+    private static (RFileStatement Statement, bool Kept) ProjectFilerShareStatement(
+        string note,
+        long shares
+    )
+    {
         var statement = RFileStatementParser.Parse(
             $$"""
             <table class="report">
@@ -148,10 +178,6 @@ public class ReportedStatementProjectionTests
         };
         var claim = new RegistrantClaim(FilingRegistrantRole.Filer, null, true);
 
-        var kept = new ReportedStatementProjection(claim, "1234", [fact]).Keep(statement);
-
-        kept.Should().Be(expected);
-        if (kept)
-            statement.Payload.Rows.Single().Values.Should().Equal(125m);
+        return (statement, new ReportedStatementProjection(claim, "1234", [fact]).Keep(statement));
     }
 }
