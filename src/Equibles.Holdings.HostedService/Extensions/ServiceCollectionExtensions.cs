@@ -22,6 +22,7 @@ public static class ServiceCollectionExtensions
         services.AddHolderBenchmarks();
 
         services.AddHostedService<HoldingsScraperWorker>();
+        services.AddHostedService<CusipArchiveEvidenceWorker>();
         services.AddHostedService<Holdings13FRealtimeWorker>();
         services.AddHostedService<Holdings13DGRealtimeWorker>();
         services.AddHostedService<BeneficialOwnershipDetailSyncWorker>();
