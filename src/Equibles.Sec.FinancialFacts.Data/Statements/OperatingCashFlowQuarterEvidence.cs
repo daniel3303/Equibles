@@ -53,7 +53,7 @@ public sealed class OperatingCashFlowQuarterEvidence
             f.PeriodType == FactPeriodType.Duration
             && f.PeriodStart == echo.PeriodStart && f.PeriodEnd == echo.PeriodEnd
             && Scope(f) == Scope(echo)
-            && (StatementQuarterDerivation.IsDerived(f) || f.FiledDate < echo.FiledDate || SameFiling(f, echo))));
+            && (!IsTaggedFlow(f) || f.FiledDate < echo.FiledDate || SameFiling(f, echo))));
 
     public IEnumerable<DateOnly> RefusedEnds(string unit) =>
         _echoes.Where(echo => echo.Unit == unit).Select(echo => echo.PeriodEnd).Distinct();
@@ -103,7 +103,7 @@ public sealed class OperatingCashFlowQuarterEvidence
         // Q1 may be a recast, so a remainder across those bases would invent a standalone quarter.
         if (witness == null || firstQuarter == null
             || halves.Any(h => h.PeriodStart != witness.PeriodStart || h.Value != witness.Value)
-            || priorVersions.Any(q => q.FiledDate >= last.Prior.FiledDate && q.Value != last.Prior.Value)
+            || priorVersions.Any(q => q.Value != last.Prior.Value)
             || !Contradicts(last.Quarter, witness, firstQuarter))
             return;
 

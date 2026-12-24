@@ -79,9 +79,23 @@ public class OperatingCashFlowQuarterEvidenceTests
         var older = Row(April, June, 17_000m, AugustFiling.AddDays(-1));
         var recast = Row(YearStart, June, 31_000m, ComparativeFiling);
         var supported = Row(April, June, 25_000m, ComparativeFiling);
+        var proxy = Row(April, June, 27_000m, ComparativeFiling.AddDays(1));
+        proxy.Form = DocumentType.Def14A;
 
-        Normalize(q1, h1, echo, older, recast).Should().Equal(q1, h1, recast);
-        Normalize(q1, h1, echo, older, recast, supported).Should().Equal(q1, h1, recast, supported);
+        Normalize(q1, h1, echo, older, recast, proxy).Should().Equal(q1, h1, recast);
+        Normalize(q1, h1, echo, older, recast, supported, proxy).Should().Equal(q1, h1, recast, supported);
+    }
+
+    [Fact]
+    public void AppendDerived_FirstQuarterRecastAfterH1Witness_DoesNotMixTheirVintages()
+    {
+        var q1 = Row(YearStart, March, 6_000m, MayFiling);
+        var witness = Row(YearStart, June, 44_000m, AugustFiling);
+        var recastQ1 = Row(YearStart, March, 4_000m, MayFiling.AddYears(1));
+        var h1 = Row(YearStart, June, 44_000m, ComparativeFiling);
+        var q2 = Row(April, June, 44_000m, ComparativeFiling);
+
+        Normalize(q1, witness, recastQ1, h1, q2).Should().Equal(q1, witness, recastQ1, h1);
     }
 
     private IReadOnlyList<FinancialFact> Normalize(params FinancialFact[] facts) =>
