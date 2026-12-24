@@ -114,7 +114,7 @@ public sealed class RagSearchToolsFirstSeenTests : IDisposable
         var semantic = await Sut().SearchDocument("Revenue", firstSeen.Id);
 
         lines.Should().Contain("first seen 2026-03-12").And.Contain("Revenue was 12 million");
-        exact.Should().Contain("first seen 2026-03-12").And.Contain("Revenue was 12 million");
+        exact.Should().Contain("first seen 2026-03-12").And.Contain("**Revenue** was 12 million");
         semantic.Should().Contain("first seen 2026-03-12").And.Contain("searchMode 'exact'");
         (lines + exact + semantic).Should().NotContain("filed");
     }
