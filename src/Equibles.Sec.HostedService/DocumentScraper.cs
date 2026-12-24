@@ -517,7 +517,7 @@ public class DocumentScraper : IDocumentScraper
             .GetDepartedSecFilers()
             .Select(issuer => new DepartedFilerCandidate(
                 issuer.Id,
-                issuer.Presentation.Listing.DelistedOn,
+                UsEquityDirectory.MainLine(issuer).DelistedOn,
                 stamps
                     .Where(stamp => stamp.EquityIssuerId == issuer.Id)
                     .Select(stamp => (DateTime?)stamp.LastSyncedAt)

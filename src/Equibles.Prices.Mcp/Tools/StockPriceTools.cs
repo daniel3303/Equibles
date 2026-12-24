@@ -1388,7 +1388,7 @@ public class StockPriceTools
             listing.Symbol,
             listing.Venue != null
             || string.Equals(
-                listing.Stock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(listing.Stock).Ticker,
                 listing.PriceTicker,
                 StringComparison.OrdinalIgnoreCase
             )
@@ -1562,7 +1562,7 @@ public class StockPriceTools
         listing.Venue != null
             ? $"{listing.Symbol} ({listing.Stock.Name}), quoted in {QuoteUnit(listing.Venue)}"
         : string.Equals(
-            listing.Stock.Presentation.Listing.Ticker,
+            UsEquityDirectory.MainLine(listing.Stock).Ticker,
             listing.PriceTicker,
             StringComparison.OrdinalIgnoreCase
         )

@@ -156,7 +156,7 @@ public class StockOwnershipReader
         var today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
         var listedTicker =
             SecondaryTickerPolicy.ResolveListedTicker(stock, requestedTicker)
-            ?? stock.Presentation.Listing.Ticker;
+            ?? UsEquityDirectory.MainLine(stock).Ticker;
         var exactListing = SecondaryTickerPolicy.RequiresExactListingScope(stock, listedTicker);
         var anchor = await timings.Time(
             "anchor",
@@ -459,7 +459,7 @@ public class StockOwnershipReader
             ";",
             new[]
             {
-                $"{stock.Presentation?.EquityListingId}:{stock.Presentation?.Listing?.Ticker}",
+                $"{UsEquityDirectory.MainLine(stock)?.Id}:{UsEquityDirectory.MainLine(stock)?.Ticker}",
             }.Concat(
                 stock
                     .Securities.OrderBy(security => security.Id)
