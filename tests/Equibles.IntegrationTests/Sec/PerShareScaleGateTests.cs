@@ -468,7 +468,18 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
             CancellationToken cancellationToken = default
         )
         {
-            Check(command);
+            Stop();
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<int> NonQueryExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            _isStored |= result > 0 && command.CommandText.Contains("\"FinancialFact\"");
             return ValueTask.FromResult(result);
         }
 
@@ -479,18 +490,14 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
             CancellationToken cancellationToken = default
         )
         {
-            Check(command);
+            Stop();
             return ValueTask.FromResult(result);
         }
 
-        private void Check(DbCommand command)
+        private void Stop()
         {
             if (_isStored)
                 throw new OperationCanceledException("The worker stops here.");
-            _isStored =
-                command.CommandText.Contains("UPDATE \"FinancialFact\"")
-                || command.CommandText.Contains("INTO")
-                    && command.CommandText.Contains("\"FinancialFact\"");
         }
     }
 
