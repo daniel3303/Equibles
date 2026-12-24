@@ -141,6 +141,11 @@ public class RagSearchTools
             if (!TryParseDocumentTypes(documentTypes, out var parsedTypes, out var typeError))
                 return typeError;
 
+            // Their text is never cut into passages, so an empty search would read as "none exist".
+            var unsearchable = parsedTypes?.FirstOrDefault(type => type.DatedByFirstSeen);
+            if (unsearchable != null)
+                return $"documentTypes '{unsearchable.Value}' is not in filing search. List those reports with ListFilings documentType '{unsearchable.Value}', then read one with ReadDocumentLines or SearchDocument searchMode 'exact'.";
+
             if (!TryParseTickers(excludeTickers, out var parsedTickers, out var tickerError))
                 return tickerError;
 
@@ -478,6 +483,7 @@ public class RagSearchTools
 
             // Dated by the day they were first stored, so they are listed apart and never among filings.
             var firstSeen = parsedType?.DatedByFirstSeen == true;
+            var bounded = startDate.HasValue || endDate.HasValue;
             if (venue != null && _listingFilingSource != null && !firstSeen)
             {
                 if (
@@ -535,7 +541,7 @@ public class RagSearchTools
                     endDate,
                     parsedType,
                     normalizedItemNumber,
-                    firstSeen
+                    includeFirstSeen: firstSeen
                 );
                 documents = await _secDocumentService.GetRecentDocuments(
                     filer,
@@ -545,7 +551,7 @@ public class RagSearchTools
                     page,
                     parsedType,
                     normalizedItemNumber,
-                    firstSeen
+                    includeFirstSeen: firstSeen
                 );
             }
             catch (ApplicationException ex)
@@ -557,11 +563,7 @@ public class RagSearchTools
             {
                 // Distinguish "the filters excluded everything" from "nothing is
                 // ingested for this company" — the ticker itself is already known good.
-                var hasFilters =
-                    startDate.HasValue
-                    || endDate.HasValue
-                    || parsedType != null
-                    || normalizedItemNumber != null;
+                var hasFilters = bounded || parsedType != null || normalizedItemNumber != null;
                 if (!hasFilters)
                 {
                     AnswerOutcome.Mark(AnswerOutcome.NoData, filer);
@@ -580,7 +582,8 @@ public class RagSearchTools
 
                 var scope = stock == null ? "the market-wide corpus" : filer;
                 var unfiltered = await _secDocumentService.CountDocuments(filer);
-                return $"No documents match the given filters for {scope} — {McpFormat.WholeNumber(unfiltered)} document(s) exist without them. Relax documentType/itemNumber/startDate/endDate.";
+                return $"No documents match the given filters for {scope} — {McpFormat.WholeNumber(unfiltered)} document(s) exist without them. Relax documentType/itemNumber/startDate/endDate."
+                    + (firstSeen && bounded ? $" {PeriodBounds}" : "");
             }
 
             var totalPages = (totalCount + maxItems - 1) / maxItems;
@@ -632,10 +635,15 @@ public class RagSearchTools
 
             return firstSeen
                 ? result
-                    + "\n_First seen is the day we first stored each file. The company's own site states no publication date, so it is not one._"
+                    + "\n_First seen is the day we first stored each file. The company's own site states no publication date, so it is not one. The list runs by the period covered, latest first."
+                    + (bounded ? $" {PeriodBounds}" : "")
+                    + "_"
                 : result + (stock == null ? "" : await FirstSeenNote(filer));
         }
     }
+
+    private const string PeriodBounds =
+        "startDate and endDate were applied to the period covered, not to the first-seen day.";
 
     // A filer's reports that no list dates among its filings are named once, with how to ask for them.
     private async Task<string> FirstSeenNote(string filer)
@@ -648,7 +656,7 @@ public class RagSearchTools
             .Where(type => type.DatedByFirstSeen)
             .Select(type => $"'{type.Value}'")
             .Order(StringComparer.Ordinal);
-        return $"\n\n_{McpFormat.WholeNumber(count)} report(s) whose source states no publication date are listed apart, by the day we first stored them: pass documentType {string.Join(" or ", types)}._";
+        return $"\n\n_{McpFormat.WholeNumber(count)} report(s) whose source states no publication date are listed apart: pass documentType {string.Join(" or ", types)}._";
     }
 
     private static DocumentType ParseDocumentType(string documentType)

@@ -18,8 +18,13 @@ internal static class DocumentKeywordScan
     // table figure with its currency sign, none of which a single filing line holds verbatim.
     internal const string NoMatchGuidance =
         "searchMode \"exact\" matches one literal, case-insensitive substring within a single line: no keyword "
-        + "bags, no '|' OR syntax, and normalized tables omit '$'. Retry with a shorter 1–2 word literal term, "
-        + "or use searchMode \"semantic\" for multi-word or conceptual queries.";
+        + "bags, no '|' OR syntax, and normalized tables omit '$'. Retry with a shorter 1–2 word literal term, ";
+
+    private const string TrySemantic =
+        "or use searchMode \"semantic\" for multi-word or conceptual queries.";
+
+    // A document dated by first seeing it has no passages, so semantic mode would only send the caller back here.
+    private const string TryReading = "or read it with ReadDocumentLines.";
 
     internal static async Task<string> Run(
         DocumentRepository documentRepository,
@@ -80,7 +85,7 @@ internal static class DocumentKeywordScan
         // A populated filing that lacks the phrase is not missing data, so the miss is not marked.
         if (allMatches.Count == 0)
             return new KeywordScanResult(
-                $"No matches found for \"{keyword}\" in {DocumentTextFormat.Header(document)}. {NoMatchGuidance}",
+                $"No matches found for \"{keyword}\" in {DocumentTextFormat.Header(document)}. {NoMatchGuidance}{(document.DocumentType?.DatedByFirstSeen == true ? TryReading : TrySemantic)}",
                 true
             );
 

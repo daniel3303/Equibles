@@ -104,6 +104,75 @@ public sealed class RagSearchToolsFirstSeenTests : IDisposable
         result.Should().NotContain("Filed").And.NotContain(filed.Id.ToString());
     }
 
+    // Stored in the opposite order of the periods they cover: the later period was stored first.
+    [Theory]
+    [InlineData(null, null, "2026-06-30,2025-12-31")]
+    [InlineData("2026-01-01", null, "2026-06-30")]
+    [InlineData(null, "2026-01-01", "2025-12-31")]
+    [InlineData("2026-12-01", null, "")]
+    public async Task ListFilings_OrdersAndBoundsThemByPeriod_NeverByTheDayStored(
+        string start,
+        string end,
+        string periods
+    )
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "AAPL",
+            Name: "Apple Inc."
+        );
+        _context.Add(issuer);
+        Stored(issuer, FirstSeenReport, new DateOnly(2026, 12, 20), new DateOnly(2025, 12, 31));
+        Stored(issuer, FirstSeenReport, new DateOnly(2026, 9, 1), new DateOnly(2026, 6, 30));
+        await _context.SaveChangesAsync();
+
+        foreach (var ticker in new[] { "AAPL", null })
+        {
+            var result = await Sut()
+                .ListFilings(
+                    ticker,
+                    startDate: start == null ? null : DateTime.Parse(start),
+                    endDate: end == null ? null : DateTime.Parse(end),
+                    documentType: "TestFirstSeenReport"
+                );
+
+            var listed = new[] { "2025-12-31", "2026-06-30" }
+                .Where(result.Contains)
+                .OrderBy(period => result.IndexOf(period, StringComparison.Ordinal));
+            string.Join(',', listed).Should().Be(periods);
+            result
+                .Contains("applied to the period covered", StringComparison.Ordinal)
+                .Should()
+                .Be(start != null || end != null);
+        }
+    }
+
+    [Fact]
+    public async Task SearchDocuments_ForTheType_PointsToTheListInsteadOfSayingNoneExist()
+    {
+        await Seed();
+
+        var result = await Sut()
+            .SearchDocuments("Revenue", "AAPL", documentTypes: ["TestFirstSeenReport"]);
+
+        result
+            .Should()
+            .Contain("ListFilings documentType 'TestFirstSeenReport'")
+            .And.NotContain("exist without them");
+    }
+
+    // Semantic mode sends such a document to exact mode, so a miss there must not send it back.
+    [Fact]
+    public async Task AnExactMiss_NeverSuggestsSemanticModeForOne()
+    {
+        var (filed, firstSeen) = await Seed();
+
+        var missed = await Sut().SearchDocument("dividend", firstSeen.Id, searchMode: "exact");
+        var ordinary = await Sut().SearchDocument("dividend", filed.Id, searchMode: "exact");
+
+        missed.Should().Contain("ReadDocumentLines").And.NotContain("semantic");
+        ordinary.Should().Contain("searchMode \"semantic\"");
+    }
+
     [Fact]
     public async Task ReadingOne_SaysFirstSeen_NeverFiled()
     {
@@ -159,7 +228,12 @@ public sealed class RagSearchToolsFirstSeenTests : IDisposable
         return (filed, firstSeen);
     }
 
-    private Document Stored(EquityIssuer issuer, DocumentType type, DateOnly date)
+    private Document Stored(
+        EquityIssuer issuer,
+        DocumentType type,
+        DateOnly date,
+        DateOnly? period = null
+    )
     {
         var file = new File
         {
@@ -173,7 +247,7 @@ public sealed class RagSearchToolsFirstSeenTests : IDisposable
             EquityIssuerId = issuer.Id,
             DocumentType = type,
             ReportingDate = date,
-            ReportingForDate = new DateOnly(2025, 12, 31),
+            ReportingForDate = period ?? new DateOnly(2025, 12, 31),
             LineCount = 2,
             Content = file,
             ContentId = file.Id,

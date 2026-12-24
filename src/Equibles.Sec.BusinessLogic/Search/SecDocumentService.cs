@@ -55,19 +55,25 @@ public class SecDocumentService : ISecDocumentService
             if (offset > int.MaxValue)
                 throw new ArgumentOutOfRangeException(nameof(page), "Page offset is too large.");
 
-            var rows = await BuildDocumentsQuery(
-                    ticker,
-                    startDate,
-                    endDate,
-                    documentType,
-                    itemNumber,
-                    includeFirstSeen
-                )
-                // Within a filing date, the latest EDGAR acceptance first; a row without one
-                // (a transcript, or a filing stored before acceptance capture) takes its ingestion time.
-                .OrderByDescending(d => d.ReportingDate)
-                .ThenByDescending(d => d.AcceptedAt ?? d.CreationTime)
-                .ThenByDescending(d => d.Id)
+            var query = BuildDocumentsQuery(
+                ticker,
+                startDate,
+                endDate,
+                documentType,
+                itemNumber,
+                includeFirstSeen
+            );
+            // The day we first stored a file never ranks it: such a list runs by the period covered.
+            var ordered =
+                documentType?.DatedByFirstSeen == true
+                    ? query.OrderByDescending(d => d.ReportingForDate).ThenBy(d => d.Id)
+                    // Within a filing date, the latest EDGAR acceptance first; a row without one
+                    // (a transcript, or a filing stored before acceptance capture) takes its ingestion time.
+                    : query
+                        .OrderByDescending(d => d.ReportingDate)
+                        .ThenByDescending(d => d.AcceptedAt ?? d.CreationTime)
+                        .ThenByDescending(d => d.Id);
+            var rows = await ordered
                 .Skip((int)offset)
                 .Take(maxItems)
                 .Select(d => new
@@ -164,7 +170,8 @@ public class SecDocumentService : ISecDocumentService
         var types = DocumentType.GetAll().Where(t => t.DatedByFirstSeen).ToList();
         return types.Count == 0
             ? 0
-            : await FilerInWindow(ticker, null, null, includeFirstSeen: true)
+            : await _documentRepository
+                .GetByOptionalTicker(ticker, includeFirstSeen: true)
                 .CountAsync(d => types.Contains(d.DocumentType));
     }
 
@@ -189,11 +196,10 @@ public class SecDocumentService : ISecDocumentService
     private IQueryable<Document> FilerInWindow(
         string ticker,
         DateTime? startDate,
-        DateTime? endDate,
-        bool includeFirstSeen = false
+        DateTime? endDate
     )
     {
-        var query = _documentRepository.GetByOptionalTicker(ticker, includeFirstSeen);
+        var query = _documentRepository.GetByOptionalTicker(ticker, includeFirstSeen: false);
 
         if (startDate.HasValue)
         {
@@ -210,6 +216,31 @@ public class SecDocumentService : ISecDocumentService
         return query;
     }
 
+    // Documents of one type dated by the day they were first stored, bounded by the period they cover:
+    // that day says nothing about when they came out, so no caller's window is held against it.
+    private IQueryable<Document> FirstSeenInPeriod(
+        string ticker,
+        DateTime? startDate,
+        DateTime? endDate
+    )
+    {
+        var query = _documentRepository.GetByOptionalTicker(ticker, includeFirstSeen: true);
+
+        if (startDate.HasValue)
+        {
+            var startDateOnly = DateOnly.FromDateTime(startDate.Value);
+            query = query.Where(d => d.ReportingForDate >= startDateOnly);
+        }
+
+        if (endDate.HasValue)
+        {
+            var endDateOnly = DateOnly.FromDateTime(endDate.Value);
+            query = query.Where(d => d.ReportingForDate <= endDateOnly);
+        }
+
+        return query;
+    }
+
     private IQueryable<Document> BuildDocumentsQuery(
         string ticker,
         DateTime? startDate,
@@ -219,7 +250,11 @@ public class SecDocumentService : ISecDocumentService
         bool includeFirstSeen
     )
     {
-        var query = FilerInWindow(ticker, startDate, endDate, includeFirstSeen);
+        // Only a request for such a type opens it, so a list of mixed types never holds one.
+        var query =
+            includeFirstSeen && documentType?.DatedByFirstSeen == true
+                ? FirstSeenInPeriod(ticker, startDate, endDate)
+                : FilerInWindow(ticker, startDate, endDate);
 
         if (documentType != null)
         {

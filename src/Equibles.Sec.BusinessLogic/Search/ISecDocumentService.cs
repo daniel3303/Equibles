@@ -33,7 +33,8 @@ public interface ISecDocumentService
     /// <summary>
     /// How many documents of <paramref name="ticker"/> are dated by the day they were first stored
     /// (<see cref="DocumentType.DatedByFirstSeen"/>). The two readers above leave them out unless their
-    /// <c>includeFirstSeen</c> is set, by a caller that words their date as first seen.
+    /// <c>includeFirstSeen</c> is set and their type is asked for, by a caller that words their date as
+    /// first seen; they are then ordered and bounded by the period they cover, never by that day.
     /// </summary>
     Task<int> CountFirstSeen(string ticker);
 
