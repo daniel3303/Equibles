@@ -119,13 +119,13 @@ public class SharesOutstandingProviderNewerReportTests
 
     // PG&E's cover counts shares its utility holds and its sheet does not, so the two are not one measure.
     [Theory]
-    [InlineData(2_680_110_496, 2_202_366_726, 2_202_416_553)]
+    [InlineData(2_680_110_496, 2_202_366_726L, 2_202_416_553)]
     // Optical Cable's sheet stands below its cover and does not move.
-    [InlineData(8_842_024, 8_199_825, 8_199_825)]
+    [InlineData(8_842_024, 8_199_825L, 8_199_825)]
     // A sheet that counts issued shares, treasury stock included.
-    [InlineData(100_000_000, 120_000_000, 121_000_000)]
+    [InlineData(100_000_000, 120_000_000L, 121_000_000)]
     // The newer sheet is typed in thousands.
-    [InlineData(570_552_341, 569_838_610, 590_160)]
+    [InlineData(570_552_341, 569_838_610L, 590_160)]
     // Without a sheet in the count's own filing only a near-equal one is trusted.
     [InlineData(570_552_341, null, 690_159_870)]
     public async Task ASheetNotShownToCountTheSameShares_ReplacesNothing(
