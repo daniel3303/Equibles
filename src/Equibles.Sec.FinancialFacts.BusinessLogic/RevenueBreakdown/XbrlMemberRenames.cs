@@ -223,7 +223,9 @@ public static class XbrlMemberRenames
         {
             return Verdict.CoFiled;
         }
-        var matches = 0;
+        var sameBasisMatches = 0;
+        var crossBasisMatches = 0;
+        var crossBasisDiffers = false;
         foreach (var (period, stated) in a.LatestByPeriod)
         {
             if (!b.LatestByPeriod.TryGetValue(period, out var others))
@@ -236,18 +238,36 @@ public static class XbrlMemberRenames
                 return Verdict.Contradicted;
             }
             // A filer can move a line to the other basis while renaming it. With no basis in common, a repeated
-            // amount still speaks for the pair, but a different one may only be sales between segments.
-            var equal =
-                sameBasis.Count > 0
-                    ? sameBasis.Exists(pair => pair.Value > 0m)
-                    : stated.Exists(x => x.Value > 0m && others.Exists(y => y.Value == x.Value));
+            // amount still speaks for the pair. A different one may only be sales between segments, so it
+            // never contradicts the pair, but a proof that needs such repeated amounts cannot stand beside it.
             // Two equal bases of one period are still one overlap.
-            if (equal)
+            if (sameBasis.Count > 0)
             {
-                matches++;
+                if (sameBasis.Exists(pair => pair.Value > 0m))
+                {
+                    sameBasisMatches++;
+                }
+            }
+            else if (stated.Exists(x => x.Value > 0m && others.Exists(y => y.Value == x.Value)))
+            {
+                crossBasisMatches++;
+            }
+            else if (
+                stated.Count > 0
+                && others.Count > 0
+                && !stated.Exists(x => others.Exists(y => y.Value == x.Value))
+            )
+            {
+                crossBasisDiffers = true;
             }
         }
-        return matches >= MinimumOverlappingPeriods ? Verdict.Proven : Verdict.Unproven;
+        var proven =
+            sameBasisMatches >= MinimumOverlappingPeriods
+            || (
+                !crossBasisDiffers
+                && sameBasisMatches + crossBasisMatches >= MinimumOverlappingPeriods
+            );
+        return proven ? Verdict.Proven : Verdict.Unproven;
     }
 
     // Not a Join: it skips null keys, and an unknown basis compares with an unknown one.

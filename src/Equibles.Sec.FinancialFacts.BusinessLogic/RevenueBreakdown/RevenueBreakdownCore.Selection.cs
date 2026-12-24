@@ -316,18 +316,45 @@ public static partial class RevenueBreakdownCore
         bool? reconciled = null;
         if (selectBasis && preferred is decimal total)
         {
+            var counted = WithoutSubtotalsOfPairs(cells);
             var bare =
                 rejected != false
-                && Reconciles(cells.Sum(cell => cell.Pick(false, true).Value), total);
+                && Reconciles(counted.Sum(cell => cell.Pick(false, true).Value), total);
             var qualified =
                 rejected != true
-                && Reconciles(cells.Sum(cell => cell.Pick(true, true).Value), total);
+                && Reconciles(counted.Sum(cell => cell.Pick(true, true).Value), total);
             if (bare != qualified)
             {
                 reconciled = qualified;
             }
         }
         return new(cells, reconciled, rejected, candidates, rows);
+    }
+
+    // A subtotal stated on one basis only would count in the trial sums of both, and could carry the other
+    // basis' placeholders to the total. It must equal all the paired members together: a member that equals
+    // one of them, or only some, may be a line of its own.
+    private static List<BasisCell> WithoutSubtotalsOfPairs(List<BasisCell> cells)
+    {
+        var paired = cells.Where(cell => cell is { Bare: not null, Qualified: not null }).ToList();
+        var bare = paired.Select(cell => cell.Bare.Value).Where(value => value != 0m).ToList();
+        var qualified = paired
+            .Select(cell => cell.Qualified.Value)
+            .Where(value => value != 0m)
+            .ToList();
+        return cells
+            .Where(cell =>
+                cell switch
+                {
+                    { Bare: { } stated, Qualified: null } => !IsSubtotal(stated.Value, bare),
+                    { Bare: null, Qualified: { } stated } => !IsSubtotal(stated.Value, qualified),
+                    _ => true,
+                }
+            )
+            .ToList();
+
+        static bool IsSubtotal(decimal amount, List<decimal> parts) =>
+            amount > 0m && parts.Count >= 2 && Reconciles(parts.Sum(), amount);
     }
 
     // Some filers tag a zero placeholder on one basis beside every real amount on the other. Such a basis can

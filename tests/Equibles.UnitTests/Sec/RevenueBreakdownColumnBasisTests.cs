@@ -433,7 +433,7 @@ public class RevenueBreakdownColumnBasisTests
     }
 
     // Louisiana-Pacific's product table, each year from its latest report. The segment basis holds placeholders,
-    // and through the value-added subtotal FY2022 still reconciles on it and would teach every other year.
+    // and counting the value-added subtotal, stated to outside customers only, FY2022 would reconcile on it too.
     private static List<DimensionalRevenueRow> LouisianaPacificProducts()
     {
         var product = RevenueBreakdownCore.ProductAxes[0];
@@ -495,28 +495,116 @@ public class RevenueBreakdownColumnBasisTests
                 null,
                 LouisianaPacificTotals()
             );
-            int[] repaired = [0, 1, 3, 4];
-            var siding = Amounts(series, LouisianaPacificSiding);
-            var valueAdd = Amounts(series, "lpx:OSBvalueaddMember");
-            repaired.Select(year => siding[year]).Should().Equal(935m, 1191m, 1343m, 1570m);
-            repaired.Select(year => valueAdd[year]).Should().Equal(726m, 1379m, 742m, 813m);
+            Amounts(series, LouisianaPacificSiding)
+                .Should()
+                .Equal(935m, 1191m, 1486m, 1343m, 1570m);
+            Amounts(series, "lpx:OSBvalueaddMember").Should().Equal(726m, 1379m, 1323m, 742m, 813m);
+            Amounts(series, "lpx:ValueaddMember").Should().Equal(1661m, 2570m, 2809m, 2086m, 2383m);
+        }
+    }
+
+    [Fact]
+    public void BuildAxisSeries_SubtotalStatedOnTheSegmentBasisOnly_DoesNotCarryExternalPlaceholders()
+    {
+        var facts = LouisianaPacificProducts()
+            .Where(row => row.FiscalYear == 2022)
+            .Select(row =>
+                row with
+                {
+                    IsOperatingSegmentsQualified = !row.IsOperatingSegmentsQualified,
+                }
+            )
+            .ToList();
+        foreach (var rows in Orders(facts))
+        {
+            var series = RevenueBreakdownCore.BuildAxisSeries(
+                rows,
+                RevenueBreakdownCore.ProductAxes,
+                8,
+                null,
+                LouisianaPacificTotals()
+            );
+            Amounts(series, LouisianaPacificSiding).Should().Equal(1486m);
+            Amounts(series, "lpx:OSBvalueaddMember").Should().Equal(1323m);
+        }
+    }
+
+    [Fact]
+    public void BuildAxisSeries_OneBasisMemberEqualsOnePairedMember_StillCountsTowardTheTotal()
+    {
+        const string single = "test:SingleMember";
+        List<DimensionalRevenueRow> facts =
+        [
+            .. Pairs(
+                2024,
+                new DateOnly(2025, 2, 19),
+                "USD",
+                Segments[0],
+                ("test:FirstMember", 500m, 300m),
+                ("test:SecondMember", 0m, 250m)
+            ),
+            Row(2024, new DateOnly(2025, 2, 19), "USD", Segments[0], single, 500m, false),
+        ];
+        foreach (var rows in Orders(facts))
+        {
+            var series = Build(rows, Totals(Total(2024, "USD", 1050m)));
+            Amounts(series, "test:FirstMember").Should().Equal(300m);
+            Amounts(series, "test:SecondMember").Should().Equal(250m);
+            Amounts(series, single).Should().Equal(500m);
+        }
+    }
+
+    [Fact]
+    public void BuildAxisSeries_OneBasisMemberEqualsSomePairedMembers_StillCountsTowardTheTotal()
+    {
+        const string single = "test:SingleMember";
+        List<DimensionalRevenueRow> facts =
+        [
+            .. Pairs(
+                2024,
+                new DateOnly(2025, 2, 19),
+                "USD",
+                Segments[0],
+                ("test:FirstMember", 500m, 300m),
+                ("test:SecondMember", 400m, 250m),
+                ("test:ThirdMember", 100m, 90m)
+            ),
+            Row(2024, new DateOnly(2025, 2, 19), "USD", Segments[0], single, 900m, false),
+        ];
+        foreach (var rows in Orders(facts))
+        {
+            var series = Build(rows, Totals(Total(2024, "USD", 1540m)));
+            Amounts(series, "test:FirstMember").Should().Equal(300m);
+            Amounts(series, "test:SecondMember").Should().Equal(250m);
+            Amounts(series, "test:ThirdMember").Should().Equal(90m);
         }
     }
 
     [Fact]
     public void BuildAxisSeries_OneMemberIsZeroOnOneBasis_LeavesTheBasisAvailable()
     {
-        // One pair cannot tell a placeholder from a segment that only sells to other segments.
-        var facts = LouisianaPacificProducts()
-            .Where(row =>
-                row.FiscalYear is 2022 or 2023
-                && (
-                    row.FiscalYear == 2022
-                    || row.Member != "lpx:OSBvalueaddMember"
-                    || row.IsOperatingSegmentsQualified == false
-                )
-            )
-            .ToList();
+        // One pair cannot tell a placeholder from a real zero, so FY2023 still follows the basis FY2022 proves.
+        // FY2022 reaches the total on the segment basis with its own amounts and states no subtotal.
+        const string valueAdd = "lpx:OSBvalueaddMember";
+        var product = RevenueBreakdownCore.ProductAxes[0];
+        var filed = new DateOnly(2025, 2, 19);
+        List<DimensionalRevenueRow> facts =
+        [
+            .. Pairs(
+                2022,
+                filed,
+                "USD",
+                product,
+                (valueAdd, 1323m, 1410m),
+                (LouisianaPacificSiding, 1486m, 1507m)
+            ),
+            Row(2022, filed, "USD", product, "lpx:OSBcommodityMember", 937m, false),
+            .. LouisianaPacificProducts()
+                .Where(row =>
+                    row.FiscalYear == 2023
+                    && (row.Member != valueAdd || row.IsOperatingSegmentsQualified == false)
+                ),
+        ];
         foreach (var rows in Orders(facts))
         {
             var series = RevenueBreakdownCore.BuildAxisSeries(

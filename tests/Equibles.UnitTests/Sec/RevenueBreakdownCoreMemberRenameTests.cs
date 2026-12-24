@@ -459,6 +459,75 @@ public class RevenueBreakdownCoreMemberRenameTests
         }
     }
 
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, 1)]
+    public void Unify_AnUnequalPeriodOnTheOtherBasisOnlyBlocksAProofThatNeedsTheOtherBasis(
+        bool renamedLineRepeatsTheExternalAmounts,
+        int lines
+    )
+    {
+        const string retired = "test:RetiredMember";
+        const string current = "test:CurrentMember";
+        var tenK2024 = new DateOnly(2024, 2, 9);
+        var tenK2025 = new DateOnly(2025, 2, 14);
+        List<DimensionalRevenueRow> rows =
+        [
+            External(retired, tenK2024, Fy2021, 100m),
+            External(retired, tenK2024, Fy2022, 200m),
+            External(retired, tenK2024, Fy2023, 300m),
+            Segment(current, tenK2025, Fy2021, 100m),
+            Segment(current, tenK2025, Fy2022, 200m),
+            Segment(current, tenK2025, Fy2023, 900m),
+        ];
+        if (renamedLineRepeatsTheExternalAmounts)
+        {
+            rows.Add(External(current, tenK2025, Fy2021, 100m));
+            rows.Add(External(current, tenK2025, Fy2022, 200m));
+        }
+        foreach (var order in new[] { rows, Enumerable.Reverse(rows).ToList() })
+        {
+            XbrlMemberRenames
+                .Unify(order, compareByBasis: true)
+                .Select(row => row.Member)
+                .Distinct()
+                .Should()
+                .HaveCount(lines);
+        }
+    }
+
+    [Fact]
+    public void Unify_AnUnequalPeriodOnTheOtherBasisLeavesTheRestOfTheGroupJoined()
+    {
+        // The unproven pair meets through a third name that repeats both, and only a contradiction dissolves that.
+        const string first = "test:FirstMember";
+        const string second = "test:SecondMember";
+        const string third = "test:ThirdMember";
+        var tenK2023 = new DateOnly(2023, 2, 10);
+        var tenK2024 = new DateOnly(2024, 2, 9);
+        var tenK2025 = new DateOnly(2025, 2, 14);
+        List<DimensionalRevenueRow> rows =
+        [
+            External(first, tenK2023, Fy2021, 100m),
+            External(first, tenK2023, Fy2022, 200m),
+            External(first, tenK2023, Fy2023, 300m),
+            Segment(second, tenK2024, Fy2021, 100m),
+            Segment(second, tenK2024, Fy2022, 200m),
+            Segment(second, tenK2024, Fy2023, 900m),
+            External(third, tenK2025, Fy2021, 100m),
+            External(third, tenK2025, Fy2022, 200m),
+            Segment(third, tenK2025, Fy2021, 100m),
+            Segment(third, tenK2025, Fy2022, 200m),
+        ];
+        foreach (var order in new[] { rows, Enumerable.Reverse(rows).ToList() })
+        {
+            XbrlMemberRenames
+                .Unify(order, compareByBasis: true)
+                .Should()
+                .OnlyContain(row => row.Member == third);
+        }
+    }
+
     [Fact]
     public void BuildAxisSeries_ConceptRanksThatDifferByBasisStillProveARename()
     {
