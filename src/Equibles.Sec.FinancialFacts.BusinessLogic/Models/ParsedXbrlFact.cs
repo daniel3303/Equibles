@@ -65,4 +65,14 @@ public class ParsedXbrlFact
     /// magnitude, <c>INF</c> → <c>int.MaxValue</c>). Null when absent.
     /// </summary>
     public int? Decimals { get; init; }
+
+    /// <summary>
+    /// True when the report states the fact in values that differ by their rounding and this one was
+    /// chosen among them (<c>XbrlDuplicateFacts</c>). Such a fact fills a gap and is no evidence for
+    /// another figure.
+    /// </summary>
+    public bool ChosenAmongRoundings { get; init; }
+
+    /// <summary>True when <see cref="Unit"/> is not the filed one (<c>PerShareCurrency</c>).</summary>
+    public bool HasRestatedUnit { get; init; }
 }

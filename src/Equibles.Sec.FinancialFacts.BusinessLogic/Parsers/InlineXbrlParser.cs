@@ -51,6 +51,7 @@ public partial class InlineXbrlParser
     private const string Security12bTitleName = "dei:Security12bTitle";
     private const string TradingSymbolName = "dei:TradingSymbol";
     private const string SecurityExchangeName = "dei:SecurityExchangeName";
+    private const int MaxCoverTitleContinuationRows = 4;
 
     // Cover-page facts about the registrant itself, matched by local name once the prefix is
     // proven to be the SEC dei namespace.
@@ -572,6 +573,7 @@ public partial class InlineXbrlParser
         var byContext = new Dictionary<string, ParsedSecurityListing>(StringComparer.Ordinal);
         var contextOrder = new List<string>();
         var titleElements = new Dictionary<ParsedSecurityListing, IElement>();
+        Dictionary<string, IElement> continuations = null;
 
         foreach (var element in FindByLocalName(document, NonNumericLocalName))
         {
@@ -602,11 +604,21 @@ public partial class InlineXbrlParser
             if (string.IsNullOrEmpty(contextRef))
                 continue;
 
-            var text = CollapseWhitespace(element.TextContent);
+            byContext.TryGetValue(contextRef, out var listing);
+            if (
+                (isTitle && listing?.Title != null)
+                || (isSymbol && listing?.TradingSymbol != null)
+                || (isExchange && listing?.ExchangeName != null)
+            )
+                continue;
+
+            var text = isTitle
+                ? ReadCoverSecurityTitle(document, element, ref continuations)
+                : CollapseWhitespace(element.TextContent);
             if (string.IsNullOrEmpty(text))
                 continue;
 
-            if (!byContext.TryGetValue(contextRef, out var listing))
+            if (listing == null)
             {
                 listing = new ParsedSecurityListing();
                 if (contexts.TryGetValue(contextRef, out var context))
@@ -617,13 +629,13 @@ public partial class InlineXbrlParser
 
             if (isTitle)
             {
-                listing.Title ??= text;
-                titleElements.TryAdd(listing, element);
+                listing.Title = text;
+                titleElements[listing] = element;
             }
             else if (isSymbol)
-                listing.TradingSymbol ??= text;
+                listing.TradingSymbol = text;
             else
-                listing.ExchangeName ??= text;
+                listing.ExchangeName = text;
         }
 
         var listings = contextOrder
@@ -636,6 +648,278 @@ public partial class InlineXbrlParser
             .ToList();
         listings.AddRange(untaggedShares);
         return listings;
+    }
+
+    // Filers split long 12(b) titles across ix:continuation chains, leave the tail outside
+    // </ix:nonNumeric> in the same block, or wrap the remainder onto untagged table rows below.
+    // Leaving the fragment truncated drops the trailing security noun ("Preferred Stock", "Notes")
+    // and misclassifies depositary-share and debt listings as Other.
+    private static string ReadCoverSecurityTitle(
+        IDocument document,
+        IElement titleElement,
+        ref Dictionary<string, IElement> continuations
+    )
+    {
+        string title = null;
+        var continuedAt =
+            titleElement.GetAttribute("continuedAt") ?? titleElement.GetAttribute("continuedat");
+        var hasContinuation = !string.IsNullOrEmpty(continuedAt);
+        if (hasContinuation)
+        {
+            continuations ??= BuildContinuationMap(document);
+            title = ReadContinuedText(titleElement, continuations);
+        }
+        title ??= CollapseWhitespace(titleElement.TextContent);
+        if (string.IsNullOrEmpty(title) || IsInsideHidden(titleElement) || hasContinuation)
+            return title;
+
+        // Recover trailing untagged text inside the same block only when no other inline XBRL element
+        // or superscript footnote shares that block, so unrelated DEI facts, hidden nodes, and
+        // continuations are never folded into the title.
+        var block = FindNearestEnclosingBlock(titleElement);
+        if (
+            block != null
+            && !HasOtherInlineXbrlOrFootnote(block, titleElement)
+            && CollapseWhitespace(block.TextContent) is { } blockText
+            && blockText.Length > title.Length
+            && blockText.StartsWith(title, StringComparison.Ordinal)
+        )
+        {
+            title = blockText;
+        }
+
+        return AppendContinuationRows(title, titleElement);
+    }
+
+    private static string AppendContinuationRows(string title, IElement titleElement)
+    {
+        if (!TitleNeedsContinuation(title))
+            return title;
+
+        var titleCell = FindEnclosingTableCell(titleElement);
+        if (
+            titleCell?.ParentElement is not { } titleRow
+            || !string.Equals(titleRow.LocalName, "tr", StringComparison.OrdinalIgnoreCase)
+            || HasOtherInlineXbrlElement(titleCell, titleElement)
+        )
+            return title;
+
+        var titleCells = titleRow.Children.Where(IsTableCell).ToList();
+        if (titleCells.Count < 2)
+            return title;
+        var col = titleCells.IndexOf(titleCell);
+        if (col < 0)
+            return title;
+
+        var current = title;
+        var nextRow = titleRow.NextElementSibling;
+        for (
+            var rowCount = 0;
+            rowCount < MaxCoverTitleContinuationRows
+                && nextRow != null
+                && TitleNeedsContinuation(current);
+            rowCount++, nextRow = nextRow.NextElementSibling
+        )
+        {
+            if (
+                !string.Equals(nextRow.LocalName, "tr", StringComparison.OrdinalIgnoreCase)
+                || nextRow.QuerySelectorAll("*").Any(IsInlineXbrlElement)
+            )
+                break;
+
+            // Requiring >= 2 cells with every non-title cell empty rejects both full-width colspan
+            // footnote rows (1 cell) and untagged second security rows (symbol/exchange populated).
+            var cells = nextRow.Children.Where(IsTableCell).ToList();
+            if (cells.Count < 2 || col >= cells.Count)
+                break;
+
+            var continuationCell = cells[col];
+            var continuation = CollapseWhitespace(continuationCell.TextContent);
+            if (
+                string.IsNullOrEmpty(continuation)
+                || StartsWithFootnoteMarkup(continuationCell)
+                || StartsWithFootnoteOrHeaderMarker(continuation)
+                || !OtherCellsAreEmpty(cells, col)
+            )
+                break;
+
+            current = current + " " + continuation;
+        }
+
+        return current;
+    }
+
+    // Only append untagged continuation rows while the accumulated title still lacks a recognized
+    // security kind, leaves an unclosed parenthesis, or stops at a hanging connector/modifier.
+    // A complete title like "Common Stock" never absorbs a following untagged row.
+    private static bool TitleNeedsContinuation(string title) =>
+        ListedSecurityClassifier.Classify(title) == ListedSecurityType.Other
+        || HasUnclosedParenthesis(title)
+        || EndsWithIncompleteConnector(title);
+
+    private static bool HasUnclosedParenthesis(string text)
+    {
+        var depth = 0;
+        foreach (var ch in text)
+        {
+            if (ch == '(')
+                depth++;
+            else if (ch == ')' && depth > 0)
+                depth--;
+        }
+        return depth > 0;
+    }
+
+    private static bool EndsWithIncompleteConnector(string text) =>
+        text.EndsWith(",", StringComparison.Ordinal)
+        || text.EndsWith("-", StringComparison.Ordinal)
+        || text.EndsWith(" of", StringComparison.OrdinalIgnoreCase)
+        || text.EndsWith(" due", StringComparison.OrdinalIgnoreCase)
+        || text.EndsWith(" per", StringComparison.OrdinalIgnoreCase)
+        || text.EndsWith(" and", StringComparison.OrdinalIgnoreCase)
+        || text.EndsWith(" or", StringComparison.OrdinalIgnoreCase)
+        || text.EndsWith(" in", StringComparison.OrdinalIgnoreCase)
+        || text.EndsWith(" for", StringComparison.OrdinalIgnoreCase)
+        || text.EndsWith(" the", StringComparison.OrdinalIgnoreCase)
+        || text.EndsWith(" a", StringComparison.OrdinalIgnoreCase)
+        || text.EndsWith(" to", StringComparison.OrdinalIgnoreCase)
+        || text.EndsWith(" with", StringComparison.OrdinalIgnoreCase);
+
+    private static IElement FindNearestEnclosingBlock(IElement element)
+    {
+        for (var current = element.ParentElement; current != null; current = current.ParentElement)
+        {
+            if (
+                string.Equals(
+                    current.LocalName,
+                    HiddenLocalName,
+                    StringComparison.OrdinalIgnoreCase
+                )
+                || string.Equals(current.LocalName, "ix:header", StringComparison.OrdinalIgnoreCase)
+            )
+                return null;
+            if (IsEnclosingBlock(current))
+                return current;
+        }
+        return null;
+    }
+
+    private static IElement FindEnclosingTableCell(IElement element)
+    {
+        for (var current = element.ParentElement; current != null; current = current.ParentElement)
+        {
+            if (IsTableCell(current))
+                return current;
+            if (
+                string.Equals(current.LocalName, "table", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(
+                    current.LocalName,
+                    HiddenLocalName,
+                    StringComparison.OrdinalIgnoreCase
+                )
+                || string.Equals(current.LocalName, "ix:header", StringComparison.OrdinalIgnoreCase)
+            )
+                return null;
+        }
+        return null;
+    }
+
+    private static bool IsEnclosingBlock(IElement element) =>
+        string.Equals(element.LocalName, "p", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(element.LocalName, "div", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(element.LocalName, "li", StringComparison.OrdinalIgnoreCase)
+        || IsTableCell(element);
+
+    private static bool IsTableCell(IElement element) =>
+        string.Equals(element.LocalName, "td", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(element.LocalName, "th", StringComparison.OrdinalIgnoreCase);
+
+    private static bool HasOtherInlineXbrlElement(IElement container, IElement titleElement) =>
+        container
+            .QuerySelectorAll("*")
+            .Any(element => element != titleElement && IsInlineXbrlElement(element));
+
+    private static bool HasOtherInlineXbrlOrFootnote(IElement container, IElement titleElement) =>
+        container
+            .QuerySelectorAll("*")
+            .Any(element =>
+                element != titleElement
+                && (
+                    IsInlineXbrlElement(element)
+                    || (
+                        string.Equals(element.LocalName, "sup", StringComparison.OrdinalIgnoreCase)
+                        && !titleElement.Contains(element)
+                    )
+                )
+            );
+
+    private static bool IsInlineXbrlElement(IElement element) =>
+        element.LocalName.StartsWith("ix:", StringComparison.OrdinalIgnoreCase);
+
+    private static bool OtherCellsAreEmpty(List<IElement> cells, int titleColumn)
+    {
+        for (var i = 0; i < cells.Count; i++)
+        {
+            if (i != titleColumn && !string.IsNullOrEmpty(CollapseWhitespace(cells[i].TextContent)))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool StartsWithFootnoteMarkup(IElement cell)
+    {
+        INode current = cell;
+        while (current != null)
+        {
+            INode firstContent = null;
+            foreach (var child in current.ChildNodes)
+            {
+                if (child is IText textNode && string.IsNullOrWhiteSpace(textNode.Data))
+                    continue;
+                firstContent = child;
+                break;
+            }
+            if (firstContent is not IElement element)
+                return false;
+            if (string.Equals(element.LocalName, "sup", StringComparison.OrdinalIgnoreCase))
+                return true;
+            current = element;
+        }
+        return false;
+    }
+
+    private static bool StartsWithFootnoteOrHeaderMarker(string text)
+    {
+        if (text[0] is '*' or '†' or '‡')
+            return true;
+        if (text[0] == '(')
+        {
+            var i = 1;
+            while (i < text.Length && char.IsAsciiDigit(text[i]))
+                i++;
+            if (i > 1 && i < text.Length && text[i] == ')')
+                return true;
+        }
+        else if (char.IsAsciiDigit(text[0]))
+        {
+            var i = 1;
+            while (i < text.Length && char.IsAsciiDigit(text[i]))
+                i++;
+            if (
+                i < text.Length
+                && text[i] is ')' or '.'
+                && (i + 1 == text.Length || text[i + 1] == ' ')
+            )
+                return true;
+        }
+        return text.StartsWith("Note:", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("Notes:", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("Securities registered", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("Title of", StringComparison.OrdinalIgnoreCase)
+            || (
+                text.StartsWith("None", StringComparison.OrdinalIgnoreCase)
+                && (text.Length == 4 || !char.IsLetter(text[4]))
+            );
     }
 
     // Some covers tag only the right's row and leave the share's row above it as plain text, so the tags
