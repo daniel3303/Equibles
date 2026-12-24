@@ -12,7 +12,8 @@ public interface ISecDocumentService
         int maxItems = 10,
         int page = 1,
         DocumentType documentType = null,
-        string itemNumber = null
+        string itemNumber = null,
+        bool includeFirstSeen = false
     );
 
     /// <summary>
@@ -25,8 +26,16 @@ public interface ISecDocumentService
         DateTime? startDate = null,
         DateTime? endDate = null,
         DocumentType documentType = null,
-        string itemNumber = null
+        string itemNumber = null,
+        bool includeFirstSeen = false
     );
+
+    /// <summary>
+    /// How many documents of <paramref name="ticker"/> are dated by the day they were first stored
+    /// (<see cref="DocumentType.DatedByFirstSeen"/>). The two readers above leave them out unless their
+    /// <c>includeFirstSeen</c> is set, by a caller that words their date as first seen.
+    /// </summary>
+    Task<int> CountFirstSeen(string ticker);
 
     /// <summary>
     /// Counts what a filtered text search for <paramref name="ticker"/> covered, every document type included

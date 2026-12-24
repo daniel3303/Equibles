@@ -1,4 +1,3 @@
-using Equibles.Mcp.Helpers;
 using Equibles.Sec.BusinessLogic.Search;
 using Equibles.Sec.Data.Models;
 
@@ -21,6 +20,6 @@ internal static class DocumentTextFormat
         var company = string.IsNullOrEmpty(ticker)
             ? document.Issuer.Name
             : $"{document.Issuer.Name} ({ticker})";
-        return $"{company} {document.DocumentType} filed {McpFormat.Invariant(document.ReportingDate, "yyyy-MM-dd")}";
+        return $"{company} {document.DocumentType} {document.DatedLabel}";
     }
 }

@@ -37,7 +37,8 @@ public class SecDocumentService : ISecDocumentService
         int maxItems = 10,
         int page = 1,
         DocumentType documentType = null,
-        string itemNumber = null
+        string itemNumber = null,
+        bool includeFirstSeen = false
     )
     {
         try
@@ -59,7 +60,8 @@ public class SecDocumentService : ISecDocumentService
                     startDate,
                     endDate,
                     documentType,
-                    itemNumber
+                    itemNumber,
+                    includeFirstSeen
                 )
                 // Within a filing date, the latest EDGAR acceptance first; a row without one
                 // (a transcript, or a filing stored before acceptance capture) takes its ingestion time.
@@ -142,11 +144,28 @@ public class SecDocumentService : ISecDocumentService
         DateTime? startDate = null,
         DateTime? endDate = null,
         DocumentType documentType = null,
-        string itemNumber = null
+        string itemNumber = null,
+        bool includeFirstSeen = false
     )
     {
-        return await BuildDocumentsQuery(ticker, startDate, endDate, documentType, itemNumber)
+        return await BuildDocumentsQuery(
+                ticker,
+                startDate,
+                endDate,
+                documentType,
+                itemNumber,
+                includeFirstSeen
+            )
             .CountAsync();
+    }
+
+    public async Task<int> CountFirstSeen(string ticker)
+    {
+        var types = DocumentType.GetAll().Where(t => t.DatedByFirstSeen).ToList();
+        return types.Count == 0
+            ? 0
+            : await FilerInWindow(ticker, null, null, includeFirstSeen: true)
+                .CountAsync(d => types.Contains(d.DocumentType));
     }
 
     public async Task<SearchScopeCount> CountSearchScope(
@@ -170,12 +189,11 @@ public class SecDocumentService : ISecDocumentService
     private IQueryable<Document> FilerInWindow(
         string ticker,
         DateTime? startDate,
-        DateTime? endDate
+        DateTime? endDate,
+        bool includeFirstSeen = false
     )
     {
-        var query = string.IsNullOrWhiteSpace(ticker)
-            ? _documentRepository.GetAll()
-            : _documentRepository.GetByTicker(ticker);
+        var query = _documentRepository.GetByOptionalTicker(ticker, includeFirstSeen);
 
         if (startDate.HasValue)
         {
@@ -197,10 +215,11 @@ public class SecDocumentService : ISecDocumentService
         DateTime? startDate,
         DateTime? endDate,
         DocumentType documentType,
-        string itemNumber
+        string itemNumber,
+        bool includeFirstSeen
     )
     {
-        var query = FilerInWindow(ticker, startDate, endDate);
+        var query = FilerInWindow(ticker, startDate, endDate, includeFirstSeen);
 
         if (documentType != null)
         {

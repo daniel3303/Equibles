@@ -18,6 +18,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
 using Equibles.Sec.Mcp.Contracts;
 using Equibles.Sec.Repositories;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 
@@ -293,17 +294,23 @@ public class RagSearchTools
                 {
                     // Zero matches on a bad ID must not read as "this filing says nothing
                     // about the topic" — tell the caller the ID itself is wrong.
-                    var document = await _documentRepository.Get(documentId);
+                    var document = await _documentRepository
+                        .GetAllIncludingFirstSeen()
+                        .FirstOrDefaultAsync(d => d.Id == documentId);
                     if (document == null)
                     {
                         AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, documentId.ToString());
                         return $"Document {documentId} not found — obtain a valid document ID from ListFilings.";
                     }
 
+                    // Its passages are not indexed, so the empty search says nothing about its text.
+                    if (document.DocumentType.DatedByFirstSeen)
+                        return $"This document ({document.DocumentType} {document.DatedLabel}) is not in the semantic index. Pass searchMode 'exact' with one short literal term, or read it with ReadDocumentLines.";
+
                     AnswerOutcome.Mark(AnswerOutcome.NoData, documentId.ToString());
                     AnswerOutcome.MarkQuery(query);
 
-                    return $"No matching excerpts found in this document ({document.DocumentType} filed {McpFormat.Invariant(document.ReportingDate, "yyyy-MM-dd")}). Try searchMode 'exact' for literal-term matches.";
+                    return $"No matching excerpts found in this document ({document.DocumentType} {document.DatedLabel}). Try searchMode 'exact' for literal-term matches.";
                 }
 
                 var context = await _ragManager.BuildContext(
@@ -469,7 +476,9 @@ public class RagSearchTools
             if (offset > McpLimit.MaxOffset)
                 return $"Page {page} starts beyond the maximum supported offset of {McpFormat.WholeNumber(McpLimit.MaxOffset)} — lower page or narrow the filing filters.";
 
-            if (venue != null && _listingFilingSource != null)
+            // Dated by the day they were first stored, so they are listed apart and never among filings.
+            var firstSeen = parsedType?.DatedByFirstSeen == true;
+            if (venue != null && _listingFilingSource != null && !firstSeen)
             {
                 if (
                     normalizedQuery != null
@@ -477,7 +486,7 @@ public class RagSearchTools
                     || await _listingFilingSource.CoversListing(venue)
                 )
                 {
-                    return await _listingFilingSource.Read(
+                    var listed = await _listingFilingSource.Read(
                         new ListingFilingQuery(
                             stock,
                             venue,
@@ -493,6 +502,7 @@ public class RagSearchTools
                             recordedLineNotice
                         )
                     );
+                    return parsedType == null ? listed + await FirstSeenNote(filer) : listed;
                 }
             }
             else if (normalizedQuery != null || normalizedRegime != null)
@@ -524,7 +534,8 @@ public class RagSearchTools
                     startDate,
                     endDate,
                     parsedType,
-                    normalizedItemNumber
+                    normalizedItemNumber,
+                    firstSeen
                 );
                 documents = await _secDocumentService.GetRecentDocuments(
                     filer,
@@ -533,7 +544,8 @@ public class RagSearchTools
                     maxItems,
                     page,
                     parsedType,
-                    normalizedItemNumber
+                    normalizedItemNumber,
+                    firstSeen
                 );
             }
             catch (ApplicationException ex)
@@ -555,7 +567,8 @@ public class RagSearchTools
                     AnswerOutcome.Mark(AnswerOutcome.NoData, filer);
                     if (stock == null)
                         return "No filings are stored.";
-                    var empty = $"No documents found for ticker {filer}";
+                    var empty =
+                        $"No documents found for ticker {filer}" + await FirstSeenNote(filer);
                     if (venue == null && _listingFilingSource != null)
                     {
                         var elsewhere = await _listingFilingSource.ListingsElsewhere(stock);
@@ -588,7 +601,7 @@ public class RagSearchTools
                 stock == null
                     ? $"Market-wide filings — page {page} of {McpFormat.WholeNumber(totalPages)} ({McpFormat.WholeNumber(totalCount)} documents):"
                     : $"Financial documents for {MarkdownTable.EscapeCell(stock.Name)} ({MarkdownTable.EscapeCell(filer)}) — page {page} of {McpFormat.WholeNumber(totalPages)} ({McpFormat.WholeNumber(totalCount)} documents):",
-                "Ticker | Company | ID | Type | Filed | Reporting For | Items | Lines | Accession | Accepted (UTC)"
+                $"Ticker | Company | ID | Type | {(firstSeen ? "First seen" : "Filed")} | Reporting For | Items | Lines | Accession | Accepted (UTC)"
                     + (withSummary ? " | Summary" : "")
                     + (withLink ? " | Link" : ""),
                 "-------|---------|----|------|-------|---------------|-------|-------|-----------|---------------"
@@ -617,8 +630,25 @@ public class RagSearchTools
                 }
             );
 
-            return result.ToString();
+            return firstSeen
+                ? result
+                    + "\n_First seen is the day we first stored each file. The company's own site states no publication date, so it is not one._"
+                : result + (stock == null ? "" : await FirstSeenNote(filer));
         }
+    }
+
+    // A filer's reports that no list dates among its filings are named once, with how to ask for them.
+    private async Task<string> FirstSeenNote(string filer)
+    {
+        var count = await _secDocumentService.CountFirstSeen(filer);
+        if (count == 0)
+            return "";
+        var types = DocumentType
+            .GetAll()
+            .Where(type => type.DatedByFirstSeen)
+            .Select(type => $"'{type.Value}'")
+            .Order(StringComparer.Ordinal);
+        return $"\n\n_{McpFormat.WholeNumber(count)} report(s) whose source states no publication date are listed apart, by the day we first stored them: pass documentType {string.Join(" or ", types)}._";
     }
 
     private static DocumentType ParseDocumentType(string documentType)

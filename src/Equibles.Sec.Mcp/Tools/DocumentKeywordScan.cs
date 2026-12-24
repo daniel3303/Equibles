@@ -129,7 +129,7 @@ internal static class DocumentKeywordScan
     )
     {
         // Every caller answers with the error as it stands, so the empty-answer mark is set here once.
-        var document = await documentRepository.GetWithContent(documentId);
+        var document = await documentRepository.GetWithContentIncludingFirstSeen(documentId);
         if (document == null)
         {
             AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, documentId.ToString());
