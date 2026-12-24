@@ -49,10 +49,20 @@ public class SplitPerShareEvidenceTests
         StockSplit split,
         IReadOnlyCollection<PerShareComparative> figures,
         params StockSplit[] others
+    ) => Judge(split, figures, [], others);
+
+    private static SplitPerShareVerdict Judge(
+        StockSplit split,
+        IReadOnlyCollection<PerShareComparative> figures,
+        IReadOnlyCollection<ShareCountObservation> counts,
+        params StockSplit[] others
     ) =>
         SplitPerShareEvidence
-            .Evaluate([split, .. others], figures)
+            .Evaluate([split, .. others], figures, counts)
             .Single(verdict => verdict.Split == split);
+
+    private static ShareCountObservation Count(string asOf, string filed, decimal shares) =>
+        new(Day(asOf), Day(filed), shares);
 
     [Fact]
     public void Evaluate_AstraZenecasReceiptRatioChange_LeftEarningsPerOrdinaryShareAlone()
@@ -288,5 +298,83 @@ public class SplitPerShareEvidenceTests
         ];
 
         Judge(split, figures).Evidence.Should().BeNull();
+    }
+
+    [Fact]
+    public void Evaluate_GauchosReverseSplitFiledOnUnrestatedComparatives_StaysUndecided()
+    {
+        // The 1:10 took the count from 7.96 to 0.88 million; the later 10-Q repeats the old figures.
+        var split = Split("2024-05-01", 1m, 10m);
+        PerShareComparative[] figures =
+        [
+            Eps("2023-01-01", "2023-09-30", "2023-11-17", -10.72m),
+            Eps("2023-01-01", "2023-09-30", "2025-02-12", -10.72m),
+            Eps("2023-07-01", "2023-09-30", "2023-11-17", -3.04m),
+            Eps("2023-07-01", "2023-09-30", "2025-02-12", -3.04m),
+            Eps("2024-07-01", "2024-09-30", "2025-02-12", -3.52m),
+        ];
+
+        Judge(split, figures).Evidence.Should().Be(StockSplitPerShareEvidence.Unmoved);
+        Judge(
+            split,
+            figures,
+            [
+                Count("2024-04-26", "2024-04-30", 7_963_810m),
+                Count("2024-05-20", "2024-05-20", 876_763m),
+            ]
+        )
+            .Evidence.Should()
+            .BeNull();
+    }
+
+    [Fact]
+    public void Evaluate_ACountThatRoseWithAMerger_LeavesASpinOffFactorUnmoved()
+    {
+        // RTX: the factor of the Carrier and Otis spin-offs, on the day the Raytheon merger issued shares.
+        var split = Split("2020-04-03", 15890m, 10000m);
+        PerShareComparative[] figures =
+        [
+            Eps("2018-01-01", "2018-12-31", "2020-02-06", 6.5m),
+            Eps("2018-01-01", "2018-12-31", "2021-02-08", 6.5m),
+            Eps("2019-01-01", "2019-12-31", "2020-02-06", 6.41m),
+            Eps("2019-01-01", "2019-12-31", "2021-02-08", 6.41m),
+            Eps("2020-01-01", "2020-12-31", "2021-02-08", -2.59m),
+        ];
+
+        Judge(
+            split,
+            figures,
+            [
+                Count("2020-01-31", "2020-02-06", 865_308_981m),
+                Count("2020-07-21", "2020-07-29", 1_527_655_238m),
+            ]
+        )
+            .Evidence.Should()
+            .Be(StockSplitPerShareEvidence.Unmoved);
+    }
+
+    [Fact]
+    public void Evaluate_ASmartForLifeFigureRestatedByTwoSplitsTogether_DeniesUnmoved()
+    {
+        // Filed before the 1:3 and after the 1:7, second-quarter 2023 is restated by 21, so the 1:7
+        // moved the unit although the same filer repeats its third quarter as it was.
+        var split = Split("2024-04-22", 1m, 7m);
+        var earlier = Split("2023-10-27", 1m, 3m);
+        PerShareComparative[] repeated =
+        [
+            Eps("2023-01-01", "2023-09-30", "2023-11-20", -42.13m),
+            Eps("2023-01-01", "2023-09-30", "2025-06-11", -42.13m),
+            Eps("2023-07-01", "2023-09-30", "2023-11-20", -7.51m),
+            Eps("2023-07-01", "2023-09-30", "2025-06-11", -7.51m),
+            Eps("2024-07-01", "2024-09-30", "2025-06-11", -0.94m),
+        ];
+        PerShareComparative[] restated =
+        [
+            Eps("2023-04-01", "2023-06-30", "2023-08-23", -5.84m),
+            Eps("2023-04-01", "2023-06-30", "2025-05-23", -122.71m),
+        ];
+
+        Judge(split, repeated, earlier).Evidence.Should().Be(StockSplitPerShareEvidence.Unmoved);
+        Judge(split, [.. repeated, .. restated], earlier).Evidence.Should().BeNull();
     }
 }

@@ -281,10 +281,11 @@ public class EquityMarketDirectoryImporter(
                     await resolve(row, admission.Firds, attempt.Token),
                     admission,
                     products,
+                    FirdsIssuerDisagreement.Enabled,
                     now,
-                    attempt.Token
+                    attempt.Token,
+                    snapshotId
                 );
-                input.DirectorySnapshotId = snapshotId;
                 await identityImporter.ImportListing(input, attempt.Token);
                 result.Imported++;
             }
@@ -670,7 +671,56 @@ public class EquityMarketDirectoryImporter(
         ReceiptRegistrarEvidence registrar = null,
         bool requestedLine = false,
         DisputedIssuerEvidence disputed = null,
-        EquitySecondLineAnchor secondLineOf = null
+        EquitySecondLineAnchor secondLineOf = null,
+        FirdsIssuerResolution resolution = null
+    )
+    {
+        var input = ReadInput(
+            market,
+            sourceKey,
+            row,
+            product,
+            firds,
+            issuer,
+            firdsIssuer,
+            firdsLines,
+            exchangeTradedProduct,
+            subFund,
+            subFundUmbrella,
+            receiptIssuer,
+            registrar,
+            requestedLine,
+            disputed,
+            secondLineOf,
+            resolution,
+            out var inactiveIssuer
+        );
+        if (inactiveIssuer)
+            throw new InvalidDataException(InactiveIssuerMessage);
+        return input;
+    }
+
+    internal const string InactiveIssuerMessage = "GLEIF issuer is not a current legal identity.";
+
+    internal static EquityDirectoryListingInput ReadInput(
+        EquityMarket market,
+        string sourceKey,
+        EquityMarketDirectoryRow row,
+        EquityMarketDirectoryProduct product,
+        FirdsInstrumentRecord firds,
+        GleifIssuerIdentity issuer,
+        GleifIssuerIdentity firdsIssuer,
+        IReadOnlyCollection<FirdsInstrumentRecord> firdsLines,
+        bool exchangeTradedProduct,
+        GleifIssuerIdentity subFund,
+        string subFundUmbrella,
+        GleifIssuerIdentity receiptIssuer,
+        ReceiptRegistrarEvidence registrar,
+        bool requestedLine,
+        DisputedIssuerEvidence disputed,
+        EquitySecondLineAnchor secondLineOf,
+        FirdsIssuerResolution resolution,
+        out bool inactiveIssuer
     )
     {
         ArgumentNullException.ThrowIfNull(market);
@@ -692,7 +742,20 @@ public class EquityMarketDirectoryImporter(
             throw new InvalidDataException(
                 "A disputed issuer requires another register naming the issuer the security is verified under."
             );
-        var issuerLei = disputed?.IssuerLine.Lei ?? firds.Lei;
+        if (
+            resolution != null
+            && (
+                exchangeTradedProduct
+                || requestedLine
+                || secondLineOf != null
+                || !FirdsIssuerDisagreement.Applies(firds, issuer)
+            )
+        )
+            throw new InvalidDataException(
+                "Issuer disagreement can be decided only for a homed share."
+            );
+        var issuerLei =
+            resolution?.Winner.LegalEntityIdentifier ?? disputed?.IssuerLine.Lei ?? firds.Lei;
         if (
             firdsIssuer != null
             && (
@@ -749,7 +812,8 @@ public class EquityMarketDirectoryImporter(
             throw new InvalidDataException(
                 "A receipt issuer requires the company FIRDS names beside a registrar GLEIF maps the ISIN to."
             );
-        var confirmedIssuer = subFund ?? receiptIssuer ?? firdsIssuer ?? issuer;
+        var confirmedIssuer =
+            resolution?.Winner ?? subFund ?? receiptIssuer ?? firdsIssuer ?? issuer;
         if (
             row.SourceUrl == null
             || product.SourceUrl != row.SourceUrl
@@ -783,27 +847,37 @@ public class EquityMarketDirectoryImporter(
             throw new InvalidDataException(
                 "Directory identity sources disagree on the requested security."
             );
-        if (
+        var confirmedByBothSources =
+            !exchangeTradedProduct
+            && !requestedLine
+            && secondLineOf == null
+            && issuer.LegalEntityIdentifier != null
+            && issuer.LegalEntityIdentifier == firds.Lei;
+        inactiveIssuer =
             confirmedIssuer.LegalEntityIdentifier != null
             && (
                 confirmedIssuer.EntityStatus != "ACTIVE"
                 || confirmedIssuer.RegistrationStatus is not ("ISSUED" or "LAPSED")
-            )
-        )
-            throw new InvalidDataException("GLEIF issuer is not a current legal identity.");
+            );
         if (
             confirmedIssuer.LegalEntityIdentifier != null
             && issuerLei != null
             && confirmedIssuer.LegalEntityIdentifier != issuerLei
         )
-            throw new InvalidDataException("FIRDS and GLEIF disagree on the security's issuer.");
+            throw new InvalidDataException(
+                inactiveIssuer
+                    ? InactiveIssuerMessage
+                    : "FIRDS and GLEIF disagree on the security's issuer."
+            );
         if (
             secondLineOf?.LegalEntityIdentifier != null
             && confirmedIssuer.LegalEntityIdentifier != null
             && secondLineOf.LegalEntityIdentifier != confirmedIssuer.LegalEntityIdentifier
         )
             throw new InvalidDataException(
-                "GLEIF names another issuer than the company holding the security."
+                inactiveIssuer
+                    ? InactiveIssuerMessage
+                    : "GLEIF names another issuer than the company holding the security."
             );
         var token = product.ReportedCurrency ?? row.ReportedCurrency;
         var quoted = EquityQuotationUnits.TryResolve(token, out var currency, out var multiplier);
@@ -813,7 +887,8 @@ public class EquityMarketDirectoryImporter(
             // A source keyed on its register's LEI is keyed on the one that decided, so the disputed LEI keeps naming only
             // the issuer it already names for the source.
             SourceIssuerIdentifier =
-                disputed != null && product.SourceIssuerIdentifier == firds.Lei
+                (disputed != null || resolution != null)
+                && product.SourceIssuerIdentifier == firds.Lei
                     ? issuerLei
                     : product.SourceIssuerIdentifier,
             // The write refuses the row unless the security still resolves to the issuer the evidence names.
@@ -823,7 +898,8 @@ public class EquityMarketDirectoryImporter(
             SourceSecurityIdentifier = row.SourceSecurityIdentifier,
             SourceListingIdentifier = row.SourceListingIdentifier,
             TakeSuspendedRegisterTicker =
-                sourceKey == EquityMarketCatalog.RegisterDirectorySource
+                resolution == null
+                && sourceKey == EquityMarketCatalog.RegisterDirectorySource
                 && row.TakeSuspendedRegisterTicker,
             IssuerName = confirmedIssuer.LegalName ?? product.Name ?? row.Name,
             IssuerNameAliases = new[] { row.Name, product.Name }
@@ -831,12 +907,15 @@ public class EquityMarketDirectoryImporter(
                 .Where(name => !string.IsNullOrWhiteSpace(name))
                 .ToList(),
             LegalEntityIdentifier = confirmedIssuer.LegalEntityIdentifier,
+            ProvisionalIssuer = resolution != null,
+            ConfirmedIssuerByBothSources = confirmedByBothSources,
             // A fund issuer's GLEIF ISINs are its sibling funds (an umbrella lists every sub-fund), and a registrar's
             // are other companies' receipts, never this line's own securities, so such a line claims only its ISIN.
             RelatedIsins =
                 firdsIssuer == null
                 && subFund == null
                 && receiptIssuer == null
+                && resolution == null
                 && !exchangeTradedProduct
                     ? issuer.RelatedIsins
                     : [row.Isin],
@@ -884,6 +963,18 @@ public class EquityMarketDirectoryImporter(
                     },
                     Issuer = issuer,
                     FirdsIssuer = firdsIssuer,
+                    IssuerDisagreement = resolution == null
+                        ? null
+                        : new
+                        {
+                            Lei = resolution.Winner.LegalEntityIdentifier,
+                            resolution.Reason,
+                            resolution.OtherIsin,
+                            resolution.RegisterIssuer,
+                            resolution.Corroboration,
+                            resolution.RepeatedDisagreement,
+                            FirdsIssuerDisagreement.MappingVersion,
+                        },
                     SubFund = subFund,
                     SubFundUmbrella = subFundUmbrella,
                     ReceiptIssuer = receiptIssuer,

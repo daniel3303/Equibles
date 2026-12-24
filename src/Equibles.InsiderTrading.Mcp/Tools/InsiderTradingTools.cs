@@ -85,11 +85,6 @@ public class InsiderTradingTools
         ["Other"] = TransactionCode.Other,
     };
 
-    // SEC code M covers both the exercise and the conversion of a derivative, and nearly every
-    // such row is an option exercise, so the bare enum name misread it as a conversion.
-    private static string TypeLabel(TransactionCode code) =>
-        code == TransactionCode.Conversion ? "Exercise/Conversion" : code.NameForHumans();
-
     private const string AcceptedTransactionTypes =
         "Buy, Sell, Award, Conversion, Exercise, TaxPayment, Expiration, Gift, Inheritance, Discretionary, Other";
 
@@ -99,7 +94,7 @@ public class InsiderTradingTools
         ReadOnly = true
     )]
     [Description(
-        "Get a stock's insider transactions, newest first. A US ticker reads SEC Forms 4 and 5 (Form 3 supplies initial ownership, not a transaction); MIC:TICKER outside the US reads the insider regimes covered for that listing, and says so where none is. SEC Type is the transaction code: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Exercise/Conversion (code M, mostly option exercises; filter value Conversion), Exercise (code X), Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are pay or derivative mechanics, not conviction trades. 10b5-1 is the filing's one plan checkbox, not a mark on a trade ('-' = predates the 2023 box). Filed is the day the form reached the SEC. Shares/Price/Value are as filed; Owned After is the balance after the trade on today's split basis, per security, ownership form and Holding (the trust, LLC or fund an indirect row is held through). Buy/Sell totals of all matches stand above the rows. Continue at the offset each answer states."
+        "Get a stock's insider transactions, newest first. A US ticker reads SEC Forms 4 and 5 (Form 3 supplies initial ownership, not a transaction); MIC:TICKER outside the US reads the insider regimes covered for that listing, and says so where none is. SEC Type is the transaction code: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Exercise/Conversion (code M, mostly option exercises; filter value Conversion), Exercise (code X), Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are pay or derivative mechanics, not conviction trades. 10b5-1 is the filing's one plan checkbox, not a mark on a trade ('-' = predates the 2023 box). Filed is the day the form reached the SEC. Shares/Price/Value are as filed; Owned After is the balance after the trade on today's split basis, per security, ownership form and Holding (the trust, LLC or fund an indirect row is held through). Totals by type of all matches stand above the rows. Continue at the offset each answer states."
     )]
     public Task<string> GetInsiderTransactions(
         [Description("Stock ticker, e.g. AAPL, or MIC:TICKER for a non-US listing (XTSE:RY)")]
@@ -550,7 +545,7 @@ public class InsiderTradingTools
                             p.Anchor.OwnerRelationship
                         );
                         var latest = p.LatestActivity;
-                        var lastType = TypeLabel(latest.TransactionCode);
+                        var lastType = InsiderTransactionTypeLabel.Of(latest.TransactionCode);
                         var total = McpFormat.WholeNumber(p.DirectShares + p.IndirectShares);
                         return $"| {p.Anchor.InsiderOwner.Name} | {role} | {McpFormat.WholeNumber(p.DirectShares)} | {McpFormat.WholeNumber(p.IndirectShares)} | {total} | {lastType} | {latest.TransactionDate:yyyy-MM-dd} |";
                     }
@@ -757,14 +752,7 @@ public class InsiderTradingTools
     )
     {
         var role = InsiderRoleLabel.Of(t.InsiderOwner, t.OwnerRelationship);
-        // Reserve the Buy/Sell trade labels strictly for open-market purchases/sales; every other SEC code renders
-        // its own meaning so comp mechanics are never mistaken for conviction trades.
-        var type = t.TransactionCode switch
-        {
-            TransactionCode.Purchase => "Buy",
-            TransactionCode.Sale => "Sell",
-            _ => TypeLabel(t.TransactionCode),
-        };
+        var type = InsiderTransactionTypeLabel.InList(t.TransactionCode);
         var value = t.Shares * t.PricePerShare;
         var ownedAfter = SplitAdjustment.AdjustShareCount(
             t.SharesOwnedAfter,

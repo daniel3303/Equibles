@@ -18,13 +18,13 @@ public static class DerivedFourthQuarter
     /// The picked rows plus each fourth quarter they imply; <paramref name="stated"/> is every fact
     /// the rows were picked from, every version and fiscal stamp included. Without it the picked rows
     /// alone must prove the remainder. <paramref name="totals"/> refuses a remainder between a proven
-    /// revenue total and a part of it (<see cref="RevenueTotals.Comparable"/>).
+    /// revenue total and a part of it (<see cref="ComparableRevenueTotals.Comparable(IEnumerable{FinancialFact})"/>).
     /// </summary>
     public static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> picked,
         bool rejectNegative,
         IReadOnlyCollection<FinancialFact> stated = null,
-        RevenueTotals totals = null
+        ComparableRevenueTotals totals = null
     )
     {
         var result = picked.ToList();

@@ -87,6 +87,9 @@ public class GleifIdentityClient
         var entity = attributes.GetProperty("entity");
         result.LegalName = Text(entity.GetProperty("legalName"), "name");
         result.Jurisdiction = Text(entity, "jurisdiction");
+        result.Country = OptionalText(entity, "legalAddress", "country");
+        result.Category = OptionalText(entity, "category");
+        result.LegalForm = OptionalText(entity, "legalForm", "id");
         result.EntityStatus = Text(entity, "status");
         result.RegistrationStatus = Text(attributes.GetProperty("registration"), "status");
         var related = record.GetProperty("relationships").GetProperty("isins").GetProperty("links");
@@ -130,6 +133,9 @@ public class GleifIdentityClient
                 LegalEntityIdentifier = lei,
                 LegalName = Text(entity.GetProperty("legalName"), "name"),
                 Jurisdiction = Text(entity, "jurisdiction"),
+                Country = OptionalText(entity, "legalAddress", "country"),
+                Category = OptionalText(entity, "category"),
+                LegalForm = OptionalText(entity, "legalForm", "id"),
                 EntityStatus = Text(entity, "status"),
                 RegistrationStatus = Text(attributes.GetProperty("registration"), "status"),
                 SourceUrl = source,
@@ -202,7 +208,18 @@ public class GleifIdentityClient
         CancellationToken cancellationToken = default
     )
     {
-        var result = await GetIssuerForLei(lei, cancellationToken);
+        return await ReadIsinsForIssuer(
+            await GetIssuerForLei(lei, cancellationToken),
+            cancellationToken
+        );
+    }
+
+    public virtual async Task<GleifIssuerIdentity> ReadIsinsForIssuer(
+        GleifIssuerIdentity result,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var lei = result.RequestedLei;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromMinutes(2));
         try
@@ -395,6 +412,18 @@ public class GleifIdentityClient
         )
             throw new InvalidDataException($"GLEIF identity lacks {name}.");
         return value.GetString();
+    }
+
+    private static string OptionalText(JsonElement element, string property, string nested = null)
+    {
+        if (!element.TryGetProperty(property, out var value))
+            return null;
+        if (
+            nested != null
+            && (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty(nested, out value))
+        )
+            return null;
+        return value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     }
 
     private static int Total(JsonElement root)
