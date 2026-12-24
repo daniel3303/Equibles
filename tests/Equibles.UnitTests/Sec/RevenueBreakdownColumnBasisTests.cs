@@ -354,6 +354,182 @@ public class RevenueBreakdownColumnBasisTests
         }
     }
 
+    // Papa John's FY2023. The 2025 and 2026 reports tag four segments on the segment basis only; the line for
+    // everything else survives from the 2024 report, which states both bases.
+    private static List<DimensionalRevenueRow> PapaJohns2023()
+    {
+        var older = new DateOnly(2024, 2, 29);
+        var rows = Pairs(
+            2023,
+            older,
+            "USD",
+            Segments[0],
+            (PapaJohnsDomestic, 726.362m, 726.362m),
+            (PapaJohnsInternational, 157.187m, 182.487m),
+            (PapaJohnsCommissary, 852.361m, 852.361m),
+            (PapaJohnsFranchising, 144.55m, 144.55m),
+            (PapaJohnsOther, 255.253m, 229.953m)
+        );
+        foreach (var filed in new[] { new DateOnly(2025, 2, 27), new DateOnly(2026, 2, 26) })
+        {
+            rows.Add(Row(2023, filed, "USD", Segments[0], PapaJohnsDomestic, 726.362m, true));
+            rows.Add(Row(2023, filed, "USD", Segments[0], PapaJohnsInternational, 182.487m, true));
+            rows.Add(Row(2023, filed, "USD", Segments[0], PapaJohnsCommissary, 1062.975m, true));
+            rows.Add(Row(2023, filed, "USD", Segments[0], PapaJohnsFranchising, 148.817m, true));
+        }
+        return rows;
+    }
+
+    private const string PapaJohnsDomestic = "pzza:DomesticCompanyOwnedRestaurantsSegmentMember";
+    private const string PapaJohnsInternational = "pzza:InternationalSegmentMember";
+    private const string PapaJohnsCommissary = "pzza:NorthAmericaCommissarySegmentMember";
+    private const string PapaJohnsFranchising = "pzza:NorthAmericaFranchisingSegmentMember";
+    private const string PapaJohnsOther = "pzza:OtherSegmentMember";
+
+    [Fact]
+    public void BuildAxisSeries_CarriedMemberWhoseFilingStatesAShownSegmentAmount_TakesTheSegmentBasis()
+    {
+        var totals = Totals(Total(2023, "USD", 2135.713m));
+        foreach (var rows in Orders(PapaJohns2023()))
+        {
+            var series = Build(rows, totals);
+            Amounts(series, PapaJohnsInternational).Should().Equal(182.487m);
+            Amounts(series, PapaJohnsOther).Should().Equal(229.953m);
+            series.Members.Should().OnlyContain(member => member.QualifiedByPeriod[0] == true);
+        }
+    }
+
+    [Fact]
+    public void BuildAxisSeries_CarriedMemberBesideAnExternalOnlyMember_KeepsTheExternalAmount()
+    {
+        List<DimensionalRevenueRow> facts =
+        [
+            .. PapaJohns2023(),
+            Row(
+                2023,
+                new DateOnly(2026, 2, 26),
+                "USD",
+                Segments[0],
+                "us-gaap:CorporateMember",
+                12m,
+                false
+            ),
+        ];
+        foreach (var rows in Orders(facts))
+        {
+            Amounts(Build(rows, null), PapaJohnsOther).Should().Equal(255.253m);
+        }
+    }
+
+    [Fact]
+    public void BuildAxisSeries_CarriedMemberWhoseFilingAgreesOnBothBases_KeepsTheExternalAmount()
+    {
+        // Without International, the only shown amount the 2024 report repeats is one it states on both bases.
+        var facts = PapaJohns2023().Where(row => row.Member != PapaJohnsInternational).ToList();
+        foreach (var rows in Orders(facts))
+        {
+            Amounts(Build(rows, null), PapaJohnsOther).Should().Equal(255.253m);
+        }
+    }
+
+    // Louisiana-Pacific's product table, each year from its latest report. The segment basis holds placeholders,
+    // and through the value-added subtotal FY2022 still reconciles on it and would teach every other year.
+    private static List<DimensionalRevenueRow> LouisianaPacificProducts()
+    {
+        var product = RevenueBreakdownCore.ProductAxes[0];
+        return
+        [
+            .. Year(2020, 2023, 21, 631m, 726m, 107m, 935m, 1661m),
+            .. Year(2021, 2024, 14, 1221m, 1379m, 123m, 1191m, 2570m),
+            .. Year(2022, 2025, 19, 937m, 1323m, 107m, 1486m, 2809m, valueAddSegment: 2m),
+            .. Year(2023, 2025, 19, 446m, 742m, 49m, 1343m, 2086m),
+            .. Year(2024, 2025, 19, 514m, 813m, 44m, 1570m, 2383m),
+        ];
+
+        IEnumerable<DimensionalRevenueRow> Year(
+            int year,
+            int filedYear,
+            int filedDay,
+            decimal commodity,
+            decimal valueAdd,
+            decimal other,
+            decimal siding,
+            decimal subtotal,
+            decimal valueAddSegment = 0m
+        )
+        {
+            var filed = new DateOnly(filedYear, 2, filedDay);
+            yield return Fact("lpx:OSBcommodityMember", commodity, false);
+            yield return Fact("lpx:OSBvalueaddMember", valueAdd, false);
+            yield return Fact("lpx:OSBvalueaddMember", valueAddSegment, true);
+            yield return Fact("lpx:OtherproductsMember", other, false);
+            yield return Fact(LouisianaPacificSiding, siding, false);
+            yield return Fact(LouisianaPacificSiding, 0m, true);
+            yield return Fact("lpx:ValueaddMember", subtotal, false);
+
+            DimensionalRevenueRow Fact(string member, decimal amount, bool segmentBasis) =>
+                Row(year, filed, "USD", product, member, amount, segmentBasis);
+        }
+    }
+
+    private const string LouisianaPacificSiding = "lpx:SidingSolutionsMember";
+
+    private static RevenueBreakdownTotals LouisianaPacificTotals() =>
+        Totals(
+            Total(2020, "USD", 2399m),
+            Total(2021, "USD", 3915m),
+            Total(2022, "USD", 3854m),
+            Total(2023, "USD", 2581m),
+            Total(2024, "USD", 2941m)
+        );
+
+    [Fact]
+    public void BuildAxisSeries_PlaceholderZerosOnOneBasis_AreNeverChosenForTheColumn()
+    {
+        foreach (var rows in Orders(LouisianaPacificProducts()))
+        {
+            var series = RevenueBreakdownCore.BuildAxisSeries(
+                rows,
+                RevenueBreakdownCore.ProductAxes,
+                8,
+                null,
+                LouisianaPacificTotals()
+            );
+            int[] repaired = [0, 1, 3, 4];
+            var siding = Amounts(series, LouisianaPacificSiding);
+            var valueAdd = Amounts(series, "lpx:OSBvalueaddMember");
+            repaired.Select(year => siding[year]).Should().Equal(935m, 1191m, 1343m, 1570m);
+            repaired.Select(year => valueAdd[year]).Should().Equal(726m, 1379m, 742m, 813m);
+        }
+    }
+
+    [Fact]
+    public void BuildAxisSeries_OneMemberIsZeroOnOneBasis_LeavesTheBasisAvailable()
+    {
+        // One pair cannot tell a placeholder from a segment that only sells to other segments.
+        var facts = LouisianaPacificProducts()
+            .Where(row =>
+                row.FiscalYear is 2022 or 2023
+                && (
+                    row.FiscalYear == 2022
+                    || row.Member != "lpx:OSBvalueaddMember"
+                    || row.IsOperatingSegmentsQualified == false
+                )
+            )
+            .ToList();
+        foreach (var rows in Orders(facts))
+        {
+            var series = RevenueBreakdownCore.BuildAxisSeries(
+                rows,
+                RevenueBreakdownCore.ProductAxes,
+                8,
+                null,
+                LouisianaPacificTotals()
+            );
+            Amounts(series, LouisianaPacificSiding)[1].Should().Be(0m);
+        }
+    }
+
     [Theory]
     [InlineData(
         "CNY",
@@ -538,6 +714,9 @@ public class RevenueBreakdownColumnBasisTests
                 );
         }
     }
+
+    private static List<decimal?> Amounts(AxisSeries series, string member) =>
+        series.Members.Single(row => row.Member == member).Values;
 
     private static void AssertBasis(
         List<DimensionalRevenueRow> rows,

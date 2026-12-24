@@ -685,8 +685,8 @@ public static partial class RevenueBreakdownCore
             return new AxisSeries("%", [], []);
         }
 
-        var revenueByTag = LatestReportedSegmentFacts(reportedRevenue, revenue.Unit);
-        var incomeByTag = LatestReportedSegmentFacts(reportedIncome, income.Unit);
+        var revenueByTag = LatestReportedSegmentFacts(reportedRevenue, revenue.Unit, true);
+        var incomeByTag = LatestReportedSegmentFacts(reportedIncome, income.Unit, false);
         var incomeByMember = income
             .Members.GroupBy(m => XbrlMemberNames.Fold(m.Member), StringComparer.Ordinal)
             .ToDictionary(
@@ -846,9 +846,19 @@ public static partial class RevenueBreakdownCore
     private static Dictionary<
         (string Member, DateOnly? Start, DateOnly End, bool? Qualified),
         DimensionalRevenueRow
-    > LatestReportedSegmentFacts(IEnumerable<DimensionalRevenueRow> rows, string unit) =>
-        XbrlMemberRenames
-            .Unify(rows.Where(row => row.Unit == unit && SegmentAxes.Contains(row.Axis)).ToList())
+    > LatestReportedSegmentFacts(
+        IEnumerable<DimensionalRevenueRow> rows,
+        string unit,
+        bool selectBasis
+    )
+    {
+        var inUnit = rows.Where(row => row.Unit == unit && SegmentAxes.Contains(row.Axis)).ToList();
+        // The displayed revenue rows join names basis by basis; the lookup must join the same names,
+        // or a conflicting amount filed under the older name would go unseen.
+        var unified = selectBasis
+            ? UnifyAxisRows(inUnit, selectBasis)
+            : XbrlMemberRenames.Unify(inUnit);
+        return unified
             .Where(row => row.IsOperatingSegmentsQualified.HasValue)
             .GroupBy(row =>
                 (
@@ -859,6 +869,7 @@ public static partial class RevenueBreakdownCore
                 )
             )
             .ToDictionary(group => group.Key, group => OrderRows(group).First());
+    }
 
     /// <summary>
     /// Display label from the XBRL member QName: ISO country members get their English

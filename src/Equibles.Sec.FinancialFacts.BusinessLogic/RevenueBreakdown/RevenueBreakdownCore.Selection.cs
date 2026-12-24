@@ -51,8 +51,7 @@ public static partial class RevenueBreakdownCore
         bool selectBasis
     )
     {
-        // Rank is meaningful within a basis; the rename proof still sees conflicting assertions
-        // across the two bases and cannot treat an ambiguous amount as a match.
+        // Rank is meaningful within a basis, so each basis hands the rename proof its own amount.
         var proofRows = inUnit
             .GroupBy(row =>
                 (
@@ -73,7 +72,7 @@ public static partial class RevenueBreakdownCore
                 return group.Where(row => row.ConceptRank == rank);
             })
             .ToList();
-        var renamed = XbrlMemberRenames.Unify(proofRows);
+        var renamed = XbrlMemberRenames.Unify(proofRows, compareByBasis: selectBasis);
         var aliases = proofRows
             .Zip(renamed)
             .Where(pair => pair.First.Member != pair.Second.Member)
@@ -173,14 +172,77 @@ public static partial class RevenueBreakdownCore
         var inferred = decisions.Count == 1 && decisions[0];
         return columns
             .SelectMany(column =>
-            {
-                var chosen = column.ReconciledBasis ?? inferred;
-                var winners = column
-                    .Cells.Select(cell => cell.Pick(chosen, column.ReconciledBasis.HasValue))
-                    .ToList();
-                return CollapseOverlappingSchemes(winners, column.TotalCandidates);
-            })
+                CollapseOverlappingSchemes(
+                    PickCells(column, inferred, decisions.Count != 1),
+                    column.TotalCandidates
+                )
+            )
             .ToList();
+    }
+
+    private static List<DimensionalRevenueRow> PickCells(
+        BasisColumn column,
+        bool inferred,
+        bool isDefault
+    )
+    {
+        if (column.RejectedBasis is bool rejected)
+        {
+            return column.Cells.Select(cell => cell.Pick(!rejected, true)).ToList();
+        }
+        if (column.ReconciledBasis is bool reconciled)
+        {
+            return column.Cells.Select(cell => cell.Pick(reconciled, true)).ToList();
+        }
+        var winners = column.Cells.Select(cell => cell.Pick(inferred, false)).ToList();
+        return isDefault ? AlignCarriedCells(column, winners) : winners;
+    }
+
+    // The bare default has no evidence behind it. When the filing a carried member comes from also states
+    // another shown amount as its qualified figure, the column is on that basis and the member's bare figure
+    // would count sales between segments twice. A member shown only bare means the column is not.
+    private static List<DimensionalRevenueRow> AlignCarriedCells(
+        BasisColumn column,
+        List<DimensionalRevenueRow> winners
+    )
+    {
+        var latest = winners.Max(row => row.FiledDate);
+        return column
+            .Cells.Select(
+                (cell, index) =>
+                {
+                    var winner = winners[index];
+                    var qualified = cell.Pick(true, false);
+                    if (
+                        winner.FiledDate == latest
+                        || winner.IsOperatingSegmentsQualified != false
+                        || qualified.IsOperatingSegmentsQualified != true
+                        || column.Cells.Any(other => other is { Bare: not null, Qualified: null })
+                    )
+                    {
+                        return winner;
+                    }
+                    var filing = BuildCells(
+                        column.Rows.Where(row => row.FiledDate == winner.FiledDate),
+                        true
+                    );
+                    return filing.Any(stated => StatesShownAmountOnlyQualified(stated, index))
+                        ? qualified
+                        : winner;
+                }
+            )
+            .ToList();
+
+        // An amount the filing states on both bases tells nothing about which one the column uses.
+        bool StatesShownAmountOnlyQualified(BasisCell stated, int index)
+        {
+            var member = XbrlMemberNames.Fold(stated.Fallback.Member);
+            var shown = winners.FindIndex(row => XbrlMemberNames.Fold(row.Member) == member);
+            return shown >= 0
+                && shown != index
+                && stated.Qualified?.Value == winners[shown].Value
+                && stated.Bare?.Value != winners[shown].Value;
+        }
     }
 
     private static BasisColumn BuildColumn(
@@ -206,17 +268,44 @@ public static partial class RevenueBreakdownCore
                 : rows,
             selectBasis
         );
+        var rejected = RejectedBasis(cells);
         bool? reconciled = null;
         if (selectBasis && preferred is decimal total)
         {
-            var bare = Reconciles(cells.Sum(cell => cell.Pick(false, true).Value), total);
-            var qualified = Reconciles(cells.Sum(cell => cell.Pick(true, true).Value), total);
+            var bare =
+                rejected != false
+                && Reconciles(cells.Sum(cell => cell.Pick(false, true).Value), total);
+            var qualified =
+                rejected != true
+                && Reconciles(cells.Sum(cell => cell.Pick(true, true).Value), total);
             if (bare != qualified)
             {
                 reconciled = qualified;
             }
         }
-        return new(cells, reconciled, candidates);
+        return new(cells, reconciled, rejected, candidates, rows);
+    }
+
+    // Some filers tag a zero placeholder on one basis beside every real amount on the other. Such a basis can
+    // still reach the total through a subtotal member, so no later step may choose it or learn from it.
+    private static bool? RejectedBasis(List<BasisCell> cells)
+    {
+        var paired = cells.Where(cell => cell is { Bare: not null, Qualified: not null }).ToList();
+        if (
+            paired.All(cell => cell.Bare.Value == 0m)
+            && paired.Count(cell => cell.Qualified.Value != 0m) >= 2
+        )
+        {
+            return false;
+        }
+        if (
+            paired.All(cell => cell.Qualified.Value == 0m)
+            && paired.Count(cell => cell.Bare.Value != 0m) >= 2
+        )
+        {
+            return true;
+        }
+        return null;
     }
 
     private static List<BasisCell> BuildCells(
@@ -268,7 +357,9 @@ public static partial class RevenueBreakdownCore
     private sealed record BasisColumn(
         List<BasisCell> Cells,
         bool? ReconciledBasis,
-        IReadOnlyList<decimal> TotalCandidates
+        bool? RejectedBasis,
+        IReadOnlyList<decimal> TotalCandidates,
+        IEnumerable<DimensionalRevenueRow> Rows
     );
 
     private sealed record BasisCell(

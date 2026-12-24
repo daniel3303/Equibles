@@ -31,7 +31,14 @@ public static class XbrlMemberRenames
     // is returned exactly as tagged. Breakdown axes carry well under this in practice.
     public const int MaxMembers = 64;
 
-    public static List<DimensionalRevenueRow> Unify(IReadOnlyList<DimensionalRevenueRow> rows)
+    /// <param name="compareByBasis">
+    /// Compare an external amount only with an external one and an operating-segment amount only with
+    /// an operating-segment one, so a filing that states both still proves or contradicts a pair.
+    /// </param>
+    public static List<DimensionalRevenueRow> Unify(
+        IReadOnlyList<DimensionalRevenueRow> rows,
+        bool compareByBasis = false
+    )
     {
         if (rows == null)
         {
@@ -42,7 +49,7 @@ public static class XbrlMemberRenames
                 g.Key,
                 g.Select(r => r.FiledDate).ToHashSet(),
                 g.GroupBy(r => (r.PeriodStart, r.PeriodEnd, r.Unit))
-                    .ToDictionary(p => p.Key, LatestStatedValue),
+                    .ToDictionary(p => p.Key, p => LatestStatedValues(p, compareByBasis)),
                 g.OrderByDescending(r => r.FiledDate)
                     .ThenByDescending(r => r.PeriodEnd)
                     .ThenBy(r => r.Member, StringComparer.Ordinal)
@@ -137,21 +144,30 @@ public static class XbrlMemberRenames
             return Verdict.CoFiled;
         }
         var matches = 0;
-        foreach (var (period, value) in a.LatestByPeriod)
+        foreach (var (period, stated) in a.LatestByPeriod)
         {
-            if (
-                value == null
-                || !b.LatestByPeriod.TryGetValue(period, out var other)
-                || other == null
-            )
+            if (!b.LatestByPeriod.TryGetValue(period, out var others))
             {
                 continue;
             }
-            if (value != other)
+            var equal = false;
+            foreach (var (basis, value) in stated)
             {
-                return Verdict.Contradicted;
+                foreach (var (otherBasis, other) in others)
+                {
+                    if (basis != otherBasis)
+                    {
+                        continue;
+                    }
+                    if (value != other)
+                    {
+                        return Verdict.Contradicted;
+                    }
+                    equal |= value > 0m;
+                }
             }
-            if (value > 0m)
+            // Two equal bases of one period are still one overlap.
+            if (equal)
             {
                 matches++;
             }
@@ -179,19 +195,22 @@ public static class XbrlMemberRenames
         }
     }
 
-    // The figure a member's latest filing states for one period, or null when that
-    // filing states the period twice with different figures (a segment total tagged
-    // both with and without the consolidation qualifier): such a period is no
-    // evidence either way, which also keeps the verdict independent of row order.
-    private static decimal? LatestStatedValue(IEnumerable<DimensionalRevenueRow> period)
+    // The figures a member's latest filing states for one period, one per basis when bases are compared.
+    // A basis the filing states twice with different figures is left out: it is no evidence either way,
+    // which also keeps the verdict independent of row order.
+    private static List<(bool? Basis, decimal Value)> LatestStatedValues(
+        IEnumerable<DimensionalRevenueRow> period,
+        bool compareByBasis
+    )
     {
         var latest = period.Max(r => r.FiledDate);
-        var values = period
+        return period
             .Where(r => r.FiledDate == latest)
-            .Select(r => r.Value)
-            .Distinct()
+            .GroupBy(r => compareByBasis ? r.IsOperatingSegmentsQualified : null)
+            .Select(basis => (basis.Key, Values: basis.Select(r => r.Value).Distinct().ToList()))
+            .Where(basis => basis.Values.Count == 1)
+            .Select(basis => (basis.Key, basis.Values[0]))
             .ToList();
-        return values.Count == 1 ? values[0] : null;
     }
 
     private sealed record MemberEvidence(
@@ -199,7 +218,7 @@ public static class XbrlMemberRenames
         HashSet<DateOnly> FiledDates,
         Dictionary<
             (DateOnly? PeriodStart, DateOnly PeriodEnd, string Unit),
-            decimal?
+            List<(bool? Basis, decimal Value)>
         > LatestByPeriod,
         DimensionalRevenueRow Latest
     );

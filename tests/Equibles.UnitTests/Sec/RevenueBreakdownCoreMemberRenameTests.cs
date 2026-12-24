@@ -356,6 +356,125 @@ public class RevenueBreakdownCoreMemberRenameTests
             .HaveCount(2, "FY2023 is the only clean overlap and one is not proof");
     }
 
+    // AMC Networks renamed its international segment in the 2025 report. The 2026 report is the first to state
+    // FY2023 on both bases, so only the segment amounts repeat what the older name reported.
+    private static List<DimensionalRevenueRow> AmcNetworksInternational(
+        decimal fy2023SegmentAmount = 404.476m
+    )
+    {
+        const string retired = "amcx:InternationalAndOtherMember";
+        const string current = "amcx:InternationalMember";
+        var tenK2024 = new DateOnly(2024, 2, 9);
+        var tenK2025 = new DateOnly(2025, 2, 14);
+        var tenK2026 = new DateOnly(2026, 2, 11);
+        return
+        [
+            Segment(retired, new DateOnly(2023, 2, 17), Fy2021, 511.317m),
+            Segment(retired, tenK2024, Fy2022, 442.525m),
+            Segment(retired, tenK2024, Fy2023, 404.476m),
+            Segment(current, tenK2025, Fy2022, 442.525m),
+            Segment(current, tenK2025, Fy2023, 404.476m),
+            Segment(current, tenK2026, Fy2023, fy2023SegmentAmount),
+            External(current, tenK2026, Fy2023, 404.076m),
+            Segment(current, tenK2026, Fy2024, 325.028m),
+            External(current, tenK2026, Fy2024, 320.114m),
+        ];
+    }
+
+    private static DimensionalRevenueRow Segment(
+        string member,
+        DateOnly filed,
+        DateOnly periodEnd,
+        decimal value
+    ) => Row(member, filed, periodEnd, value) with { IsOperatingSegmentsQualified = true };
+
+    private static DimensionalRevenueRow External(
+        string member,
+        DateOnly filed,
+        DateOnly periodEnd,
+        decimal value
+    ) => Row(member, filed, periodEnd, value) with { IsOperatingSegmentsQualified = false };
+
+    [Fact]
+    public void BuildAxisSeries_ARenameStatedOnBothBasesIsOneLine()
+    {
+        var rows = AmcNetworksInternational();
+        foreach (var order in new[] { rows, Enumerable.Reverse(rows).ToList() })
+        {
+            var series = RevenueBreakdownCore.BuildAxisSeries(
+                order,
+                RevenueBreakdownCore.SegmentAxes,
+                8,
+                null
+            );
+            var member = series.Members.Should().ContainSingle().Which;
+            member.Member.Should().Be("amcx:InternationalMember");
+            member.Values.Should().Equal(511.317m, 442.525m, 404.076m, 320.114m);
+        }
+    }
+
+    [Fact]
+    public void BuildAxisSeries_TwoAmountsOnTheSameBasisStillDisproveARename()
+    {
+        var rows = AmcNetworksInternational(fy2023SegmentAmount: 410m);
+        foreach (var order in new[] { rows, Enumerable.Reverse(rows).ToList() })
+        {
+            RevenueBreakdownCore
+                .BuildAxisSeries(order, RevenueBreakdownCore.SegmentAxes, 8, null)
+                .Members.Select(member => member.Member)
+                .Should()
+                .BeEquivalentTo("amcx:InternationalAndOtherMember", "amcx:InternationalMember");
+        }
+    }
+
+    [Fact]
+    public void BuildAxisSeries_ConceptRanksThatDifferByBasisStillProveARename()
+    {
+        // Enbridge states total revenue on the segment basis and contract revenue on both, under each name.
+        const string retired = "enb:GasTransmissionandMidstreamSegmentMember";
+        const string current = "enb:GasTransmissionSegmentMember";
+        var tenK2024 = new DateOnly(2024, 2, 9);
+        var tenK2025 = new DateOnly(2025, 2, 14);
+        List<DimensionalRevenueRow> rows =
+        [
+            .. Enbridge(retired, new DateOnly(2023, 2, 10), Fy2021, 4711m, 4668m),
+            .. Enbridge(retired, tenK2024, Fy2022, 5426m, 5384m),
+            .. Enbridge(retired, tenK2024, Fy2023, 5854m, 5780m),
+            .. Enbridge(current, tenK2025, Fy2022, 5426m, 5384m),
+            .. Enbridge(current, tenK2025, Fy2023, 5854m, 5780m),
+            .. Enbridge(current, tenK2025, Fy2024, 6199m, 6010m),
+        ];
+        foreach (var order in new[] { rows, Enumerable.Reverse(rows).ToList() })
+        {
+            var member = RevenueBreakdownCore
+                .BuildAxisSeries(order, RevenueBreakdownCore.SegmentAxes, 8, null)
+                .Members.Should()
+                .ContainSingle()
+                .Which;
+            member.Member.Should().Be(current);
+            member.Values.Should().Equal(4711m, 5426m, 5854m, 6199m);
+        }
+
+        static DimensionalRevenueRow[] Enbridge(
+            string member,
+            DateOnly filed,
+            DateOnly periodEnd,
+            decimal revenue,
+            decimal contractRevenue
+        ) =>
+            [
+                Segment(member, filed, periodEnd, revenue),
+                Segment(member, filed, periodEnd, contractRevenue) with
+                {
+                    ConceptRank = 3,
+                },
+                External(member, filed, periodEnd, contractRevenue) with
+                {
+                    ConceptRank = 3,
+                },
+            ];
+    }
+
     [Fact]
     public void BuildSegmentMarginSeries_ARenameProvenOnRevenueAloneYieldsNoCell()
     {
