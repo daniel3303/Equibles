@@ -92,6 +92,13 @@ public sealed class HalfYearReporting
                 year => year.Key,
                 year => year.Select(e => e.PeriodStart).Distinct().Any(StatesQuarterlyProfit)
             );
+        StatesOnlyHalfYears =
+            FirstHalfYears.Count > 0
+            && !_income.Any(e =>
+                e.Kind == HalfYearEvidenceKind.Profit
+                && e.IsConsolidated
+                && IsQuarter(e.PeriodStart, e.PeriodEnd)
+            );
     }
 
     /// <summary>
@@ -99,6 +106,13 @@ public sealed class HalfYearReporting
     /// quarters of a profit too: a reader shows such a year's quarters before its half-years.
     /// </summary>
     public IReadOnlyDictionary<int, bool> FirstHalfYears { get; }
+
+    /// <summary>
+    /// Whether the filings on record state half-years and never a quarter of the company's profit, so
+    /// that a view of the periods below the year can be named half-yearly. A quarter of revenue alone,
+    /// as a trading update gives it, does not count against that.
+    /// </summary>
+    public bool StatesOnlyHalfYears { get; }
 
     /// <summary>
     /// Whether the figures can hold a reported half-year at all. A reader asks this before it loads

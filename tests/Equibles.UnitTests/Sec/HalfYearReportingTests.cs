@@ -165,6 +165,37 @@ public class HalfYearReportingTests
             .BeEquivalentTo(new Dictionary<int, bool> { [2024] = false, [2025] = true });
     }
 
+    // UBS stated quarters of its profit until 2025, and Diversified Energy does since it moved to 10-Qs in 2026.
+    [Theory]
+    [InlineData("HSBC", null, true)]
+    [InlineData("Sanofi", null, true)]
+    [InlineData("Diversified Energy", "2025-12-31", true)]
+    [InlineData("Diversified Energy", null, false)]
+    [InlineData("UBS", null, false)]
+    [InlineData("KE Holdings", null, false)]
+    public void StatesOnlyHalfYears_RecordedFilings_IsFalseWithAQuarterOfAProfit(
+        string company,
+        string filedBy,
+        bool expected
+    )
+    {
+        var recorded = RecordedHalfYears.Of(company, filedBy);
+
+        HalfYearFilings
+            .Judge(recorded.Facts, recorded.Concepts)
+            .StatesOnlyHalfYears.Should()
+            .Be(expected);
+    }
+
+    [Fact]
+    public void StatesOnlyHalfYears_AQuarterOfRevenueAlone_StaysTrue()
+    {
+        FileYearAndHalves();
+        File(DocumentType.SixK, "2025-05-20", (_revenue, "2025-01-01", "2025-03-31", 250m));
+
+        Judge().StatesOnlyHalfYears.Should().BeTrue();
+    }
+
     // The order says which period of a year is its latest. A first half ends with the second quarter: it comes after
     // the quarter in a year reported by half-years, and before it in one that states quarters of a profit too.
     [Theory]
