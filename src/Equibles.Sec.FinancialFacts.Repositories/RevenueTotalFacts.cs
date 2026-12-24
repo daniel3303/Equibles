@@ -70,6 +70,11 @@ public static class RevenueTotalFacts
         var readings = RevenueTotalProof.PartReadings(totals, history);
         var restatements = RevenueTotalProof.Restatements(totals, readings, history);
         var filings = readings.Select(filing => filing.Key).ToList();
+        var statements = await LoadStatements(
+            financialFactRepository,
+            [.. filings, .. restatements.SelectMany(witnesses => witnesses)],
+            cancellationToken
+        );
         return RevenueTotalProof.Weigh(
             totals,
             readings,
@@ -81,11 +86,8 @@ public static class RevenueTotalFacts
                 cancellationToken
             ),
             proven.Concepts,
-            await LoadStatements(
-                financialFactRepository,
-                [.. filings, .. restatements.SelectMany(witnesses => witnesses)],
-                cancellationToken
-            )
+            statements.Payloads,
+            statements.SharedFilings
         );
     }
 
@@ -135,14 +137,16 @@ public static class RevenueTotalFacts
         if (claims.Count == 0)
             return null;
 
+        var statements = await LoadStatements(
+            financialFactRepository,
+            claims.Select(claim => claim.Filing).ToList(),
+            cancellationToken
+        );
         var totals = RevenueTotalProof.Settle(
             claims,
-            await LoadStatements(
-                financialFactRepository,
-                claims.Select(claim => claim.Filing).ToList(),
-                cancellationToken
-            ),
-            history
+            statements.Payloads,
+            history,
+            statements.SharedFilings
         );
         return totals.Claims.Count == 0 ? null : new Proven(totals, history, concepts, evidenceIds);
     }
@@ -216,9 +220,10 @@ public static class RevenueTotalFacts
     // The income statements of the filings; a filer without other comprehensive income
     // presents one under that kind too. One filing can cover several registrants, and a statement speaks
     // only for its own.
-    private static async Task<
-        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload>
-    > LoadStatements(
+    private static async Task<(
+        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload> Payloads,
+        IReadOnlySet<(Guid IssuerId, string AccessionNumber)> SharedFilings
+    )> LoadStatements(
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<RevenueFiling> filings,
         CancellationToken cancellationToken
@@ -242,13 +247,31 @@ public static class RevenueTotalFacts
                 s.EquityIssuerId,
                 s.AccessionNumber,
                 s.Payload,
+                SharedFiling = false,
             })
+            // Read the proof requirement and the eligible payloads from the same snapshot.
+            .Concat(
+                financialFactRepository
+                    .GetTrackedReportedStatementFilings(issuers, accessions)
+                    .Select(document => new
+                    {
+                        document.EquityIssuerId,
+                        document.AccessionNumber,
+                        Payload = (string)null,
+                        SharedFiling = true,
+                    })
+            )
             .ToListAsync(cancellationToken);
-        return statements
+        var shared = statements
+            .Where(statement => statement.SharedFiling)
+            .Select(statement => (statement.EquityIssuerId, statement.AccessionNumber))
+            .ToHashSet();
+        var payloads = statements
             .Where(s => !string.IsNullOrEmpty(s.Payload))
             .ToLookup(
                 s => (s.EquityIssuerId, s.AccessionNumber),
                 s => JsonSerializer.Deserialize<ReportedStatementPayload>(s.Payload)
             );
+        return (payloads, shared);
     }
 }

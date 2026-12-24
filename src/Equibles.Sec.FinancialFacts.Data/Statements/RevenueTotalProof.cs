@@ -270,13 +270,14 @@ public static class RevenueTotalProof
     public static RevenueTotals Settle(
         IReadOnlyCollection<RevenueTotalClaim> claims,
         ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload> statements,
-        IReadOnlyCollection<FinancialFact> revenue
+        IReadOnlyCollection<FinancialFact> revenue,
+        IReadOnlySet<(Guid IssuerId, string AccessionNumber)> sharedFilings = null
     ) =>
         new(
             Hold(
                 claims
                     .Where(claim =>
-                        Ask(claim.Filing, claim.Total, statements) switch
+                        Ask(claim.Filing, claim.Total, statements, sharedFilings) switch
                         {
                             StatementAnswer.Refused => false,
                             StatementAnswer.Confirmed => true,
@@ -376,7 +377,8 @@ public static class RevenueTotalProof
         ILookup<RevenueFigure, RevenueFiling> restatements,
         IReadOnlyCollection<FinancialFact> evidence,
         IReadOnlyDictionary<Guid, (FactTaxonomy Taxonomy, string Tag)> conceptsById,
-        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload> statements
+        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload> statements,
+        IReadOnlySet<(Guid IssuerId, string AccessionNumber)> sharedFilings = null
     )
     {
         var evidenceByFiling = Filings(evidence).ToLookup(g => g.Key);
@@ -394,14 +396,17 @@ public static class RevenueTotalProof
             foreach (var (tag, value) in OneFigureTags(filing))
             {
                 var figure = new RevenueFigure(filing.Key, tag);
-                var answer = Ask(filing.Key, value, statements);
+                var answer = Ask(filing.Key, value, statements, sharedFilings);
                 if (answer == StatementAnswer.Refused)
                     continue;
                 if (answer == StatementAnswer.Confirmed || (implied is [var sum] && sum == value))
                     standing.Add(figure);
                 else if (
                     restatements[figure]
-                        .Any(witness => Ask(witness, value, statements) != StatementAnswer.Refused)
+                        .Any(witness =>
+                            Ask(witness, value, statements, sharedFilings)
+                            != StatementAnswer.Refused
+                        )
                 )
                     restated.Add(figure);
             }
@@ -428,7 +433,8 @@ public static class RevenueTotalProof
     private static StatementAnswer Ask(
         RevenueFiling filing,
         decimal total,
-        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload> statements
+        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload> statements,
+        IReadOnlySet<(Guid IssuerId, string AccessionNumber)> sharedFilings
     )
     {
         var answer = StatementAnswer.Silent;
@@ -442,7 +448,13 @@ public static class RevenueTotalProof
             if (one == StatementAnswer.Confirmed)
                 answer = one;
         }
-        return answer;
+        // A shared filing's figures can add up under the wrong registrant. Its own statement
+        // must confirm the total before arithmetic or a later filing can settle it.
+        return
+            answer == StatementAnswer.Silent
+            && sharedFilings?.Contains((filing.IssuerId, filing.AccessionNumber)) == true
+            ? StatementAnswer.Refused
+            : answer;
     }
 
     // The statement's one total confirms the figure or refuses it: its only revenue figure, or the only

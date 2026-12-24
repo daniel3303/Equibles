@@ -90,6 +90,10 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         // Added by 20261014214216_DocumentAcceptedAt.
         builder.Entity<Document>().Ignore(document => document.AcceptedAt);
 
+        // Added by 20261224004400_AddReportedStatementOwnership.
+        builder.Entity<Document>().Ignore(document => document.ReportedStatementsOwnershipKey);
+        builder.Entity<ReportedFinancialStatement>().Ignore(statement => statement.OwnershipKey);
+
         // Added by 20261010015440_AddListingActivityConcentrationColumns.
         builder.Entity<StockQuarterlyListingActivity>().Ignore(row => row.CurrentValue);
         builder.Entity<StockQuarterlyListingActivity>().Ignore(row => row.CurrentFilerCount);

@@ -481,8 +481,10 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
     }
 
     // Two companies can file one report, and each states its own income statement in it.
-    [Fact]
-    public async Task Load_AJointFiling_ReadsEachCompanysOwnStatement()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Load_AJointFiling_ReadsEachCompanysOwnStatement(bool attested)
     {
         const string joint = "0000000001-26-000001";
         const string contract = "RevenueFromContractWithCustomerExcludingAssessedTax";
@@ -500,7 +502,40 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             );
         AddStatement(parent, joint, new(2026, 3, 1), new(2025, 12, 31), contract, 100_000);
         AddStatement(subsidiary, joint, new(2026, 3, 1), new(2025, 12, 31), "Revenues", 20_000);
+        var jointStatements = DbContext.Set<ReportedFinancialStatement>().Local.ToList();
+        foreach (var statement in jointStatements)
+        {
+            var filer = statement.EquityIssuerId == parent.Id;
+            statement.Document.XbrlContent = statement.Document.Content;
+            DbContext.Add(
+                new IssuerCoverStatement
+                {
+                    Document = statement.Document,
+                    EquityIssuerId = statement.EquityIssuerId,
+                    AccessionNumber = joint,
+                    Form = statement.Form,
+                    RegistrantRole = filer
+                        ? FilingRegistrantRole.Filer
+                        : FilingRegistrantRole.CoRegistrant,
+                    RegistrantMember = filer ? null : "filer:SubsidiaryMember",
+                }
+            );
+        }
         await DbContext.SaveChangesAsync();
+        var statements = new ReportedFinancialStatementRepository(DbContext);
+        if (attested)
+        {
+            foreach (var statement in jointStatements)
+            {
+                var ownership = await statements.GetOwnership(statement.Document).SingleAsync();
+                statement.Document.ReportedStatementsParseVersion =
+                    Document.ReportedStatementsParserVersion;
+                statement.Document.ReportedStatementsOwnershipKey = ownership.Key;
+                statement.OwnershipKey = ownership.Key;
+            }
+            await DbContext.SaveChangesAsync();
+        }
+        (await statements.GetAll().CountAsync()).Should().Be(attested ? 2 : 0);
 
         var totals = await RevenueTotalFacts.Load(
             OptIn,
@@ -509,7 +544,10 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             [parent.Id, subsidiary.Id]
         );
 
-        totals.Claims.Should().ContainSingle().Which.Filing.IssuerId.Should().Be(parent.Id);
+        if (attested)
+            totals.Claims.Should().ContainSingle().Which.Filing.IssuerId.Should().Be(parent.Id);
+        else
+            totals.Claims.Should().BeEmpty();
     }
 
     // A filing after the day is no evidence on that day's reading. Andersons' figures, with the filings of
