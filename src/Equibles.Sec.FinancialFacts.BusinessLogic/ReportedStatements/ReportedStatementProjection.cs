@@ -136,7 +136,10 @@ public sealed class ReportedStatementProjection(
             .ToList();
         // Equality corroborates the structurally attributed cell only. An equal value in a
         // different context is no proof that the renderer chose the consolidated one.
-        return candidates.Count > 0 && candidates.All(fact => ProvesContext(fact, detail))
+        return candidates.Count > 0 && candidates.All(fact =>
+            fact.PeriodStart == candidates[0].PeriodStart
+            && fact.Unit == candidates[0].Unit
+            && ProvesContext(fact, detail))
             ? value
             : null;
     }
