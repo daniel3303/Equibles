@@ -395,20 +395,20 @@ public static class PerShareScale
         var isProven = verdict.Unit != PerShareUnitProof.None;
         if (pair == null || isProven == (pair.Unit != PerShareUnitProof.None))
             return verdict;
-        if (isProven)
-            return IsStatedInMinorUnit(pair)
-                ? verdict
-                : verdict with
-                {
-                    Unit = PerShareUnitProof.None,
-                    UnitWitness = null,
-                };
-        return IsStatedInMinorUnit(verdict)
+        // The other line has no exact digits of its own. With false here, neither of the two would ever change.
+        var carries = IsStatedInMinorUnit(isProven ? pair : verdict);
+        if (isProven == carries)
+            return verdict;
+        return carries
             ? verdict with
             {
                 Unit = PerShareUnitProof.PairedLine,
             }
-            : verdict;
+            : verdict with
+            {
+                Unit = PerShareUnitProof.None,
+                UnitWitness = null,
+            };
     }
 
     // Figures further apart than this are not in the same unit as filed, so one says nothing about the other.
