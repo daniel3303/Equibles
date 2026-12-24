@@ -37,6 +37,18 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
     public async Task Series_ARestatedYear_ShowsTheQuarterFirstFiledOnlyWhenOptedIn()
     {
         await SeedRestatedYear();
+        // Its report states 2024's fourth quarter, for 2024 recasts the year before and so has no remainder.
+        Fact(
+            await _db.Set<EquityIssuer>().SingleAsync(),
+            _revenue,
+            40m,
+            "2024-10-01",
+            "2024-12-31",
+            SecFiscalPeriod.Q4,
+            "2025-02-14",
+            DocumentType.TenK
+        );
+        await _db.SaveChangesAsync();
 
         var today = await Facts(optedIn: false).GetFinancialFact("MOVE", "revenue");
         using var captured = McpResultCapture.Begin();
@@ -46,7 +58,7 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
         asked.Should().Contain($"| 2023-10-01 | 2023-12-31 | 2023 | Q4 | {Marked} | USD |");
         asked.Should().Contain("| 2023-01-01 | 2023-12-31 | 2023 | FY | $90,000,000 |");
         asked.Should().Contain("need not add up to a restated year");
-        // 2024's quarter comes from 110M, and the report that states it puts 2023 at 90M, not 100M.
+        // The report stating 2024's quarter puts 2023 at 90M, not at the 100M its quarter comes from.
         captured
             .Get<FinancialFactHistoryCapture>()
             .Rows.Where(row => row.Period == SecFiscalPeriod.Q4)
@@ -83,12 +95,14 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             );
     }
 
-    // A company with half-years only: its second half stays the shown year less the first.
+    // A company with half-years only: a second half is the shown year less the first, and a
+    // restated year still has none.
     [Fact]
     public async Task Series_AHalfYearlyCompany_KeepsItsSecondHalf()
     {
         var issuer = Issuer("HALF");
-        foreach (var year in new[] { 2023, 2024 })
+        foreach (var (year, filed) in new[] { (2023, 2023), (2023, 2024), (2024, 2024) })
+        {
             Fact(
                 issuer,
                 _revenue,
@@ -96,9 +110,10 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
                 $"{year}-01-01",
                 $"{year}-06-30",
                 SecFiscalPeriod.Q2,
-                $"{year}-08-10",
+                $"{filed}-08-10",
                 DocumentType.SixK
             );
+        }
         Year(issuer, _revenue, 100m, 2023, "2024-03-20", DocumentType.TwentyF);
         Year(issuer, _revenue, 90m, 2023, "2025-03-20", DocumentType.TwentyF);
         Year(issuer, _revenue, 110m, 2024, "2025-03-20", DocumentType.TwentyF);
@@ -107,6 +122,7 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
         var asked = await Facts(optedIn: true).GetFinancialFact("HALF", "revenue");
 
         asked.Should().Contain("| 2024 | H2 | $65,000,000 (derived) |");
+        asked.Should().NotContain("| 2023 | H2 |");
         asked.Should().Be(await Facts(optedIn: false).GetFinancialFact("HALF", "revenue"));
     }
 
