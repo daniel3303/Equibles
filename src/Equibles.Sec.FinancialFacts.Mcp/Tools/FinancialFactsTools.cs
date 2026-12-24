@@ -59,6 +59,7 @@ public class FinancialFactsTools
     private readonly RevenueTotalsOptIn _revenueTotalsOptIn;
     private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
     private readonly InterimReportForms _interimReportForms;
+    private readonly ILogger<FinancialFactsTools> _logger;
 
     // The document repository is optional: a host without the filings module has no stored
     // earnings release to point at. Without an annual facts reader, annual rows are the facts',
@@ -96,6 +97,7 @@ public class FinancialFactsTools
         _financialConceptRepository = financialConceptRepository;
         _commonStockRepository = commonStockRepository;
         _stockSplitRepository = stockSplitRepository;
+        _logger = logger;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
         _conceptResolver = new FinancialConceptResolver(
             financialFactRepository,
@@ -495,6 +497,16 @@ public class FinancialFactsTools
                     .ToList();
 
                 var shown = perPeriod.Take(Math.Clamp(maxResults, 1, MaxResultsCap)).ToList();
+                // Counts how often half-years are asked for: the tool's own log line names no company.
+                var halfYearsShown = shown.Count(f =>
+                    f.FiscalPeriod is SecFiscalPeriod.H1 or SecFiscalPeriod.H2
+                );
+                if (halfYearsShown > 0)
+                    _logger.LogInformation(
+                        "Answered {Count} half-years of {Ticker}",
+                        halfYearsShown,
+                        EquityListingSymbol.Display(stock)
+                    );
 
                 // A request bounded to history is not asking for the period the release covers.
                 var newerRelease = await NewerEarningsRelease.Find(
