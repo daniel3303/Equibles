@@ -14,12 +14,20 @@ public class ReportedFinancialStatementRepository : BaseRepository<ReportedFinan
     public IQueryable<ReportedFinancialStatement> GetByDocument(Document document) =>
         GetAll().Where(s => s.DocumentId == document.Id);
 
-    /// <summary>Statements of a given kind for a company, newest filing first.</summary>
+    /// <summary>
+    /// The statements that speak for the whole company
+    /// (<see cref="ReportedStatementQueries.OfTheCompany"/>).
+    /// </summary>
+    public IQueryable<ReportedFinancialStatement> GetOfTheCompany() => GetAll().OfTheCompany();
+
+    /// <summary>
+    /// Statements of a given kind that speak for the whole company, newest filing first.
+    /// </summary>
     public IQueryable<ReportedFinancialStatement> GetByIssuerAndKind(
         Guid issuerId,
         ReportedStatementKind kind
     ) =>
-        GetAll()
+        GetOfTheCompany()
             .Where(s => s.EquityIssuerId == issuerId && s.Kind == kind)
             .OrderByDescending(s => s.FiscalYear)
             .ThenByDescending(s => s.PrimaryPeriodEnd)
@@ -27,14 +35,19 @@ public class ReportedFinancialStatementRepository : BaseRepository<ReportedFinan
 
     /// <summary>
     /// The primary statements of a kind whose own period ends on a date, newest filing first: the
-    /// statement face a filer presented for that period, as first filed or as amended.
+    /// statement face a filer presented for that period, as first filed or as amended, among those
+    /// filed by <paramref name="knownOn"/>. A statement of part of the company never stands in for
+    /// the whole one.
     /// </summary>
     public IQueryable<ReportedFinancialStatement> GetPrimaryByPeriodEnd(
         Guid issuerId,
         ReportedStatementKind kind,
-        DateOnly periodEnd
+        DateOnly periodEnd,
+        DateOnly? knownOn = null
     ) =>
         GetAll()
+            .Where(s => knownOn == null || s.FiledDate <= knownOn)
+            .OfTheCompany()
             .Where(s =>
                 s.EquityIssuerId == issuerId
                 && s.Kind == kind
