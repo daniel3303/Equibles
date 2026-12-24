@@ -311,7 +311,12 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
             new()
             {
                 Issuer = issuer,
-                Content = new File { Name = "annual", Extension = "txt", ContentType = "text/plain" },
+                Content = new File
+                {
+                    Name = "annual",
+                    Extension = "txt",
+                    ContentType = "text/plain",
+                },
                 DocumentType = DocumentType.TenK,
                 ReportingDate = new(2026, 2, 20),
                 ReportingForDate = new(2025, 12, 31),
@@ -339,20 +344,26 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
         DbContext.AddRange(Span(parentCopy), Span(subsidiaryCopy));
         await DbContext.SaveChangesAsync();
         var scopes = ServiceScopeSubstitute.Create((typeof(EquiblesFinancialDbContext), DbContext));
-        var reader = new FiscalCalendarEvidenceReader(scopes, Substitute.For<IFileManager>(), new InlineXbrlParser());
+        var reader = new FiscalCalendarEvidenceReader(
+            scopes,
+            Substitute.For<IFileManager>(),
+            new InlineXbrlParser()
+        );
 
         var waiting = await reader.Read(subsidiary.Id, [], CancellationToken.None);
         waiting.RequiresHistoricalEvidence.Should().BeFalse();
 
-        DbContext.Add(new IssuerCoverStatement
-        {
-            Document = parentCopy,
-            Issuer = parent,
-            Form = parentCopy.DocumentType,
-            FiledDate = parentCopy.ReportingDate,
-            AccessionNumber = parentCopy.AccessionNumber,
-            RegistrantRole = FilingRegistrantRole.Filer,
-        });
+        DbContext.Add(
+            new IssuerCoverStatement
+            {
+                Document = parentCopy,
+                Issuer = parent,
+                Form = parentCopy.DocumentType,
+                FiledDate = parentCopy.ReportingDate,
+                AccessionNumber = parentCopy.AccessionNumber,
+                RegistrantRole = FilingRegistrantRole.Filer,
+            }
+        );
         parent.FiscalYearEndMonth = 6;
         parent.FiscalYearEndDay = 30;
         await DbContext.SaveChangesAsync();

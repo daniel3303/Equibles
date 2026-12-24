@@ -77,7 +77,7 @@ public class FiscalCalendarEvidenceReader(
                 f.PeriodStart,
                 f.PeriodEnd,
                 CompanyFactsAccession = f.Source == FinancialFactSource.CompanyFacts
-                    && f.Form == DocumentType.TenK
+                && f.Form == DocumentType.TenK
                     ? f.AccessionNumber
                     : null,
             })
@@ -86,7 +86,8 @@ public class FiscalCalendarEvidenceReader(
         // A stored Company Facts span is subject to the same cover verdict as an incoming one, even before cleanup.
         var ownership = await new CompanyFactsOwnership(scopeFactory).Read(
             stock,
-            stored.Select(f => f.CompanyFactsAccession)
+            stored
+                .Select(f => f.CompanyFactsAccession)
                 .Where(accession => accession != null)
                 .Distinct(StringComparer.Ordinal)
                 .ToList(),

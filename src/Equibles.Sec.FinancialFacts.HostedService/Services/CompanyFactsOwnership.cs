@@ -137,8 +137,10 @@ internal sealed class CompanyFactsOwnership(IServiceScopeFactory scopeFactory)
                 if (
                     latestInferred == null
                     || filer.ReportingDate > latestInferred.Filed
-                    || (filer.ReportingDate == latestInferred.Filed
-                        && string.CompareOrdinal(accession, latestInferred.Accession) > 0)
+                    || (
+                        filer.ReportingDate == latestInferred.Filed
+                        && string.CompareOrdinal(accession, latestInferred.Accession) > 0
+                    )
                 )
                     latestInferred = new DatedAccession(filer.ReportingDate, accession);
             }
@@ -166,16 +168,24 @@ internal sealed class CompanyFactsOwnership(IServiceScopeFactory scopeFactory)
             // Older shared accessions still need cleanup, even after the company starts filing on its own.
             await db.Set<EquityIssuer>()
                 .Where(issuer => issuer.Id == stock.Id && issuer.FilesAsCoRegistrant != true)
-                .Where(issuer => !db.Set<IssuerCoverStatement>().Any(row =>
-                    row.EquityIssuerId == issuer.Id
-                    && row.RegistrantRole == FilingRegistrantRole.Filer
-                    && liveDocuments.Any(document => document.Id == row.DocumentId)
-                    && (row.FiledDate > inferred.Filed
-                        || (row.FiledDate == inferred.Filed
-                            && string.Compare(row.AccessionNumber, inferred.Accession) >= 0))
-                ))
+                .Where(issuer =>
+                    !db.Set<IssuerCoverStatement>()
+                        .Any(row =>
+                            row.EquityIssuerId == issuer.Id
+                            && row.RegistrantRole == FilingRegistrantRole.Filer
+                            && liveDocuments.Any(document => document.Id == row.DocumentId)
+                            && (
+                                row.FiledDate > inferred.Filed
+                                || (
+                                    row.FiledDate == inferred.Filed
+                                    && string.Compare(row.AccessionNumber, inferred.Accession) >= 0
+                                )
+                            )
+                        )
+                )
                 .ExecuteUpdateAsync(
-                    setters => setters.SetProperty(issuer => issuer.FilesAsCoRegistrant, (bool?)true),
+                    setters =>
+                        setters.SetProperty(issuer => issuer.FilesAsCoRegistrant, (bool?)true),
                     cancellationToken
                 );
         }

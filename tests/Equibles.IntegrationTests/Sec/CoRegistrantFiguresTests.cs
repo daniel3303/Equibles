@@ -181,10 +181,40 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
         // The line starts with the parent's count and a market cap built on it.
         var (parent, subsidiary) = await SeedCompanies(title);
         await SeedCopy(parent);
-        await Extract(await SeedCopy(subsidiary, hasOwnFigures ? ReportDate : ReportDate.AddDays(1)));
+        var reportDate = hasOwnFigures ? ReportDate : ReportDate.AddDays(1);
+        await Extract(await SeedCopy(subsidiary, reportDate));
 
         await Import(subsidiary, ParentFigures());
         (await LineFigures(subsidiary)).Should().Be((shares, 0d));
+    }
+
+    [Fact]
+    public async Task Import_NewlyProvenCoRegistrantWithOlderFacts_ClearsAnUnprovenCommonCount()
+    {
+        var (parent, subsidiary) = await SeedCompanies(ListedSecurityType.CommonShares);
+        await Extract(await SeedCopy(parent));
+        var response = ParentFigures();
+        response.Facts["us-gaap"]["Assets"].Units["USD"].Add(
+            new CompanyFactValue
+            {
+                End = ReportDate.AddMonths(-3),
+                Val = OwnAssets,
+                Accn = "0000201533-26-000001",
+                Fy = 2026,
+                Fp = "Q2",
+                Form = "10-Q",
+                Filed = Filed.AddMonths(-3),
+            }
+        );
+
+        await Import(subsidiary, response);
+
+        (await FilesAsCoRegistrant(subsidiary)).Should().BeTrue();
+        (await Snapshot(subsidiary))
+            .Select(fact => (fact.Item2, fact.Item3))
+            .Should()
+            .Equal((OwnAssets, FinancialFactSource.CompanyFacts));
+        (await LineFigures(subsidiary)).Should().Be((0L, 0d));
     }
 
     private async Task<(long Shares, double Cap)> LineFigures(Guid issuerId)
