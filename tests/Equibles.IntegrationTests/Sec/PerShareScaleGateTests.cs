@@ -421,6 +421,50 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
         (await ReadVersion(right)).Should().Be(XbrlFactExtractionService.CurrentVersion);
     }
 
+    // A stored consolidation leaves both reports a figure a thousand times the other's. Each would send the other back on
+    // every read if a figure it already stored counted again.
+    [Fact]
+    public async Task Extract_TwoReportsEachAThousandTimesTheOthersFigure_DoNotSendEachOtherBackForEver()
+    {
+        const string dividend = EsefPerShareReport.Dividend;
+        var first = await Seed(
+            2022,
+            new EsefPerShareReport()
+                .DotDecimal(Eps, 2022, "1,470")
+                .PerShare(dividend, 2022, "2,350")
+                .Build(Lei)
+        );
+        var second = await Seed(
+            2023,
+            new EsefPerShareReport()
+                .PerShare(Eps, 2022, "1,470")
+                .DotDecimal(dividend, 2022, "2,350")
+                .Build(Lei)
+        );
+        DbContext.Add(
+            new StockSplit
+            {
+                EquityIssuerId = _issuer.Id,
+                EffectiveDate = new DateOnly(2023, 2, 5),
+                Numerator = 1,
+                Denominator = 1000,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        foreach (var document in new[] { first, second })
+        {
+            await Extract(document);
+            document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+            await DbContext.SaveChangesAsync();
+        }
+        (await ReadVersion(first)).Should().Be(0);
+
+        await Extract(first);
+
+        (await ReadVersion(second)).Should().Be(XbrlFactExtractionService.CurrentVersion);
+        (await Ledger()).Should().BeEmpty();
+    }
+
     // The unit decides which lines are judged: a dividend paid and a discontinued operation's EPS are per share too.
     [Theory]
     [InlineData("DividendsPaidOrdinarySharesPerShare")]

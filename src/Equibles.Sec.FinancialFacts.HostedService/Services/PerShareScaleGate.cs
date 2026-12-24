@@ -180,9 +180,13 @@ public class PerShareScaleGate
     /// <summary>
     /// Judges the issuer's stored and withheld figures again once the document's facts are stored: this filing may state
     /// one without the scale. A withheld figure so settled is stored, an xBRL-JSON copy follows its inline one, and a
-    /// report that stores a thousand times what this one states is read again.
+    /// report that stores a thousand times what this one now states is read again.
     /// </summary>
-    internal async Task LiftProven(Document document, CancellationToken cancellationToken)
+    internal async Task LiftProven(
+        Document document,
+        IReadOnlyDictionary<Slot, decimal> storedBefore,
+        CancellationToken cancellationToken
+    )
     {
         if (document.DocumentType?.IsEsef() != true)
             return;
@@ -198,7 +202,7 @@ public class PerShareScaleGate
             lifted += settled;
         }
         await SettleJsonCopies(dbContext, issuerId, cancellationToken);
-        await SendBackLarger(dbContext, document, cancellationToken);
+        await SendBackLarger(dbContext, document, storedBefore, cancellationToken);
         if (lifted > 0)
             _logger.LogInformation(
                 "Per-share figures of issuer {IssuerId}: {Lifted} withheld ones settled by document {DocumentId} and stored.",
@@ -286,22 +290,24 @@ public class PerShareScaleGate
 
     // A figure filed with one group of digits (3,841) stays as filed until another report contradicts it, and a JSON
     // figure until one states it smaller. When this report does, the page of the other has to be read again to be
-    // judged. Reading it sends nothing back in turn: only a larger figure is sent.
+    // judged. Only a figure this read added or changed sends one back: two reports that each keep the larger of two
+    // figures would otherwise send each other back for ever.
     private static async Task SendBackLarger(
         EquiblesFinancialDbContext dbContext,
         Document document,
+        IReadOnlyDictionary<Slot, decimal> storedBefore,
         CancellationToken cancellationToken
     )
     {
         var perShare = await PerShareScaleReplay.PerShareConcepts(dbContext, cancellationToken);
-        var own = await PerShareScaleReplay
-            .PerShareFigures(dbContext, perShare)
+        var own = (await StoredFigures(dbContext, document, perShare, cancellationToken))
             .Where(fact =>
-                fact.EquityIssuerId == document.EquityIssuerId
-                && fact.AccessionNumber == document.AccessionNumber
-                && fact.Value != 0
+                fact.Value != 0
+                && !(
+                    storedBefore.TryGetValue(Slot.Of(fact), out var before) && before == fact.Value
+                )
             )
-            .ToListAsync(cancellationToken);
+            .ToList();
         if (own.Count == 0)
             return;
         var conceptIds = own.Select(fact => fact.FinancialConceptId).Distinct().ToList();
@@ -342,6 +348,37 @@ public class PerShareScaleGate
                 cancellationToken
             );
     }
+
+    /// <summary>The document's per-share figures as stored before a read, for <see cref="LiftProven"/> to compare with.</summary>
+    internal async Task<IReadOnlyDictionary<Slot, decimal>> StoredFigures(
+        Document document,
+        CancellationToken cancellationToken
+    )
+    {
+        if (document.DocumentType?.IsEsef() != true)
+            return new Dictionary<Slot, decimal>();
+        using var scope = _scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var concepts = await PerShareScaleReplay.PerShareConcepts(dbContext, cancellationToken);
+        return (await StoredFigures(dbContext, document, concepts, cancellationToken)).ToDictionary(
+            Slot.Of,
+            fact => fact.Value
+        );
+    }
+
+    private static Task<List<FinancialFact>> StoredFigures(
+        EquiblesFinancialDbContext dbContext,
+        Document document,
+        List<Guid> conceptIds,
+        CancellationToken cancellationToken
+    ) =>
+        PerShareScaleReplay
+            .PerShareFigures(dbContext, conceptIds)
+            .Where(fact =>
+                fact.EquityIssuerId == document.EquityIssuerId
+                && fact.AccessionNumber == document.AccessionNumber
+            )
+            .ToListAsync(cancellationToken);
 
     // A text whose decimal separator its format does not have read a whole number before; the fill that now reads it
     // right would leave that row standing.
@@ -808,7 +845,7 @@ public class PerShareScaleGate
     }
 
     // The unit is part of it: one report can state a figure in two currencies.
-    private readonly record struct Slot(
+    internal readonly record struct Slot(
         Guid ConceptId,
         string Unit,
         DateOnly Start,

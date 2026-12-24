@@ -498,6 +498,9 @@ public class XbrlFactExtractionService
                 ? await _refusalGate.Hold(stock.Id, cancellationToken)
                 : null;
         var hadFills = consolidatedFills.Count > 0;
+        var storedPerShare = hadFills
+            ? await _perShareScaleGate.StoredFigures(document, cancellationToken)
+            : null;
         if (hadFills)
         {
             consolidatedFills = await _perShareScaleGate.JudgeFills(
@@ -527,7 +530,7 @@ public class XbrlFactExtractionService
         }
 
         if (hadFills)
-            await _perShareScaleGate.LiftProven(document, cancellationToken);
+            await _perShareScaleGate.LiftProven(document, storedPerShare, cancellationToken);
 
         // The unit is part of the natural key, so the corrected rows land beside the ones an earlier read
         // stored under the filed currency; those go only once their replacement is stored.
