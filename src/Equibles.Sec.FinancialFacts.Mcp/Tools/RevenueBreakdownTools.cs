@@ -196,7 +196,7 @@ public class RevenueBreakdownTools
                     null,
                     totals
                 );
-                var income = await LoadSegmentOperatingIncome(stock, years);
+                var income = await LoadSegmentOperatingIncome(stock, years, segments);
                 if (rows.Count == 0 && income.Series.Members.Count == 0)
                 {
                     AnswerOutcome.Mark(AnswerOutcome.NoData, EquityListingSymbol.Display(stock));
@@ -455,7 +455,7 @@ public class RevenueBreakdownTools
         AxisSeries Series,
         List<DimensionalRevenueRow> Rows,
         DisplayTotals DisplayTotals
-    )> LoadSegmentOperatingIncome(EquityIssuer stock, int years)
+    )> LoadSegmentOperatingIncome(EquityIssuer stock, int years, AxisSeries revenue)
     {
         if (!FinancialConceptAliases.TryResolve("operating-income", out var conceptRefs))
             return (new AxisSeries(null, [], []), [], []);
@@ -480,7 +480,8 @@ public class RevenueBreakdownTools
             years,
             null,
             totals,
-            selectBasis: false
+            selectBasis: false,
+            namesFrom: revenue
         );
         return (series, rows, displayTotals);
     }

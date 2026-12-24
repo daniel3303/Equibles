@@ -575,16 +575,30 @@ public static partial class RevenueBreakdownCore
     ) => BuildAxisSeries(rows, axes, maxYears, totals, null);
 
     /// <summary>Uses the exact-span consolidated facts when supplied.</summary>
+    /// <param name="namesFrom">
+    /// The revenue axis shown beside this one. Its joined names are taken over, so a renamed segment
+    /// keeps one row in both, except where this measure's own facts contradict the join.
+    /// </param>
     public static AxisSeries BuildAxisSeries(
         List<DimensionalRevenueRow> rows,
         string[] axes,
         int maxYears,
         IReadOnlyDictionary<(DateOnly PeriodEnd, string Unit), IReadOnlyList<decimal>> totals,
         RevenueBreakdownTotals exactTotals,
-        bool selectBasis = true
+        bool selectBasis = true,
+        AxisSeries namesFrom = null
     )
     {
-        var (unit, current) = SelectAxisRows(rows, axes, totals, exactTotals, selectBasis);
+        var (unit, current, joinedNames) = SelectAxis(
+            rows,
+            axes,
+            totals,
+            exactTotals,
+            selectBasis,
+            pinForPeriods: null,
+            unifyRenames: true,
+            namesFrom
+        );
         if (current.Count == 0 || maxYears <= 0)
         {
             return new AxisSeries(null, [], []);
@@ -652,7 +666,10 @@ public static partial class RevenueBreakdownCore
             })
             .ToList();
 
-        return new AxisSeries(unit, periodEnds, ArithmeticRollupMembers.Filter(members));
+        return new AxisSeries(unit, periodEnds, ArithmeticRollupMembers.Filter(members))
+        {
+            JoinedNames = joinedNames,
+        };
     }
 
     /// <summary>
@@ -686,7 +703,12 @@ public static partial class RevenueBreakdownCore
         }
 
         var revenueByTag = LatestReportedSegmentFacts(reportedRevenue, revenue.Unit, true);
-        var incomeByTag = LatestReportedSegmentFacts(reportedIncome, income.Unit, false);
+        var incomeByTag = LatestReportedSegmentFacts(
+            reportedIncome,
+            income.Unit,
+            false,
+            revenue.JoinedNames
+        );
         var incomeByMember = income
             .Members.GroupBy(m => XbrlMemberNames.Fold(m.Member), StringComparer.Ordinal)
             .ToDictionary(
@@ -849,15 +871,17 @@ public static partial class RevenueBreakdownCore
     > LatestReportedSegmentFacts(
         IEnumerable<DimensionalRevenueRow> rows,
         string unit,
-        bool selectBasis
+        bool selectBasis,
+        IReadOnlyDictionary<string, string> joinedNames = null
     )
     {
         var inUnit = rows.Where(row => row.Unit == unit && SegmentAxes.Contains(row.Axis)).ToList();
-        // The displayed revenue rows join names basis by basis; the lookup must join the same names,
-        // or a conflicting amount filed under the older name would go unseen.
+        // The displayed rows join names basis by basis for revenue, and income takes those names over;
+        // the lookup must join the same names, or a conflicting amount filed under the older name
+        // would go unseen.
         var unified = selectBasis
             ? UnifyAxisRows(inUnit, selectBasis)
-            : XbrlMemberRenames.Unify(inUnit);
+            : XbrlMemberRenames.Carry(XbrlMemberRenames.Unify(inUnit), joinedNames);
         return unified
             .Where(row => row.IsOperatingSegmentsQualified.HasValue)
             .GroupBy(row =>

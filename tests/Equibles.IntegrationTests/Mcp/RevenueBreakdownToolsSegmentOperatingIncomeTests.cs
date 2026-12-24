@@ -129,6 +129,33 @@ public class RevenueBreakdownToolsSegmentOperatingIncomeTests : ParadeDbMcpTestB
     }
 
     [Fact]
+    public async Task GetRevenueBreakdown_ASegmentRenamedInRevenueKeepsItsOlderMargins()
+    {
+        // AMC Networks renamed its international segment in the 2025 report.
+        var stock = AddStock("AMCXMARGIN");
+        var revenue = AddConcept("Revenues");
+        var income = AddConcept("OperatingIncomeLoss");
+        (string, string)[] former = [(SegmentAxis, "amcx:InternationalAndOtherMember")];
+        (string, string)[] renamed = [(SegmentAxis, "amcx:InternationalMember")];
+        AddFact(stock, revenue, 2021, 511_317_000m, 3, former);
+        AddFact(stock, revenue, 2022, 442_525_000m, 2, former);
+        AddFact(stock, revenue, 2023, 404_476_000m, 1, former);
+        AddFact(stock, revenue, 2022, 442_525_000m, 3, renamed);
+        AddFact(stock, revenue, 2023, 404_476_000m, 2, renamed);
+        AddFact(stock, income, 2021, 37_167_000m, 3, former);
+        AddFact(stock, income, 2022, 3_031_000m, 2, former);
+        AddFact(stock, income, 2023, -9_624_000m, 1, former);
+        AddFact(stock, income, 2022, 3_031_000m, 3, renamed);
+        AddFact(stock, income, 2023, -9_624_000m, 2, renamed);
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetRevenueBreakdown("AMCXMARGIN");
+
+        result.Should().NotContain("International And Other");
+        result.Should().Contain("| International | 7.3 | 0.7 | -2.4 |");
+    }
+
+    [Fact]
     public async Task GetRevenueBreakdown_IncomeWithoutDimensionalRevenue_StillRendersIncome()
     {
         EquityIssuer stock = AddStock("SOLO");

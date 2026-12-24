@@ -13,6 +13,34 @@ public static partial class RevenueBreakdownCore
         bool unifyRenames = true
     )
     {
+        var selection = SelectAxis(
+            rows,
+            axes,
+            totals,
+            exactTotals,
+            selectBasis,
+            pinForPeriods,
+            unifyRenames,
+            namesFrom: null
+        );
+        return (selection.Unit, selection.Rows);
+    }
+
+    private static (
+        string Unit,
+        List<DimensionalRevenueRow> Rows,
+        IReadOnlyDictionary<string, string> JoinedNames
+    ) SelectAxis(
+        IEnumerable<DimensionalRevenueRow> rows,
+        string[] axes,
+        IReadOnlyDictionary<(DateOnly PeriodEnd, string Unit), IReadOnlyList<decimal>> totals,
+        RevenueBreakdownTotals exactTotals,
+        bool selectBasis,
+        IReadOnlyCollection<DateOnly> pinForPeriods,
+        bool unifyRenames,
+        AxisSeries namesFrom
+    )
+    {
         var axisRows = rows.Where(row => axes.Contains(row.Axis)).ToList();
         var pinRows =
             pinForPeriods == null
@@ -20,12 +48,16 @@ public static partial class RevenueBreakdownCore
                 : axisRows.Where(row => pinForPeriods.Contains(row.PeriodEnd)).ToList();
         if (pinRows.Count == 0)
         {
-            return (null, []);
+            return (null, [], new Dictionary<string, string>());
         }
 
         var unit = PinUnit(pinRows, exactTotals);
         var inUnit = axisRows.Where(row => row.Unit == unit).ToList();
-        var unified = unifyRenames ? UnifyAxisRows(inUnit, selectBasis) : inUnit;
+        var unified = unifyRenames ? UnifyAxisRows(inUnit, selectBasis).ToList() : inUnit;
+        if (namesFrom != null)
+        {
+            unified = XbrlMemberRenames.Carry(unified, namesFrom.JoinedNames);
+        }
         var selected = SelectColumns(unified, unit, totals, exactTotals, selectBasis);
 
         // The existing series has one slot per period end. If several exact spans end together, retain
@@ -42,7 +74,19 @@ public static partial class RevenueBreakdownCore
                         .ThenByDescending(span => span.Key)
                         .First()
                 )
-                .ToList()
+                .ToList(),
+            inUnit
+                .Zip(unified)
+                .Where(pair =>
+                    XbrlMemberNames.Fold(pair.First.Member)
+                    != XbrlMemberNames.Fold(pair.Second.Member)
+                )
+                .GroupBy(
+                    pair => XbrlMemberNames.Fold(pair.First.Member),
+                    pair => pair.Second.Member,
+                    StringComparer.Ordinal
+                )
+                .ToDictionary(names => names.Key, names => names.First(), StringComparer.Ordinal)
         );
     }
 

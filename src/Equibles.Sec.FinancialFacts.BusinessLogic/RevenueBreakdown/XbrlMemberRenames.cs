@@ -129,6 +129,83 @@ public static class XbrlMemberRenames
             .ToList();
     }
 
+    /// <summary>
+    /// Rewrites members to the names another measure's rows were joined under. A segment renamed in revenue
+    /// is renamed in operating income too, unless these rows contradict it: one filing states a
+    /// period under both names, or the two names' amounts for a period differ on the same basis.
+    /// </summary>
+    /// <param name="rows">The rows of this measure, after its own joins.</param>
+    /// <param name="joinedNames">Folded member name to the name the other measure shows it under.</param>
+    public static List<DimensionalRevenueRow> Carry(
+        IReadOnlyList<DimensionalRevenueRow> rows,
+        IReadOnlyDictionary<string, string> joinedNames
+    )
+    {
+        if (joinedNames == null || joinedNames.Count == 0)
+        {
+            return rows.ToList();
+        }
+
+        var contradicted = new HashSet<string>(StringComparer.Ordinal);
+        var lines = rows.GroupBy(row => XbrlMemberNames.Fold(row.Member), StringComparer.Ordinal)
+            .GroupBy(
+                member =>
+                    XbrlMemberNames.Fold(joinedNames.GetValueOrDefault(member.Key, member.Key)),
+                StringComparer.Ordinal
+            );
+        foreach (var line in lines)
+        {
+            var members = line.Select(member =>
+                    (
+                        Name: member.Key,
+                        Periods: member.ToLookup(r => (r.PeriodStart, r.PeriodEnd, r.Unit))
+                    )
+                )
+                .ToList();
+            for (var i = 0; i < members.Count; i++)
+            {
+                for (var j = i + 1; j < members.Count; j++)
+                {
+                    var (a, b) = (members[i], members[j]);
+                    if (a.Periods.Any(period => Contradict(period, b.Periods[period.Key])))
+                    {
+                        contradicted.Add(a.Name);
+                        contradicted.Add(b.Name);
+                    }
+                }
+            }
+        }
+
+        return rows.Select(row =>
+            {
+                var member = XbrlMemberNames.Fold(row.Member);
+                return
+                    !contradicted.Contains(member) && joinedNames.TryGetValue(member, out var name)
+                    ? row with
+                    {
+                        Member = name,
+                    }
+                    : row;
+            })
+            .ToList();
+    }
+
+    private static bool Contradict(
+        IEnumerable<DimensionalRevenueRow> period,
+        IEnumerable<DimensionalRevenueRow> other
+    )
+    {
+        var others = other.ToList();
+        if (others.Count == 0)
+        {
+            return false;
+        }
+        var filings = others.Select(row => row.FiledDate).ToHashSet();
+        return period.Any(row => filings.Contains(row.FiledDate))
+            || SameBasis(LatestStatedValues(period, true), LatestStatedValues(others, true))
+                .Exists(pair => pair.Value != pair.Other);
+    }
+
     private enum Verdict
     {
         Unproven,
@@ -151,12 +228,7 @@ public static class XbrlMemberRenames
             {
                 continue;
             }
-            // Not a Join: it skips null keys, and an unknown basis compares with an unknown one.
-            var sameBasis = stated
-                .SelectMany(x =>
-                    others.Where(y => y.Basis == x.Basis).Select(y => (x.Value, Other: y.Value))
-                )
-                .ToList();
+            var sameBasis = SameBasis(stated, others);
             if (sameBasis.Exists(pair => pair.Value != pair.Other))
             {
                 return Verdict.Contradicted;
@@ -175,6 +247,17 @@ public static class XbrlMemberRenames
         }
         return matches >= MinimumOverlappingPeriods ? Verdict.Proven : Verdict.Unproven;
     }
+
+    // Not a Join: it skips null keys, and an unknown basis compares with an unknown one.
+    private static List<(decimal Value, decimal Other)> SameBasis(
+        List<(bool? Basis, decimal Value)> stated,
+        List<(bool? Basis, decimal Value)> others
+    ) =>
+        stated
+            .SelectMany(x =>
+                others.Where(y => y.Basis == x.Basis).Select(y => (x.Value, Other: y.Value))
+            )
+            .ToList();
 
     private static int Find(int[] parent, int i)
     {

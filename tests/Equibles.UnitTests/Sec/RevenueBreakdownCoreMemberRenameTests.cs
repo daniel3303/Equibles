@@ -508,39 +508,139 @@ public class RevenueBreakdownCoreMemberRenameTests
     }
 
     [Fact]
-    public void BuildSegmentMarginSeries_ARenameProvenOnRevenueAloneYieldsNoCell()
+    public void BuildSegmentMarginSeries_ASegmentRenamedInRevenueKeepsItsMargins()
     {
-        // Revenue proves the rename (two equal overlaps); operating income carries the
-        // old spelling only, so its representative differs and no margin cell can join.
-        // Absence, never a cell from a name match.
-        var revenueRows = new List<DimensionalRevenueRow>
-        {
-            Row("x:OldMember", new DateOnly(2024, 2, 1), Fy2022, 100m),
-            Row("x:OldMember", new DateOnly(2024, 2, 1), Fy2023, 120m),
-            Row("x:NewMember", new DateOnly(2025, 2, 1), Fy2022, 100m),
-            Row("x:NewMember", new DateOnly(2025, 2, 1), Fy2023, 120m),
-            Row("x:NewMember", new DateOnly(2025, 2, 1), Fy2024, 150m),
-        };
-        var incomeRows = new List<DimensionalRevenueRow>
-        {
-            Row("x:OldMember", new DateOnly(2024, 2, 1), Fy2022, 10m),
-            Row("x:OldMember", new DateOnly(2024, 2, 1), Fy2023, 12m),
-        };
-        var revenue = RevenueBreakdownCore.BuildAxisSeries(
-            revenueRows,
-            RevenueBreakdownCore.SegmentAxes,
-            5,
-            Totals((Fy2022, 100m), (Fy2023, 120m), (Fy2024, 150m))
-        );
-        var income = RevenueBreakdownCore.BuildAxisSeries(
-            incomeRows,
-            RevenueBreakdownCore.SegmentAxes,
-            5,
-            new Dictionary<(DateOnly, string), IReadOnlyList<decimal>>()
-        );
+        // Losses are no proof of a rename, so AMC Networks' income repeats one positive amount only and
+        // cannot join its two names by itself.
+        const string retired = "amcx:InternationalAndOtherMember";
+        const string current = "amcx:InternationalMember";
+        var tenK2024 = new DateOnly(2024, 2, 9);
+        var tenK2025 = new DateOnly(2025, 2, 14);
+        List<DimensionalRevenueRow> income =
+        [
+            Segment(retired, tenK2024, Fy2021, 37.167m),
+            Segment(retired, tenK2024, Fy2022, 3.031m),
+            Segment(retired, tenK2024, Fy2023, -9.624m),
+            Segment(current, tenK2025, Fy2022, 3.031m),
+            Segment(current, tenK2025, Fy2023, -9.624m),
+            Segment(current, tenK2025, Fy2024, -56.604m),
+        ];
 
-        revenue.Members.Should().ContainSingle().Which.Member.Should().Be("x:NewMember");
-        var margin = RevenueBreakdownCore.BuildSegmentMarginSeries(revenue, income);
-        margin.Members.Should().BeEmpty();
+        var (incomeSeries, margin) = Profitability(AmcNetworksInternational(), income);
+
+        var member = incomeSeries.Members.Should().ContainSingle().Which;
+        member.Member.Should().Be(current);
+        member.Values.Should().Equal(37.167m, 3.031m, -9.624m, -56.604m);
+        // The newest report states both later years' revenue on two bases, so those margins stay blank.
+        margin.PeriodEnds.Should().Equal(Fy2021, Fy2022);
+        margin
+            .Members.Should()
+            .ContainSingle()
+            .Which.Values.Should()
+            .Equal(37.167m / 511.317m * 100m, 3.031m / 442.525m * 100m);
+    }
+
+    [Fact]
+    public void BuildAxisSeries_IncomeThatDiffersBetweenTheNamesKeepsTwoRows()
+    {
+        // Applied Industrial restated the segment's FY2023 income in the report that renamed it, not its revenue.
+        const string former = "ait:ServiceCenterBasedDistributionSegmentMember";
+        const string renamed = "ait:ServiceCenterSegmentMember";
+        var tenK2024 = new DateOnly(2024, 8, 16);
+        var tenK2025 = new DateOnly(2025, 8, 15);
+        List<DimensionalRevenueRow> revenue =
+        [
+            External(former, tenK2024, Fy2023, 2966.842m),
+            External(former, tenK2024, Fy2024, 3056.555m),
+            External(renamed, tenK2025, Fy2023, 2966.842m),
+            External(renamed, tenK2025, Fy2024, 3056.555m),
+            External(renamed, tenK2025, Fy2025, 3014.348m),
+        ];
+        List<DimensionalRevenueRow> income =
+        [
+            External(former, tenK2024, Fy2023, 373.439m),
+            External(former, tenK2024, Fy2024, 400.182m),
+            External(renamed, tenK2025, Fy2023, 370.582m),
+            External(renamed, tenK2025, Fy2024, 396.994m),
+            External(renamed, tenK2025, Fy2025, 393.470m),
+        ];
+
+        var (incomeSeries, _) = Profitability(revenue, income);
+
+        incomeSeries
+            .Members.Select(member => member.Member)
+            .Should()
+            .BeEquivalentTo(former, renamed);
+    }
+
+    [Theory]
+    [InlineData(2023, 2)]
+    [InlineData(2024, 1)]
+    public void BuildAxisSeries_OneFilingStatingAYearsIncomeUnderBothNamesKeepsTwoRows(
+        int oldNameYear,
+        int expectedRows
+    )
+    {
+        // The amounts are equal, so only the filing that lists both names for one year speaks against the join.
+        var tenK2024 = new DateOnly(2024, 2, 1);
+        var tenK2025 = new DateOnly(2025, 2, 1);
+        List<DimensionalRevenueRow> revenue =
+        [
+            Segment("x:OldMember", tenK2024, Fy2022, 100m),
+            Segment("x:OldMember", tenK2024, Fy2023, 120m),
+            Segment("x:NewMember", tenK2025, Fy2022, 100m),
+            Segment("x:NewMember", tenK2025, Fy2023, 120m),
+            Segment("x:NewMember", tenK2025, Fy2024, 150m),
+        ];
+        List<DimensionalRevenueRow> income =
+        [
+            Segment("x:OldMember", tenK2025, new DateOnly(oldNameYear, 12, 31), 12m),
+            Segment("x:NewMember", tenK2025, Fy2023, 12m),
+        ];
+
+        var (incomeSeries, _) = Profitability(revenue, income);
+
+        incomeSeries.Members.Should().HaveCount(expectedRows);
+    }
+
+    private static (AxisSeries Income, AxisSeries Margin) Profitability(
+        List<DimensionalRevenueRow> revenueRows,
+        List<DimensionalRevenueRow> incomeRows
+    )
+    {
+        var results = new[] { false, true }
+            .Select(reversed =>
+            {
+                var revenue = reversed ? Enumerable.Reverse(revenueRows).ToList() : revenueRows;
+                var income = reversed ? Enumerable.Reverse(incomeRows).ToList() : incomeRows;
+                var revenueSeries = RevenueBreakdownCore.BuildAxisSeries(
+                    revenue,
+                    RevenueBreakdownCore.SegmentAxes,
+                    8,
+                    null
+                );
+                revenueSeries.Members.Should().ContainSingle("revenue proves the rename");
+                var incomeSeries = RevenueBreakdownCore.BuildAxisSeries(
+                    income,
+                    RevenueBreakdownCore.SegmentAxes,
+                    8,
+                    null,
+                    null,
+                    selectBasis: false,
+                    namesFrom: revenueSeries
+                );
+                return (
+                    Income: incomeSeries,
+                    Margin: RevenueBreakdownCore.BuildSegmentMarginSeries(
+                        revenueSeries,
+                        incomeSeries,
+                        revenue,
+                        income
+                    )
+                );
+            })
+            .ToList();
+        results[1].Should().BeEquivalentTo(results[0], options => options.WithStrictOrdering());
+        return results[0];
     }
 }
