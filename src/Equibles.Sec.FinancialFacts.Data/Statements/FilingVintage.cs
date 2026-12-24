@@ -58,10 +58,9 @@ public static class FilingVintage
 
     /// <summary>
     /// One version per exact period for a rolling window (year + current year-to-date − prior
-    /// year-to-date): a period inside an annual period is taken as filed with that year. Under a year
-    /// that recasts the one before it, a period as filed with it stands only as <see cref="StandsAfter"/>
-    /// proves it. Part of the public surface for consumers that decompose a year outside this
-    /// repository's tools.
+    /// year-to-date): a period inside an annual period is taken as filed with that year, and left out
+    /// where <see cref="Refuses"/> finds nothing that proves it on that year's basis. Part of the public
+    /// surface for consumers that decompose a year outside this repository's tools.
     /// </summary>
     public static List<T> PerExactPeriod<T>(IEnumerable<T> versions)
         where T : class, IFiledPeriod
@@ -90,14 +89,74 @@ public static class FilingVintage
                 if (asFiled.Count == 0)
                     return Best(group);
                 var period = Best(asFiled);
-                return
-                    RecastsPriorYear(all, year)
-                    && !StandsAfter([period], [.. group.Cast<IFiledPeriod>()], year.FiledDate)
-                    ? null
-                    : period;
+                return Refuses(year, [period], all) ? null : period;
             })
             .Where(period => period != null)
             .ToList();
+    }
+
+    /// <summary>
+    /// Whether nothing proves the periods subtracted from <paramref name="year"/> on its basis. A year
+    /// that changed basis (<see cref="ChangesBasis"/>) is decomposed only against periods that the best
+    /// filing since the year took its present figure states alike. Part of the public surface for
+    /// consumers that decompose a year outside this repository's tools.
+    /// </summary>
+    /// <param name="year">The version of the year the series shows.</param>
+    /// <param name="subtracted">The periods taken from it: its quarters, or a year-to-date figure.</param>
+    /// <param name="versions">Every filed version of the year, the year before it and the periods inside it.</param>
+    public static bool Refuses(
+        IFiledPeriod year,
+        IEnumerable<IFiledPeriod> subtracted,
+        IReadOnlyCollection<IFiledPeriod> versions
+    )
+    {
+        if (!ChangesBasis(versions, year))
+            return false;
+        var since = CurrentRun(versions, year).Start.FiledDate;
+        return !subtracted.All(period =>
+            StatedAlike(period, versions.Where(version => version.FiledDate >= since))
+        );
+    }
+
+    /// <summary>
+    /// Whether <paramref name="year"/> may stand on another basis than its inner periods as filed: it
+    /// restates its own earlier figure or recasts the year before it, judged at the filing it is read
+    /// from and at the first filing of the uninterrupted run that states it alike. A later annual report
+    /// repeating the restated figure would otherwise hide the restatement.
+    /// </summary>
+    public static bool ChangesBasis(IReadOnlyCollection<IFiledPeriod> versions, IFiledPeriod year)
+    {
+        if (RecastsPriorYear(versions, year) || RestatesItself(versions, year))
+            return true;
+        var run = CurrentRun(versions, year);
+        return run.Moved || RecastsPriorYear(versions, run.Start);
+    }
+
+    // The first filing of the uninterrupted run that states the year as shown, and whether the year stood
+    // at another figure before it. A filing of a lower rank than the shown one neither starts nor ends a run.
+    private static (IFiledPeriod Start, bool Moved) CurrentRun(
+        IEnumerable<IFiledPeriod> versions,
+        IFiledPeriod year
+    )
+    {
+        var start = year;
+        foreach (
+            var version in versions
+                .Where(version =>
+                    SamePeriod(version, year)
+                    && version.FiledDate < year.FiledDate
+                    && version.SourceRank <= year.SourceRank
+                )
+                .GroupBy(version => version.FiledDate)
+                .OrderByDescending(filing => filing.Key)
+                .Select(Best)
+        )
+        {
+            if (!Agree(version, year))
+                return (start, true);
+            start = version;
+        }
+        return (start, false);
     }
 
     /// <summary>
@@ -123,7 +182,7 @@ public static class FilingVintage
                 var standing = prior.Where(version => version.FiledDate < year.FiledDate).ToList();
                 return restated.Count > 0
                     && standing.Count > 0
-                    && !restated.Any(version => Agree(version.Value, Best(standing).Value));
+                    && !restated.Any(version => Agree(version, Best(standing)));
             });
 
     /// <summary>
@@ -141,7 +200,7 @@ public static class FilingVintage
             )
             .ToList()
             is { Count: > 0 } standing
-        && !Agree(year.Value, Best(standing).Value);
+        && !Agree(year, Best(standing));
 
     /// <summary>
     /// Under a year that recasts the one before it, each inner period subtracted stands only where a
@@ -153,16 +212,16 @@ public static class FilingVintage
         DateOnly yearFiled
     ) =>
         subtracted.All(period =>
-            versions
-                .Where(version =>
-                    version.PeriodStart == period.PeriodStart
-                    && version.PeriodEnd == period.PeriodEnd
-                    && version.FiledDate > yearFiled
-                )
-                .ToList()
-                is { Count: > 0 } later
-            && Agree(Best(later).Value, period.Value)
+            StatedAlike(period, versions.Where(version => version.FiledDate > yearFiled))
         );
+
+    // The best of these filings states the period alike: one that a better or later filing contradicts
+    // proves nothing.
+    private static bool StatedAlike(IFiledPeriod period, IEnumerable<IFiledPeriod> filings)
+    {
+        var stated = filings.Where(version => SamePeriod(version, period)).ToList();
+        return stated.Count > 0 && Agree(Best(stated), period);
+    }
 
     /// <summary>
     /// The version that states a period: the periodic report first, then the latest filing, then the
@@ -177,10 +236,17 @@ public static class FilingVintage
             .First();
 
     // A figure restated within rounding is the same figure: two tenths of a percent, or half a cent
-    // a share.
-    private static bool Agree(decimal left, decimal right) =>
-        Math.Abs(left - right)
-        <= Math.Max(0.002m * Math.Max(Math.Abs(left), Math.Abs(right)), 0.0051m);
+    // a share, that of both figures where a split between their filings leaves them rounded apart.
+    private static bool Agree(IFiledPeriod left, IFiledPeriod right) =>
+        Math.Abs(left.Value - right.Value)
+        <= Math.Max(
+            0.002m * Math.Max(Math.Abs(left.Value), Math.Abs(right.Value)),
+            1.02m
+                * (left.Rounding == right.Rounding ? left.Rounding : left.Rounding + right.Rounding)
+        );
+
+    private static bool SamePeriod(IFiledPeriod left, IFiledPeriod right) =>
+        left.PeriodStart == right.PeriodStart && left.PeriodEnd == right.PeriodEnd;
 
     private static bool IsAnnual(DateOnly start, DateOnly end) =>
         end.DayNumber - start.DayNumber
