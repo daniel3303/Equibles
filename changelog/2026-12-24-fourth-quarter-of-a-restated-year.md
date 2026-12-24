@@ -1,0 +1,3 @@
+### Fixed
+
+- Leave out a fourth quarter worked out from a restated year when no filing since the restatement states the first three quarters alike (`FilingVintage.Refuses`). A year less quarters that still hold a business the restatement left out is no quarter the company had, and a later annual report that only repeated the restated year used to hide the change. The check now dates the change from the first report that states the year as shown and takes the best filing since then, so a repeated quarter that a later report moves proves nothing. A quarter left out this way is unproven, not known to be wrong. One the company reports itself is always shown.
