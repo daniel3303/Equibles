@@ -178,7 +178,7 @@ public static class FilingVintage
 
     // A figure restated within rounding is the same figure: two tenths of a percent, or half a cent
     // a share.
-    private static bool Agree(decimal left, decimal right) =>
+    internal static bool Agree(decimal left, decimal right) =>
         Math.Abs(left - right)
         <= Math.Max(0.002m * Math.Max(Math.Abs(left), Math.Abs(right)), 0.0051m);
 

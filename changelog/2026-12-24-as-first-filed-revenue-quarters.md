@@ -1,0 +1,3 @@
+### Added
+
+- A host can register `AsFirstFiledRevenueQuarterOptIn` to show the fourth quarter of revenue of a year that a later annual report restates without its quarters, instead of leaving it out. The quarter is worked out as first filed: the year from its own annual report less the first three quarters as they stood that day. `GetFinancialFact` marks it "(derived, as first filed)", `GetFinancialStatement` gives its basis as "Derived quarter (as first filed)", and its change against another year's quarter is refused where no annual report states both years on that basis. Nothing changes without the registration.

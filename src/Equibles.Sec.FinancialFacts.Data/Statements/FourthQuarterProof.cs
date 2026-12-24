@@ -32,6 +32,25 @@ public static class FourthQuarterProof
         FinancialFact year,
         IReadOnlyList<FinancialFact> quarters,
         IEnumerable<FinancialFact> stated
+    ) => Read(year, quarters, stated)?.Witness;
+
+    /// <summary>
+    /// The same proof, with the quarter as first filed where a later annual report restates the year and
+    /// its quarters did not move, for a reader that asks for it (<see cref="FirstFiledFourthQuarter"/>).
+    /// Then a year counts as restated against its own annual report, not only against the version just
+    /// before the shown one.
+    /// </summary>
+    /// <param name="year">The fiscal year as shown.</param>
+    /// <param name="quarters">The shown first, second and third quarters, in order.</param>
+    /// <param name="stated">Every filed version the rows were picked from.</param>
+    /// <param name="asFirstFiled">Reads a restated year's quarter as first filed; false keeps it withheld.</param>
+    /// <param name="laterReports">The line's figures under later fiscal stamps, for a caller whose <paramref name="stated"/> holds one year only: a later year's report is known by them.</param>
+    public static FourthQuarterReading Read(
+        FinancialFact year,
+        IReadOnlyList<FinancialFact> quarters,
+        IEnumerable<FinancialFact> stated,
+        bool asFirstFiled = false,
+        IEnumerable<FinancialFact> laterReports = null
     )
     {
         if (year == null || quarters is not { Count: 3 })
@@ -55,18 +74,81 @@ public static class FourthQuarterProof
             .Select(f => f.FinancialConceptId)
             .Concat(filed.Select(f => f.FinancialConceptId).Order())
             .Distinct();
+        var reports = asFirstFiled
+            ? filed.Concat(laterReports ?? []).Select(f => new FiledFactVersion(f)).ToList()
+            : null;
         return concepts
             .Select(concept =>
-                Prove(
+                ReadUnder(
                     year,
                     quarters,
                     filed
                         .Where(f => f.FinancialConceptId == concept)
                         .Select(f => new FiledFactVersion(f))
-                        .ToList()
+                        .ToList(),
+                    reports
                 )
             )
-            .FirstOrDefault(witness => witness != null);
+            .FirstOrDefault(reading => reading != null);
+    }
+
+    /// <summary>
+    /// Whether a worked-out fourth quarter already is the one first filed, by one concept's own versions
+    /// of the figures it comes from. <paramref name="stated"/> is the line's figures as filed, every
+    /// fiscal stamp included.
+    /// </summary>
+    public static bool IsAsFirstFiled(FinancialFact fourth, IEnumerable<FinancialFact> stated)
+    {
+        if (fourth.WorkedOutFrom is not [var year, _, _, _] sources)
+            return false;
+        var filed = stated
+            .Where(f =>
+                !StatementQuarterDerivation.IsDerived(f)
+                && f.PeriodType == FactPeriodType.Duration
+                && f.EquityIssuerId == year.EquityIssuerId
+                && f.Unit == year.Unit
+                && f.DimensionsKey == year.DimensionsKey
+                && StatementQuarterDerivation.OneBasis(f, year)
+            )
+            .Select(f => new FiledFactVersion(f))
+            .ToList();
+        var quarters = sources.Skip(1).Select(f => new FiledFactVersion(f)).ToList();
+        return filed
+            .GroupBy(f => f.Fact.FinancialConceptId)
+            .Any(concept =>
+                FirstFiledFourthQuarter.IsAsFirstFiled(
+                    new FiledFactVersion(year),
+                    quarters,
+                    [.. concept],
+                    filed
+                )
+            );
+    }
+
+    // reports is null for a reader that keeps a restated year's quarter withheld.
+    private static FourthQuarterReading ReadUnder(
+        FinancialFact year,
+        IReadOnlyList<FinancialFact> quarters,
+        List<FiledFactVersion> versions,
+        List<FiledFactVersion> reports
+    )
+    {
+        if (reports != null && WitnessYear(year, versions) is { } shown)
+        {
+            var judged = FirstFiledFourthQuarter.Judge(
+                shown,
+                quarters.Select(f => new FiledFactVersion(f)).ToList(),
+                versions,
+                reports
+            );
+            if (judged.IsAsFirstFiled)
+                return new FourthQuarterReading(judged.Year.Fact, judged);
+            if (judged.IsWithheld)
+                return null;
+        }
+        return Prove(year, quarters, versions) is { } witness
+            ? new FourthQuarterReading(witness)
+            : null;
     }
 
     private static FinancialFact Prove(
@@ -75,13 +157,7 @@ public static class FourthQuarterProof
         List<FiledFactVersion> versions
     )
     {
-        var yearVersions = versions
-            .Where(v => SamePeriod(v, year.PeriodStart, year.PeriodEnd))
-            .ToList();
-        if (yearVersions.Count == 0)
-            return null;
-        var witnessYear = ShownYear(year, yearVersions);
-        if (witnessYear.Value != year.Value)
+        if (WitnessYear(year, versions) is not { } witnessYear)
             return null;
 
         // Each quarter is stated on its own or, when the concept states it only inside a
@@ -138,6 +214,18 @@ public static class FourthQuarterProof
         )
             return null;
         return witnessYear.Fact;
+    }
+
+    // Null where the concept does not state the year, or states it at another figure than the shown one.
+    private static FiledFactVersion WitnessYear(FinancialFact year, List<FiledFactVersion> versions)
+    {
+        var yearVersions = versions
+            .Where(v => SamePeriod(v, year.PeriodStart, year.PeriodEnd))
+            .ToList();
+        if (yearVersions.Count == 0)
+            return null;
+        var shown = ShownYear(year, yearVersions);
+        return shown.Value == year.Value ? shown : null;
     }
 
     // The version the series shows when this concept states it: the shown row itself, else one

@@ -24,6 +24,8 @@ public static class StatementFourthQuarter
     /// <param name="conceptIdByKey">The concept id of each tag the lines name.</param>
     /// <param name="rejectNegativeConceptIds">Concepts whose worked-out quarter is dropped below zero.</param>
     /// <param name="fiscalYear">The fiscal stamp of the requested year.</param>
+    /// <param name="asFirstFiledConceptIds">Concepts whose quarter is read as first filed where a later annual report restates the year without its quarters (<see cref="FirstFiledFourthQuarter"/>); null or empty keeps it withheld.</param>
+    /// <param name="laterReports">Those concepts' figures under the next fiscal stamp, which show a report to be a later year's.</param>
     public static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlyCollection<FinancialFact> annualEvidence,
@@ -31,7 +33,9 @@ public static class StatementFourthQuarter
         IEnumerable<StatementLine> lines,
         IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIdByKey,
         IReadOnlySet<Guid> rejectNegativeConceptIds,
-        int fiscalYear
+        int fiscalYear,
+        IReadOnlySet<Guid> asFirstFiledConceptIds = null,
+        IReadOnlyCollection<FinancialFact> laterReports = null
     )
     {
         var own = facts.Where(f => f.FiscalYear == fiscalYear).ToList();
@@ -85,7 +89,9 @@ public static class StatementFourthQuarter
                         years[conceptId],
                         own,
                         vintages,
-                        rejectNegativeConceptIds?.Contains(conceptId) == true
+                        rejectNegativeConceptIds?.Contains(conceptId) == true,
+                        asFirstFiledConceptIds?.Contains(conceptId) == true,
+                        laterReports
                     )
                 )
                 .Where(derived => derived != null)
@@ -98,7 +104,9 @@ public static class StatementFourthQuarter
         IEnumerable<FinancialFact> yearFacts,
         List<FinancialFact> own,
         IReadOnlyCollection<FinancialFact> vintages,
-        bool rejectNegative
+        bool rejectNegative,
+        bool asFirstFiled,
+        IReadOnlyCollection<FinancialFact> laterReports
     )
     {
         var year = StatementLineFacts.PickCurrentlyReported(yearFacts, SecFiscalPeriod.FullYear);
@@ -133,7 +141,13 @@ public static class StatementFourthQuarter
             .Concat(vintages.Where(f => f.FinancialConceptId == conceptId))
             .ToList();
         return DerivedFourthQuarter
-            .Append(rows, rejectNegative, stated)
+            .Append(
+                rows,
+                rejectNegative,
+                stated,
+                asFirstFiled: asFirstFiled,
+                laterReports: laterReports
+            )
             .Skip(rows.Count)
             .SingleOrDefault();
     }
