@@ -11,6 +11,7 @@ public class FinraDailyListHead
     public virtual FinraDailyListSnapshot Snapshot { get; set; }
     public long Generation { get; set; }
     public FinraDailyListState State { get; set; }
+    public string PendingReconciliationsJson { get; set; }
     public DateOnly? VerifiedThrough { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 }

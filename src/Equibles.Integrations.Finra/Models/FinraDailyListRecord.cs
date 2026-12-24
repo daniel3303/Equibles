@@ -2,8 +2,12 @@ namespace Equibles.Integrations.Finra.Models;
 
 public sealed class FinraDailyListRecord
 {
+    public const string KeyField = "OTCDailyListID";
+
     public string OtcDailyListId { get; init; }
     public string DividendMasterId { get; init; }
+    public string DailyListDatetime { get; init; }
+    public string ExDateText { get; init; }
     public DateTimeOffset? PublishedAt { get; init; }
     public DateOnly CalendarDay { get; init; }
     public DateOnly? ExDate { get; init; }

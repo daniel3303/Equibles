@@ -10,7 +10,7 @@ public class FinraDailyListSnapshot
     public string ScopeHash { get; set; }
 
     public DateOnly? FromDate { get; set; }
-    public DateOnly ThroughDate { get; set; }
+    public DateOnly? ThroughDate { get; set; }
     public string Revision { get; set; }
     public DateTimeOffset RetrievedAt { get; set; }
     public int SourceTotal { get; set; }

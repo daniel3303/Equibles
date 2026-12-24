@@ -1,129 +1,327 @@
+using System.Text.Json;
 using Equibles.Data;
 using Equibles.Finra.Data.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Equibles.Finra.Repositories;
 
 public class FinraDailyListRepository(EquiblesFinancialDbContext dbContext)
     : BaseRepository<FinraDailyListHead>(dbContext)
 {
-    public Task<FinraDailyListHead> Read(string scopeHash, CancellationToken cancellationToken) =>
+    public async Task<FinraDailyListHead> Read(
+        string scopeHash,
+        CancellationToken cancellationToken
+    ) => (await Read([scopeHash], cancellationToken)).SingleOrDefault();
+
+    public Task<List<FinraDailyListHead>> Read(
+        string[] scopes,
+        CancellationToken cancellationToken
+    ) =>
+        WithEvidence()
+            .Where(head => scopes.Contains(head.ScopeHash))
+            .ToListAsync(cancellationToken);
+
+    private IQueryable<FinraDailyListHead> WithEvidence() =>
         GetAll()
             .AsNoTracking()
-            .Where(head => head.ScopeHash == scopeHash)
             .Include(head => head.Snapshot)
                 .ThenInclude(snapshot => snapshot.Entries)
-            .AsSingleQuery()
-            .SingleOrDefaultAsync(cancellationToken);
+            .AsSingleQuery();
 
-    public Task<int> Invalidate(
-        string scopeHash,
-        long generation,
-        DateTimeOffset evidenceAt,
-        CancellationToken cancellationToken
-    ) =>
-        GetAll()
+    public static HashSet<FinraDailyListObservation> Pending(FinraDailyListHead head) =>
+        head?.PendingReconciliationsJson is { } json
+            ? JsonSerializer.Deserialize<HashSet<FinraDailyListObservation>>(json)
+            : [];
+
+    public async Task Withhold(string scope, DateTimeOffset evidenceAt, bool onlyCertified = false)
+    {
+        await using var transaction = await Lock(CancellationToken.None);
+        if (!onlyCertified)
+            await EnsureHead(scope, evidenceAt, CancellationToken.None);
+
+        await GetAll()
             .Where(head =>
-                head.ScopeHash == scopeHash
-                && head.Generation == generation
-                && head.State == FinraDailyListState.Complete
+                head.ScopeHash == scope
+                && (!onlyCertified || head.State == FinraDailyListState.Complete)
             )
-            .ExecuteUpdateAsync(
-                setters =>
-                    setters
-                        .SetProperty(head => head.Generation, head => head.Generation + 1)
-                        .SetProperty(head => head.State, FinraDailyListState.Disputed)
-                        .SetProperty(head => head.VerifiedThrough, (DateOnly?)null)
-                        .SetProperty(head => head.UpdatedAt, evidenceAt),
-                cancellationToken
+            .ExecuteUpdateAsync(setters =>
+                setters
+                    .SetProperty(head => head.Generation, head => head.Generation + 1)
+                    .SetProperty(head => head.State, FinraDailyListState.Disputed)
+                    .SetProperty(head => head.VerifiedThrough, (DateOnly?)null)
+                    .SetProperty(
+                        head => head.UpdatedAt,
+                        head => head.UpdatedAt > evidenceAt ? head.UpdatedAt : evidenceAt
+                    )
             );
+        await transaction.CommitAsync();
+    }
 
-    public Task<int> TryRestore(
-        string scopeHash,
-        long generation,
-        FinraDailyListSnapshot snapshot,
-        DateTimeOffset updatedAt,
-        CancellationToken cancellationToken
-    ) =>
-        GetAll()
+    /// <summary>
+    /// Records contrary observations against the heads current under the same lock as publication.
+    /// Advancing the archive generation fences captures that started before the dispute.
+    /// </summary>
+    public async Task<(long Archive, long Scope)?> Observe(
+        string scope,
+        (long Archive, long Scope)? expected,
+        IReadOnlyDictionary<string, string> observed,
+        string[] coveredAliases,
+        DateOnly? from,
+        DateOnly? through,
+        IReadOnlySet<FinraDailyListObservation> reconciled,
+        DateTimeOffset evidenceAt
+    )
+    {
+        await using var transaction = await Lock(CancellationToken.None);
+        var position = await Position(scope, CancellationToken.None);
+        var keys = observed.Keys.ToArray();
+        var affected = await WithEvidence()
             .Where(head =>
-                head.ScopeHash == scopeHash
-                && head.Generation == generation
-                && head.SnapshotId == snapshot.Id
-                && head.State == FinraDailyListState.Disputed
+                head.ScopeHash != FinraDailyListScope.Archive
+                && head.SnapshotId != null
+                && head.Snapshot.Entries.Any(entry =>
+                    keys.Contains(entry.OtcDailyListId)
+                    || coveredAliases.Contains(entry.OldSymbol)
+                    || coveredAliases.Contains(entry.NewSymbol)
+                )
             )
-            .ExecuteUpdateAsync(
-                setters =>
-                    setters
-                        .SetProperty(head => head.Generation, head => head.Generation + 1)
-                        .SetProperty(head => head.State, snapshot.State)
-                        .SetProperty(head => head.VerifiedThrough, snapshot.ThroughDate)
-                        .SetProperty(head => head.UpdatedAt, updatedAt),
-                cancellationToken
-            );
+            .ToListAsync();
 
-    public async Task<bool> TryPublish(
-        long expectedGeneration,
-        FinraDailyListSnapshot snapshot,
-        DateOnly? verifiedThrough,
+        var disputes = new Dictionary<string, HashSet<FinraDailyListObservation>>(
+            StringComparer.Ordinal
+        );
+        foreach (var head in affected)
+        {
+            foreach (var entry in head.Snapshot.Entries)
+            {
+                var old = new FinraDailyListObservation(entry.OtcDailyListId, entry.PayloadDigest);
+                var contrary = observed.TryGetValue(entry.OtcDailyListId, out var digest)
+                    ? digest != entry.PayloadDigest
+                    : from.HasValue
+                        && through.HasValue
+                        && head.Snapshot.FromDate >= from
+                        && head.Snapshot.ThroughDate <= through
+                        && (
+                            coveredAliases.Contains(entry.OldSymbol)
+                            || coveredAliases.Contains(entry.NewSymbol)
+                        );
+                if (!contrary)
+                    continue;
+
+                // Even a positively reconciled replacement must revoke the evidence it supersedes
+                // before publication. Only the replacement's own scope can use its attestation.
+                AddDispute(head.ScopeHash, old);
+                if (scope != FinraDailyListScope.Archive && !reconciled.Contains(old))
+                    AddDispute(scope, old);
+            }
+        }
+
+        var advanced = false;
+        foreach (var (affectedScope, observations) in disputes)
+        {
+            var head = await GetAll()
+                .AsNoTracking()
+                .SingleOrDefaultAsync(row => row.ScopeHash == affectedScope);
+            var pending = Pending(head);
+            var count = pending.Count;
+            pending.UnionWith(observations);
+            if (pending.Count == count && head?.State == FinraDailyListState.Disputed)
+                continue;
+
+            await EnsureHead(affectedScope, evidenceAt, CancellationToken.None);
+            await GetAll()
+                .Where(row => row.ScopeHash == affectedScope)
+                .ExecuteUpdateAsync(setters =>
+                    setters
+                        .SetProperty(row => row.Generation, row => row.Generation + 1)
+                        .SetProperty(row => row.State, FinraDailyListState.Disputed)
+                        .SetProperty(row => row.VerifiedThrough, (DateOnly?)null)
+                        .SetProperty(
+                            row => row.PendingReconciliationsJson,
+                            JsonSerializer.Serialize(pending)
+                        )
+                        .SetProperty(
+                            row => row.UpdatedAt,
+                            row => row.UpdatedAt > evidenceAt ? row.UpdatedAt : evidenceAt
+                        )
+                );
+            advanced = true;
+        }
+
+        if (advanced)
+            await AdvanceArchive(evidenceAt, CancellationToken.None);
+
+        (long Archive, long Scope)? next =
+            position == expected ? await Position(scope, CancellationToken.None) : null;
+        await transaction.CommitAsync();
+        return next;
+
+        void AddDispute(string affectedScope, FinraDailyListObservation observation)
+        {
+            if (!disputes.TryGetValue(affectedScope, out var set))
+                disputes[affectedScope] = set = [];
+            set.Add(observation);
+        }
+    }
+
+    public async Task<(long Archive, long Scope)> Position(
+        string scope,
         CancellationToken cancellationToken
     )
     {
-        await using var transaction = await DbContext.Database.BeginTransactionAsync(
-            cancellationToken
+        var generations = await GetAll()
+            .AsNoTracking()
+            .Where(head => head.ScopeHash == scope || head.ScopeHash == FinraDailyListScope.Archive)
+            .ToDictionaryAsync(head => head.ScopeHash, head => head.Generation, cancellationToken);
+        return (
+            generations.GetValueOrDefault(FinraDailyListScope.Archive),
+            generations.GetValueOrDefault(scope)
         );
-        // All writers serialize at the head, including simultaneous first captures.
-        await DbContext.Database.ExecuteSqlInterpolatedAsync(
-            $"""
-            INSERT INTO "FinraDailyListHead" ("ScopeHash", "Generation", "State", "UpdatedAt")
-            VALUES ({snapshot.ScopeHash}, 0, {(int)
-                FinraDailyListState.Disputed}, {snapshot.RetrievedAt})
-            ON CONFLICT ("ScopeHash") DO NOTHING
-            """,
-            cancellationToken
-        );
-        var head = (
-            await GetDbSet()
-                .FromSqlInterpolated(
-                    $"""SELECT * FROM "FinraDailyListHead" WHERE "ScopeHash" = {snapshot.ScopeHash} FOR UPDATE"""
-                )
-                .AsNoTracking()
-                .ToListAsync(cancellationToken)
-        ).Single();
+    }
 
-        if (head.Generation != expectedGeneration)
+    public async Task<bool> TryPublish(
+        (long Archive, long Scope) expected,
+        FinraDailyListSnapshot snapshot,
+        IReadOnlySet<FinraDailyListObservation> reconciled,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            snapshot.State == FinraDailyListState.Complete
+            && (
+                snapshot.ScopeHash == FinraDailyListScope.Archive
+                || !snapshot.FromDate.HasValue
+                || !snapshot.ThroughDate.HasValue
+                || snapshot.FromDate > snapshot.ThroughDate
+                || snapshot.SourceTotal != snapshot.ReceivedTotal
+                || snapshot.ReceivedTotal != snapshot.Entries.Count
+            )
+        )
+            throw new ArgumentException(
+                "Verified coverage requires bounded, reconciled connected evidence.",
+                nameof(snapshot)
+            );
+
+        await using var transaction = await Lock(cancellationToken);
+        if (await Position(snapshot.ScopeHash, cancellationToken) != expected)
             return false;
 
-        DbContext.Set<FinraDailyListSnapshot>().Add(snapshot);
+        var head = await Read(snapshot.ScopeHash, cancellationToken);
+        if (head?.UpdatedAt > snapshot.RetrievedAt)
+            return false;
+
+        var pending = Pending(head);
+        pending.ExceptWith(reconciled);
+        if (pending.Count > 0)
+            snapshot.State = FinraDailyListState.Disputed;
+        if (
+            head is { Snapshot: { } current }
+            && current.Digest == snapshot.Digest
+            && head.State == snapshot.State
+            && Pending(head).SetEquals(pending)
+        )
+            return true;
+
+        var through = snapshot.State == FinraDailyListState.Complete ? snapshot.ThroughDate : null;
+        var pendingJson = pending.Count > 0 ? JsonSerializer.Serialize(pending) : null;
+        await EnsureHead(snapshot.ScopeHash, snapshot.RetrievedAt, cancellationToken);
+        var existingId =
+            snapshot.State == FinraDailyListState.Complete
+                ? await DbContext
+                    .Set<FinraDailyListSnapshot>()
+                    .Where(row =>
+                        row.ScopeHash == snapshot.ScopeHash
+                        && row.Digest == snapshot.Digest
+                        && row.Revision == snapshot.Revision
+                        && row.State == FinraDailyListState.Complete
+                    )
+                    .Select(row => (Guid?)row.Id)
+                    .SingleOrDefaultAsync(cancellationToken)
+                : null;
         try
         {
-            await DbContext.SaveChangesAsync(cancellationToken);
-            var changed = await GetAll()
-                .Where(row =>
-                    row.ScopeHash == head.ScopeHash && row.Generation == expectedGeneration
-                )
+            if (existingId == null)
+            {
+                DbContext.Set<FinraDailyListSnapshot>().Add(snapshot);
+                await DbContext.SaveChangesAsync(cancellationToken);
+            }
+
+            await GetAll()
+                .Where(row => row.ScopeHash == snapshot.ScopeHash)
                 .ExecuteUpdateAsync(
                     setters =>
                         setters
-                            .SetProperty(row => row.SnapshotId, snapshot.Id)
-                            .SetProperty(row => row.Generation, expectedGeneration + 1)
+                            .SetProperty(row => row.SnapshotId, existingId ?? snapshot.Id)
+                            .SetProperty(row => row.Generation, row => row.Generation + 1)
                             .SetProperty(row => row.State, snapshot.State)
-                            .SetProperty(row => row.VerifiedThrough, verifiedThrough)
+                            .SetProperty(row => row.VerifiedThrough, through)
+                            .SetProperty(row => row.PendingReconciliationsJson, pendingJson)
                             .SetProperty(row => row.UpdatedAt, snapshot.RetrievedAt),
                     cancellationToken
                 );
-            if (changed != 1)
-                return false;
+            // Publication changes the evidence a concurrent capture must reconcile, even
+            // when its connected scope differs from this one.
+            if (snapshot.ScopeHash != FinraDailyListScope.Archive)
+                await AdvanceArchive(snapshot.RetrievedAt, cancellationToken);
 
             await transaction.CommitAsync(cancellationToken);
             return true;
         }
         finally
         {
-            // The import scope may retry; a rolled-back capture must not remain tracked.
-            foreach (var entry in snapshot.Entries)
-                DbContext.Entry(entry).State = EntityState.Detached;
-            DbContext.Entry(snapshot).State = EntityState.Detached;
+            if (existingId == null)
+            {
+                foreach (var entry in snapshot.Entries)
+                    DbContext.Entry(entry).State = EntityState.Detached;
+                DbContext.Entry(snapshot).State = EntityState.Detached;
+            }
+        }
+    }
+
+    private async Task AdvanceArchive(
+        DateTimeOffset evidenceAt,
+        CancellationToken cancellationToken
+    )
+    {
+        await EnsureHead(FinraDailyListScope.Archive, evidenceAt, cancellationToken);
+        await GetAll()
+            .Where(row => row.ScopeHash == FinraDailyListScope.Archive)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(row => row.Generation, row => row.Generation + 1),
+                cancellationToken
+            );
+    }
+
+    private Task<int> EnsureHead(
+        string scope,
+        DateTimeOffset at,
+        CancellationToken cancellationToken
+    ) =>
+        DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            INSERT INTO "FinraDailyListHead" ("ScopeHash", "Generation", "State", "UpdatedAt")
+            VALUES ({scope}, 0, {(int)FinraDailyListState.Unverified}, {at})
+            ON CONFLICT ("ScopeHash") DO NOTHING
+            """,
+            cancellationToken
+        );
+
+    private async Task<IDbContextTransaction> Lock(CancellationToken cancellationToken)
+    {
+        var transaction = await DbContext.Database.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            await DbContext.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock(hashtextextended({FinraDailyListScope.Dataset}, 0))",
+                cancellationToken
+            );
+            return transaction;
+        }
+        catch
+        {
+            await transaction.DisposeAsync();
+            throw;
         }
     }
 }

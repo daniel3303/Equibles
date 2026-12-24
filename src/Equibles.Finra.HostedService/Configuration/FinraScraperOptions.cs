@@ -7,6 +7,9 @@ public class FinraScraperOptions : ScraperOptions
     /// <summary>Capture and retain authenticated OTC Daily List evidence.</summary>
     public bool DailyListEnabled { get; set; }
 
+    /// <summary>Exact symbols to check when an atomic connected-history source is configured.</summary>
+    public string[] DailyListConnectedSymbols { get; set; } = [];
+
     /// <summary>
     /// Maximum previously-unfinished daily short-volume files to reconcile per worker cycle.
     /// Recent files are visited first, so live coverage stays current while history fills in.

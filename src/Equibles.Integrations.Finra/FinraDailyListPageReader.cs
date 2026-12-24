@@ -15,6 +15,11 @@ internal static class FinraDailyListPageReader
         var offset = ReadCount(response, "record-offset");
         var total = ReadCount(response, "record-total");
         var schema = ReadHeader(response, "data-version");
+        if (schema != "1")
+            throw new InvalidDataException(
+                "FINRA Daily List returned an unsupported data-version."
+            );
+
         try
         {
             await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
@@ -49,43 +54,46 @@ internal static class FinraDailyListPageReader
         using (var writer = new Utf8JsonWriter(buffer))
             WriteCanonical(writer, row);
 
-        var id = Scalar(row, "otcDailyListId");
-        var oldSymbol = Text(row, "oldSymbol");
-        var newSymbol = Text(row, "newSymbol");
+        var id = Integer(row, FinraDailyListRecord.KeyField);
+        var oldSymbol = Text(row, "oldSymbolCode");
+        var newSymbol = Text(row, "newSymbolCode");
         if (
-            !long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var key)
-            || key <= 0
-            || key.ToString(CultureInfo.InvariantCulture) != id
+            id is null or <= 0
             || (string.IsNullOrWhiteSpace(oldSymbol) && string.IsNullOrWhiteSpace(newSymbol))
         )
             throw new InvalidDataException(
                 "FINRA Daily List record lacks an unambiguous key or symbol."
             );
 
+        var timestamp = LocalDateTime(row, "dailyListDatetime");
+        var exDate = LocalDateTime(row, "exDate");
+        if (timestamp.Text is null)
+            throw new InvalidDataException("FINRA Daily List record lacks dailyListDatetime.");
+
         return new FinraDailyListRecord
         {
-            OtcDailyListId = id,
-            DividendMasterId = Scalar(row, "dividendMasterID"),
-            PublishedAt = Instant(row, "publishedAt"),
-            CalendarDay =
-                Date(row, "calendarDay")
-                ?? throw new InvalidDataException("FINRA Daily List record lacks calendarDay."),
-            ExDate = Date(row, "exDate"),
-            EventCode = Text(row, "eventCode"),
-            Reason = Text(row, "reason"),
+            OtcDailyListId = id.Value.ToString(CultureInfo.InvariantCulture),
+            DividendMasterId = Integer(row, "dividendMasterID")
+                ?.ToString(CultureInfo.InvariantCulture),
+            DailyListDatetime = timestamp.Text,
+            CalendarDay = Date(row, "calendarDay"),
+            ExDate = exDate.Date,
+            ExDateText = exDate.Text,
+            EventCode = Text(row, "dailyListEventCode"),
+            Reason = Text(row, "dailyListReasonDescription"),
             OldSymbol = oldSymbol,
             NewSymbol = newSymbol,
-            OldMarket = Text(row, "oldMarket"),
-            NewMarket = Text(row, "newMarket"),
-            OldClass = Text(row, "oldClass"),
-            NewClass = Text(row, "newClass"),
-            AddFlag = Scalar(row, "addFlag"),
-            DeleteFlag = Scalar(row, "deleteFlag"),
-            ChangeSymbolFlag = Scalar(row, "changeSymbolFlag"),
-            ForwardRate = Scalar(row, "forwardRate"),
-            ReverseRate = Scalar(row, "reverseRate"),
-            OldAdrRate = Scalar(row, "oldAdrRate"),
-            NewAdrRate = Scalar(row, "newAdrRate"),
+            OldMarket = Text(row, "oldMarketCategoryCode"),
+            NewMarket = Text(row, "newMarketCategoryCode"),
+            OldClass = Text(row, "oldClassText"),
+            NewClass = Text(row, "newClassText"),
+            AddFlag = Text(row, "securityAddFlag"),
+            DeleteFlag = Text(row, "securityDeleteFlag"),
+            ChangeSymbolFlag = Text(row, "changeSymbolFlag"),
+            ForwardRate = Text(row, "forwardSplitRate"),
+            ReverseRate = Text(row, "reverseSplitRate"),
+            OldAdrRate = Text(row, "oldADROrdinaryShareRate"),
+            NewAdrRate = Text(row, "newADROrdnyShareRate"),
             PayloadJson = row.GetRawText(),
             PayloadDigest = Convert.ToHexString(
                 SHA256.HashData(buffer.GetBuffer().AsSpan(0, (int)buffer.Length))
@@ -111,18 +119,14 @@ internal static class FinraDailyListPageReader
             : throw new InvalidDataException($"FINRA Daily List requires one {name} header.");
     }
 
-    private static string Scalar(JsonElement row, string name)
+    private static long? Integer(JsonElement row, string name)
     {
-        if (!row.TryGetProperty(name, out var value))
+        if (!row.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
             return null;
 
-        return value.ValueKind switch
-        {
-            JsonValueKind.Null => null,
-            JsonValueKind.String => value.GetString(),
-            JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => value.GetRawText(),
-            _ => throw new InvalidDataException($"FINRA Daily List returned invalid {name}."),
-        };
+        return value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var number)
+            ? number
+            : throw new InvalidDataException($"FINRA Daily List returned invalid {name}.");
     }
 
     private static string Text(JsonElement row, string name)
@@ -135,14 +139,9 @@ internal static class FinraDailyListPageReader
             : throw new InvalidDataException($"FINRA Daily List returned invalid {name}.");
     }
 
-    private static DateOnly? Date(JsonElement row, string name)
-    {
-        var value = Text(row, name);
-        if (value is null)
-            return null;
-
-        return DateOnly.TryParseExact(
-            value,
+    private static DateOnly Date(JsonElement row, string name) =>
+        DateOnly.TryParseExact(
+            Text(row, name),
             "yyyy-MM-dd",
             CultureInfo.InvariantCulture,
             DateTimeStyles.None,
@@ -150,22 +149,24 @@ internal static class FinraDailyListPageReader
         )
             ? date
             : throw new InvalidDataException($"FINRA Daily List returned invalid {name}.");
-    }
 
-    private static DateTimeOffset? Instant(JsonElement row, string name)
+    private static (string Text, DateOnly? Date) LocalDateTime(JsonElement row, string name)
     {
-        if (!row.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
-            return null;
+        var text = Text(row, name);
+        if (text is null)
+            return default;
 
-        // A zone-less source time cannot be treated as an instant.
-        var text = value.ValueKind == JsonValueKind.String ? value.GetString() : "";
-        if (
-            !(text.EndsWith('Z') || (text.Length >= 6 && text[^6] is '+' or '-'))
-            || !value.TryGetDateTimeOffset(out var instant)
+        // The source omits an offset. Keep its exact spelling and use only the calendar
+        // component for a business date. In particular, exDate can include a nonzero time.
+        return DateTime.TryParseExact(
+            text,
+            "yyyy-MM-dd HH:mm:ss.f",
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.None,
+            out var local
         )
-            throw new InvalidDataException($"FINRA Daily List returned invalid {name}.");
-
-        return instant.ToUniversalTime();
+            ? (text, DateOnly.FromDateTime(local))
+            : throw new InvalidDataException($"FINRA Daily List returned invalid {name}.");
     }
 
     private static void WriteCanonical(Utf8JsonWriter writer, JsonElement value)

@@ -4,9 +4,9 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Calendars;
-using Equibles.Finra.BusinessLogic;
 using Equibles.Finra.Data.Models;
 using Equibles.Finra.HostedService.Configuration;
+using Equibles.Finra.HostedService.Contracts;
 using Equibles.Finra.Repositories;
 using Equibles.Integrations.Finra.Contracts;
 using Equibles.Integrations.Finra.Models;
@@ -19,31 +19,44 @@ public sealed class FinraDailyListImportService(
     FinraDailyListRepository repository,
     IOptions<FinraScraperOptions> options,
     TimeProvider clock,
-    ILogger<FinraDailyListImportService> logger
+    ILogger<FinraDailyListImportService> logger,
+    IFinraDailyListConnectedSource connectedSource = null
 )
 {
     private const int PageLimit = 5000;
+    private const int ArchivePageLimit = 4;
+    private const int AliasLimit = 64;
+    private const int RefetchLimit = 4;
+    private static readonly DateOnly HistoryFloor = new(2020, 1, 1);
+    private static readonly IReadOnlySet<FinraDailyListObservation> NoReconciliations =
+        new HashSet<FinraDailyListObservation>();
 
     public async Task Import(CancellationToken cancellationToken = default)
     {
         if (!options.Value.DailyListEnabled)
             return;
 
-        var scope = OtcDailyListResolver.FullHistoryScope;
-        var head = await repository.Read(scope, cancellationToken);
-        var prior = head?.Snapshot;
-        var previousEntries =
-            prior?.Entries.ToDictionary(entry => entry.OtcDailyListId, StringComparer.Ordinal)
-            ?? new Dictionary<string, FinraDailyListEntry>(StringComparer.Ordinal);
-        var generation = head?.Generation ?? 0;
-        var conflict = prior?.State == FinraDailyListState.Disputed;
+        await ImportArchive(cancellationToken);
+        var seeds = options.Value.DailyListConnectedSymbols;
+        if (seeds is { Length: > 0 })
+            await ImportConnected(
+                seeds,
+                HistoryFloor,
+                UsMarketCalendar.EasternDate(clock.GetUtcNow()),
+                cancellationToken
+            );
+    }
+
+    private async Task ImportArchive(CancellationToken cancellationToken)
+    {
+        var scope = FinraDailyListScope.Archive;
+        await repository.Withhold(scope, clock.GetUtcNow(), onlyCertified: true);
+        (long Archive, long Scope)? position = await repository.Position(scope, cancellationToken);
         var received = new List<FinraDailyListRecord>();
         var pages = new List<PageCapture>();
         var limit = PageLimit;
         var sourceTotal = 0;
         long lastId = 0;
-        var requestedAt = clock.GetUtcNow();
-        var easternDate = UsMarketCalendar.EasternDate(requestedAt);
 
         try
         {
@@ -64,220 +77,361 @@ public sealed class FinraDailyListImportService(
                     continue;
                 }
 
-                ValidatePage(page, offset, limit, offset == 0 ? page.Total : sourceTotal);
+                ValidatePage(
+                    page,
+                    offset,
+                    limit,
+                    offset == 0 ? page.Total : sourceTotal,
+                    ref lastId
+                );
                 sourceTotal = page.Total;
-                foreach (var record in page.Records)
-                {
-                    var id = long.Parse(record.OtcDailyListId, CultureInfo.InvariantCulture);
-                    if (id <= lastId)
-                        throw new InvalidDataException(
-                            "Source keys are duplicated or out of order."
-                        );
-
-                    lastId = id;
-                    if (
-                        previousEntries.TryGetValue(record.OtcDailyListId, out var previous)
-                        && previous.PayloadDigest != record.PayloadDigest
-                    )
-                        conflict = true;
-                }
-
+                var capture = CapturePage(page, sentAt, limit);
+                position = await repository.Observe(
+                    scope,
+                    position,
+                    Digests(page.Records),
+                    [],
+                    null,
+                    null,
+                    NoReconciliations,
+                    capture.ReceivedAt
+                );
                 received.AddRange(page.Records);
-                pages.Add(
-                    new PageCapture(
-                        offset,
-                        limit,
-                        page.Total,
-                        page.Records.Count,
-                        page.SchemaVersion,
-                        sentAt,
-                        clock.GetUtcNow(),
-                        page.ResponseDate,
-                        Hash(page.Records.Select(record => record.PayloadDigest).ToArray())
-                    )
-                );
-
-                // Separate responses can never certify a coherent view without source revision proof.
-                // Revoke earlier coverage before waiting on a later page.
-                if (
-                    conflict
-                    || (offset == 0 && received.Count < sourceTotal)
-                    || sourceTotal < previousEntries.Count
-                )
-                    await Invalidate();
-                if (page.Records.Any(record => record.PublishedAt > pages[^1].ReceivedAt))
-                    throw new InvalidDataException(
-                        "A source publication timestamp follows its capture."
-                    );
-            } while (pages.Count == 0 || received.Count < sourceTotal);
-
-            if (pages.Count != 1)
-                throw new InvalidDataException(
-                    "Page counts reconcile, but a common source revision could not be established."
-                );
-
-            var receivedAt = pages[0].ReceivedAt;
-            if (UsMarketCalendar.EasternDate(receivedAt) != easternDate || receivedAt < requestedAt)
-                throw new InvalidDataException(
-                    "Capture crossed its Eastern date or clock moved backwards."
-                );
-
-            var captured = received.ToDictionary(
-                record => record.OtcDailyListId,
-                StringComparer.Ordinal
-            );
-            conflict |= previousEntries.Keys.Any(key => !captured.ContainsKey(key));
-            if (conflict)
-                await Invalidate();
-
-            var through = UsMarketCalendar.PreviousTradingDay(easternDate);
-            if (prior?.ThroughDate > through || prior?.RetrievedAt > receivedAt)
-                throw new InvalidDataException("Capture predates the preceding snapshot.");
-
-            var digest = Hash(
-                new
-                {
-                    Scope = scope,
-                    From = (DateOnly?)null,
-                    Through = through,
-                    SourceTotal = sourceTotal,
-                    Schema = pages[0].Schema,
-                    Revision = (string)null,
-                    Payloads = received.Select(record => record.PayloadDigest).ToArray(),
-                }
+                pages.Add(capture);
+                cancellationToken.ThrowIfCancellationRequested();
+            } while (
+                pages.Count < ArchivePageLimit && (pages.Count == 0 || received.Count < sourceTotal)
             );
 
-            if (
-                prior?.Digest == digest
-                && head.State == prior.State
-                && generation == head.Generation
-            )
-                return;
-
-            // An incomplete attempt can dispute the head without changing its last complete capture.
-            if (prior?.Digest == digest && !conflict)
-            {
-                await repository.TryRestore(
-                    head.ScopeHash,
-                    generation,
-                    prior,
-                    receivedAt,
-                    cancellationToken
-                );
-                return;
-            }
-
-            var snapshot = new FinraDailyListSnapshot
-            {
-                ScopeHash = scope,
-                ThroughDate = through,
-                RetrievedAt = receivedAt,
-                SourceTotal = sourceTotal,
-                ReceivedTotal = received.Count,
-                Digest = digest,
-                State = conflict ? FinraDailyListState.Disputed : FinraDailyListState.Complete,
-                SupersedesId = prior?.Id,
-                PageManifestJson = JsonSerializer.Serialize(
-                    new
-                    {
-                        OtcDailyListResolver.Dataset,
-                        Filters = Array.Empty<string>(),
-                        SortFields = new[] { "otcDailyListId" },
-                        From = (DateOnly?)null,
-                        Through = through,
-                        Revision = (string)null,
-                        Pages = pages,
-                    }
-                ),
-                Entries = received
-                    .Select(record =>
-                        Entry(record, previousEntries.GetValueOrDefault(record.OtcDailyListId))
-                    )
-                    .ToList(),
-            };
-
-            var published = await repository.TryPublish(
-                generation,
-                snapshot,
-                conflict ? null : through,
+            await Publish(
+                scope,
+                position,
+                [],
+                received,
+                pages,
+                null,
+                null,
+                null,
+                NoReconciliations,
                 cancellationToken
             );
-            if (!published)
-            {
-                var latest = await repository.Read(scope, cancellationToken);
-                if (
-                    latest?.State == FinraDailyListState.Complete
-                    && latest.UpdatedAt <= receivedAt
-                    && latest.Snapshot.Entries.Any(entry =>
-                        !captured.TryGetValue(entry.OtcDailyListId, out var observation)
-                        || entry.PayloadDigest != observation.PayloadDigest
-                    )
-                )
-                    await repository.Invalidate(
-                        scope,
-                        latest.Generation,
-                        receivedAt,
-                        CancellationToken.None
-                    );
-
-                logger.LogInformation(
-                    "FINRA Daily List head changed while reconciling; the next cycle will recheck it."
-                );
-            }
-            if (conflict)
-                logger.LogWarning(
-                    "FINRA Daily List coverage disputed because a previously captured record changed or disappeared."
-                );
+        }
+        catch (OperationCanceledException) when (received.Count > 0)
+        {
+            await repository.Observe(
+                scope,
+                null,
+                Digests(received),
+                [],
+                null,
+                null,
+                NoReconciliations,
+                clock.GetUtcNow()
+            );
+            throw;
         }
         catch (Exception ex) when (ex is InvalidDataException or HttpRequestException)
         {
-            await Invalidate();
-            logger.LogWarning(
-                "FINRA Daily List coverage unavailable. {Reason}",
-                ex is HttpRequestException transport
-                    ? $"Request failed with status {transport.StatusCode}."
-                    : ex.Message
-            );
-        }
-
-        async Task Invalidate()
-        {
-            // Cancellation after a contrary observation must leave the preceding evidence disputed.
-            var evidenceAt = clock.GetUtcNow();
-            if (head?.State == FinraDailyListState.Complete && generation == head.Generation)
-            {
-                if (
-                    await repository.Invalidate(
-                        scope,
-                        generation,
-                        evidenceAt,
-                        CancellationToken.None
-                    ) > 0
-                )
-                {
-                    generation++;
-                    return;
-                }
-            }
-
-            // A capture promoted during this request can also predate the contrary observation.
-            // Fence it separately, without publishing this request against a generation it never read.
-            var latest = await repository.Read(scope, CancellationToken.None);
-            if (latest?.State == FinraDailyListState.Complete && latest.UpdatedAt < evidenceAt)
-                await repository.Invalidate(
-                    scope,
-                    latest.Generation,
-                    evidenceAt,
-                    cancellationToken
-                );
+            ReportUnavailable(ex);
         }
     }
+
+    public async Task ImportConnected(
+        IEnumerable<string> seeds,
+        DateOnly requiredFrom,
+        DateOnly requiredThrough,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (!options.Value.DailyListEnabled)
+            return;
+
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(requiredFrom, requiredThrough);
+        foreach (var seed in seeds.Distinct(StringComparer.Ordinal))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(seed))
+            {
+                logger.LogWarning(
+                    "FINRA Daily List connected capture requires a nonblank exact symbol."
+                );
+                continue;
+            }
+
+            var scope = FinraDailyListScope.Connected(seed);
+            try
+            {
+                if (connectedSource == null)
+                    throw new InvalidDataException(
+                        "A source capability for one atomic old/new symbol union is unavailable."
+                    );
+
+                await CaptureConnected(
+                    scope,
+                    seed,
+                    requiredFrom,
+                    requiredThrough,
+                    cancellationToken
+                );
+            }
+            catch (Exception ex) when (ex is InvalidDataException or HttpRequestException)
+            {
+                await repository.Withhold(scope, clock.GetUtcNow());
+                ReportUnavailable(ex);
+            }
+        }
+    }
+
+    private async Task CaptureConnected(
+        string scope,
+        string seed,
+        DateOnly requiredFrom,
+        DateOnly requiredThrough,
+        CancellationToken cancellationToken
+    )
+    {
+        var aliases = new HashSet<string>(StringComparer.Ordinal) { seed };
+        var baseline = await repository.Read(scope, cancellationToken);
+        // Keep former aliases in the required query even after a source row disappears.
+        if (baseline?.Snapshot is { } prior)
+        {
+            using var manifest = JsonDocument.Parse(prior.PageManifestJson);
+            if (
+                manifest.RootElement.TryGetProperty("Filter", out var filter)
+                && filter.TryGetProperty("Aliases", out var recorded)
+            )
+                aliases.UnionWith(
+                    Aliases(recorded.EnumerateArray().Select(value => value.GetString()))
+                );
+
+            aliases.UnionWith(
+                Aliases(
+                    prior.Entries.SelectMany(entry => new[] { entry.OldSymbol, entry.NewSymbol })
+                )
+            );
+        }
+        (long Archive, long Scope)? position = await repository.Position(scope, cancellationToken);
+        if ((baseline?.Generation ?? 0) != position.Value.Scope)
+            return;
+
+        for (var attempt = 0; attempt < RefetchLimit && aliases.Count <= AliasLimit; attempt++)
+        {
+            var requested = aliases.Order(StringComparer.Ordinal).ToArray();
+            var sentAt = clock.GetUtcNow();
+            var capture = await connectedSource.Read(
+                requested,
+                requiredFrom,
+                requiredThrough,
+                PageLimit,
+                cancellationToken
+            );
+            if (capture?.Page is not { } page)
+                throw new InvalidDataException("The source did not attest a combined response.");
+
+            long lastId = 0;
+            ValidatePage(page, 0, PageLimit, page.Total, ref lastId);
+            if (
+                page.Records.Any(row =>
+                    !aliases.Contains(row.OldSymbol) && !aliases.Contains(row.NewSymbol)
+                )
+            )
+                throw new InvalidDataException(
+                    "A connected response contains a row outside its requested symbol union."
+                );
+
+            var receipt = CapturePage(page, sentAt, PageLimit);
+            aliases.UnionWith(
+                Aliases(page.Records.SelectMany(row => new[] { row.OldSymbol, row.NewSymbol }))
+            );
+            var complete =
+                page.Records.Count == page.Total
+                && capture.From <= requiredFrom
+                && capture.Through >= requiredThrough
+                && capture.From <= capture.Through;
+            var closed = complete && aliases.Count == requested.Length;
+            IReadOnlySet<FinraDailyListObservation> reconciled =
+                closed && capture.Reconciled != null
+                    ? capture.Reconciled.ToHashSet()
+                    : NoReconciliations;
+            position = await repository.Observe(
+                scope,
+                position,
+                Digests(page.Records),
+                closed ? requested : [],
+                closed ? capture.From : null,
+                closed ? capture.Through : null,
+                reconciled,
+                receipt.ReceivedAt
+            );
+
+            if (!complete)
+                throw new InvalidDataException(
+                    "The combined response does not reconcile to the total and required history bounds."
+                );
+
+            if (closed)
+            {
+                await Publish(
+                    scope,
+                    position,
+                    requested,
+                    page.Records,
+                    [receipt],
+                    capture.From,
+                    capture.Through,
+                    capture.SourceRevision,
+                    reconciled,
+                    cancellationToken
+                );
+                return;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        throw new InvalidDataException(
+            "The connected symbol set did not close within the capture bounds."
+        );
+    }
+
+    private async Task Publish(
+        string scope,
+        (long Archive, long Scope)? position,
+        string[] aliases,
+        IReadOnlyList<FinraDailyListRecord> records,
+        IReadOnlyList<PageCapture> pages,
+        DateOnly? from,
+        DateOnly? through,
+        string revision,
+        IReadOnlySet<FinraDailyListObservation> reconciled,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (position is not { } expected)
+                return;
+
+            if (await Commit(expected))
+                return;
+        }
+        catch (OperationCanceledException)
+        {
+            await Recheck();
+            throw;
+        }
+
+        await Recheck();
+        logger.LogInformation(
+            "FINRA Daily List head changed while reconciling; the next cycle will recheck it."
+        );
+
+        Task<(long, long)?> Recheck() =>
+            repository.Observe(
+                scope,
+                null,
+                Digests(records),
+                aliases,
+                from,
+                through,
+                reconciled,
+                pages[^1].ReceivedAt
+            );
+
+        async Task<bool> Commit((long Archive, long Scope) expected)
+        {
+            var prior = (await repository.Read(scope, cancellationToken))?.Snapshot;
+            var previous = prior?.Entries.ToDictionary(
+                entry => entry.OtcDailyListId,
+                StringComparer.Ordinal
+            );
+            var reconciliations = reconciled
+                .OrderBy(item => item.SourceId, StringComparer.Ordinal)
+                .ThenBy(item => item.PayloadDigest, StringComparer.Ordinal)
+                .ToArray();
+            var filter = new
+            {
+                FinraDailyListScope.Dataset,
+                Aliases = aliases,
+                SortFields = new[] { FinraDailyListRecord.KeyField },
+                From = from,
+                Through = through,
+                Revision = revision,
+                SourceTotal = pages[0].Total,
+                Schema = pages[0].Schema,
+                Reconciliations = reconciliations,
+            };
+            var snapshot = new FinraDailyListSnapshot
+            {
+                ScopeHash = scope,
+                FromDate = from,
+                ThroughDate = through,
+                Revision = revision,
+                RetrievedAt = pages[^1].ReceivedAt,
+                SourceTotal = filter.SourceTotal,
+                ReceivedTotal = records.Count,
+                Digest = Hash(
+                    new
+                    {
+                        Scope = scope,
+                        Filter = filter,
+                        Payloads = records.Select(row => row.PayloadDigest),
+                    }
+                ),
+                State = through.HasValue
+                    ? FinraDailyListState.Complete
+                    : FinraDailyListState.Unverified,
+                SupersedesId = prior?.Id,
+                PageManifestJson = JsonSerializer.Serialize(new { Filter = filter, Pages = pages }),
+                Entries = records
+                    .Select(row => Entry(row, previous?.GetValueOrDefault(row.OtcDailyListId)))
+                    .ToList(),
+            };
+
+            return await repository.TryPublish(expected, snapshot, reconciled, cancellationToken);
+        }
+    }
+
+    private void ReportUnavailable(Exception ex) =>
+        logger.LogWarning(
+            "FINRA Daily List evidence unavailable. {Reason}",
+            ex is HttpRequestException transport
+                ? $"Request failed with status {transport.StatusCode}."
+                : ex.Message
+        );
+
+    private PageCapture CapturePage(FinraDailyListPage page, DateTimeOffset sentAt, int limit) =>
+        new(
+            page.Offset,
+            limit,
+            page.Total,
+            page.Records.Count,
+            page.SchemaVersion,
+            sentAt,
+            clock.GetUtcNow(),
+            page.ResponseDate,
+            Hash(page.Records.Select(record => record.PayloadDigest).ToArray())
+        );
+
+    private static IEnumerable<string> Aliases(IEnumerable<string> values) =>
+        values.Where(value => !string.IsNullOrWhiteSpace(value));
+
+    private static Dictionary<string, string> Digests(
+        IReadOnlyList<FinraDailyListRecord> records
+    ) =>
+        records.ToDictionary(
+            row => row.OtcDailyListId,
+            row => row.PayloadDigest,
+            StringComparer.Ordinal
+        );
 
     private static void ValidatePage(
         FinraDailyListPage page,
         int offset,
         int limit,
-        int sourceTotal
+        int sourceTotal,
+        ref long lastId
     )
     {
         if (page.Offset != offset || page.Total != sourceTotal || page.SchemaVersion != "1")
@@ -289,6 +443,24 @@ public sealed class FinraDailyListImportService(
             || (page.Records.Count == 0 && offset < page.Total)
         )
             throw new InvalidDataException("Source page exceeds its bounds or made no progress.");
+
+        foreach (var record in page.Records)
+        {
+            if (
+                !long.TryParse(
+                    record.OtcDailyListId,
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out var id
+                )
+                || id <= lastId
+            )
+                throw new InvalidDataException(
+                    "Source keys are invalid, duplicated or out of order."
+                );
+
+            lastId = id;
+        }
     }
 
     private static string Hash<T>(T value) =>
@@ -303,6 +475,8 @@ public sealed class FinraDailyListImportService(
             OtcDailyListId = record.OtcDailyListId,
             DividendMasterId = record.DividendMasterId,
             PublishedAt = record.PublishedAt,
+            DailyListDatetime = record.DailyListDatetime,
+            ExDateText = record.ExDateText,
             CalendarDay = record.CalendarDay,
             ExDate = record.ExDate,
             EventCode = record.EventCode,

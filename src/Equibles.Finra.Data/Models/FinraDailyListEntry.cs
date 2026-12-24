@@ -16,6 +16,8 @@ public class FinraDailyListEntry
     public string OtcDailyListId { get; set; }
 
     public string DividendMasterId { get; set; }
+    public string DailyListDatetime { get; set; }
+    public string ExDateText { get; set; }
     public DateTimeOffset? PublishedAt { get; set; }
     public DateOnly CalendarDay { get; set; }
     public DateOnly? ExDate { get; set; }

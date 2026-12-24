@@ -2876,6 +2876,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<string>("ChangeSymbolFlag")
                         .HasColumnType("text");
 
+                    b.Property<string>("DailyListDatetime")
+                        .HasColumnType("text");
+
                     b.Property<string>("DeleteFlag")
                         .HasColumnType("text");
 
@@ -2890,6 +2893,9 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<DateOnly?>("ExDate")
                         .HasColumnType("date");
+
+                    b.Property<string>("ExDateText")
+                        .HasColumnType("text");
 
                     b.Property<string>("ForwardRate")
                         .HasColumnType("text");
@@ -2971,6 +2977,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<long>("Generation")
                         .HasColumnType("bigint");
 
+                    b.Property<string>("PendingReconciliationsJson")
+                        .HasColumnType("text");
+
                     b.Property<Guid?>("SnapshotId")
                         .HasColumnType("uuid");
 
@@ -3031,7 +3040,7 @@ namespace Equibles.Migrations.Migrations
                     b.Property<Guid?>("SupersedesId")
                         .HasColumnType("uuid");
 
-                    b.Property<DateOnly>("ThroughDate")
+                    b.Property<DateOnly?>("ThroughDate")
                         .HasColumnType("date");
 
                     b.HasKey("Id");

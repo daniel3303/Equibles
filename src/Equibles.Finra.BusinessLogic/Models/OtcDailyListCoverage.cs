@@ -6,4 +6,5 @@ public enum OtcDailyListCoverage
     Stale,
     Disputed,
     CompleteCapture,
+    Unverified,
 }

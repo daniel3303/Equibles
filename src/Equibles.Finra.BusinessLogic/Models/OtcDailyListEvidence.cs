@@ -7,5 +7,6 @@ public sealed record OtcDailyListEvidence(
     long? Generation,
     string Digest,
     DateOnly? VerifiedThrough,
-    IReadOnlyList<FinraDailyListEntry> Candidates
+    IReadOnlyList<FinraDailyListEntry> Candidates,
+    IReadOnlyList<FinraDailyListObservation> PendingReconciliations
 );

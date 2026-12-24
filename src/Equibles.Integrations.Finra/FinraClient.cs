@@ -381,7 +381,7 @@ public class FinraClient : IFinraClient
             {
                 offset,
                 limit,
-                sortFields = new[] { "otcDailyListId" },
+                sortFields = new[] { FinraDailyListRecord.KeyField },
             },
             FinraDailyListPageReader.Read,
             cancellationToken
@@ -518,9 +518,8 @@ public class FinraClient : IFinraClient
             var accessToken = tokenResponse.AccessToken;
             var expiresIn = tokenResponse.ExpiresIn;
 
-            _cachedToken = accessToken;
-            // Refresh 60 seconds before actual expiry
-            _tokenExpiry = _clock.GetUtcNow().UtcDateTime.AddSeconds(expiresIn - 60);
+            // Refresh 60 seconds before actual expiry.
+            CacheToken(accessToken, _clock.GetUtcNow().UtcDateTime.AddSeconds(expiresIn - 60));
 
             _logger.LogDebug("FINRA access token acquired, expires in {ExpiresIn}s", expiresIn);
             return accessToken;
@@ -529,6 +528,12 @@ public class FinraClient : IFinraClient
         {
             TokenSemaphore.Release();
         }
+    }
+
+    private static void CacheToken(string token, DateTime expiry)
+    {
+        _cachedToken = token;
+        _tokenExpiry = expiry;
     }
 
     private static async Task InvalidateToken(
@@ -541,8 +546,7 @@ public class FinraClient : IFinraClient
         {
             if (string.Equals(_cachedToken, rejectedToken, StringComparison.Ordinal))
             {
-                _cachedToken = null;
-                _tokenExpiry = DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc);
+                CacheToken(null, DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc));
             }
         }
         finally

@@ -2,12 +2,15 @@ using Equibles.Finra.BusinessLogic;
 using Equibles.Finra.BusinessLogic.Models;
 using Equibles.Finra.Data.Models;
 using Equibles.Finra.HostedService.Configuration;
+using Equibles.Finra.HostedService.Contracts;
+using Equibles.Finra.HostedService.Models;
 using Equibles.Finra.HostedService.Services;
 using Equibles.Finra.Repositories;
 using Equibles.Integrations.Finra.Contracts;
 using Equibles.Integrations.Finra.Models;
 using Equibles.IntegrationTests.Helpers;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -17,11 +20,13 @@ namespace Equibles.IntegrationTests.Finra;
 [Collection(ParadeDbCollection.Name)]
 public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
 {
-    private static readonly DateOnly AsOf = new(2026, 3, 5);
+    private static readonly DateOnly From = new(2020, 1, 1);
+    private static readonly DateOnly Through = new(2026, 3, 5);
     private static readonly FixedClock Clock = new(
         new DateTimeOffset(2026, 3, 7, 0, 15, 0, TimeSpan.Zero)
     );
-    private static readonly string Scope = OtcDailyListResolver.FullHistoryScope;
+    private const string Seed = "TESTA";
+    private const string Other = "TESTZ";
 
     public Task InitializeAsync() => fixture.ResetAsync();
 
@@ -38,7 +43,7 @@ public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task EmptyAtomicResponse_ReusesGenerationAndRecordsZeroCoverage()
+    public async Task EmptyReconciledArchive_ReplaysWithoutInventingCoverage()
     {
         var client = Substitute.For<IFinraClient>();
         Page(client, 0, 0);
@@ -49,40 +54,71 @@ public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
         await importer.Import();
         await importer.Import();
 
-        var head = await repository.Read(Scope, default);
+        var head = await repository.Read(FinraDailyListScope.Archive, default);
         head.Generation.Should().Be(1);
-        head.VerifiedThrough.Should().Be(AsOf);
+        head.State.Should().Be(FinraDailyListState.Unverified);
+        head.Snapshot.FromDate.Should().BeNull();
+        head.Snapshot.ThroughDate.Should().BeNull();
+        head.VerifiedThrough.Should().BeNull();
         head.Snapshot.SourceTotal.Should().Be(0);
-        head.Snapshot.ReceivedTotal.Should().Be(0);
-        head.Snapshot.PageManifestJson.Should()
-            .Contain("\"Total\":0")
-            .And.Contain("\"Filters\":[]");
         (await db.Set<FinraDailyListSnapshot>().CountAsync()).Should().Be(1);
-        var resolver = new OtcDailyListResolver(repository, Clock);
-        var result = await resolver.Resolve(["TESTA"], AsOf);
-        result["TESTA"].Coverage.Should().Be(OtcDailyListCoverage.CompleteCapture);
-        result["TESTA"].Candidates.Should().BeEmpty();
+        (await Resolve(repository, Seed)).Coverage.Should().Be(OtcDailyListCoverage.Unverified);
+    }
 
-        var stale = new OtcDailyListResolver(
-            repository,
-            new FixedClock(Clock.GetUtcNow().AddDays(4))
+    [Fact]
+    public async Task Archive_RevokesLegacyCoverageEvenWhenShutdownPreventsReplacement()
+    {
+        var scope = FinraDailyListScope.Archive;
+        await using var db = fixture.CreateNativeDbContext();
+        var legacy = new FinraDailyListSnapshot
+        {
+            ScopeHash = scope,
+            ThroughDate = Through,
+            State = FinraDailyListState.Complete,
+            RetrievedAt = Clock.GetUtcNow(),
+            Digest = "legacy",
+            PageManifestJson = "{}",
+        };
+        db.Add(legacy);
+        db.Add(
+            new FinraDailyListHead
+            {
+                ScopeHash = scope,
+                SnapshotId = legacy.Id,
+                VerifiedThrough = Through,
+                State = FinraDailyListState.Complete,
+                Generation = 1,
+                UpdatedAt = Clock.GetUtcNow(),
+            }
         );
-        var staleResult = await stale.Resolve(["TESTA"], AsOf);
-        staleResult["TESTA"].Coverage.Should().Be(OtcDailyListCoverage.Stale);
-        staleResult["TESTA"].VerifiedThrough.Should().BeNull();
+        await db.SaveChangesAsync();
+        var client = Substitute.For<IFinraClient>();
+        var repository = new FinraDailyListRepository(db);
+
+        await ((Func<Task>)(() => Importer(client, repository).Import(new CancellationToken(true))))
+            .Should()
+            .ThrowAsync<OperationCanceledException>();
+
+        await client.DidNotReceiveWithAnyArgs().GetOtcDailyListPage(default, default, default);
+        var head = await repository.Read(scope, default);
+        head.VerifiedThrough.Should().BeNull();
+        head.Generation.Should().Be(2);
+        head.State.Should().Be(FinraDailyListState.Disputed);
+        head.SnapshotId.Should().Be(legacy.Id);
     }
 
     [Theory]
-    [InlineData(2, 4, "1", false)] // same total and schema cannot establish a common source view
-    [InlineData(2, 5, "1", false)]
-    [InlineData(2, 4, "2", false)]
-    [InlineData(3, 4, "1", false)]
-    [InlineData(2, 4, "1", true)]
-    public async Task PartialFirstPage_ContinuesByReceivedCountButNeverPromotes(
+    [InlineData(2, 4, "1", false, true)]
+    [InlineData(2, 5, "1", false, false)]
+    [InlineData(2, 4, "2", false, false)]
+    [InlineData(3, 4, "1", false, false)]
+    [InlineData(2, 4, "1", true, false)]
+    public async Task Archive_ContinuesByReceivedCountAndRequiresConsistentPages(
         int returnedOffset,
         int returnedTotal,
         string schema,
-        bool repeatKey
+        bool repeatKey,
+        bool retained
     )
     {
         var client = Substitute.For<IFinraClient>();
@@ -99,27 +135,50 @@ public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
                 )
             );
         await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
 
-        await Importer(client, new FinraDailyListRepository(db)).Import();
+        await Importer(client, repository).Import();
 
         await client.Received(1).GetOtcDailyListPage(2, 5000, Arg.Any<CancellationToken>());
-        (await db.Set<FinraDailyListSnapshot>().CountAsync()).Should().Be(0);
-        (await db.Set<FinraDailyListHead>().CountAsync()).Should().Be(0);
+        var head = await repository.Read(FinraDailyListScope.Archive, default);
+        if (retained)
+        {
+            head.State.Should().Be(FinraDailyListState.Unverified);
+            head.Snapshot.ReceivedTotal.Should().Be(4);
+            head.Snapshot.PageManifestJson.Should().Contain("OTCDailyListID");
+        }
+        else
+            head.Should().BeNull();
     }
 
     [Fact]
-    public async Task ZeroProgress_DoesNotCompleteAPartialCapture()
+    public async Task Archive_PageBudgetRetainsOnlyTheObservedPrefix()
+    {
+        var client = Substitute.For<IFinraClient>();
+        for (var i = 0; i < 4; i++)
+            Page(client, i, 100, Row(i + 1));
+        await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
+
+        await Importer(client, repository).Import();
+
+        await client.DidNotReceive().GetOtcDailyListPage(4, 5000, Arg.Any<CancellationToken>());
+        var head = await repository.Read(FinraDailyListScope.Archive, default);
+        head.State.Should().Be(FinraDailyListState.Unverified);
+        head.Snapshot.SourceTotal.Should().Be(100);
+        head.Snapshot.ReceivedTotal.Should().Be(4);
+    }
+
+    [Fact]
+    public async Task ZeroProgress_DoesNotRetainAnInconsistentCapture()
     {
         var client = Substitute.For<IFinraClient>();
         Page(client, 0, 3, Row(1));
         Page(client, 1, 3);
         await using var db = fixture.CreateNativeDbContext();
         var repository = new FinraDailyListRepository(db);
-
         await Importer(client, repository).Import();
-
-        await client.Received(1).GetOtcDailyListPage(1, 5000, Arg.Any<CancellationToken>());
-        (await repository.Read(Scope, default)).Should().BeNull();
+        (await repository.Read(FinraDailyListScope.Archive, default)).Should().BeNull();
     }
 
     [Fact]
@@ -142,163 +201,250 @@ public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Returns(new FinraDailyListPage(0, 1, "1", null, [Row(1)]));
         await using var db = fixture.CreateNativeDbContext();
         var repository = new FinraDailyListRepository(db);
-
         await Importer(client, repository).Import();
-
-        var result = await repository.Read(Scope, default);
-        result.Snapshot.Entries.Should().ContainSingle();
+        var result = await repository.Read(FinraDailyListScope.Archive, default);
         result.Snapshot.PageManifestJson.Should().Contain("\"Limit\":2500");
     }
 
     [Fact]
-    public async Task InterruptedReplacement_RevokesCoverageBeforeTheNextPageFinishes()
+    public async Task Connected_RefetchesBothSidesUntilClosed()
     {
-        var client = Substitute.For<IFinraClient>();
-        Page(client, 0, 2, Row(1), Row(2));
-        await using var db = fixture.CreateNativeDbContext();
-        var importer = Importer(client, new FinraDailyListRepository(db));
-        await importer.Import();
-
-        Page(client, 0, 2, Row(1, digest: "different"));
-        using var cts = new CancellationTokenSource();
-        client
-            .GetOtcDailyListPage(Arg.Is(1), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(async info =>
+        var all = new[] { Row(1, old: "TESTB", next: Seed), Row(2, old: "TESTB", next: "TESTC") };
+        var calls = new List<string[]>();
+        var source = new TestSource(
+            (aliases, _) =>
             {
-                await using var observer = fixture.CreateNativeDbContext();
-                var head = await new FinraDailyListRepository(observer).Read(Scope, default);
-                head.State.Should().Be(FinraDailyListState.Disputed);
-                head.VerifiedThrough.Should().BeNull();
-                cts.Cancel();
-                info.Arg<CancellationToken>().ThrowIfCancellationRequested();
-                return null;
-            });
-
-        await ((Func<Task>)(() => importer.Import(cts.Token)))
-            .Should()
-            .ThrowAsync<OperationCanceledException>();
-        (await db.Set<FinraDailyListSnapshot>().CountAsync()).Should().Be(1);
-        Page(client, 0, 2, Row(1), Row(2));
-        await importer.Import();
-        var restored = await new FinraDailyListRepository(db).Read(Scope, default);
-        restored.State.Should().Be(FinraDailyListState.Complete);
-        restored.Generation.Should().Be(3);
-        (await db.Set<FinraDailyListSnapshot>().CountAsync()).Should().Be(1);
-    }
-
-    [Fact]
-    public async Task ChangedOrDisappearedRecords_AreRetainedAndDisputed()
-    {
-        var client = Substitute.For<IFinraClient>();
-        Page(client, 0, 2, Row(1), Row(2));
-        await using var db = fixture.CreateNativeDbContext();
-        var repository = new FinraDailyListRepository(db);
-        var importer = Importer(client, repository);
-        await importer.Import();
-        var previous = await repository.Read(Scope, default);
-
-        Page(client, 0, 1, Row(1, digest: "changed"));
-        await importer.Import();
-
-        var replacement = await repository.Read(Scope, default);
-        replacement.State.Should().Be(FinraDailyListState.Disputed);
-        replacement.Snapshot.SupersedesId.Should().Be(previous.SnapshotId);
-        replacement
-            .Snapshot.Entries.Single()
-            .SupersedesEntryId.Should()
-            .Be(previous.Snapshot.Entries.Single(entry => entry.OtcDailyListId == "1").Id);
-        (await db.Set<FinraDailyListEntry>().CountAsync()).Should().Be(3);
-    }
-
-    [Fact]
-    public async Task Resolver_CollectsBothAliasSidesAndMasterCandidatesWithoutInterpretingThem()
-    {
-        var client = Substitute.For<IFinraClient>();
-        Page(
-            client,
-            0,
-            3,
-            Row(1, old: "TESTA", next: "TESTB"),
-            Row(2, old: "TESTB", next: "TESTA", master: "example"),
-            Row(3, old: "TESTC", master: "example")
+                calls.Add(aliases.ToArray());
+                return Task.FromResult(
+                    Capture(
+                        all.Where(row =>
+                                aliases.Contains(row.OldSymbol) || aliases.Contains(row.NewSymbol)
+                            )
+                            .ToArray()
+                    )
+                );
+            }
         );
         await using var db = fixture.CreateNativeDbContext();
         var repository = new FinraDailyListRepository(db);
-        await Importer(client, repository).Import();
 
-        var evidence = await new OtcDailyListResolver(repository, Clock).Resolve(
-            ["TESTA", "testa"],
-            AsOf
-        );
-        evidence["TESTA"]
-            .Candidates.Select(entry => entry.OtcDailyListId)
+        await Importer(Substitute.For<IFinraClient>(), repository, source)
+            .ImportConnected([Seed], From, Through);
+
+        calls
+            .Select(aliases => string.Join(",", aliases))
             .Should()
-            .Equal("1", "2", "3");
-        evidence["TESTA"]
+            .Equal("TESTA", "TESTA,TESTB", "TESTA,TESTB,TESTC");
+        var result = await Resolve(repository, Seed);
+        result.Coverage.Should().Be(OtcDailyListCoverage.CompleteCapture);
+        result.VerifiedThrough.Should().Be(Through);
+        result.Candidates.Select(row => row.OtcDailyListId).Should().Equal("1", "2");
+        result
             .Candidates.Should()
-            .OnlyContain(entry => entry.Disposition == FinraDailyListDisposition.Unresolved);
-        evidence["testa"].Candidates.Should().BeEmpty();
+            .OnlyContain(row => row.Disposition == FinraDailyListDisposition.Unresolved);
+        var stale = await new OtcDailyListResolver(
+            repository,
+            new FixedClock(Clock.GetUtcNow().AddDays(4))
+        ).Resolve([Seed], From, Through);
+        stale[Seed].Coverage.Should().Be(OtcDailyListCoverage.Stale);
+        stale[Seed].VerifiedThrough.Should().BeNull();
     }
 
     [Fact]
-    public async Task ConcurrentPromotion_OnlyOneFirstSnapshotCommits()
+    public async Task Connected_EmptyAttestedResponseCoversOnlyItsStatedInterval()
+    {
+        var source = new TestSource((_, _) => Task.FromResult(Capture()));
+        await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
+        await Importer(Substitute.For<IFinraClient>(), repository, source)
+            .ImportConnected([Seed], From, Through);
+
+        var exact = await Resolve(repository, Seed);
+        exact.Coverage.Should().Be(OtcDailyListCoverage.CompleteCapture);
+        exact.Candidates.Should().BeEmpty();
+
+        var earlier = (
+            await new OtcDailyListResolver(repository, Clock).Resolve(
+                [Seed],
+                From.AddDays(-1),
+                Through
+            )
+        )[Seed];
+        earlier.Coverage.Should().Be(OtcDailyListCoverage.Stale);
+        earlier.VerifiedThrough.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("oversized")]
+    [InlineData("unattested")]
+    [InlineData("short-bounds")]
+    [InlineData("unrelated")]
+    [InlineData("open-chain")]
+    public async Task Connected_OneWithheldSetLeavesAnotherSetProvable(string problem)
+    {
+        var counter = 0;
+        var source = new TestSource(
+            (aliases, _) =>
+                Task.FromResult(
+                    aliases.Contains(Other)
+                        ? Capture(Row(50, old: Other))
+                        : problem switch
+                        {
+                            "oversized" => Capture(Row(1)) with
+                            {
+                                Page = new(0, 9000, "1", null, [Row(1)]),
+                            },
+                            "unattested" => null,
+                            "short-bounds" => Capture(Row(1)) with { From = From.AddDays(1) },
+                            "unrelated" => Capture(Row(1, old: "BAD")),
+                            _ => Capture(Row(1, old: Seed, next: $"CHAIN{++counter}")),
+                        }
+                )
+        );
+        await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
+
+        await Importer(Substitute.For<IFinraClient>(), repository, source)
+            .ImportConnected([Seed, Other], From, Through);
+
+        (await Resolve(repository, Seed)).VerifiedThrough.Should().BeNull();
+        (await Resolve(repository, Other))
+            .Coverage.Should()
+            .Be(OtcDailyListCoverage.CompleteCapture);
+    }
+
+    [Fact]
+    public async Task Connected_UnsupportedSourceWithholdsInsteadOfUsingSeparateRequests()
     {
         var client = Substitute.For<IFinraClient>();
-        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var arrived = 0;
+        await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
+        await Importer(client, repository).ImportConnected([Seed], From, Through);
+        await client.DidNotReceiveWithAnyArgs().GetOtcDailyListPage(default, default, default);
+        (await Resolve(repository, Seed)).VerifiedThrough.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Connected_DisputesSurviveReplayUntilExplicitlyReconciled()
+    {
+        var current = Capture(Row(1), Row(2));
+        var source = new TestSource(
+            (aliases, _) =>
+                Task.FromResult(aliases.Contains(Other) ? Capture(Row(50, old: Other)) : current)
+        );
+        await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
+        var importer = Importer(Substitute.For<IFinraClient>(), repository, source);
+        await importer.ImportConnected([Seed, Other], From, Through);
+
+        current = Capture(Row(1, digest: "changed"));
+        await importer.ImportConnected([Seed], From, Through);
+        var disputed = await Resolve(repository, Seed);
+        disputed.Coverage.Should().Be(OtcDailyListCoverage.Disputed);
+        disputed
+            .PendingReconciliations.Should()
+            .BeEquivalentTo(
+                new[]
+                {
+                    new FinraDailyListObservation("1", "test-1"),
+                    new FinraDailyListObservation("2", "test-2"),
+                }
+            );
+        await importer.ImportConnected([Seed], From, Through);
+        var repeated = await Resolve(repository, Seed);
+        repeated.Generation.Should().Be(disputed.Generation);
+        repeated.VerifiedThrough.Should().BeNull();
+        repeated.PendingReconciliations.Should().Equal(disputed.PendingReconciliations);
+        (await Resolve(repository, Other))
+            .Coverage.Should()
+            .Be(OtcDailyListCoverage.CompleteCapture);
+
+        current = current with { Reconciled = [new("1", "test-1")] };
+        await importer.ImportConnected([Seed], From, Through);
+        (await Resolve(repository, Seed))
+            .PendingReconciliations.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Be(new FinraDailyListObservation("2", "test-2"));
+        current = current with
+        {
+            Reconciled = [new("1", "test-1"), new FinraDailyListObservation("2", "test-2")],
+        };
+        await importer.ImportConnected([Seed], From, Through);
+        (await Resolve(repository, Seed))
+            .Coverage.Should()
+            .Be(OtcDailyListCoverage.CompleteCapture);
+        (await db.Set<FinraDailyListEntry>().CountAsync(row => row.OtcDailyListId == "2"))
+            .Should()
+            .Be(1);
+    }
+
+    [Fact]
+    public async Task Archive_ContraryObservationFencesCompetingHeadsEvenAtShutdown()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cts = new CancellationTokenSource();
+        var client = Substitute.For<IFinraClient>();
         client
-            .GetOtcDailyListPage(Arg.Is(0), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .GetOtcDailyListPage(0, 5000, Arg.Any<CancellationToken>())
             .Returns(async _ =>
             {
-                if (Interlocked.Increment(ref arrived) == 2)
-                    ready.SetResult();
-                await ready.Task.WaitAsync(TimeSpan.FromSeconds(15));
-                return new FinraDailyListPage(0, 1, "1", null, [Row(1)]);
+                started.SetResult();
+                await release.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                cts.Cancel();
+                return new FinraDailyListPage(0, 1, "1", null, [Row(1, digest: "contrary")]);
             });
-
+        var current = Capture(Row(1));
+        var source = new TestSource((_, _) => Task.FromResult(current));
         await using var first = fixture.CreateNativeDbContext();
         await using var second = fixture.CreateNativeDbContext();
-        var repository = new FinraDailyListRepository(first);
-        await Task.WhenAll(
-            Importer(client, repository).Import(),
-            Importer(client, new FinraDailyListRepository(second)).Import()
-        );
+        var repository = new FinraDailyListRepository(second);
+        var connected = Importer(Substitute.For<IFinraClient>(), repository, source);
+        var archive = Importer(client, new FinraDailyListRepository(first)).Import(cts.Token);
 
-        (await first.Set<FinraDailyListSnapshot>().CountAsync()).Should().Be(1);
-        (await first.Set<FinraDailyListEntry>().CountAsync()).Should().Be(1);
-        (await repository.Read(Scope, default)).Generation.Should().Be(1);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        try
+        {
+            await connected.ImportConnected([Seed], From, Through);
+            current = Capture(Row(1), Row(2));
+            await connected.ImportConnected([Seed], From, Through);
+        }
+        finally
+        {
+            release.SetResult();
+        }
+
+        await ((Func<Task>)(() => archive)).Should().ThrowAsync<OperationCanceledException>();
+        var after = await Resolve(repository, Seed);
+        after.Coverage.Should().Be(OtcDailyListCoverage.Disputed);
+        after.PendingReconciliations.Should().Contain(new FinraDailyListObservation("1", "test-1"));
     }
 
     [Fact]
-    public async Task ConcurrentPromotion_LaterContraryObservationDisputesTheWinningCapture()
+    public async Task Connected_StaleCaptureCannotReplaceTheCompetingGeneration()
     {
-        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondClient = Substitute.For<IFinraClient>();
-        secondClient
-            .GetOtcDailyListPage(Arg.Is(0), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(async _ =>
+        var stale = new TestSource(
+            async (_, _) =>
             {
-                waiting.SetResult();
+                started.SetResult();
                 await release.Task.WaitAsync(TimeSpan.FromSeconds(15));
-                return new FinraDailyListPage(0, 1, "1", null, [Row(1, digest: "different")]);
-            });
+                return Capture(Row(1), Row(2));
+            }
+        );
+        var current = new TestSource((_, _) => Task.FromResult(Capture(Row(1))));
+        var client = Substitute.For<IFinraClient>();
         await using var earlier = fixture.CreateNativeDbContext();
         await using var later = fixture.CreateNativeDbContext();
-        var repository = new FinraDailyListRepository(earlier);
-        var pending = Importer(
-                secondClient,
-                new FinraDailyListRepository(later),
-                clock: new FixedClock(Clock.GetUtcNow().AddSeconds(1))
-            )
-            .Import();
-
-        await waiting.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        var repository = new FinraDailyListRepository(later);
+        var pending = Importer(client, new FinraDailyListRepository(earlier), stale)
+            .ImportConnected([Seed], From, Through);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(15));
         try
         {
-            var firstClient = Substitute.For<IFinraClient>();
-            Page(firstClient, 0, 1, Row(1));
-            await Importer(firstClient, repository).Import();
+            await Importer(client, repository, current).ImportConnected([Seed], From, Through);
         }
         finally
         {
@@ -306,25 +452,177 @@ public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
             await pending;
         }
 
-        var head = await repository.Read(Scope, default);
-        head.State.Should().Be(FinraDailyListState.Disputed);
-        head.VerifiedThrough.Should().BeNull();
-        head.Generation.Should().Be(2);
-        (await earlier.Set<FinraDailyListSnapshot>().CountAsync()).Should().Be(1);
+        var result = await Resolve(repository, Seed);
+        result.Generation.Should().Be(1);
+        result.Candidates.Should().ContainSingle().Which.OtcDailyListId.Should().Be("1");
     }
+
+    [Fact]
+    public async Task Connected_ReconciliationFencesOtherScopesUsingTheDisplacedVersion()
+    {
+        var capture = Capture(Row(1, next: Other));
+        var source = new TestSource((_, _) => Task.FromResult(capture));
+        await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
+        var importer = Importer(Substitute.For<IFinraClient>(), repository, source);
+        await importer.ImportConnected([Seed, Other], From, Through);
+
+        capture = Capture(Row(1, digest: "corrected", next: Other)) with
+        {
+            Reconciled = [new("1", "test-1")],
+        };
+        await importer.ImportConnected([Seed], From, Through);
+
+        (await Resolve(repository, Seed))
+            .Coverage.Should()
+            .Be(OtcDailyListCoverage.CompleteCapture);
+        var displaced = await Resolve(repository, Other);
+        displaced.Coverage.Should().Be(OtcDailyListCoverage.Disputed);
+        displaced
+            .PendingReconciliations.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Be(new FinraDailyListObservation("1", "test-1"));
+    }
+
+    [Fact]
+    public async Task Publication_TwoInitialObservationsCannotPublishContradictoryScopes()
+    {
+        await using var earlier = fixture.CreateNativeDbContext();
+        await using var later = fixture.CreateNativeDbContext();
+        var first = new FinraDailyListRepository(earlier);
+        var second = new FinraDailyListRepository(later);
+        var scopeA = FinraDailyListScope.Connected(Seed);
+        var scopeB = FinraDailyListScope.Connected(Other);
+        var none = new HashSet<FinraDailyListObservation>();
+        var observationsA = new Dictionary<string, string>(StringComparer.Ordinal) { ["1"] = "A" };
+        var observationsB = new Dictionary<string, string>(StringComparer.Ordinal) { ["1"] = "B" };
+        var positionA = await first.Observe(
+            scopeA,
+            (0, 0),
+            observationsA,
+            [Seed, Other],
+            From,
+            Through,
+            none,
+            Clock.GetUtcNow()
+        );
+        var positionB = await second.Observe(
+            scopeB,
+            (0, 0),
+            observationsB,
+            [Seed, Other],
+            From,
+            Through,
+            none,
+            Clock.GetUtcNow()
+        );
+
+        (await first.TryPublish(positionA.Value, Snapshot(scopeA, "A"), none, default))
+            .Should()
+            .BeTrue();
+        (await second.TryPublish(positionB.Value, Snapshot(scopeB, "B"), none, default))
+            .Should()
+            .BeFalse();
+        await second.Observe(
+            scopeB,
+            null,
+            observationsB,
+            [Seed, Other],
+            From,
+            Through,
+            none,
+            Clock.GetUtcNow()
+        );
+
+        (await Resolve(first, Seed)).Coverage.Should().Be(OtcDailyListCoverage.Disputed);
+        (await Resolve(second, Other)).VerifiedThrough.Should().BeNull();
+
+        static FinraDailyListSnapshot Snapshot(string scope, string digest) =>
+            new()
+            {
+                ScopeHash = scope,
+                RetrievedAt = Clock.GetUtcNow(),
+                Digest = digest,
+                FromDate = From,
+                ThroughDate = Through,
+                SourceTotal = 1,
+                ReceivedTotal = 1,
+                State = FinraDailyListState.Complete,
+                PageManifestJson = "{}",
+                Entries =
+                [
+                    new()
+                    {
+                        OtcDailyListId = "1",
+                        OldSymbol = Seed,
+                        NewSymbol = Other,
+                        CalendarDay = Through,
+                        PayloadDigest = digest,
+                        PayloadJson = "{}",
+                        Disposition = FinraDailyListDisposition.Unresolved,
+                    },
+                ],
+            };
+    }
+
+    [Fact]
+    public async Task Publication_CancellationAfterInsertRollsBackSnapshotAndHead()
+    {
+        using var cts = new CancellationTokenSource();
+        await using var db = fixture.CreateDbContext(options =>
+            options.AddInterceptors(new CancelAfterSave(cts))
+        );
+        var repository = new FinraDailyListRepository(db);
+        var scope = FinraDailyListScope.Connected(Seed);
+        var snapshot = new FinraDailyListSnapshot
+        {
+            ScopeHash = scope,
+            RetrievedAt = Clock.GetUtcNow(),
+            Digest = "test",
+            State = FinraDailyListState.Unverified,
+            PageManifestJson = "{}",
+        };
+
+        await (
+            (Func<Task>)(
+                () =>
+                    repository.TryPublish(
+                        (0, 0),
+                        snapshot,
+                        new HashSet<FinraDailyListObservation>(),
+                        cts.Token
+                    )
+            )
+        )
+            .Should()
+            .ThrowAsync<OperationCanceledException>();
+        await using var observer = fixture.CreateNativeDbContext();
+        (await new FinraDailyListRepository(observer).Read(scope, default)).Should().BeNull();
+        (await observer.Set<FinraDailyListSnapshot>().CountAsync()).Should().Be(0);
+    }
+
+    private static async Task<OtcDailyListEvidence> Resolve(
+        FinraDailyListRepository repository,
+        string symbol
+    ) =>
+        (await new OtcDailyListResolver(repository, Clock).Resolve([symbol], From, Through))[
+            symbol
+        ];
 
     private static FinraDailyListImportService Importer(
         IFinraClient client,
         FinraDailyListRepository repository,
-        bool enabled = true,
-        TimeProvider clock = null
+        IFinraDailyListConnectedSource source = null,
+        bool enabled = true
     ) =>
         new(
             client,
             repository,
             Options.Create(new FinraScraperOptions { DailyListEnabled = enabled }),
-            clock ?? Clock,
-            NullLogger<FinraDailyListImportService>.Instance
+            Clock,
+            NullLogger<FinraDailyListImportService>.Instance,
+            source
         );
 
     private static void Page(
@@ -332,30 +630,55 @@ public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
         int offset,
         int total,
         params FinraDailyListRecord[] rows
-    )
-    {
+    ) =>
         client
             .GetOtcDailyListPage(Arg.Is(offset), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(new FinraDailyListPage(offset, total, "1", null, rows));
-    }
+
+    private static FinraDailyListConnectedCapture Capture(params FinraDailyListRecord[] rows) =>
+        new(new(0, rows.Length, "1", null, rows), From, Through, "synthetic", []);
 
     private static FinraDailyListRecord Row(
         int id,
         string digest = null,
-        string old = "TESTA",
-        string next = null,
-        string master = null
+        string old = Seed,
+        string next = null
     ) =>
         new()
         {
             OtcDailyListId = id.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            CalendarDay = AsOf,
+            CalendarDay = Through,
             OldSymbol = old,
             NewSymbol = next,
-            DividendMasterId = master,
             PayloadDigest = digest ?? $"test-{id}",
             PayloadJson = "{}",
         };
+
+    private sealed class TestSource(
+        Func<IReadOnlyList<string>, CancellationToken, Task<FinraDailyListConnectedCapture>> read
+    ) : IFinraDailyListConnectedSource
+    {
+        public Task<FinraDailyListConnectedCapture> Read(
+            IReadOnlyList<string> aliases,
+            DateOnly requiredFrom,
+            DateOnly requiredThrough,
+            int limit,
+            CancellationToken cancellationToken
+        ) => read(aliases, cancellationToken);
+    }
+
+    private sealed class CancelAfterSave(CancellationTokenSource cts) : SaveChangesInterceptor
+    {
+        public override ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData data,
+            int result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            cts.Cancel();
+            return ValueTask.FromResult(result);
+        }
+    }
 
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
