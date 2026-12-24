@@ -195,18 +195,20 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
         await Extract(await SeedCopy(parent));
         var response = ParentFigures();
         var assets = response.Facts["us-gaap"]["Assets"];
-        assets.Units["USD"].Add(
-            new CompanyFactValue
-            {
-                End = ReportDate.AddMonths(-3),
-                Val = OwnAssets,
-                Accn = "0000201533-26-000001",
-                Fy = 2026,
-                Fp = "Q2",
-                Form = "10-Q",
-                Filed = Filed.AddMonths(-3),
-            }
-        );
+        assets
+            .Units["USD"]
+            .Add(
+                new CompanyFactValue
+                {
+                    End = ReportDate.AddMonths(-3),
+                    Val = OwnAssets,
+                    Accn = "0000201533-26-000001",
+                    Fy = 2026,
+                    Fp = "Q2",
+                    Form = "10-Q",
+                    Filed = Filed.AddMonths(-3),
+                }
+            );
 
         await Import(subsidiary, response);
 
@@ -240,15 +242,17 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
             AccessionNumber = "0000201533-27-000001",
         };
         await using var db = fixture.CreateDbContext();
-        db.Add(new IssuerCoverStatement
-        {
-            Document = document,
-            EquityIssuerId = issuerId,
-            Form = document.DocumentType,
-            FiledDate = document.ReportingDate,
-            AccessionNumber = document.AccessionNumber,
-            RegistrantRole = FilingRegistrantRole.Filer,
-        });
+        db.Add(
+            new IssuerCoverStatement
+            {
+                Document = document,
+                EquityIssuerId = issuerId,
+                Form = document.DocumentType,
+                FiledDate = document.ReportingDate,
+                AccessionNumber = document.AccessionNumber,
+                RegistrantRole = FilingRegistrantRole.Filer,
+            }
+        );
         await db.SaveChangesAsync();
     }
 
@@ -256,25 +260,27 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
     {
         await using var db = fixture.CreateDbContext();
         var fact = await db.Set<FinancialFact>().SingleAsync(row => row.EquityIssuerId == issuerId);
-        db.Add(new FinancialFactRefusal
-        {
-            EquityIssuerId = issuerId,
-            FinancialConceptId = fact.FinancialConceptId,
-            AccessionNumber = fact.AccessionNumber,
-            Source = fact.Source,
-            Unit = fact.Unit,
-            Value = fact.Value,
-            PeriodStart = fact.PeriodStart,
-            PeriodEnd = fact.PeriodEnd,
-            PeriodType = fact.PeriodType,
-            FiledDate = fact.FiledDate,
-            Form = fact.Form,
-            FiscalYear = fact.FiscalYear,
-            FiscalPeriod = fact.FiscalPeriod,
-            Rule = nameof(BalanceSheetRule.TotalBelowOwnLine),
-            Evidence = "{}",
-            RefusedAt = DateTime.UtcNow,
-        });
+        db.Add(
+            new FinancialFactRefusal
+            {
+                EquityIssuerId = issuerId,
+                FinancialConceptId = fact.FinancialConceptId,
+                AccessionNumber = fact.AccessionNumber,
+                Source = fact.Source,
+                Unit = fact.Unit,
+                Value = fact.Value,
+                PeriodStart = fact.PeriodStart,
+                PeriodEnd = fact.PeriodEnd,
+                PeriodType = fact.PeriodType,
+                FiledDate = fact.FiledDate,
+                Form = fact.Form,
+                FiscalYear = fact.FiscalYear,
+                FiscalPeriod = fact.FiscalPeriod,
+                Rule = nameof(BalanceSheetRule.TotalBelowOwnLine),
+                Evidence = "{}",
+                RefusedAt = DateTime.UtcNow,
+            }
+        );
         db.Remove(fact);
         await db.SaveChangesAsync();
     }
