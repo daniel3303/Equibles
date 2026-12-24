@@ -111,17 +111,7 @@ public class InsiderFilingKeysIndexPlanTests(ParadeDbFixture fixture) : IAsyncLi
             }
             await seed.SaveChangesAsync();
         }
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync();
-        // Testcontainers runs Postgres with synchronous_commit off; the checkpoint flushes the
-        // seed's commit record so VACUUM can mark the pages all-visible for an index-only scan.
-        await using (var checkpoint = new NpgsqlCommand("CHECKPOINT;", connection))
-            await checkpoint.ExecuteNonQueryAsync();
-        await using var vacuum = new NpgsqlCommand(
-            "VACUUM (ANALYZE) \"InsiderTransaction\";",
-            connection
-        );
-        await vacuum.ExecuteNonQueryAsync();
+        await fixture.SettleForIndexOnlyReadsAsync("InsiderTransaction");
         return issuers[0].Id;
     }
 

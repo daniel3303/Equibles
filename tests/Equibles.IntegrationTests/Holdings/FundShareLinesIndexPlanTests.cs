@@ -335,15 +335,7 @@ public class FundShareLinesIndexPlanTests(ParadeDbFixture fixture) : IAsyncLifet
             }
         }
         await context.SaveChangesAsync();
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync();
-        await using (var checkpoint = new NpgsqlCommand("CHECKPOINT;", connection))
-            await checkpoint.ExecuteNonQueryAsync();
-        await using var vacuum = new NpgsqlCommand(
-            "VACUUM (ANALYZE) \"NportHolding\", \"NportFiling\", \"FundSeries\";",
-            connection
-        );
-        await vacuum.ExecuteNonQueryAsync();
+        await fixture.SettleForIndexOnlyReadsAsync("NportHolding", "NportFiling", "FundSeries");
         return issuer.Id;
     }
 
@@ -434,17 +426,7 @@ public class FundShareLinesIndexPlanTests(ParadeDbFixture fixture) : IAsyncLifet
             }
         }
         await context.SaveChangesAsync();
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync();
-        // Testcontainers runs Postgres with synchronous_commit off; the checkpoint flushes the
-        // seed's commit record so VACUUM can mark the pages all-visible for an index-only scan.
-        await using (var checkpoint = new NpgsqlCommand("CHECKPOINT;", connection))
-            await checkpoint.ExecuteNonQueryAsync();
-        await using var vacuum = new NpgsqlCommand(
-            "VACUUM (ANALYZE) \"NportHolding\", \"NportFiling\", \"FundSeries\";",
-            connection
-        );
-        await vacuum.ExecuteNonQueryAsync();
+        await fixture.SettleForIndexOnlyReadsAsync("NportHolding", "NportFiling", "FundSeries");
         return issuer.Id;
     }
 
