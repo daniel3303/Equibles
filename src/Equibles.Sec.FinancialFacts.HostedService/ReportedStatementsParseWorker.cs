@@ -273,7 +273,8 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
                 ? row.Document.ReportedStatementsOwnershipKey != ReportedStatementOwnership.AwaitingCover
                 : row.Document.ReportedStatementsOwnershipKey != row.Key
                     || ((row.Document.ReportedStatementsParseVersion < Document.ReportedStatementsParserVersion
-                        || row.Document.ReportedStatementsParseAttempts > 0)
+                        || row.Document.ReportedStatementsParseAttempts > 0
+                        || row.HasLegacyRows)
                         && (row.Document.ReportedStatementsParseAttemptVersion < Document.ReportedStatementsParserVersion
                             || row.Document.ReportedStatementsParseAttempts < Document.MaxReportedStatementsParseAttempts)))
         ).Select(row => row.Document);

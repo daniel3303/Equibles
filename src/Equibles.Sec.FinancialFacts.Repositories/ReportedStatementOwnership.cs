@@ -18,6 +18,7 @@ public sealed class ReportedStatementOwnership
     public FilingRegistrantRole Role { get; init; }
     public string Member { get; init; }
     public string Key { get; init; }
+    public bool HasLegacyRows { get; init; }
 
     internal static IQueryable<ReportedStatementOwnership> Read(
         EquiblesFinancialDbContext db,
@@ -25,6 +26,7 @@ public sealed class ReportedStatementOwnership
     )
     {
         var covers = db.Set<IssuerCoverStatement>();
+        var stored = db.Set<ReportedFinancialStatement>();
         var archive = db.Set<SecArchiveDocument>();
         var live = db.Set<Document>().Where(copy => !archive.Any(row => row.DocumentId == copy.Id));
         var parties = db.Set<SecSubmissionParty>().Where(row => row.Role == SecSubmissionPartyRole.Filer);
@@ -47,6 +49,11 @@ public sealed class ReportedStatementOwnership
                     && parties.Any(second => second.AccessionNumber == first.AccessionNumber
                         && second.Cik != first.Cik))
             )
+            let key = document.XbrlContentId == null ? null
+                : role == FilingRegistrantRole.Filer ? FilerKey + document.XbrlContentId.Value.ToString()
+                : role == FilingRegistrantRole.CoRegistrant && member != null && member != ""
+                    ? MemberKey + member + ":" + document.XbrlContentId.Value.ToString()
+                    : null
             select new ReportedStatementOwnership
             {
                 Document = document,
@@ -56,11 +63,8 @@ public sealed class ReportedStatementOwnership
                     || knownShared),
                 Role = role,
                 Member = member,
-                Key = document.XbrlContentId == null ? null
-                    : role == FilingRegistrantRole.Filer ? FilerKey + document.XbrlContentId.Value.ToString()
-                    : role == FilingRegistrantRole.CoRegistrant && member != null && member != ""
-                        ? MemberKey + member + ":" + document.XbrlContentId.Value.ToString()
-                        : null,
+                Key = key,
+                HasLegacyRows = stored.Any(row => row.DocumentId == document.Id && row.OwnershipKey != key),
             };
     }
 
@@ -69,12 +73,13 @@ public sealed class ReportedStatementOwnership
         IQueryable<ReportedFinancialStatement> statements
     )
     {
-        var withheld = Read(db, db.Set<Document>()).Where(ownership =>
-            ownership.RequiresProof
+        var shared = Read(db, db.Set<Document>()).Where(ownership => ownership.RequiresProof);
+        return statements.Where(statement => !shared.Any(ownership =>
+            ownership.Document.Id == statement.DocumentId
             && (ownership.Key == null
+                || statement.OwnershipKey != ownership.Key
                 || ownership.Document.ReportedStatementsOwnershipKey != ownership.Key
                 || ownership.Document.ReportedStatementsParseVersion < Document.ReportedStatementsParserVersion
-                || ownership.Document.ReportedStatementsParseAttempts != 0));
-        return statements.Where(statement => !withheld.Any(row => row.Document.Id == statement.DocumentId));
+                || ownership.Document.ReportedStatementsParseAttempts != 0)));
     }
 }

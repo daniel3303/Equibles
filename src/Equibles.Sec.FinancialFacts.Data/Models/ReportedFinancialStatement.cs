@@ -130,5 +130,12 @@ public class ReportedFinancialStatement
     [Column(TypeName = "jsonb")]
     public string Payload { get; set; } = string.Empty;
 
+    /// <summary>
+    /// The cover and XBRL basis verified for this payload. A legacy writer leaves it null
+    /// even if the document has already had an ownership-aware parse.
+    /// </summary>
+    [MaxLength(320)]
+    public string OwnershipKey { get; set; }
+
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 }

@@ -51,7 +51,8 @@ public sealed class ReportedStatementProjection(
             }
             previousHeading = heading;
             source.Values = source.Values.Count == payload.Columns.Count
-                ? columns.Select(column => ProvenValue(source, column, payload.Columns[column], detail, heading))
+                ? columns.Select(column =>
+                        ProvenValue(source, column, payload.Columns[column], statement.ShareScale, detail, heading))
                     .ToList()
                 : columns.Select(_ => (decimal?)null).ToList();
             source.PresentationContext = context;
@@ -100,6 +101,7 @@ public sealed class ReportedStatementProjection(
         ReportedStatementRow row,
         int index,
         ReportedStatementColumn column,
+        long? shareScale,
         bool detail,
         RFileHeading heading
     )
@@ -111,7 +113,7 @@ public sealed class ReportedStatementProjection(
         var candidates = _facts[(row.Taxonomy, row.Concept, end, column.IsInstant)]
             .Where(fact =>
                 Math.Abs(fact.PeriodStart.DayNumber - expectedStart.DayNumber) <= 7
-                && MatchesValue(fact, column, value)
+                && MatchesValue(fact, column, value, shareScale)
             )
             .Where(fact => CouldBelong(fact, heading))
             .ToList();
@@ -152,10 +154,16 @@ public sealed class ReportedStatementProjection(
             && (detail ? fact.Dimensions.Count > 1 : fact.Dimensions.Count == 1);
     }
 
-    private static bool MatchesValue(ParsedXbrlFact fact, ReportedStatementColumn column, decimal value)
+    private static bool MatchesValue(
+        ParsedXbrlFact fact,
+        ReportedStatementColumn column,
+        decimal value,
+        long? shareScale
+    )
     {
         var scale = fact.Unit == column.Currency ? column.Scale
             : fact.Unit == $"{column.Currency}/shares" ? column.PerShareScale
+            : fact.Unit == "shares" ? shareScale
             : fact.Unit == "pure" ? 1L
             : null;
         // Presentation can reverse the tag's sign. Account for both when looking for ambiguity.

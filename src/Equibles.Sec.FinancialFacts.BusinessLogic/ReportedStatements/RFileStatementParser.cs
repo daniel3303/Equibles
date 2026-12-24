@@ -41,6 +41,16 @@ public static class RFileStatementParser
         RegexOptions.Compiled | RegexOptions.IgnoreCase
     );
 
+    private static readonly Regex ShareScalePattern = new(
+        @"\bshares?\s+in\s+(?<scale>Units|Unscaled|Thousands|Millions|Billions)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase
+    );
+
+    private static readonly Regex PerSharePrefix = new(
+        @"(?:/|\bper)\s*$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase
+    );
+
     internal const string LegalEntityReferencePrefix = "defref_dei_LegalEntityAxis=";
 
     private static readonly Regex DurationMonthsPattern = new(
@@ -100,7 +110,7 @@ public static class RFileStatementParser
             return result;
         }
 
-        var (scaleNote, currency, scale) = ParseTitle(table);
+        var (scaleNote, currency, scale, shareScale) = ParseTitle(table);
         var columns = ParseColumns(table, scaleNote, out var plainPeriodColumns);
         var rows = ParseRows(table, out var headings);
         result.HasLegalEntityReference = table.QuerySelectorAll("a[onclick]")
@@ -121,19 +131,20 @@ public static class RFileStatementParser
         };
         result.Currency = currency;
         result.Scale = scale;
+        result.ShareScale = shareScale;
         result.RowHeadings = headings;
         result.PlainPeriodColumns = plainPeriodColumns;
         SetPrimaryPeriod(result, columns);
         return result;
     }
 
-    private static (string ScaleNote, string Currency, long Scale) ParseTitle(IElement table)
+    private static (string ScaleNote, string Currency, long Scale, long? ShareScale) ParseTitle(IElement table)
     {
         var titleCell = table.QuerySelector("th.tl");
         var title = Clean(titleCell?.TextContent);
         if (string.IsNullOrEmpty(title))
         {
-            return (null, null, 1);
+            return (null, null, 1, 1);
         }
 
         // The scale / currency note is the tail after the last " - ", e.g.
@@ -146,7 +157,28 @@ public static class RFileStatementParser
             : title;
         var haystack = note;
 
-        return (note, ParseCurrency(haystack), ParseMoneyScale(haystack));
+        return (note, ParseCurrency(haystack), ParseMoneyScale(haystack), ParseShareScale(title));
+    }
+
+    private static long? ParseShareScale(string title)
+    {
+        var scales = ShareScalePattern.Matches(title)
+            .Where(match => !PerSharePrefix.IsMatch(title[..match.Index]))
+            .Select(match => match.Groups["scale"].Value.ToLowerInvariant() switch
+            {
+                "billions" => 1_000_000_000L,
+                "millions" => 1_000_000L,
+                "thousands" => 1_000L,
+                _ => 1L,
+            })
+            .Distinct()
+            .ToList();
+        return scales.Count switch
+        {
+            0 => 1L,
+            1 => scales[0],
+            _ => null,
+        };
     }
 
     private static string TextAfterLastBreak(IElement element)

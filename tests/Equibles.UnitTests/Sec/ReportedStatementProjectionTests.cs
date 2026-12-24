@@ -85,4 +85,45 @@ public class ReportedStatementProjectionTests
         statement.Payload.Columns.Should().ContainSingle().Which.PeriodEnd.Should().Be(end);
         statement.Payload.Rows.Should().ContainSingle().Which.Values.Should().Equal(500m);
     }
+
+    [Theory]
+    [InlineData("shares in Thousands, $ in Millions", 125_000, true)]
+    [InlineData("$ in Millions", 125, true)]
+    [InlineData("$ / shares in Thousands, $ in Millions", 125_000, false)]
+    public void Keep_FilersShares_UsesShareCountScaleWithoutBorrowingOtherUnits(
+        string note,
+        long shares,
+        bool expected
+    )
+    {
+        var statement = RFileStatementParser.Parse($$"""
+            <table class="report">
+              <tr><th class="tl">Statements of Income - USD ($) {{note}}</th>
+                <th class="th">3 Months Ended</th></tr>
+              <tr><th class="th">Jun. 30, 2026</th></tr>
+              <tr class="re"><td class="pl">
+                <a onclick="Show.showAR( this, 'defref_us-gaap_WeightedAverageNumberOfSharesOutstandingBasic', window );">
+                  Weighted average shares
+                </a>
+              </td><td class="num">125</td></tr>
+            </table>
+            """);
+        var fact = new ParsedXbrlFact
+        {
+            Taxonomy = "us-gaap",
+            Tag = "WeightedAverageNumberOfSharesOutstandingBasic",
+            PeriodStart = new DateOnly(2026, 4, 1),
+            PeriodEnd = new DateOnly(2026, 6, 30),
+            Unit = "shares",
+            Value = shares,
+            ConsolidatedCik = "0000001234",
+        };
+        var claim = new RegistrantClaim(FilingRegistrantRole.Filer, null, true);
+
+        var kept = new ReportedStatementProjection(claim, "1234", [fact]).Keep(statement);
+
+        kept.Should().Be(expected);
+        if (kept)
+            statement.Payload.Rows.Single().Values.Should().Equal(125m);
+    }
 }

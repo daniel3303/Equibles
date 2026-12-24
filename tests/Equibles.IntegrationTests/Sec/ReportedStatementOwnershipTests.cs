@@ -46,7 +46,8 @@ public class ReportedStatementOwnershipTests(ParadeDbFixture fixture) : ParadeDb
             Kind = ReportedStatementKind.BalanceSheet,
             Payload = "{}",
         };
-        DbContext.AddRange(firstIssuer, secondIssuer, Statement(shared), Statement(ordinary));
+        var sharedStatement = Statement(shared);
+        DbContext.AddRange(firstIssuer, secondIssuer, sharedStatement, Statement(ordinary));
         await DbContext.SaveChangesAsync();
 
         var statements = new ReportedFinancialStatementRepository(DbContext);
@@ -108,10 +109,17 @@ public class ReportedStatementOwnershipTests(ParadeDbFixture fixture) : ParadeDb
         (await Visible()).Should().Equal(ordinary.Id);
 
         shared.ReportedStatementsParseAttempts = 0;
+        sharedStatement.OwnershipKey = shared.ReportedStatementsOwnershipKey;
         await DbContext.SaveChangesAsync();
         (await Due().ToListAsync()).Should().BeEmpty();
         (await Visible()).Should().BeEquivalentTo(new[] { shared.Id, ordinary.Id });
 
+        sharedStatement.OwnershipKey = null;
+        await DbContext.SaveChangesAsync();
+        (await Visible()).Should().Equal(ordinary.Id);
+        (await Due().Select(row => row.Id).ToListAsync()).Should().Equal(shared.Id);
+
+        sharedStatement.OwnershipKey = shared.ReportedStatementsOwnershipKey;
         cover.RegistrantMember = "filer:CorrectedMember";
         await DbContext.SaveChangesAsync();
         (await Visible()).Should().Equal(ordinary.Id);

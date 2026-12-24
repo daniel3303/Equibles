@@ -14,6 +14,7 @@ public class RFileStatement
 
     internal IReadOnlyList<RFileHeading> RowHeadings { get; set; } = [];
     internal IReadOnlyList<bool> PlainPeriodColumns { get; set; } = [];
+    internal long? ShareScale { get; set; }
     public bool HasLegalEntityReference { get; internal set; }
 
     /// <summary>Period end of the primary (current, shortest-duration) column — the period this statement reports.</summary>

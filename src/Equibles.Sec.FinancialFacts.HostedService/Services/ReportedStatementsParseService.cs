@@ -242,6 +242,7 @@ public class ReportedStatementsParseService
             Form = document.DocumentType,
             FiledDate = document.ReportingDate,
             Position = report.Position,
+            OwnershipKey = document.ReportedStatementsOwnershipKey,
             Currency = statement.Currency,
             Scale = statement.Scale,
             Payload = JsonConvert.SerializeObject(statement.Payload),
