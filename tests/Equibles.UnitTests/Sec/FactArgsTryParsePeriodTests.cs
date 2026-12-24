@@ -23,4 +23,21 @@ public class FactArgsTryParsePeriodTests
         success.Should().BeTrue();
         period.Should().Be(SecFiscalPeriod.Q4);
     }
+
+    // Only a tool that can answer for a half-year takes one; to every other it is an unknown period.
+    [Theory]
+    [InlineData("h1", true, SecFiscalPeriod.H1)]
+    [InlineData(" H2 ", true, SecFiscalPeriod.H2)]
+    [InlineData("H1", false, null)]
+    [InlineData("H2", false, null)]
+    public void TryParsePeriod_HalfYear_IsKnownOnlyToAToolThatAnswersForOne(
+        string value,
+        bool halfYears,
+        SecFiscalPeriod? expected
+    )
+    {
+        var success = FactArgs.TryParsePeriod(value, out var period, halfYears);
+
+        (success ? period : (SecFiscalPeriod?)null).Should().Be(expected);
+    }
 }

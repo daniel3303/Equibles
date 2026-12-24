@@ -162,12 +162,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             {
                 stoppingToken.ThrowIfCancellationRequested();
                 fingerprints.TryGetValue(document.EquityIssuerId, out var fingerprint);
-                if (document.XbrlCalendarEvidenceFingerprint != fingerprint)
-                {
-                    document.XbrlFactsAttempts = 0;
-                    document.XbrlFactsVersion = 0;
-                }
-                document.XbrlCalendarEvidenceFingerprint = fingerprint;
+                XbrlFactExtractionService.BeginAttempt(document, fingerprint);
                 try
                 {
                     extracted += await extractionService.Extract(document, stoppingToken);
@@ -311,10 +306,15 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 )
             )
             // Every captured periodic financial report re-reads once so its stored facts take the
-            // reported precision; Form 8-K / 8-K/A stays out.
+            // reported precision and the facts it states at several precisions are filled; Form
+            // 8-K / 8-K/A stays out. One an earlier version gave up on is read too, once: this version
+            // stamps its own attempt, which an older container beside it leaves alone.
             || (
                 d.XbrlFactsVersion < XbrlFactExtractionService.PrecisionReplayVersion
-                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && (
+                    d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                    || d.XbrlFactsAttemptVersion < XbrlFactExtractionService.PrecisionReplayVersion
+                )
                 && (
                     d.DocumentType == DocumentType.TenK
                     || d.DocumentType == DocumentType.TenKa
@@ -341,6 +341,32 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     && r.AccessionNumber == d.AccessionNumber
                     && r.EquityIssuerId == d.EquityIssuerId
                     && r.Title.ToLower().Contains("right")
+                )
+            )
+            // The filing behind a stored 12(b) row whose title stops at a split boundary, stands as bare
+            // "Depositary Shares", or leaves an unclosed parenthesis re-reads once to recover the full title.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.SplitTitleReplayVersion
+                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && d.AccessionNumber != null
+                && registrations.Any(r =>
+                    r.AccessionNumber != null
+                    && r.AccessionNumber == d.AccessionNumber
+                    && r.EquityIssuerId == d.EquityIssuerId
+                    && (
+                        r.Title.EndsWith(" of")
+                        || r.Title.EndsWith(" Of")
+                        || r.Title.EndsWith(" due")
+                        || r.Title.EndsWith(" Due")
+                        || r.Title.EndsWith(",")
+                        || r.Title.EndsWith(" per")
+                        || r.Title.EndsWith(" per sha")
+                        || r.Title.EndsWith(" Rate")
+                        || r.Title.EndsWith(" rate")
+                        || r.Title.ToLower() == "depositary shares"
+                        || r.Title.ToLower() == "depositary share"
+                        || (r.Title.Contains("(") && !r.Title.Contains(")"))
+                    )
                 )
             )
             || checkpoints.Any(s =>

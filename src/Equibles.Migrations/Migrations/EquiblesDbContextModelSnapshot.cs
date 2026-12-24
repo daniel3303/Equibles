@@ -1018,6 +1018,8 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("Cusip");
+
                     b.HasIndex("EquityIssuerId");
 
                     b.HasIndex("Isin")
@@ -7028,6 +7030,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<Guid?>("XbrlContentId")
                         .HasColumnType("uuid");
 
+                    b.Property<int>("XbrlFactsAttemptVersion")
+                        .HasColumnType("integer");
+
                     b.Property<int>("XbrlFactsAttempts")
                         .HasColumnType("integer");
 
@@ -9670,10 +9675,16 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<bool>("IsLimitedScope")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("IsParenthetical")
                         .HasColumnType("boolean");
 
                     b.Property<int>("Kind")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("KindVersion")
                         .HasColumnType("integer");
 
                     b.Property<string>("Payload")
@@ -9701,6 +9712,9 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<long>("Scale")
                         .HasColumnType("bigint");
+
+                    b.Property<int?>("TitleKind")
+                        .HasColumnType("integer");
 
                     b.HasKey("Id");
 
