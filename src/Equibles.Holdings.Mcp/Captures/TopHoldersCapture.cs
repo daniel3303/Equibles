@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.Data.Models;
+using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.BusinessLogic.Models;
 
 namespace Equibles.Holdings.Mcp.Captures;
@@ -27,4 +28,8 @@ public sealed record TopHoldersCapture(
     DateOnly? StyleAsOf,
     IReadOnlyList<TopHoldersCaptureRow> Rows,
     IReadOnlyList<HoldingsExcludedFiler> Withheld
-);
+)
+{
+    /// <summary>The totals the rows' percentages were computed over, every institution's.</summary>
+    public HeldShareTotals ShareTotals => new(TotalShares, CallShares, PutShares);
+}

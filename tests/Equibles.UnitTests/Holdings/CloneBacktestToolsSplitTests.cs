@@ -67,7 +67,7 @@ public class CloneBacktestToolsSplitTests
     }
 
     [Fact]
-    public async Task GetInstitutionCloneBacktest_SplitOfATraceOfThePortfolio_NamesItAboveTheFigures()
+    public async Task GetInstitutionCloneBacktest_SplitOfATraceOfThePortfolio_NamesItAboveTheFiguresAndMarksEachOne()
     {
         await using var db = NewDb();
         var holder = SeedFiler(db, windowYears: 3, ("HELD", 400), ("LARGE", 999_600));
@@ -82,6 +82,10 @@ public class CloneBacktestToolsSplitTests
                 @"at most 0\.04% of the portfolio, because its stock split is not confirmed in our price history\. Not used in rankings\.\s+\| Strategy \|"
             )
             .And.Contain("Partial: leaves out HELD,")
+            .And.MatchRegex(
+                @"\| Cloned portfolio \(partial\) \| \S+% \(partial\) \| \S+% \(partial\) \| \S+% \(partial\) \|\s+\| SPY \| \S+% \| \S+% \| \S+% \|"
+            )
+            .And.MatchRegex(@"Alpha vs benchmark \(price return\): \S+% \(partial\)\.")
             .And.Contain("The holdings named above as left out are not tracked either.");
     }
 

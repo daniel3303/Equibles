@@ -139,6 +139,27 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
             .Be(2);
     }
 
+    // The readers name the report types to skip the documents that cannot hold arcs, so an arc under a type they do not
+    // name would never be read.
+    [Theory]
+    [MemberData(nameof(ReportTypes))]
+    public async Task Import_CalculationArcs_AreReadBackForItsCompanyWhateverTheReportType(
+        string reportType
+    )
+    {
+        var (document, _) = await Seed(DocumentType.FromValue(reportType));
+
+        await Service().Import(CancellationToken.None);
+
+        var arcs = new FinancialConceptCalculationRepository(DbContext).GetByIssuerIds([
+            document.EquityIssuerId,
+        ]);
+        (await arcs.CountAsync()).Should().Be(2);
+    }
+
+    public static TheoryData<string> ReportTypes() =>
+        new(DocumentType.Esef.Select(type => type.Value));
+
     // A report last read before the calculation arcs were stored is read again, and its rows are replaced, not added to.
     [Fact]
     public async Task Import_ReportReadAtVersionOne_IsReadAgainAndItsArcsReplaced()
@@ -222,8 +243,11 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
             .BeFalse();
     }
 
-    private async Task<(Document Document, FinancialConcept Capex)> Seed()
+    private async Task<(Document Document, FinancialConcept Capex)> Seed(
+        DocumentType reportType = null
+    )
     {
+        reportType ??= DocumentType.EsefAnnualReport;
         var issuer = new EquityIssuer { Name = "Legrand", LegalEntityIdentifier = Lei };
         var document = new Document
         {
@@ -236,7 +260,7 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
                 Size = 1,
                 FileContent = new Equibles.Media.Data.Models.FileContent { Bytes = [0x20] },
             },
-            DocumentType = DocumentType.EsefAnnualReport,
+            DocumentType = reportType,
             ReportingDate = new DateOnly(2026, 4, 9),
             ReportingForDate = new DateOnly(2025, 12, 31),
             AccessionNumber = "esef-legrand-2025-fr",
@@ -261,7 +285,7 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
                 FiscalYear = 2025,
                 FiscalPeriod = SecFiscalPeriod.FullYear,
                 Value = 221100000m,
-                Form = DocumentType.EsefAnnualReport,
+                Form = reportType,
                 FiledDate = document.ReportingDate,
                 AccessionNumber = document.AccessionNumber,
                 DimensionsKey = "",

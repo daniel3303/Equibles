@@ -7,6 +7,9 @@ public class GleifIssuerIdentity
     public string LegalEntityIdentifier { get; set; }
     public string LegalName { get; set; }
     public string Jurisdiction { get; set; }
+    public string Country { get; set; }
+    public string Category { get; set; }
+    public string LegalForm { get; set; }
     public string EntityStatus { get; set; }
     public string RegistrationStatus { get; set; }
     public Uri SourceUrl { get; set; }

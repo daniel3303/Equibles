@@ -142,7 +142,7 @@ public class FinancialFact
     /// <summary>
     /// The figures a worked-out quarter was subtracted from and by, null for every stored fact. A rule
     /// that judges a figure by the filing that states it judges these instead
-    /// (<see cref="Statements.RevenueTotals.Comparable"/>).
+    /// (<see cref="Statements.ComparableRevenueTotals"/>).
     /// </summary>
     [NotMapped]
     public IReadOnlyList<FinancialFact> WorkedOutFrom { get; init; }

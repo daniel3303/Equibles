@@ -841,7 +841,7 @@ public class RevenueTotalProofTests
         Growth(Judge(facts)).Should().BeFalse();
         Growth(Judge(facts, (before, Statement(2023, (Revenues, 43_865, true))))).Should().BeTrue();
 
-        bool Growth(RevenueTotals totals) =>
+        bool Growth(ComparableRevenueTotals totals) =>
             totals.Comparable(Shown(totals, year), Shown(totals, filing));
     }
 
@@ -866,7 +866,7 @@ public class RevenueTotalProofTests
         Growth(Judge(facts)).Should().BeTrue();
         Growth(Judge(facts, (before, marked))).Should().BeFalse();
 
-        bool Growth(RevenueTotals totals) =>
+        bool Growth(ComparableRevenueTotals totals) =>
             totals.Comparable(Shown(totals, year), Shown(totals, filing));
     }
 
@@ -974,7 +974,7 @@ public class RevenueTotalProofTests
             116_023_000,
             879_207_000
         );
-        var totals = new RevenueTotals(
+        var totals = new ComparableRevenueTotals(
             [.. Settle(year).Claims, claim],
             new HashSet<RevenueFigure>(),
             new HashSet<RevenueFigure>()
@@ -1004,7 +1004,7 @@ public class RevenueTotalProofTests
             new(2024, 1, 1),
             new(2024, 12, 31)
         );
-        var totals = new RevenueTotals(
+        var totals = new ComparableRevenueTotals(
             [
                 new(
                     filing,
@@ -1134,7 +1134,7 @@ public class RevenueTotalProofTests
             year.Single(f => f.FinancialConceptId == Id(Contract)),
             .. quarters.Where(f => f.FinancialConceptId == Id(Revenues)),
         ];
-        var totals = new RevenueTotals(
+        var totals = new ComparableRevenueTotals(
             [claim],
             new HashSet<RevenueFigure>(),
             new HashSet<RevenueFigure>()
@@ -1203,7 +1203,7 @@ public class RevenueTotalProofTests
         );
 
     // The verdict a reader loads over several filings, what the part's tag is in the others included.
-    private static RevenueTotals Judge(
+    private static ComparableRevenueTotals Judge(
         IReadOnlyCollection<FinancialFact> facts,
         params (string Accession, ReportedStatementPayload Statement)[] statements
     )
