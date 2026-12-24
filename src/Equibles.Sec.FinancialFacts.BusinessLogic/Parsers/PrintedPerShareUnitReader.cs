@@ -13,7 +13,8 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 /// <remarks>
 /// Whatever could bind a unit to the wrong figure ends the search, and the figure then has no printed unit: a figure
 /// that is not per share, a heading in thousands or millions, a figure the report prints without tagging (an adjusted
-/// line in another unit), running text, and a line naming another per-share measure (a dividend, net assets).
+/// line in another unit), running text, a line naming another per-share measure (a dividend, net assets), and a minor
+/// unit on a line that says more than the names of the figure's own line do (Remuneration in cents).
 /// </remarks>
 internal static class PrintedPerShareUnitReader
 {
@@ -26,12 +27,15 @@ internal static class PrintedPerShareUnitReader
     private static readonly string[] Unprinted = ["style", "script", "title"];
 
     private const string Minor = "(?:US )?(?:pence|cents?)";
-    private const string Letter = "p|c|¢";
     private const string Main = @"(?:US\$|£|€|\$|euros?\b|pounds?\b|dollars?\b|CURRENCY\b)";
 
-    private static readonly Regex MinorSuffix = Pattern($@"^\)?\s*(?:{Minor}|{Letter})(?![\w.])");
+    // A lone letter that opens a line is a list or footnote mark, "(p) Prior year", unless it is the whole line. The
+    // letter c is never read: it marks more lists than cents.
+    private static readonly Regex MinorSuffix = Pattern(
+        $@"^\)?\s*(?:(?:{Minor}|¢)(?![\w.])|p\s*\)?$)"
+    );
     private static readonly Regex MinorInLine = Pattern(
-        $@"\(\s*(?:expressed )?(?:in |as )?(?:{Minor}|{Letter})(?: per (?:ordinary )?share)?\s*\)"
+        $@"\(\s*(?:expressed )?(?:in |as )?(?:{Minor}|¢|(?:(?<!^\W*)|(?=p\s*\)$))p)(?: per (?:ordinary )?share)?\s*\)"
             + $@"|\b{Minor} per (?:\w+ )?share|\b(?:in|as) {Minor}\b"
     );
 
@@ -41,6 +45,8 @@ internal static class PrintedPerShareUnitReader
     private static readonly Regex Dividend = Pattern("dividend");
     private static readonly Regex OtherMeasure = Pattern("dividend|asset|book value|cash flow");
     private static readonly Regex UntaggedFigure = Pattern(@"\d[.,]\d");
+    private static readonly Regex Word = Pattern(@"\p{L}+");
+    private static readonly Regex NameWord = new("[A-Z][a-z]*", RegexOptions.Compiled);
 
     public static PrintedPerShareUnit Read(IElement figure, string concept, string unit)
     {
@@ -53,10 +59,30 @@ internal static class PrintedPerShareUnitReader
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
             );
 
-        var found = new HashSet<PrintedPerShareUnit>();
-        if (Following(figure) is { } after && MinorSuffix.IsMatch(after))
-            found.Add(PrintedPerShareUnit.Minor);
+        // Whether the line says nothing beside its unit but words of the names the tagged line goes by.
+        bool IsOwnLabel(string text)
+        {
+            var names = PerShareScale.EarningsLines.Contains(concept)
+                ? PerShareScale.EarningsLines
+                : [concept];
+            var words = names
+                .SelectMany(name => NameWord.Matches(name))
+                .Select(word => word.Value)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return Word.Matches(MinorInLine.Replace(text, " "))
+                .All(word => words.Contains(word.Value));
+        }
 
+        var found = new HashSet<PrintedPerShareUnit>();
+        if (Following(figure) is { } after)
+        {
+            if (MinorSuffix.IsMatch(after))
+                found.Add(PrintedPerShareUnit.Minor);
+            if (Matches(after, $@"^\)?\s*{Main}"))
+                found.Add(PrintedPerShareUnit.Main);
+        }
+
+        var isDividend = concept.StartsWith("Dividend", StringComparison.Ordinal);
         var ownRow = true;
         var above = new HashSet<PrintedPerShareUnit>();
         var first = true;
@@ -88,17 +114,18 @@ internal static class PrintedPerShareUnitReader
                 break;
             var namesMeasure = PerShareLine.IsMatch(text);
             if (
-                namesMeasure
-                && (
-                    concept.StartsWith("Dividend", StringComparison.Ordinal)
-                        ? !Dividend.IsMatch(text)
-                        : OtherMeasure.IsMatch(text)
-                )
+                isDividend
+                    ? namesMeasure && !Dividend.IsMatch(text)
+                    : Dividend.IsMatch(text) || namesMeasure && OtherMeasure.IsMatch(text)
             )
                 break;
             var units = ownRow ? found : above;
             if (MinorInLine.IsMatch(text) || namesMeasure && MinorAtEnd.IsMatch(text))
+            {
+                if (!namesMeasure && !(isDividend && Dividend.IsMatch(text)) && !IsOwnLabel(text))
+                    break;
                 units.Add(PrintedPerShareUnit.Minor);
+            }
             if (
                 Matches(
                     text,

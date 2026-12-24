@@ -5,8 +5,8 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 /// <summary>
 /// Some European reports file a per-share figure a hundred, a thousand or more times too large. LU-VE's FY2025 report
 /// prints 1,72 and tags it with the statement's scale of 3, so it reads 1720; Revenio's FY2022 report files 0,818 under a
-/// dot-decimal format, so it reads 818; LSL's FY2024 report files 36.9 pence as pounds. The filed attributes only make a
-/// figure a candidate: a second fact has to prove it wrong, because a real figure can be a thousand times another
+/// dot-decimal format, so it reads 818; Zotefoams' FY2020 report files 14.87 pence as pounds. The filed attributes only
+/// make a figure a candidate: a second fact has to prove it wrong, because a real figure can be a thousand times another
 /// filing's after a share consolidation.
 /// </summary>
 public static class PerShareScale
@@ -38,6 +38,9 @@ public static class PerShareScale
     private static readonly int[] MisfiledScales = [3, 6];
     private const int GroupScale = 3;
     private const int MinorUnitScale = 2;
+
+    // Basic and diluted earnings this close are in the same unit; pence beside pounds are a hundred times apart.
+    private const decimal PairRange = 2m;
 
     private sealed record Statement(string[] Profits, string[] Shares);
 
@@ -141,6 +144,9 @@ public static class PerShareScale
         unit?.Length == 3 + PerShareSuffix.Length
         && unit.EndsWith(PerShareSuffix, StringComparison.Ordinal)
         && IsMoney(unit[..3]);
+
+    /// <summary>The names of the earnings-per-share lines, whatever their operations or dilution.</summary>
+    internal static IReadOnlyCollection<string> EarningsLines => Statements.Keys;
 
     private static Statement StatementOf(string tag) =>
         Statements.GetValueOrDefault(tag) ?? NoStatement;
@@ -259,7 +265,7 @@ public static class PerShareScale
     /// A line so proven for one period proves the same concept's other periods filed with the same scale. The filing's
     /// own product decides only what other filings leave open: where it holds, the shares can carry the same mistake.
     /// A figure both proven wrong and confirmed as filed is a conflict: nothing is corrected on it, and one filed with a
-    /// scale is withheld. A figure whose scale is settled is then judged for its unit.
+    /// scale is withheld. A figure whose scale is settled is then judged for its unit, basic and diluted earnings together.
     /// </summary>
     public static IReadOnlyList<PerShareScaleVerdict> Judge(
         IReadOnlyCollection<PerShareScaleCandidate> candidates,
@@ -276,7 +282,10 @@ public static class PerShareScale
             candidate => candidate.Witnesses.FirstOrDefault(w => Proves(w, candidate, splitDates)),
             ReferenceEqualityComparer.Instance
         );
-        return candidates.Select(candidate => JudgeUnit(Verdict(candidate), splitDates)).ToList();
+        var verdicts = candidates
+            .Select(candidate => JudgeUnit(Verdict(candidate), splitDates))
+            .ToList();
+        return verdicts.Select(verdict => SettlePair(verdict, verdicts)).ToList();
 
         PerShareScaleVerdict Verdict(PerShareScaleCandidate candidate)
         {
@@ -330,45 +339,104 @@ public static class PerShareScale
 
     // Pence and cents are ordinary figures, so nothing about one figure makes it suspect and nothing is ever withheld for
     // it. It takes two proofs: another report stating the same digits at one hundredth, which a share consolidation also
-    // looks like, and this report's own word that it counts in the minor unit, printed on the page or shown by its profit
-    // and share count. A figure printed in the main unit is right (Akzo Nobel's 4.48 euros, which another of its reports
-    // files as 0.0448). A corrected scale says nothing about the unit: Vistry's 114,600 becomes the 114.6 its next report
-    // files, and both are pence.
+    // looks like, and this report's own word that it counts in the minor unit (OwnUnitProof). A corrected scale says
+    // nothing about the unit: Vistry's FY2022 report files 114,600 where the one before it files 114.6, and both are pence.
     private static PerShareScaleVerdict JudgeUnit(
         PerShareScaleVerdict verdict,
         IReadOnlyCollection<DateOnly> splitDates
     )
     {
+        var proof = OwnUnitProof(verdict);
+        if (proof == PerShareUnitProof.None)
+            return verdict;
         var candidate = verdict.Candidate;
+        var witness = candidate.Witnesses.FirstOrDefault(w =>
+            w.IsTaggedReport
+            && IsMinorUnitOf(verdict.InFiledUnit, w.Value)
+            && !IsExplainedBySplit(w, candidate, splitDates)
+            && !CountsDifferBy(MinorUnitScale, candidate, w)
+        );
+        return witness == null ? verdict : verdict with { Unit = proof, UnitWitness = witness };
+    }
+
+    // What the report itself says for the minor unit: the page prints it, or the figure is a hundred times what the
+    // report's profit and share count give. A figure printed in the main unit is right (Akzo Nobel's 4.48 euros, which
+    // another of its reports files as 0.0448), and so is one the profit and share count agree with.
+    private static PerShareUnitProof OwnUnitProof(PerShareScaleVerdict verdict)
+    {
+        var candidate = verdict.Candidate;
+        var ratio = candidate.OwnRatio * verdict.InFiledUnit / candidate.Value;
         if (
             verdict.Proof == PerShareScaleProof.None
             || candidate.PrintedUnit == PrintedPerShareUnit.Main
+            || ratio is { } own && IsNear(own, 1m)
         )
-            return verdict;
-        var printed = verdict.InFiledUnit;
-        var ratio = candidate.OwnRatio * printed / candidate.Value;
-        if (ratio is { } own && IsNear(own, 1m))
-            return verdict;
-        var proof =
-            candidate.PrintedUnit == PrintedPerShareUnit.Minor
+            return PerShareUnitProof.None;
+        return candidate.PrintedUnit == PrintedPerShareUnit.Minor
                 ? PerShareUnitProof.OtherFilingAndPrintedUnit
             : ratio is { } hundredfold && IsNear(hundredfold, Factor(MinorUnitScale))
                 ? PerShareUnitProof.OtherFilingAndOwnProduct
             : PerShareUnitProof.None;
-        var witness = candidate.Witnesses.FirstOrDefault(w =>
-            w.IsTaggedReport
-            && IsMinorUnitOf(printed, w.Value)
-            && !IsExplainedBySplit(w, candidate, splitDates)
-            && !CountsDifferBy(MinorUnitScale, candidate, w)
-        );
-        return proof == PerShareUnitProof.None || witness == null
-            ? verdict
-            : verdict with
-            {
-                Unit = proof,
-                UnitWitness = witness,
-            };
     }
+
+    /// <summary>True when the report itself says it counts the figure in pence or cents, whatever others state.</summary>
+    public static bool IsStatedInMinorUnit(PerShareScaleVerdict verdict) =>
+        OwnUnitProof(verdict) != PerShareUnitProof.None;
+
+    // Basic and diluted earnings of one statement are never left a hundred times apart. LSL's FY2024 report files 16.9 and
+    // 16.8 pence; the next one states 0.170 and 0.168, so only the diluted figure has its exact digits. The proven line
+    // carries the other where the report says of that one too that it counts in the minor unit; otherwise neither changes.
+    private static PerShareScaleVerdict SettlePair(
+        PerShareScaleVerdict verdict,
+        IReadOnlyCollection<PerShareScaleVerdict> verdicts
+    )
+    {
+        var pair = verdicts.FirstOrDefault(other => IsPair(verdict, other));
+        var isProven = verdict.Unit != PerShareUnitProof.None;
+        if (pair == null || isProven == (pair.Unit != PerShareUnitProof.None))
+            return verdict;
+        if (isProven)
+            return IsStatedInMinorUnit(pair)
+                ? verdict
+                : verdict with
+                {
+                    Unit = PerShareUnitProof.None,
+                    UnitWitness = null,
+                };
+        return IsStatedInMinorUnit(verdict)
+            ? verdict with
+            {
+                Unit = PerShareUnitProof.PairedLine,
+            }
+            : verdict;
+    }
+
+    // Figures further apart than this are not in the same unit as filed, so one says nothing about the other.
+    private static bool IsPair(PerShareScaleVerdict one, PerShareScaleVerdict other) =>
+        other.Proof != PerShareScaleProof.None
+        && other.Candidate.Tag == PairedLine(one.Candidate.Tag)
+        && other.Candidate.Unit == one.Candidate.Unit
+        && other.Candidate.PeriodStart == one.Candidate.PeriodStart
+        && other.Candidate.PeriodEnd == one.Candidate.PeriodEnd
+        && one.InFiledUnit / other.InFiledUnit is >= 1 / PairRange and <= PairRange;
+
+    private static string PairedLine(string tag)
+    {
+        const string basic = "BasicEarnings";
+        const string diluted = "DilutedEarnings";
+        return tag.StartsWith(basic, StringComparison.Ordinal) ? diluted + tag[basic.Length..]
+            : tag.StartsWith(diluted, StringComparison.Ordinal) ? basic + tag[diluted.Length..]
+            : null;
+    }
+
+    /// <summary>
+    /// The unit a figure is stated in as filed, as far as its page tells. Berkeley prints 417.8 pence with a scale of -2:
+    /// the tag has already turned them into 4.178 pounds, so the printed unit proves nothing about that value.
+    /// </summary>
+    public static PrintedPerShareUnit UnitAsFiled(ParsedXbrlFact fact) =>
+        fact.PrintedUnit == PrintedPerShareUnit.Minor && fact.FiledScale < 0
+            ? PrintedPerShareUnit.None
+            : fact.PrintedUnit;
 
     /// <summary>
     /// True when one figure states in pence or cents what the other states in pounds or euros. Only the same digits
@@ -613,6 +681,9 @@ public enum PerShareUnitProof
     None,
     OtherFilingAndPrintedUnit,
     OtherFilingAndOwnProduct,
+
+    /// <summary>The report counts it in the minor unit, and both proofs hold for the diluted or basic line beside it.</summary>
+    PairedLine,
 }
 
 /// <summary>A per-share figure that may be 10^<paramref name="Scale"/> times too large.</summary>

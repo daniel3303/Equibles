@@ -72,6 +72,26 @@ public class PrintedPerShareUnitReaderTests
     // Another per-share measure.
     [InlineData("Dividend per share (pence)", "Basic", "", PrintedPerShareUnit.None)]
     [InlineData("Net assets per share (p)", "Basic", "", PrintedPerShareUnit.None)]
+    [InlineData("Earnings per share", "Dividend (pence)", "", PrintedPerShareUnit.None)]
+    [InlineData("Earnings per share (pence)", "Dividend", "", PrintedPerShareUnit.None)]
+    // A main unit after the number outweighs the heading too.
+    [InlineData("Earnings per share (pence)", "Basic", "€", PrintedPerShareUnit.Main)]
+    // A line with a unit has to say nothing else than the names of an earnings line.
+    [InlineData("Resultat par action", "Remuneration in cents", "", PrintedPerShareUnit.None)]
+    [InlineData("Resultat par action", "Statutory (pence)", "", PrintedPerShareUnit.None)]
+    [InlineData("Result", "Basic and diluted (p)", "", PrintedPerShareUnit.Minor)]
+    // A letter that opens a line is a list or footnote mark; alone, it is a column's unit.
+    [InlineData("(c) Earnings per share", "Basic", "", PrintedPerShareUnit.None)]
+    [InlineData("Earnings per share", "(c) Basic", "", PrintedPerShareUnit.None)]
+    [InlineData("Earnings per share", "Basic", "c) Diluted", PrintedPerShareUnit.None)]
+    [InlineData("Earnings per share", "Basic", "c", PrintedPerShareUnit.None)]
+    [InlineData("(p) Earnings per share", "Basic", "", PrintedPerShareUnit.None)]
+    [InlineData("Earnings per share", "(p) Basic", "", PrintedPerShareUnit.None)]
+    [InlineData("Earnings per share", "Basic", "(p) Prior year", PrintedPerShareUnit.None)]
+    [InlineData("Earnings per share", "Basic", "p) Prior year", PrintedPerShareUnit.None)]
+    [InlineData("Earnings per share", "Basic", "P/E ratio", PrintedPerShareUnit.None)]
+    [InlineData("Earnings per share", "(p)", "", PrintedPerShareUnit.Minor)]
+    [InlineData("Earnings per share", "Basic", "p", PrintedPerShareUnit.Minor)]
     public void Read_LinesAroundTheFigure(
         string heading,
         string label,

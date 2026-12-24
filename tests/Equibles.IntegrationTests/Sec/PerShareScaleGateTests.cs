@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Globalization;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
@@ -6,6 +7,7 @@ using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
@@ -778,55 +780,85 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
         (await Stored(finnish)).Should().BeEquivalentTo([(2022, 0.818m), (2021, 0.652m)]);
     }
 
-    // LSL files 36.9 and 16.9 pence under a unit of pounds. The report before it states 2023 in pounds and the one after
-    // it 2024, so the second is proven only later, by reading LSL's page again.
+    // Zotefoams' FY2020 report files 14.87 pence under a unit of pounds, and its FY2021 report the same figure as 0.1487.
+    // The page of the first has to be read again for it. Nothing states 2019 in pounds, so that year stays as filed. The
+    // second report is built here from the two figures it really states.
     [Fact]
-    public async Task Extract_Lsl2024_CorrectsEachYearOnceAnotherReportStatesItInPounds()
+    public async Task Extract_Zotefoams2020_IsStoredInPoundsOnceTheNextReportStatesThem()
+    {
+        const string lei = "213800B6P256B5XN8D32";
+        const string diluted = EsefPerShareReport.DilutedEps;
+        var report = await Seed(
+            2020,
+            await Excerpt("zotefoams-2020-per-share-excerpt.xhtml"),
+            lei: lei
+        );
+        await Extract(report);
+        await Stamp(report);
+
+        (await Stored(report)).Should().BeEquivalentTo([(2020, 14.87m), (2019, 17.10m)]);
+
+        await Extract(
+            await Seed(
+                2021,
+                new EsefPerShareReport()
+                    .PerShare(Eps, 2020, "0,1487", decimals: 4)
+                    .PerShare(diluted, 2020, "0,1463", decimals: 4)
+                    .Build(lei, "GBP"),
+                lei: lei
+            )
+        );
+        (await Due()).Should().Equal(report.Id);
+        (await ReadVersion(report)).Should().Be(0);
+        await Extract(report);
+
+        (await Stored(report)).Should().BeEquivalentTo([(2020, 0.1487m), (2019, 17.10m)]);
+        (await Stored(report, diluted)).Should().BeEquivalentTo([(2020, 0.1463m), (2019, 16.84m)]);
+        (await Ledger())
+            .Should()
+            .BeEquivalentTo([
+                (2020, 14.87m, nameof(PerShareScaleRule.CorrectedPerShareScale)),
+                (2020, 14.63m, nameof(PerShareScaleRule.CorrectedPerShareScale)),
+            ]);
+    }
+
+    // LSL's FY2024 report files 16.9 and 16.8 pence. The next one states 0.170 and 0.168, so only the diluted figure has its
+    // exact digits, and basic goes with it. For 2023 it files 36.9 and 36.6 where the report before states losses of 0.369
+    // and 0.366: another sign is another figure. Both other reports are built here from the figures they really state.
+    [Fact]
+    public async Task Extract_Lsl2024_CorrectsBasicWithDilutedAndLeavesTheYearOfAnotherSign()
     {
         const string lei = "213800T4VM5VR3C7S706";
+        const string diluted = EsefPerShareReport.DilutedEps;
         await Extract(
             await Seed(
                 2023,
                 new EsefPerShareReport()
-                    .PerShare(Eps, 2023, "0,369", decimals: 3)
+                    .PerShare(Eps, 2023, "-0,369", decimals: 3)
+                    .PerShare(diluted, 2023, "-0,366", decimals: 3)
+                    .Build(lei, "GBP"),
+                lei: lei
+            )
+        );
+        await Extract(
+            await Seed(
+                2025,
+                new EsefPerShareReport()
+                    .PerShare(Eps, 2024, "0,170", decimals: 3)
+                    .PerShare(diluted, 2024, "0,168", decimals: 3)
                     .Build(lei, "GBP"),
                 lei: lei
             )
         );
         var report = await Seed(2024, await Excerpt("lsl-2024-per-share-excerpt.xhtml"), lei: lei);
-        await StoreIfMissing(Eps);
-        await Store(report, 2023, 36.9m, FinancialFactSource.CompanyFacts, Eps, "GBP/shares");
-        (await Due()).Should().Equal(report.Id);
 
         await Extract(report);
-        await Stamp(report);
 
-        (await Stored(report)).Should().BeEquivalentTo([(2023, 0.369m), (2024, 16.9m)]);
-
-        await Extract(
-            await Seed(
-                2025,
-                new EsefPerShareReport()
-                    .PerShare(Eps, 2024, "0,169", decimals: 3)
-                    .Build(lei, "GBP"),
-                lei: lei
-            )
-        );
-        (await DbContext.Set<Document>().AsNoTracking().SingleAsync(d => d.Id == report.Id))
-            .XbrlFactsVersion.Should()
-            .Be(0);
-        await Extract(report);
-
-        (await Stored(report)).Should().BeEquivalentTo([(2023, 0.369m), (2024, 0.169m)]);
-        (await Ledger())
-            .Should()
-            .BeEquivalentTo([
-                (2023, 36.9m, nameof(PerShareScaleRule.CorrectedPerShareScale)),
-                (2024, 16.9m, nameof(PerShareScaleRule.CorrectedPerShareScale)),
-            ]);
+        (await Stored(report)).Should().BeEquivalentTo([(2024, 0.169m), (2023, 36.9m)]);
+        (await Stored(report, diluted)).Should().BeEquivalentTo([(2024, 0.168m), (2023, 36.6m)]);
     }
 
-    // Akzo Nobel's page says euros: 4.48 is right, whatever another report files as 0.0448.
+    // Akzo Nobel's page says euros: 4.48 is right, whatever another report files as 0.0448. The other report is built here.
     [Fact]
     public async Task Extract_AkzoNobel2021_KeepsTheFigureItsPagePrintsInEuros()
     {
@@ -846,49 +878,201 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
         (await Ledger()).Should().BeEmpty();
     }
 
-    // Vistry files 114.6 pence at a scale of thousands. Its next report proves the scale, not the unit; a report in pounds
-    // sends both back, and what the next one filed in pence still proves the scale once it is stored in pounds itself.
+    // Both proofs hold: another report states a hundredth, and so do this one's profit and share count. Only the euros its
+    // page prints keep the figure.
+    [Theory]
+    [InlineData("Earnings per share (€)", "4.48")]
+    [InlineData("Earnings per share", "0.0448")]
+    public async Task Extract_BothProofsAgainstAFigurePrintedInTheMainUnit_KeepIt(
+        string heading,
+        string expected
+    )
+    {
+        await Extract(
+            await Seed(
+                2022,
+                new EsefPerShareReport().PerShare(Eps, 2021, "0,0448", decimals: 4).Build(Lei)
+            )
+        );
+        var report = await Seed(
+            2021,
+            new EsefPerShareReport()
+                .Money(EsefPerShareReport.OwnersProfit, 2021, "4.480.000")
+                .Shares(EsefPerShareReport.WeightedShares, 2021, "100.000.000")
+                .Text(heading)
+                .PerShare(Eps, 2021, "4,48")
+                .Build(Lei)
+        );
+
+        await Extract(report);
+
+        (await Stored(report))
+            .Should()
+            .BeEquivalentTo([(2021, decimal.Parse(expected, CultureInfo.InvariantCulture))]);
+    }
+
+    // Berkeley prints pence and tags them with a scale of -2, which already makes them pounds. The smaller figure is then
+    // the wrong one, filed with the same scale on a page in pounds, as Randstad does in euros.
+    [Theory]
+    [InlineData("Earnings per share (pence)")]
+    [InlineData("Earnings per share")]
+    public async Task Extract_PenceTheTagAlreadyTurnsIntoPounds_StayAsFiled(string heading)
+    {
+        var right = await Seed(
+            2022,
+            new EsefPerShareReport()
+                .Text(heading)
+                .PerShare(Eps, 2022, "36,9", scale: -2, decimals: 3)
+                .Build(Lei, "GBP")
+        );
+        var small = await Seed(
+            2023,
+            new EsefPerShareReport()
+                .Text("Earnings per share (GBP)")
+                .PerShare(Eps, 2022, "0,369", scale: -2, decimals: 3)
+                .Build(Lei, "GBP")
+        );
+        await Extract(right);
+        await Stamp(right);
+        await Extract(small);
+        await Extract(right);
+
+        (await Stored(right)).Should().BeEquivalentTo([(2022, 0.369m)]);
+        (await Ledger()).Should().BeEmpty();
+    }
+
+    // Thungela's FY2022 JSON report files 6,108 rand for a year its FY2021 report states as 61.08. A JSON report has its own
+    // verdict then, which no inline copy gave it, and reading any other report of the company must leave it alone.
+    [Fact]
+    public async Task Extract_JsonFigureCorrectedForItsUnit_StaysSoWhenAnotherReportIsRead()
+    {
+        await Extract(
+            await Seed(2021, new EsefPerShareReport().PerShare(Eps, 2021, "61,08").Build(Lei))
+        );
+        var json = await Seed(
+            2022,
+            Json(2021, "6108", shares: 100_000_000, profit: 6_108_000_000),
+            XbrlType.JsonXbrl
+        );
+        await Extract(json);
+        (await Stored(json)).Should().BeEquivalentTo([(2021, 61.08m)]);
+
+        await Extract(
+            await Seed(2023, new EsefPerShareReport().PerShare(Eps, 2023, "1,11").Build(Lei))
+        );
+
+        (await Stored(json)).Should().BeEquivalentTo([(2021, 61.08m)]);
+        (await DbContext.Set<FinancialFactRefusal>().AsNoTracking().SingleAsync())
+            .Evidence.Should()
+            .Contain(nameof(PerShareUnitProof.OtherFilingAndOwnProduct));
+    }
+
+    // Vistry's FY2021 report files 114.6 pence, and its FY2022 report the same figure at a scale of thousands. The first
+    // proves the scale, not the unit. No report of Vistry states 1.146; that one is invented here. It sends both back, and
+    // what the first one filed in pence still proves the scale once it is stored in pounds itself.
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Extract_FigureInPenceAtAWrongScale_IsStoredInPoundsOnlyOnceAReportStatesThem(
-        bool nextIsReadFirst
+        bool scaledIsReadFirst
     )
     {
         EsefPerShareReport InPence(int? scale) =>
             new EsefPerShareReport()
                 .Text("Earnings per share (pence)")
-                .PerShare(Eps, 2023, "114,6", scale, decimals: null);
-        var scaled = await Seed(2023, InPence(3).Build(Lei));
-        var next = await Seed(2024, InPence(null).Build(Lei));
-        foreach (var report in new[] { scaled, next })
+                .PerShare(Eps, 2021, "114,6", scale, decimals: null);
+        var first = await Seed(2021, InPence(null).Build(Lei));
+        var scaled = await Seed(2022, InPence(3).Build(Lei));
+        Document[] order = scaledIsReadFirst ? [scaled, first] : [first, scaled];
+        foreach (var report in order)
         {
             await Extract(report);
             await Stamp(report);
         }
+        if (scaledIsReadFirst)
+        {
+            // Withheld until its own page is read again, where basic and diluted can be settled together.
+            (await Stored(scaled))
+                .Should()
+                .BeEmpty();
+            (await ReadVersion(scaled)).Should().Be(0);
+            await Extract(scaled);
+            await Stamp(scaled);
+        }
 
-        (await Stored(scaled)).Should().BeEquivalentTo([(2023, 114.6m)]);
-        (await Stored(next)).Should().BeEquivalentTo([(2023, 114.6m)]);
+        (await Stored(scaled)).Should().BeEquivalentTo([(2021, 114.6m)]);
+        (await Stored(first)).Should().BeEquivalentTo([(2021, 114.6m)]);
 
         await Extract(
             await Seed(
-                2025,
-                new EsefPerShareReport().PerShare(Eps, 2023, "1,146", decimals: 3).Build(Lei)
+                2023,
+                new EsefPerShareReport().PerShare(Eps, 2021, "1,146", decimals: 3).Build(Lei)
             )
         );
         (await ReadVersion(scaled)).Should().Be(0);
-        (await ReadVersion(next)).Should().Be(0);
-        foreach (var report in nextIsReadFirst ? [next, scaled] : new[] { scaled, next })
+        (await ReadVersion(first)).Should().Be(0);
+        foreach (var report in order)
             await Extract(report);
 
-        (await Stored(scaled)).Should().BeEquivalentTo([(2023, 1.146m)]);
-        (await Stored(next)).Should().BeEquivalentTo([(2023, 1.146m)]);
+        (await Stored(scaled)).Should().BeEquivalentTo([(2021, 1.146m)]);
+        (await Stored(first)).Should().BeEquivalentTo([(2021, 1.146m)]);
         (await Ledger())
             .Should()
             .BeEquivalentTo([
-                (2023, 114_600m, nameof(PerShareScaleRule.CorrectedPerShareScale)),
-                (2023, 114.6m, nameof(PerShareScaleRule.CorrectedPerShareScale)),
+                (2021, 114_600m, nameof(PerShareScaleRule.CorrectedPerShareScale)),
+                (2021, 114.6m, nameof(PerShareScaleRule.CorrectedPerShareScale)),
             ]);
+    }
+
+    // The basic figure is withheld for its scale while the diluted one is stored in pounds. Storing it at 114.6 as soon as
+    // its scale is proven would put pence beside pounds, so it waits for its page to be read again. Where that page prints
+    // no unit with it, both end as filed.
+    [Theory]
+    [InlineData("Basic (pence)", "1.146", "1.141")]
+    [InlineData("Basic", "114.6", "114.1")]
+    public async Task Extract_WithheldFigureInPence_IsSettledOnlyTogetherWithTheOtherLine(
+        string label,
+        string expectedBasic,
+        string expectedDiluted
+    )
+    {
+        const string diluted = EsefPerShareReport.DilutedEps;
+        await Extract(
+            await Seed(
+                2023,
+                new EsefPerShareReport().PerShare(diluted, 2021, "1,141", decimals: 3).Build(Lei)
+            )
+        );
+        var report = await Seed(
+            2022,
+            new EsefPerShareReport()
+                .Text(label)
+                .PerShare(Eps, 2021, "114,6", scale: 3, decimals: null)
+                .Text("Diluted (pence)")
+                .PerShare(diluted, 2021, "114,1", decimals: null)
+                .Build(Lei)
+        );
+        await Extract(report);
+        await Stamp(report);
+        (await Stored(report)).Should().BeEmpty();
+        (await Stored(report, diluted)).Should().BeEquivalentTo([(2021, 1.141m)]);
+
+        await Extract(
+            await Seed(
+                2021,
+                new EsefPerShareReport().PerShare(Eps, 2021, "114,6", decimals: null).Build(Lei)
+            )
+        );
+        (await Stored(report)).Should().BeEmpty();
+        (await ReadVersion(report)).Should().Be(0);
+        await Extract(report);
+
+        (await Stored(report))
+            .Should()
+            .BeEquivalentTo([(2021, decimal.Parse(expectedBasic, CultureInfo.InvariantCulture))]);
+        (await Stored(report, diluted))
+            .Should()
+            .BeEquivalentTo([(2021, decimal.Parse(expectedDiluted, CultureInfo.InvariantCulture))]);
     }
 
     // Neither page says pence, so both reports keep a figure a hundred times the other's. Each would send the other back
@@ -1025,7 +1209,7 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
             .Select(d => d.XbrlFactsVersion)
             .SingleAsync();
 
-    private static string Json(int year, string value, long? shares = null)
+    private static string Json(int year, string value, long? shares = null, long? profit = null)
     {
         var count =
             shares == null
@@ -1040,6 +1224,22 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
                         "entity": "scheme:{{Lei}}",
                         "period": "{{year}}-01-01T00:00:00/{{year + 1}}-01-01T00:00:00",
                         "unit": "xbrli:shares"
+                      }
+                    }
+                    """;
+        var earned =
+            profit == null
+                ? ""
+                : $$"""
+                    ,
+                    "f3": {
+                      "value": "{{profit}}",
+                      "decimals": 0,
+                      "dimensions": {
+                        "concept": "ifrs-full:{{EsefPerShareReport.OwnersProfit}}",
+                        "entity": "scheme:{{Lei}}",
+                        "period": "{{year}}-01-01T00:00:00/{{year + 1}}-01-01T00:00:00",
+                        "unit": "iso4217:EUR"
                       }
                     }
                     """;
@@ -1066,7 +1266,7 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
                     "period": "{{year}}-01-01T00:00:00/{{year + 1}}-01-01T00:00:00",
                     "unit": "iso4217:EUR/xbrli:shares"
                   }
-                }{{count}}
+                }{{count}}{{earned}}
               }
             }
             """;
