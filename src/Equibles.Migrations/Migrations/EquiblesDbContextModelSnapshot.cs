@@ -2935,7 +2935,7 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<string>("PayloadJson")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasColumnType("jsonb");
 
                     b.Property<DateTimeOffset?>("PublishedAt")
                         .HasColumnType("timestamp with time zone");
@@ -2978,7 +2978,7 @@ namespace Equibles.Migrations.Migrations
                         .HasColumnType("bigint");
 
                     b.Property<string>("PendingReconciliationsJson")
-                        .HasColumnType("text");
+                        .HasColumnType("jsonb");
 
                     b.Property<Guid?>("SnapshotId")
                         .HasColumnType("uuid");
@@ -3015,7 +3015,7 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<string>("PageManifestJson")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasColumnType("jsonb");
 
                     b.Property<int>("ReceivedTotal")
                         .HasColumnType("integer");

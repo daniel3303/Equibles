@@ -29,7 +29,7 @@ namespace Equibles.Migrations.Migrations
                     RetrievedAt = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
                     SourceTotal = table.Column<int>(type: "integer", nullable: false),
                     ReceivedTotal = table.Column<int>(type: "integer", nullable: false),
-                    PageManifestJson = table.Column<string>(type: "text", nullable: false),
+                    PageManifestJson = table.Column<string>(type: "jsonb", nullable: false),
                     Digest = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: false),
                     State = table.Column<int>(type: "integer", nullable: false),
                     SupersedesId = table.Column<Guid>(type: "uuid", nullable: true)
@@ -73,7 +73,7 @@ namespace Equibles.Migrations.Migrations
                     ReverseRate = table.Column<string>(type: "text", nullable: true),
                     OldAdrRate = table.Column<string>(type: "text", nullable: true),
                     NewAdrRate = table.Column<string>(type: "text", nullable: true),
-                    PayloadJson = table.Column<string>(type: "text", nullable: false),
+                    PayloadJson = table.Column<string>(type: "jsonb", nullable: false),
                     PayloadDigest = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: false),
                     SupersedesEntryId = table.Column<Guid>(type: "uuid", nullable: true),
                     Disposition = table.Column<int>(type: "integer", nullable: false)
@@ -103,7 +103,7 @@ namespace Equibles.Migrations.Migrations
                     SnapshotId = table.Column<Guid>(type: "uuid", nullable: true),
                     Generation = table.Column<long>(type: "bigint", nullable: false),
                     State = table.Column<int>(type: "integer", nullable: false),
-                    PendingReconciliationsJson = table.Column<string>(type: "text", nullable: true),
+                    PendingReconciliationsJson = table.Column<string>(type: "jsonb", nullable: true),
                     VerifiedThrough = table.Column<DateOnly>(type: "date", nullable: true),
                     UpdatedAt = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
                 },

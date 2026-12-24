@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Finra.Data.Models;
@@ -37,7 +38,7 @@ public class FinraDailyListEntry
     public string OldAdrRate { get; set; }
     public string NewAdrRate { get; set; }
 
-    [Required]
+    [Required, Column(TypeName = "jsonb")]
     public string PayloadJson { get; set; }
 
     [Required, MaxLength(64)]

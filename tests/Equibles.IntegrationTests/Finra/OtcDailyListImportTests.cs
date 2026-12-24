@@ -203,7 +203,13 @@ public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
         var repository = new FinraDailyListRepository(db);
         await Importer(client, repository).Import();
         var result = await repository.Read(FinraDailyListScope.Archive, default);
-        result.Snapshot.PageManifestJson.Should().Contain("\"Limit\":2500");
+        using var manifest = System.Text.Json.JsonDocument.Parse(result.Snapshot.PageManifestJson);
+        manifest
+            .RootElement.GetProperty("Pages")[0]
+            .GetProperty("Limit")
+            .GetInt32()
+            .Should()
+            .Be(2500);
     }
 
     [Fact]

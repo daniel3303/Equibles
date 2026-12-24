@@ -1,3 +1,4 @@
+using Equibles.Core.AutoWiring;
 using Equibles.Core.Calendars;
 using Equibles.Finra.BusinessLogic.Models;
 using Equibles.Finra.Data.Models;
@@ -5,6 +6,7 @@ using Equibles.Finra.Repositories;
 
 namespace Equibles.Finra.BusinessLogic;
 
+[Service]
 public sealed class OtcDailyListResolver(FinraDailyListRepository repository, TimeProvider clock)
 {
     /// <summary>Returns exact-symbol observations and separately attested interval coverage.</summary>

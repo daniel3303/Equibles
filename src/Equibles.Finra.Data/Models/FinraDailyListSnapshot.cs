@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
 
 namespace Equibles.Finra.Data.Models;
 
@@ -16,7 +17,7 @@ public class FinraDailyListSnapshot
     public int SourceTotal { get; set; }
     public int ReceivedTotal { get; set; }
 
-    [Required]
+    [Required, Column(TypeName = "jsonb")]
     public string PageManifestJson { get; set; }
 
     [Required, MaxLength(64)]
