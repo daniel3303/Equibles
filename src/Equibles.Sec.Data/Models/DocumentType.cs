@@ -135,7 +135,10 @@ public sealed class DocumentType
         hiddenFromFilingLists: true
     );
 
-    public bool IsEsef() => this == EsefAnnualReport || this == EsefReport;
+    /// <summary>Every type <see cref="IsEsef"/> accepts, for a query to name.</summary>
+    public static readonly IReadOnlyList<DocumentType> Esef = [EsefAnnualReport, EsefReport];
+
+    public bool IsEsef() => Esef.Contains(this);
 
     public static readonly DocumentType Other = new("Other", "Other");
 

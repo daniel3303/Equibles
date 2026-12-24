@@ -1212,7 +1212,6 @@ public static class AnchoredStandInFacts
         CancellationToken cancellationToken
     )
     {
-        var issuers = issuerIds.ToList();
         FinancialConceptAliases.TryResolve(standIn.Alias, out var family);
         var parts = standIn.Parts;
         var totalTags = family
@@ -1240,10 +1239,8 @@ public static class AnchoredStandInFacts
             .Select(c => c.Id)
             .ToList();
         var arcs = await financialConceptCalculationRepository
-            .GetAll()
-            .Where(c =>
-                issuers.Contains(c.Document.EquityIssuerId) && parentIds.Contains(c.ParentConceptId)
-            )
+            .GetByIssuerIds(issuerIds)
+            .Where(c => parentIds.Contains(c.ParentConceptId))
             .AsNoTracking()
             .ToListAsync(cancellationToken);
         if (arcs.Count == 0)
