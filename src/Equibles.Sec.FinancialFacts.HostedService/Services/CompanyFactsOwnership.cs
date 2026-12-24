@@ -23,11 +23,17 @@ internal sealed class CompanyFactsOwnership(IServiceScopeFactory scopeFactory)
         .. XbrlFactExtractionService.DomesticPeriodicForms.Select(form => form.DisplayName),
     ];
 
+    internal sealed record DatedAccession(DateOnly Filed, string Accession);
+
     /// <summary>
     /// The accessions whose Company Facts rows this import may not store: <paramref name="Refused"/> ones are another
     /// company's figures, <paramref name="Waiting"/> ones are shared filings whose cover does not settle it yet.
     /// </summary>
-    internal sealed record Verdict(HashSet<string> Refused, HashSet<string> Waiting)
+    internal sealed record Verdict(
+        HashSet<string> Refused,
+        HashSet<string> Waiting,
+        DatedAccession LatestInferredCoRegistrant = null
+    )
     {
         internal bool Withholds(string accession) =>
             accession != null && (Refused.Contains(accession) || Waiting.Contains(accession));
@@ -58,7 +64,7 @@ internal sealed class CompanyFactsOwnership(IServiceScopeFactory scopeFactory)
         return verdict;
     }
 
-    private async Task<Verdict> Read(
+    internal async Task<Verdict> Read(
         EquityIssuer stock,
         List<string> accessions,
         CancellationToken cancellationToken
@@ -70,25 +76,28 @@ internal sealed class CompanyFactsOwnership(IServiceScopeFactory scopeFactory)
             return new Verdict(refused, waiting);
         using var scope = scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        var statements = db.Set<IssuerCoverStatement>();
+        var liveDocuments = new DocumentRepository(db).GetLiveDocuments();
+        var statements = db.Set<IssuerCoverStatement>()
+            .Where(row => liveDocuments.Any(document => document.Id == row.DocumentId));
         var own = (
             await statements
                 .Where(row =>
                     row.EquityIssuerId == stock.Id
+                    && accessions.Contains(row.AccessionNumber)
                     && row.RegistrantRole != FilingRegistrantRole.NotEvaluated
                 )
                 .Select(row => new { row.AccessionNumber, row.RegistrantRole })
                 .ToListAsync(cancellationToken)
         ).ToLookup(row => row.AccessionNumber, row => row.RegistrantRole);
         var others = (
-            await new DocumentRepository(db)
-                .GetLiveDocuments()
+            await liveDocuments
                 .Where(copy =>
                     copy.EquityIssuerId != stock.Id && accessions.Contains(copy.AccessionNumber)
                 )
                 .Select(copy => new
                 {
                     copy.AccessionNumber,
+                    copy.ReportingDate,
                     copy.Issuer.Cik,
                     copy.Issuer.SecondaryCiks,
                     IsFiler = statements.Any(row =>
@@ -99,6 +108,7 @@ internal sealed class CompanyFactsOwnership(IServiceScopeFactory scopeFactory)
                 .ToListAsync(cancellationToken)
         ).ToLookup(copy => copy.AccessionNumber);
         var ciks = Canonical(stock.Cik, stock.SecondaryCiks);
+        DatedAccession latestInferred = null;
 
         foreach (var accession in accessions)
         {
@@ -108,17 +118,34 @@ internal sealed class CompanyFactsOwnership(IServiceScopeFactory scopeFactory)
             else if (role == FilingRegistrantRole.Filer || !others.Contains(accession))
                 continue;
             // Its own copy may never be stored; another company's cover naming that company the filer settles it.
-            else if (
-                others[accession]
-                    .Any(copy =>
-                        copy.IsFiler && !Canonical(copy.Cik, copy.SecondaryCiks).Overlaps(ciks)
-                    )
-            )
-                refused.Add(accession);
             else
-                waiting.Add(accession);
+            {
+                var filer = others[accession]
+                    .Where(copy => copy.IsFiler)
+                    .OrderByDescending(copy => copy.ReportingDate)
+                    .FirstOrDefault(copy =>
+                    {
+                        var filerCiks = Canonical(copy.Cik, copy.SecondaryCiks);
+                        return ciks.Count > 0 && filerCiks.Count > 0 && !filerCiks.Overlaps(ciks);
+                    });
+                if (filer == null)
+                {
+                    waiting.Add(accession);
+                    continue;
+                }
+                refused.Add(accession);
+                if (
+                    latestInferred == null
+                    || filer.ReportingDate > latestInferred.Filed
+                    || (
+                        filer.ReportingDate == latestInferred.Filed
+                        && string.CompareOrdinal(accession, latestInferred.Accession) > 0
+                    )
+                )
+                    latestInferred = new DatedAccession(filer.ReportingDate, accession);
+            }
         }
-        return new Verdict(refused, waiting);
+        return new Verdict(refused, waiting, latestInferred);
     }
 
     /// <summary>
@@ -128,14 +155,50 @@ internal sealed class CompanyFactsOwnership(IServiceScopeFactory scopeFactory)
     /// </summary>
     internal async Task<int> RemoveRefused(
         EquityIssuer stock,
-        IReadOnlyCollection<string> refused,
+        Verdict verdict,
         CancellationToken cancellationToken
     )
     {
-        if (refused.Count == 0)
-            return 0;
+        var refused = verdict.Refused;
         using var scope = scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        if (verdict.LatestInferredCoRegistrant is { } inferred)
+        {
+            var liveDocuments = new DocumentRepository(db).GetLiveDocuments();
+            // Older shared accessions still need cleanup, even after the company starts filing on its own.
+            await db.Set<EquityIssuer>()
+                .Where(issuer => issuer.Id == stock.Id && issuer.FilesAsCoRegistrant != true)
+                .Where(issuer =>
+                    !db.Set<IssuerCoverStatement>()
+                        .Any(row =>
+                            row.EquityIssuerId == issuer.Id
+                            && row.RegistrantRole == FilingRegistrantRole.Filer
+                            && liveDocuments.Any(document => document.Id == row.DocumentId)
+                            && (
+                                row.FiledDate > inferred.Filed
+                                || (
+                                    row.FiledDate == inferred.Filed
+                                    && string.Compare(row.AccessionNumber, inferred.Accession) >= 0
+                                )
+                            )
+                        )
+                )
+                .ExecuteUpdateAsync(
+                    setters =>
+                        setters.SetProperty(issuer => issuer.FilesAsCoRegistrant, (bool?)true),
+                    cancellationToken
+                );
+        }
+
+        // JudgeFills can restore a ledger entry even when no live fact survived the original judgement.
+        await db.Set<FinancialFactRefusal>()
+            .Where(row =>
+                row.EquityIssuerId == stock.Id
+                && row.DimensionsKey == ""
+                && row.Source == FinancialFactSource.CompanyFacts
+                && refused.Contains(row.AccessionNumber)
+            )
+            .ExecuteDeleteAsync(cancellationToken);
         var rows = db.Set<FinancialFact>()
             .Where(fact =>
                 fact.EquityIssuerId == stock.Id

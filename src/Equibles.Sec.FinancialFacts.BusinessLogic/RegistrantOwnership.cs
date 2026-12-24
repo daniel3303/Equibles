@@ -61,17 +61,16 @@ public static class RegistrantOwnership
             return Claim(FilingRegistrantRole.Unresolved);
 
         // Some covers repeat the filer's CIK under a co-registrant's member, or state none there: the file number is
-        // then the only identifier it states of its own.
+        // then the only identifier it states of its own. A conflicting member still counts against its uniqueness.
         var fileNumber = NormalizeFileNumber(issuerFileNumber);
         var byFileNumber = registrants
             .Members.Where(member =>
                 fileNumber != null
-                && member.Ciks.All(cik => cik == registrants.FilerCik)
                 && member.FileNumbers.Any(number => NormalizeFileNumber(number) == fileNumber)
             )
             .ToList();
-        if (byFileNumber.Count > 0)
-            return CoRegistrant(byFileNumber);
+        if (byFileNumber.Any(member => member.Ciks.All(cik => cik == registrants.FilerCik)))
+            return CoRegistrant(byFileNumber.Count == 1 ? byFileNumber : []);
         return sharedWithAnotherIssuer ? CoRegistrant([]) : Claim(FilingRegistrantRole.Unresolved);
     }
 
@@ -128,7 +127,7 @@ public static class RegistrantOwnership
         );
 
     // EDGAR pads a file number's parts with zeros where a cover may not: 001-03672 and 1-3672 are one registration.
-    private static string NormalizeFileNumber(string fileNumber) =>
+    internal static string NormalizeFileNumber(string fileNumber) =>
         string.IsNullOrWhiteSpace(fileNumber)
             ? null
             : string.Join('-', fileNumber.Trim().Split('-').Select(part => part.TrimStart('0')));

@@ -34,8 +34,13 @@ internal sealed class CoverRegistrants
         HashSet<string> filerFileNumbers,
         Dictionary<string, HashSet<string>> memberCiks,
         Dictionary<string, HashSet<string>> memberFileNumbers
-    ) =>
-        new()
+    )
+    {
+        var filerNumbers = filerFileNumbers
+            .Select(RegistrantOwnership.NormalizeFileNumber)
+            .ToHashSet(StringComparer.Ordinal);
+        // Padding does not make the filer's number evidence for a second registrant.
+        return new()
         {
             FilerCik = filerCik,
             Members = memberCiks
@@ -48,12 +53,15 @@ internal sealed class CoverRegistrants
                         .Order(StringComparer.Ordinal)
                         .ToList(),
                     FileNumbers = (memberFileNumbers.GetValueOrDefault(member) ?? [])
-                        .Except(filerFileNumbers)
+                        .Where(number =>
+                            !filerNumbers.Contains(RegistrantOwnership.NormalizeFileNumber(number))
+                        )
                         .Order(StringComparer.Ordinal)
                         .ToList(),
                 })
                 .ToList(),
         };
+    }
 
     public CoverRegistrantSet ToSet() =>
         new()

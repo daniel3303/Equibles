@@ -72,10 +72,29 @@ public class FiscalCalendarEvidenceReader(
                 && f.PeriodEnd <= f.PeriodStart.AddDays(380)
                 && annualDates.Contains(f.PeriodEnd)
             )
-            .Select(f => new { f.PeriodStart, f.PeriodEnd })
+            .Select(f => new
+            {
+                f.PeriodStart,
+                f.PeriodEnd,
+                CompanyFactsAccession = f.Source == FinancialFactSource.CompanyFacts
+                && f.Form == DocumentType.TenK
+                    ? f.AccessionNumber
+                    : null,
+            })
             .Distinct()
             .ToListAsync(cancellationToken);
+        // A stored Company Facts span is subject to the same cover verdict as an incoming one, even before cleanup.
+        var ownership = await new CompanyFactsOwnership(scopeFactory).Read(
+            stock,
+            stored
+                .Select(f => f.CompanyFactsAccession)
+                .Where(accession => accession != null)
+                .Distinct(StringComparer.Ordinal)
+                .ToList(),
+            cancellationToken
+        );
         var reportedAnnualPeriods = stored
+            .Where(f => !ownership.Withholds(f.CompanyFactsAccession))
             .Select(f => (Start: f.PeriodStart, End: f.PeriodEnd))
             .Concat(
                 incomingAnnualPeriods.Where(p =>
