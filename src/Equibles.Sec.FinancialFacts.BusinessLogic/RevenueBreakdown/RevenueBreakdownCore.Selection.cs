@@ -227,7 +227,9 @@ public static partial class RevenueBreakdownCore
             .OrderBy(member => member.Key, StringComparer.Ordinal)
             .Select(member =>
             {
-                var ordered = OrderRows(member).ToList();
+                // A restatement supersedes every older basis and concept for this member and span.
+                var latest = member.Max(row => row.FiledDate);
+                var ordered = OrderRows(member.Where(row => row.FiledDate == latest)).ToList();
                 var fallback = ordered[0];
                 if (!selectBasis || fallback.IsOperatingSegmentsQualified == null)
                 {

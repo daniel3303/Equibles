@@ -37,6 +37,141 @@ public class RevenueBreakdownColumnBasisTests
         }
     }
 
+    [Theory]
+    [InlineData(3)]
+    [InlineData(0)]
+    public void BuildAxisSeries_NewerAxonAmountWinsBeforeBareFallbackOrConceptRank(int olderRank)
+    {
+        const string member = "axon:SoftwareAndSensorsSegmentMember";
+        var newer = new DateOnly(2026, 2, 25);
+        var rows = new List<DimensionalRevenueRow>
+        {
+            Row(
+                2024,
+                new DateOnly(2025, 5, 7),
+                "USD",
+                Segments[0],
+                member,
+                1_263_853_000m,
+                false
+            ) with
+            {
+                ConceptRank = olderRank,
+            },
+            Row(2024, newer, "USD", Segments[0], member, 861_234_000m, true) with
+            {
+                ConceptRank = 3,
+            },
+        };
+
+        foreach (var order in Orders(rows))
+        {
+            var selected = RevenueBreakdownCore
+                .SelectAxisRows(order, Segments, null)
+                .Rows.Should()
+                .ContainSingle()
+                .Which;
+            selected.Should().Be(rows[1]);
+            Build(order, null).Members.Single().Values.Should().Equal(861_234_000m);
+        }
+    }
+
+    [Fact]
+    public void BuildAxisSeries_NewerGBasisCannotBeReplacedByABareVoteFromAnotherYear()
+    {
+        const string data = "g:DataTechAIMember";
+        const string operations = "g:DigitalOperationsMember";
+        var older = new DateOnly(2023, 3, 1);
+        var newer = new DateOnly(2025, 3, 3);
+        // An independent test period establishes a bare vote for the column ladder.
+        var anchor = Pairs(
+            2023,
+            newer,
+            "USD",
+            Segments[0],
+            (data, 1_959_889_000m, 2_049_442_000m),
+            (operations, 2_411_283_000m, 2_800_000_000m)
+        );
+        List<DimensionalRevenueRow> rows =
+        [
+            .. anchor,
+            Row(2022, older, "USD", Segments[0], data, 1_959_889_000m, false),
+            Row(2022, older, "USD", Segments[0], operations, 2_411_283_000m, false),
+            Row(2022, newer, "USD", Segments[0], data, 2_049_442_000m, true),
+            Row(2022, newer, "USD", Segments[0], operations, 2_321_730_000m, true),
+        ];
+        var totals = Totals(Total(2023, "USD", 4_371_172_000m));
+        foreach (var order in Orders(rows))
+        {
+            var series = Build(order, totals);
+            series
+                .Members.Single(member => member.Member == data)
+                .Values.Should()
+                .Equal(2_049_442_000m, 1_959_889_000m);
+            series
+                .Members.Single(member => member.Member == operations)
+                .Values.Should()
+                .Equal(2_321_730_000m, 2_411_283_000m);
+            series
+                .Members.Should()
+                .OnlyContain(member =>
+                    member.QualifiedByPeriod[0] == true && member.QualifiedByPeriod[1] == false
+                );
+        }
+    }
+
+    [Fact]
+    public void BuildAxisSeries_AVOReconciliationCannotReviveAnOlderFiling()
+    {
+        var older = new DateOnly(2024, 12, 19);
+        var newer = new DateOnly(2026, 12, 17);
+        var start = new DateOnly(2023, 11, 1);
+        var end = new DateOnly(2024, 10, 31);
+        var earlierSource = new Guid("fd785aec-d458-45c1-8c37-6592bf1605b6");
+        var laterSource = new Guid("278ae19e-a7f1-4082-8cf9-ee87cc511990");
+        const string farming = "avo:InternationalFarmingMember";
+        const string blueberry = "avo:BlueberryMember";
+        const string marketing = "avo:MarketingAndDistributionMember";
+        const string prepared = "avo:PreparedFoodsMember";
+        var rows = new List<DimensionalRevenueRow>
+        {
+            Avo(older, farming, 6_400_000m, false),
+            Avo(older, blueberry, 75_700_000m, false),
+            Avo(older, marketing, 1_152_600_000m, false),
+            Avo(newer, farming, 64_900_000m, true),
+            Avo(newer, blueberry, 75_700_000m, true),
+            Avo(newer, marketing, 1_152_600_000m, true),
+            Avo(newer, prepared, 0m, true),
+        };
+        var totals = Totals(
+            new ConsolidatedRevenueRow(start, end, "USD", 1_234_700_000m, older, 3)
+        );
+
+        foreach (var order in Orders(rows))
+        {
+            var series = Build(order, totals);
+            series
+                .Members.Single(member => member.Member == farming)
+                .Values.Should()
+                .Equal(64_900_000m);
+            var sameAmount = series.Members.Single(member => member.Member == blueberry);
+            sameAmount.Values.Should().Equal(75_700_000m);
+            sameAmount.DocumentIdsByPeriod.Single().Should().Equal(laterSource);
+            series.Members.Single(member => member.Member == prepared).Values.Should().Equal(0m);
+            var selected = RevenueBreakdownCore.SelectAxisRows(order, Segments, null, totals).Rows;
+            selected.Should().OnlyContain(row => row.FiledDate == newer);
+        }
+
+        DimensionalRevenueRow Avo(DateOnly filed, string member, decimal amount, bool qualified) =>
+            Row(2024, filed, "USD", Segments[0], member, amount, qualified) with
+            {
+                PeriodStart = start,
+                PeriodEnd = end,
+                ConceptRank = 3,
+                DocumentIds = [filed == newer ? laterSource : earlierSource],
+            };
+    }
+
     [Fact]
     public void BuildAxisSeries_OneDirectDecision_InheritsItAndCarriesUnamendedMembers()
     {
@@ -60,6 +195,18 @@ public class RevenueBreakdownColumnBasisTests
             .Should()
             .OnlyContain(value => value == true);
         series.Members.Sum(member => member.Values[1]).Should().Be(6111m);
+        var selected = RevenueBreakdownCore
+            .SelectAxisRows(
+                [.. ema, .. comparative],
+                Segments,
+                null,
+                Totals(Total(2019, "CAD", 6111m))
+            )
+            .Rows;
+        selected
+            .Count(row => row.PeriodEnd == End(2020) && row.FiledDate == ema[0].FiledDate)
+            .Should()
+            .Be(4);
     }
 
     [Fact]
