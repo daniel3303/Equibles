@@ -933,11 +933,20 @@ public class StockTabService
                 statementLines,
                 conceptIdByKey
             );
+            var cashFlowIds = OperatingCashFlowQuarterEvidence.ConceptIds(conceptIdByKey);
             facts = StatementQuarterDerivation
                 .AppendDerived(
                     facts,
                     rejectNegativeConceptIds,
-                    OperatingCashFlowQuarterEvidence.ConceptIds(conceptIdByKey)
+                    cashFlowIds,
+                    await OperatingCashFlowQuarterFacts.NextYearWitnesses(
+                        _financialFactRepository,
+                        stock.Id,
+                        cashFlowIds,
+                        fiscalYear,
+                        fiscalPeriod,
+                        facts
+                    )
                 )
                 .ToList();
         }

@@ -42,4 +42,39 @@ public static class OperatingCashFlowQuarterFacts
             .WithoutRefused(facts)
             .ToList();
     }
+
+    /// <summary>
+    /// What the next fiscal year's filings say of a second quarter held in the one fiscal year a
+    /// statement loads: their comparatives carry that year's label. Read only where a quarter is held
+    /// and nothing loaded proves it.
+    /// </summary>
+    public static async Task<List<FinancialFact>> NextYearWitnesses(
+        FinancialFactRepository financialFactRepository,
+        Guid issuerId,
+        IReadOnlySet<Guid> conceptIds,
+        int fiscalYear,
+        SecFiscalPeriod period,
+        IReadOnlyCollection<FinancialFact> facts,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (period != SecFiscalPeriod.Q2 || conceptIds.Count == 0)
+            return [];
+        var held = OperatingCashFlowQuarterEvidence.Read(facts, conceptIds).UnansweredEnds;
+        if (held.Count == 0)
+            return [];
+
+        var lastHeld = held.Max();
+        var ids = conceptIds.ToList();
+        return await financialFactRepository
+            .GetConsolidatedByIssuerIds([issuerId])
+            .Where(f =>
+                ids.Contains(f.FinancialConceptId)
+                && f.FiscalYear == fiscalYear + 1
+                && (f.FiscalPeriod == SecFiscalPeriod.Q1 || f.FiscalPeriod == SecFiscalPeriod.Q2)
+                && f.PeriodType == FactPeriodType.Duration
+                && f.PeriodEnd <= lastHeld
+            )
+            .ToListAsync(cancellationToken);
+    }
 }

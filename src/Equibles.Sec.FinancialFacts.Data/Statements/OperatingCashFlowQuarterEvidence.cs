@@ -3,7 +3,10 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 
 namespace Equibles.Sec.FinancialFacts.Data.Statements;
 
-/// <summary>Judges the standalone Q2 when a tagged operating cash-flow filing repeats its H1 there.</summary>
+/// <summary>
+/// Judges the standalone Q2 when a tagged operating cash-flow filing repeats its H1 there, also where
+/// one of the two is the other rounded.
+/// </summary>
 public sealed class OperatingCashFlowQuarterEvidence
 {
     private static readonly IReadOnlyList<FinancialConceptAliases.ConceptRef> Concepts =
@@ -13,10 +16,24 @@ public sealed class OperatingCashFlowQuarterEvidence
     private readonly List<FinancialFact> _echoes = [];
     private readonly List<FinancialFact> _replacements = [];
 
+    // Older standalone quarters their own filing proves, which a later repeated half-year leaves standing.
+    private readonly List<FinancialFact> _supported = [];
+
     private OperatingCashFlowQuarterEvidence(IReadOnlySet<Guid> conceptIds) =>
         _conceptIds = conceptIds;
 
     public IReadOnlyList<FinancialFact> Replacements => _replacements;
+
+    /// <summary>The held quarters nothing read here proves, which another filing may still answer.</summary>
+    public IReadOnlyCollection<DateOnly> UnansweredEnds =>
+        _echoes
+            .Select(echo => echo.PeriodEnd)
+            .Except(_replacements.Concat(_supported).Select(quarter => quarter.PeriodEnd))
+            .ToList();
+
+    /// <summary>Whether a filed figure is the half-year's amount reported under its second quarter.</summary>
+    public bool IsRepeatedHalfYear(FinancialFact fact) =>
+        _echoes.Any(echo => SameFiledFigure(echo, fact));
 
     public static HashSet<Guid> ConceptIds(
         IEnumerable<KeyValuePair<(FactTaxonomy Taxonomy, string Tag), Guid>> concepts
@@ -94,22 +111,29 @@ public sealed class OperatingCashFlowQuarterEvidence
     {
         if (candidate.PeriodType != FactPeriodType.Duration || !SameAliasScope(candidate, echo))
             return false;
-        if (candidate.PeriodStart == echo.PeriodStart && candidate.PeriodEnd == echo.PeriodEnd)
-        {
-            // A generic remainder under another tag can be another cash-flow scope.
-            return StatementQuarterDerivation.IsDerived(candidate)
-                || (
-                    Scope(candidate) == Scope(echo)
-                    && (
-                        !IsTaggedFlow(candidate)
-                        || candidate.FiledDate < echo.FiledDate
-                        || SameFiling(candidate, echo)
-                    )
-                );
-        }
+        if (candidate.PeriodStart != echo.PeriodStart || candidate.PeriodEnd != echo.PeriodEnd)
+            return false;
+        if (_supported.Any(quarter => SameFiledFigure(quarter, candidate)))
+            return false;
 
-        return false;
+        // A generic remainder under another tag can be another cash-flow scope.
+        return StatementQuarterDerivation.IsDerived(candidate)
+            || (
+                Scope(candidate) == Scope(echo)
+                && (
+                    !IsTaggedFlow(candidate)
+                    || candidate.FiledDate < echo.FiledDate
+                    || SameFiling(candidate, echo)
+                )
+            );
     }
+
+    private static bool SameFiledFigure(FinancialFact left, FinancialFact right) =>
+        Scope(left) == Scope(right)
+        && left.PeriodStart == right.PeriodStart
+        && left.PeriodEnd == right.PeriodEnd
+        && left.Value == right.Value
+        && SameFiling(left, right);
 
     private bool SameAliasScope(FinancialFact candidate, FinancialFact echo) =>
         _conceptIds.Contains(candidate.FinancialConceptId)
@@ -137,7 +161,7 @@ public sealed class OperatingCashFlowQuarterEvidence
         )
         {
             var sameFiling = halfYears.Where(h => SameFiling(h, quarter)).ToList();
-            if (sameFiling.Count != 1 || sameFiling[0].Value != quarter.Value)
+            if (sameFiling.Count != 1 || !IsOneAmount(sameFiling[0], quarter))
                 continue;
 
             var halfYear = sameFiling[0];
@@ -156,20 +180,46 @@ public sealed class OperatingCashFlowQuarterEvidence
         if (echoes.Count == 0)
             return;
 
-        // A later standalone disclosure can answer the quarter. An older version of the same context
-        // cannot silently take over after a filing calls that context's meaning into question.
-        _echoes.AddRange(echoes.Select(echo => echo.Quarter));
+        // A later standalone disclosure can answer the quarter, unless it states the repeated amount
+        // again: without its half-year beside it that proves nothing new. An older version of the same
+        // context cannot silently take over after a filing calls that context's meaning into question.
         var last = echoes[0];
-        if (
-            ordered.Any(q =>
+        var repeated = echoes.Select(echo => echo.Quarter).ToList();
+        repeated.AddRange(
+            ordered.Where(q =>
                 q.FiledDate >= last.Quarter.FiledDate
                 && !echoes.Any(echo => SameFiling(echo.Quarter, q))
+                && IsOneAmount(q, last.HalfYear)
+            )
+        );
+        _echoes.AddRange(repeated);
+        var lastRepeated = repeated.Max(q => q.FiledDate);
+        if (
+            ordered.Any(q =>
+                q.FiledDate >= lastRepeated && !repeated.Any(echo => SameFiling(echo, q))
             )
         )
             return;
 
         var priorVersions = firstQuarters[(last.HalfYear.PeriodStart, last.Prior.PeriodEnd)];
         var halves = halfYears.ToList();
+        // An older quarter that adds up to its own filing's half-year is proved by that filing, as long as
+        // neither that half-year nor the first quarter was changed since.
+        var supported = ordered
+            .Where(q =>
+                q.FiledDate < lastRepeated
+                && !repeated.Any(echo => SameFiling(echo, q))
+                && priorVersions.All(prior => prior.Value == last.Prior.Value)
+                && halves.Where(h => SameFiling(h, q)).ToList() is [var own]
+                && IsOneAmount(own, last.HalfYear)
+                && AddsUp(last.Prior, q, own)
+            )
+            .ToList();
+        if (supported.Count > 0)
+        {
+            _supported.AddRange(supported);
+            return;
+        }
         var witness = NewestFirst(
                 halves.Where(h =>
                     h.PeriodStart == last.HalfYear.PeriodStart
@@ -226,6 +276,32 @@ public sealed class OperatingCashFlowQuarterEvidence
                 WorkedOutFrom = [witness, firstQuarter],
             }
         );
+    }
+
+    // Two figures one filing can state for one amount: equal, or apart by no more than the coarser one's rounding.
+    private static bool IsOneAmount(FinancialFact left, FinancialFact right) =>
+        left.Value == right.Value
+        || StatedHalfUnit(left) is { } leftRounding
+            && StatedHalfUnit(right) is { } rightRounding
+            && Math.Abs(left.Value - right.Value) <= Math.Max(leftRounding, rightRounding);
+
+    private static bool AddsUp(FinancialFact first, FinancialFact second, FinancialFact total) =>
+        StatedHalfUnit(first) is { } firstRounding
+        && StatedHalfUnit(second) is { } secondRounding
+        && StatedHalfUnit(total) is { } totalRounding
+        && Math.Abs(total.Value - first.Value - second.Value)
+            <= firstRounding + secondRounding + totalRounding;
+
+    // The trailing zeros of 40,000,000 allow a rounding of five million, far wider than filers use, so a
+    // rounding read from them keeps at least two digits of the figure.
+    private static decimal? StatedHalfUnit(FinancialFact fact)
+    {
+        if (HalfUnit(fact) is not { } rounding || fact.Decimals != null)
+            return HalfUnit(fact);
+        var secondDigit = 1m;
+        while (secondDigit <= Math.Abs(fact.Value) / 100m)
+            secondDigit *= 10m;
+        return Math.Min(rounding, secondDigit / 2m);
     }
 
     private static bool Contradicts(

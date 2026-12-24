@@ -145,6 +145,57 @@ public class OperatingCashFlowQuarterEvidenceTests
                 null,
                 null
             },
+            // The quarter is the half-year rounded, or the other way round.
+            {
+                "2019-01-01 2019-03-31 2019-06-30",
+                -45_829_000,
+                -91_995_000,
+                -92_000_000,
+                "2019-05-08",
+                "2019-08-08",
+                "2020-07-30",
+                -46_166_000
+            },
+            {
+                "2022-01-01 2022-03-31 2022-06-30",
+                -16_862_000,
+                -35_529_000,
+                -35_500_000,
+                "2022-05-05",
+                "2022-08-12",
+                "2023-08-03",
+                -18_667_000
+            },
+            {
+                "2019-01-01 2019-03-31 2019-06-30",
+                -25_187_000,
+                -39_961_000,
+                -40_000_000,
+                "2020-05-07",
+                "2020-08-10",
+                "2019-09-05",
+                -14_774_000
+            },
+            {
+                "2020-01-01 2020-03-31 2020-06-30",
+                -71_812_000,
+                -126_920_000,
+                -126_900_000,
+                "2020-05-11",
+                "2020-07-30",
+                null,
+                null
+            },
+            {
+                "2023-01-01 2023-03-31 2023-06-30",
+                -5_105_000,
+                -8_761_000,
+                -8_800_000,
+                "2023-05-04",
+                "2023-08-03",
+                null,
+                null
+            },
             // The quarter is a figure of its own, also where the half-year beside it does not add up.
             {
                 "2016-01-01 2016-03-31 2016-06-30",
@@ -341,6 +392,68 @@ public class OperatingCashFlowQuarterEvidenceTests
         var comparative = Row(earlier.PeriodStart, earlier.PeriodEnd, earlier.Value, AugustFiling);
 
         Normalize(q1, h1, echo, earlier, comparative).Should().Equal(q1, h1, earlier);
+    }
+
+    // The trailing zeros of 40,000,000 alone would allow a rounding of five million.
+    [Fact]
+    public void AppendDerived_RoundQuarterApartFromTheHalfYear_IsKept()
+    {
+        var q1 = Row(YearStart, March, -12_000_000m, MayFiling);
+        var h1 = Row(YearStart, June, 36_000_000m, AugustFiling);
+        var q2 = Row(April, June, 40_000_000m, AugustFiling);
+        q1.Decimals = h1.Decimals = q2.Decimals = null;
+
+        Normalize(q1, h1, q2).Should().Contain(q2);
+    }
+
+    [Theory]
+    [InlineData(2022)]
+    [InlineData(2023)]
+    public void AppendDerived_LaterFilingRepeatsTheHalfYear_KeepsTheQuarterItsOwnFilingProves(
+        int comparativeLabel
+    )
+    {
+        var q1 = Row(YearStart, March, 6_000m, MayFiling);
+        var h1 = Row(YearStart, June, 44_000m, AugustFiling);
+        var original = Row(April, June, 38_000m, AugustFiling);
+        var laterH1 = Row(YearStart, June, 44_000m, ComparativeFiling);
+        var echo = Row(April, June, 44_000m, ComparativeFiling);
+        laterH1.FiscalYear = echo.FiscalYear = comparativeLabel;
+
+        Normalize(q1, h1, original, laterH1, echo).Should().Equal(q1, h1, original, laterH1);
+    }
+
+    [Theory]
+    [InlineData("first quarter")]
+    [InlineData("half-year")]
+    public void AppendDerived_LaterFilingRepeatsAChangedBasis_WithholdsTheOlderQuarterToo(
+        string changed
+    )
+    {
+        var q1 = Row(YearStart, March, 6_000m, MayFiling);
+        var h1 = Row(YearStart, June, 44_000m, AugustFiling);
+        var original = Row(April, June, 38_000m, AugustFiling);
+        var amount = changed == "half-year" ? 50_000m : 44_000m;
+        var laterH1 = Row(YearStart, June, amount, ComparativeFiling);
+        var echo = Row(April, June, amount, ComparativeFiling);
+        var facts = new List<FinancialFact> { q1, h1, original, laterH1, echo };
+        if (changed == "first quarter")
+            facts.Add(Row(YearStart, March, 4_000m, MayFiling.AddYears(1)));
+
+        Normalize([.. facts]).Should().NotContain(f => f.PeriodStart == April);
+    }
+
+    [Fact]
+    public void AppendDerived_LaterFilingRepeatsOnlyTheQuarter_StaysWithheld()
+    {
+        var q1 = Row(YearStart, March, 6_000m, MayFiling);
+        var h1 = Row(YearStart, June, 44_000m, AugustFiling);
+        var echo = Row(April, June, 44_000m, AugustFiling);
+        var again = Row(April, June, 44_000m, ComparativeFiling);
+        var distinct = Row(April, June, 38_000m, ComparativeFiling);
+
+        Normalize(q1, h1, echo, again).Should().Equal(q1, h1);
+        Normalize(q1, h1, echo, distinct).Should().Equal(q1, h1, distinct);
     }
 
     private IReadOnlyList<FinancialFact> Normalize(params FinancialFact[] facts) =>
