@@ -77,19 +77,25 @@ public static class FourthQuarterProof
         var reports = asFirstFiled
             ? filed.Concat(laterReports ?? []).Select(f => new FiledFactVersion(f)).ToList()
             : null;
-        return concepts
-            .Select(concept =>
-                ReadUnder(
-                    year,
-                    quarters,
-                    filed
-                        .Where(f => f.FinancialConceptId == concept)
-                        .Select(f => new FiledFactVersion(f))
-                        .ToList(),
-                    reports
-                )
-            )
-            .FirstOrDefault(reading => reading != null);
+        FourthQuarterReading plain = null;
+        foreach (var concept in concepts)
+        {
+            var (reading, decides) = ReadUnder(
+                year,
+                quarters,
+                filed
+                    .Where(f => f.FinancialConceptId == concept)
+                    .Select(f => new FiledFactVersion(f))
+                    .ToList(),
+                reports
+            );
+            if (decides)
+                return reading;
+            plain ??= reading;
+            if (plain != null && reports == null)
+                return plain;
+        }
+        return plain;
     }
 
     /// <summary>
@@ -125,8 +131,9 @@ public static class FourthQuarterProof
             );
     }
 
-    // reports is null for a reader that keeps a restated year's quarter withheld.
-    private static FourthQuarterReading ReadUnder(
+    // reports is null for a reader that keeps a restated year's quarter withheld. A concept that shows the
+    // year restated decides over one that agrees on all four figures but states the year only once restated.
+    private static (FourthQuarterReading Reading, bool Decides) ReadUnder(
         FinancialFact year,
         IReadOnlyList<FinancialFact> quarters,
         List<FiledFactVersion> versions,
@@ -142,13 +149,20 @@ public static class FourthQuarterProof
                 reports
             );
             if (judged.IsAsFirstFiled)
-                return new FourthQuarterReading(judged.Year.Fact, judged);
+                return (new FourthQuarterReading(judged.Year.Fact, judged), true);
             if (judged.IsWithheld)
-                return null;
+                return (null, true);
+            if (
+                judged.Outcome
+                    is FirstFiledOutcome.QuartersRestated
+                        or FirstFiledOutcome.QuartersStandWithRestatement
+                && Prove(year, quarters, versions) is { } restated
+            )
+                return (new FourthQuarterReading(restated), true);
         }
         return Prove(year, quarters, versions) is { } witness
-            ? new FourthQuarterReading(witness)
-            : null;
+            ? (new FourthQuarterReading(witness), false)
+            : (null, false);
     }
 
     private static FinancialFact Prove(

@@ -519,6 +519,8 @@ public class FinancialStatementTools
             facts = ownersProfitSign.Facts;
         }
 
+        // Concepts that may not take the revenue line's place where its own quarter is withheld.
+        var refusedRevenue = new HashSet<Guid>();
         // A half-year is read from the figures as filed, before a quarter is worked out from them.
         List<FinancialFact> halfYearFacts = [];
         if (statementType != FinancialStatementType.BalanceSheet)
@@ -567,7 +569,8 @@ public class FinancialStatementTools
                             stock,
                             selectedYear + 1,
                             asFirstFiledConceptIds
-                        )
+                        ),
+                    refusedRevenue
                 );
             }
         }
@@ -703,13 +706,19 @@ public class FinancialStatementTools
             }
         }
 
+        var forRevenue =
+            refusedRevenue.Count == 0
+                ? latestByConcept
+                : latestByConcept
+                    .Where(entry => !refusedRevenue.Contains(entry.Key))
+                    .ToDictionary(entry => entry.Key, entry => entry.Value);
         var selected = statementLines
             .Select(line =>
             {
                 var (concept, fact) = StatementLineFacts.PickConceptFact(
                     line,
                     conceptIdByKey,
-                    latestByConcept,
+                    BankTopLine.IsRevenue(line.Concepts) ? forRevenue : latestByConcept,
                     operatingCostsClaimant,
                     derivedOperatingIncomeRounding
                 );

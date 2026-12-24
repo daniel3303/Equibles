@@ -26,6 +26,7 @@ public static class StatementFourthQuarter
     /// <param name="fiscalYear">The fiscal stamp of the requested year.</param>
     /// <param name="asFirstFiledConceptIds">Concepts whose quarter is read as first filed where a later annual report restates the year without its quarters (<see cref="FirstFiledFourthQuarter"/>); null or empty keeps it withheld.</param>
     /// <param name="laterReports">Those concepts' figures under the next fiscal stamp, which show a report to be a later year's.</param>
+    /// <param name="refusedStandIns">Filled with the concepts that may not stand in for the line whose preferred one the first-filed reading withholds: they state its year at another figure, so they measure a part of it. A line that names such a concept as its own keeps it.</param>
     public static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlyCollection<FinancialFact> annualEvidence,
@@ -35,7 +36,8 @@ public static class StatementFourthQuarter
         IReadOnlySet<Guid> rejectNegativeConceptIds,
         int fiscalYear,
         IReadOnlySet<Guid> asFirstFiledConceptIds = null,
-        IReadOnlyCollection<FinancialFact> laterReports = null
+        IReadOnlyCollection<FinancialFact> laterReports = null,
+        ISet<Guid> refusedStandIns = null
     )
     {
         var own = facts.Where(f => f.FiscalYear == fiscalYear).ToList();
@@ -78,25 +80,48 @@ public static class StatementFourthQuarter
             )
             // A reported fourth quarter of a line wins over a worked-out one, whatever the
             // priority of the tags.
-            .Where(concepts => !concepts.Any(reportedFourth.Contains));
-        result.AddRange(
-            lineConcepts
-                .SelectMany(c => c)
-                .Distinct()
-                .Select(conceptId =>
-                    Derive(
-                        conceptId,
-                        years[conceptId],
-                        own,
-                        vintages,
-                        rejectNegativeConceptIds?.Contains(conceptId) == true,
-                        asFirstFiledConceptIds?.Contains(conceptId) == true,
-                        laterReports
+            .Where(concepts => !concepts.Any(reportedFourth.Contains))
+            .ToList();
+        FinancialFact Work(Guid conceptId, bool asFirstFiled) =>
+            Derive(
+                conceptId,
+                years[conceptId],
+                own,
+                vintages,
+                rejectNegativeConceptIds?.Contains(conceptId) == true,
+                asFirstFiled,
+                laterReports
+            );
+        bool IsAsked(Guid conceptId) => asFirstFiledConceptIds?.Contains(conceptId) == true;
+        var derived = lineConcepts
+            .SelectMany(c => c)
+            .Distinct()
+            .Select(conceptId => Work(conceptId, IsAsked(conceptId)))
+            .Where(fact => fact != null)
+            .ToList();
+        result.AddRange(derived);
+        if (refusedStandIns == null)
+            return result;
+
+        var workedOut = derived.Select(f => f.FinancialConceptId).ToHashSet();
+        foreach (var concepts in lineConcepts.Where(concepts => concepts.All(IsAsked)))
+        {
+            var withheld = concepts
+                .TakeWhile(conceptId => !workedOut.Contains(conceptId))
+                .FirstOrDefault(conceptId => Work(conceptId, false) != null);
+            if (withheld != Guid.Empty)
+                refusedStandIns.UnionWith(
+                    concepts.Where(conceptId =>
+                        workedOut.Contains(conceptId) && YearOf(conceptId) != YearOf(withheld)
                     )
-                )
-                .Where(derived => derived != null)
-        );
+                );
+        }
         return result;
+
+        decimal? YearOf(Guid conceptId) =>
+            StatementLineFacts
+                .PickCurrentlyReported(years[conceptId], SecFiscalPeriod.FullYear)
+                ?.Value;
     }
 
     private static FinancialFact Derive(

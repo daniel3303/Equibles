@@ -263,6 +263,22 @@ public class FirstFiledFourthQuarterTests
         Answer(stated, asFirstFiled: true).Should().Be("-");
     }
 
+    // The shown tag states the year only once restated; the old tag, which agrees on all four figures shown,
+    // states it at 1,000 first.
+    [Theory]
+    [InlineData(false, "200")]
+    [InlineData(true, "300*")]
+    public void Append_AnotherTagShowsTheYearRestated_Decides(bool asFirstFiled, string expected)
+    {
+        var stated = Read(Quarters + Next + "FY24 900 2026-02-20");
+        var old = Read(Quarters + Original + "FY24 900 2026-02-20");
+        var oldTag = Guid.NewGuid();
+        old.ForEach(f => f.FinancialConceptId = oldTag);
+        stated.AddRange(old);
+
+        Answer(stated, asFirstFiled).Should().Be(expected);
+    }
+
     // The two reports carry one fiscal stamp each; the next year's, held apart, shows the earliest to be
     // a later year's report.
     [Fact]

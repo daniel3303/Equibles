@@ -164,6 +164,68 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             .NotContain("as first filed");
     }
 
+    // The total's own report is not on record, so its quarter is withheld. A tag stating the year at another
+    // figure is a part of it and must not take the line; one stating the same year may.
+    [Theory]
+    [InlineData(40, null)]
+    [InlineData(90, 20)]
+    public async Task Statement_TheTotalIsWithheld_OnlyATagOfTheSameYearStandsIn(
+        int otherYear,
+        int? shown
+    )
+    {
+        var issuer = Issuer("PART");
+        SeedQuarters(issuer, _revenue, 2023);
+        Year(issuer, _revenue, 100m, 2023, "2025-02-14");
+        Year(issuer, _revenue, 110m, 2024, "2025-02-14");
+        Year(issuer, _revenue, 90m, 2023, "2026-02-14");
+        Year(issuer, _revenue, 90m, 2023, "2027-02-14");
+        var other = Concept("RealEstateRevenueNet");
+        SeedQuarters(issuer, other, 2023, share: otherYear == 40 ? 0.5m : 1m);
+        Year(issuer, other, otherYear, 2023, "2026-02-14");
+        await _db.SaveChangesAsync();
+
+        (await RevenueLine("PART", optedIn: false)).Value.Should().Be(20_000_000m);
+        (await RevenueLine("PART", optedIn: true))?.Value.Should().Be(shown * 1_000_000m);
+        ((await RevenueLine("PART", optedIn: true)) == null).Should().Be(shown == null);
+    }
+
+    // The filing states the quarter's interest and other income, whose sum is a stated quarter.
+    [Fact]
+    public async Task Statement_ThePartsStateTheQuarter_KeepsTheirSum()
+    {
+        await SeedRestatedYear();
+        var issuer = await _db.Set<EquityIssuer>().SingleAsync();
+        foreach (var tag in new[] { "InterestIncomeExpenseNet", "NoninterestIncome" })
+        {
+            Fact(
+                issuer,
+                Concept(tag),
+                14m,
+                "2023-10-01",
+                "2023-12-31",
+                SecFiscalPeriod.Q4,
+                "2024-02-14",
+                DocumentType.TenK
+            );
+        }
+        await _db.SaveChangesAsync();
+
+        (await RevenueLine("MOVE", optedIn: true))
+            .Should()
+            .Match<FinancialFactCaptureRow>(row => row.Value == 28_000_000m && !row.AsFirstFiled);
+    }
+
+    private async Task<FinancialFactCaptureRow> RevenueLine(string ticker, bool optedIn)
+    {
+        using var captured = McpResultCapture.Begin();
+        await Statements(optedIn).GetFinancialStatement(ticker, "income", 2023, "Q4");
+        return captured
+            .Get<FinancialStatementCapture>()
+            ?.Lines.SingleOrDefault(line => line.Concept == "revenue")
+            ?.Fact;
+    }
+
     private async Task SeedRestatedYear()
     {
         var issuer = Issuer("MOVE");
@@ -178,7 +240,12 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
         await _db.SaveChangesAsync();
     }
 
-    private void SeedQuarters(EquityIssuer issuer, FinancialConcept concept, int year)
+    private void SeedQuarters(
+        EquityIssuer issuer,
+        FinancialConcept concept,
+        int year,
+        decimal share = 1m
+    )
     {
         foreach (
             var (value, start, end, period, filed) in new[]
@@ -192,7 +259,7 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             Fact(
                 issuer,
                 concept,
-                value,
+                value * share,
                 $"{year}-{start}",
                 $"{year}-{end}",
                 period,
