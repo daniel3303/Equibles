@@ -398,6 +398,84 @@ public class PerShareScaleTests
             );
     }
 
+    // LSL's FY2024 report files 36.9 pence under a unit of pounds, and its FY2023 report 0.369.
+    [Theory]
+    [InlineData("0.369", PrintedPerShareUnit.Minor, "Silent", "OtherFilingAndPrintedUnit")]
+    [InlineData("0.369", PrintedPerShareUnit.None, "RefutesScale", "OtherFilingAndOwnProduct")]
+    // Never one proof alone: a share consolidation leaves the same pair, and most correct figures are printed in pence.
+    [InlineData("0.369", PrintedPerShareUnit.None, "Silent", "LeftAsFiled")]
+    [InlineData(null, PrintedPerShareUnit.Minor, "RefutesScale", "LeftAsFiled")]
+    // The page or the profit says the larger figure is the right one.
+    [InlineData("0.369", PrintedPerShareUnit.Main, "RefutesScale", "LeftAsFiled")]
+    [InlineData("0.369", PrintedPerShareUnit.Minor, "ConfirmsFigure", "LeftAsFiled")]
+    // Only the same digits.
+    [InlineData("0.37", PrintedPerShareUnit.Minor, "Silent", "LeftAsFiled")]
+    [InlineData("-0.369", PrintedPerShareUnit.Minor, "Silent", "LeftAsFiled")]
+    public void Judge_FigureInPence_TakesTwoProofs(
+        string other,
+        PrintedPerShareUnit printed,
+        string product,
+        string expected
+    )
+    {
+        PerShareScaleWitness[] witnesses =
+            other == null ? [] : [Witness(decimal.Parse(other, CultureInfo.InvariantCulture))];
+        var candidate = Candidate(36.9m, 2024, scale: 2, witnesses: witnesses) with
+        {
+            Fault = PerShareScaleFault.MinorUnit,
+            PrintedUnit = printed,
+            Product = Enum.Parse<PerShareScaleProduct>(product),
+        };
+
+        var verdict = PerShareScale.Judge([candidate], []).Single();
+
+        verdict.Proof.ToString().Should().Be(expected);
+        verdict.Corrected.Should().Be(0.369m);
+    }
+
+    [Fact]
+    public void Judge_FigureInPence_NeedsATaggedReportAndNoSplitBetween()
+    {
+        var candidate = Candidate(36.9m, 2024, scale: 2, witnesses: Witness(0.369m)) with
+        {
+            Fault = PerShareScaleFault.MinorUnit,
+            PrintedUnit = PrintedPerShareUnit.Minor,
+        };
+        var untagged = candidate with
+        {
+            Witnesses = [Witness(0.369m) with { IsTaggedReport = false }],
+        };
+
+        PerShareScale.Judge([untagged], []).Single().IsCorrected.Should().BeFalse();
+        PerShareScale
+            .Judge([candidate], [new DateOnly(2025, 2, 1)])
+            .Single()
+            .IsCorrected.Should()
+            .BeFalse();
+    }
+
+    // One year proven says nothing about the other: a report can restate only one of them.
+    [Fact]
+    public void Judge_FigureInPence_DoesNotProveTheSameLineOfTheOtherYear()
+    {
+        var proven = Candidate(36.9m, 2024, scale: 2, witnesses: Witness(0.369m)) with
+        {
+            Fault = PerShareScaleFault.MinorUnit,
+            PrintedUnit = PrintedPerShareUnit.Minor,
+        };
+        var other = Candidate(16.9m, 2025, scale: 2) with
+        {
+            Fault = PerShareScaleFault.MinorUnit,
+            PrintedUnit = PrintedPerShareUnit.Minor,
+        };
+
+        PerShareScale
+            .Judge([proven, other], [])
+            .Select(verdict => verdict.IsCorrected)
+            .Should()
+            .Equal(true, false);
+    }
+
     private static List<ParsedXbrlFact> Excerpt(string name) =>
         EsefInlineXbrlParser.Parse(
             File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "TestAssets", "Esef", name))

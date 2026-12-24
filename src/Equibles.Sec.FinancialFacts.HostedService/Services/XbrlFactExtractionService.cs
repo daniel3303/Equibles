@@ -113,7 +113,13 @@ public class XbrlFactExtractionService
     // Version 21: a European report's per-share figure filed with a scale of thousands or millions loses it once proven
     // wrong and is withheld until then (PerShareScaleGate), and a decimal separator the declared format does not have
     // is read as one. The replay is the European reports whose stored figures show either fault (PerShareScaleReplay).
-    public const int CurrentVersion = 21;
+    // Version 22: a European report's per-share figure filed in pence or cents under a unit of pounds or euros is stored
+    // at a hundredth once two proofs agree. The replay is the European reports storing a hundred times what another one
+    // of the issuer states (PerShareScaleReplay).
+    public const int CurrentVersion = 22;
+
+    /// <summary>The version the reports holding the larger of two such figures were last re-read at.</summary>
+    public const int MinorUnitReplayVersion = 22;
 
     /// <summary>The version the reports <see cref="PerShareScaleReplay"/> picks were last re-read at.</summary>
     public const int PerShareScaleReplayVersion = 21;

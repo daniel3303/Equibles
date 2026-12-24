@@ -1403,6 +1403,10 @@ public partial class InlineXbrlParser
             FiledFormat = format,
             FiledFormatIsRegistered = formatIsRegistered,
             LoneGroup = loneGroup,
+            PrintedUnit =
+                context.Dimensions.Count == 0 && PerShareScale.Judges(taxonomy, tag)
+                    ? PrintedPerShareUnitReader.Read(element, tag, unit)
+                    : PrintedPerShareUnit.None,
             EarlierReadValue = earlierReadValue,
         };
         return true;

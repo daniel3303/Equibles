@@ -386,13 +386,13 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     )
                 )
             )
-            // The European reports whose stored per-share figures can carry a scale fault, once each.
+            // The European reports whose stored per-share figures can carry a scale fault or a minor unit, once each: the
+            // list already leaves out what its own version read.
             || (
-                d.XbrlFactsVersion < XbrlFactExtractionService.PerShareScaleReplayVersion
+                d.XbrlFactsVersion < XbrlFactExtractionService.MinorUnitReplayVersion
                 && (
                     d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
-                    || d.XbrlFactsAttemptVersion
-                        < XbrlFactExtractionService.PerShareScaleReplayVersion
+                    || d.XbrlFactsAttemptVersion < XbrlFactExtractionService.MinorUnitReplayVersion
                 )
                 && perShareScale.Contains(d.Id)
             )

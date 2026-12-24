@@ -69,7 +69,8 @@ public class PerShareScaleGate
         await CorrectEarlierReads(dbContext, fills, cancellationToken);
         var issuerId = document.EquityIssuerId;
         var judged = fills.Where(fill => PerShareScale.Judges(fill.Filed)).ToList();
-        var candidates = judged.Where(fill => PerShareScale.Fault(fill.Filed) != null).ToList();
+        // A figure without a fault of its own can still be filed in pence or cents.
+        var candidates = judged.Where(fill => fill.Fact.Value != 0).ToList();
         var recorded = await Recorded(dbContext, issuerId, cancellationToken);
         if (candidates.Count == 0 && recorded.Count == 0)
             return facts;
@@ -89,7 +90,7 @@ public class PerShareScaleGate
                 (FinancialFact Fact, ParsedXbrlFact Filed)
             >(
                 fill => new PerShareScaleCandidate(
-                    PerShareScale.Fault(fill.Filed)!.Value,
+                    PerShareScale.Fault(fill.Filed) ?? PerShareScaleFault.MinorUnit,
                     fill.Filed.Tag,
                     fill.Fact.Unit,
                     fill.Fact.PeriodStart,
@@ -104,7 +105,8 @@ public class PerShareScaleGate
                         filing
                     ),
                     PerShareScale.OwnProduct(fill.Filed, filing),
-                    evidence.Witnesses(fill.Fact, fill.Filed.Tag)
+                    evidence.Witnesses(fill.Fact, fill.Filed.Tag),
+                    fill.Filed.PrintedUnit
                 ),
                 fill => fill,
                 ReferenceEqualityComparer.Instance
@@ -132,7 +134,7 @@ public class PerShareScaleGate
             return facts;
 
         _logger.LogWarning(
-            "Per-share figures of document {DocumentId} ({Accession}) filed a thousand or a million times too large: "
+            "Per-share figures of document {DocumentId} ({Accession}) filed too large: "
                 + "{Corrected} corrected, {Withheld} withheld for want of proof.",
             document.Id,
             document.AccessionNumber,
@@ -237,12 +239,45 @@ public class PerShareScaleGate
             lifted += refusals.Count;
         }
         await CorrectJsonCopies(dbContext, issuerId, cancellationToken);
+        await SendBackMinorUnits(dbContext, document, cancellationToken);
         if (lifted > 0)
             _logger.LogInformation(
                 "Per-share figures of issuer {IssuerId}: {Lifted} withheld ones proven by document {DocumentId} and stored.",
                 issuerId,
                 lifted,
                 document.Id
+            );
+    }
+
+    // A figure in pence or cents is stored as filed until another report states it in pounds or euros. When this one
+    // does, the page that prints the other's unit has to be read again. Reading that report sends none back in turn.
+    private static async Task SendBackMinorUnits(
+        EquiblesFinancialDbContext dbContext,
+        Document document,
+        CancellationToken cancellationToken
+    )
+    {
+        var larger = PerShareScaleReplay
+            .MinorUnitPairs(dbContext)
+            .Where(pair =>
+                pair.Smaller.EquityIssuerId == document.EquityIssuerId
+                && pair.Smaller.AccessionNumber == document.AccessionNumber
+            )
+            .Select(pair => pair.Larger.AccessionNumber);
+        await dbContext
+            .Set<Document>()
+            .Where(other =>
+                other.EquityIssuerId == document.EquityIssuerId
+                && larger.Contains(other.AccessionNumber)
+                && other.XbrlStatus == XbrlCaptureStatus.Captured
+                && other.XbrlFactsVersion >= XbrlFactExtractionService.MinorUnitReplayVersion
+            )
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetProperty(other => other.XbrlFactsVersion, 0)
+                        .SetProperty(other => other.XbrlFactsAttempts, 0),
+                cancellationToken
             );
     }
 
@@ -480,7 +515,8 @@ public class PerShareScaleGate
                     other.FiledDate,
                     other.PeriodEnd,
                     other.Value,
-                    WeightedShares(tag, fact, other.AccessionNumber)
+                    WeightedShares(tag, fact, other.AccessionNumber),
+                    other.Form?.IsEsef() == true
                 ))
                 .ToList();
 

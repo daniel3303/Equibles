@@ -374,6 +374,88 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
         (await Stored(finnish)).Should().BeEquivalentTo([(2022, 0.818m), (2021, 0.652m)]);
     }
 
+    // LSL files 36.9 and 16.9 pence under a unit of pounds. The report before it states 2023 in pounds and the one after
+    // it 2024, so the second is proven only later, by reading LSL's page again.
+    [Fact]
+    public async Task Extract_Lsl2024_CorrectsEachYearOnceAnotherReportStatesItInPounds()
+    {
+        const string lei = "213800T4VM5VR3C7S706";
+        await Extract(
+            await Seed(
+                2023,
+                new EsefPerShareReport()
+                    .PerShare(Eps, 2023, "0,369", decimals: 3)
+                    .Build(lei, "GBP"),
+                lei: lei
+            )
+        );
+        var report = await Seed(2024, await Excerpt("lsl-2024-per-share-excerpt.xhtml"), lei: lei);
+        await StoreIfMissing(Eps);
+        await Store(report, 2023, 36.9m, FinancialFactSource.CompanyFacts, Eps, "GBP/shares");
+        (await PerShareScaleReplay.Due(DbContext, CancellationToken.None))
+            .Should()
+            .Equal(report.Id);
+
+        await Extract(report);
+        await Stamp(report);
+
+        (await Stored(report)).Should().BeEquivalentTo([(2023, 0.369m), (2024, 16.9m)]);
+
+        await Extract(
+            await Seed(
+                2025,
+                new EsefPerShareReport()
+                    .PerShare(Eps, 2024, "0,169", decimals: 3)
+                    .Build(lei, "GBP"),
+                lei: lei
+            )
+        );
+        (await DbContext.Set<Document>().AsNoTracking().SingleAsync(d => d.Id == report.Id))
+            .XbrlFactsVersion.Should()
+            .Be(0);
+        await Extract(report);
+
+        (await Stored(report)).Should().BeEquivalentTo([(2023, 0.369m), (2024, 0.169m)]);
+        (await Ledger())
+            .Should()
+            .BeEquivalentTo([
+                (2023, 36.9m, nameof(PerShareScaleRule.CorrectedPerShareScale)),
+                (2024, 16.9m, nameof(PerShareScaleRule.CorrectedPerShareScale)),
+            ]);
+    }
+
+    // Akzo Nobel's page says euros: 4.48 is right, whatever another report files as 0.0448.
+    [Fact]
+    public async Task Extract_AkzoNobel2021_KeepsTheFigureItsPagePrintsInEuros()
+    {
+        const string lei = "724500XYIJUGXAA5QD70";
+        await Extract(
+            await Seed(
+                2022,
+                new EsefPerShareReport().PerShare(Eps, 2021, "0,0448", decimals: 4).Build(lei),
+                lei: lei
+            )
+        );
+        var report = await Seed(2021, await Excerpt("akzo-2021-per-share-excerpt.xhtml"), lei: lei);
+
+        await Extract(report);
+
+        (await Stored(report)).Select(fact => fact.Item2).Should().BeEquivalentTo([3.29m, 4.48m]);
+        (await Ledger()).Should().BeEmpty();
+    }
+
+    private async Task Stamp(Document report)
+    {
+        report.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        await DbContext.SaveChangesAsync();
+    }
+
+    private async Task StoreIfMissing(string tag)
+    {
+        if (!await DbContext.Set<FinancialConcept>().AnyAsync(concept => concept.Tag == tag))
+            await StoreConcept(tag);
+    }
+
     private static Task<string> Excerpt(string name) =>
         System.IO.File.ReadAllTextAsync(
             Path.Combine(AppContext.BaseDirectory, "TestAssets", "Esef", name)

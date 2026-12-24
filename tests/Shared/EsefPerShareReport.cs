@@ -37,6 +37,13 @@ internal sealed class EsefPerShareReport
     public EsefPerShareReport Shares(string tag, int year, string text, int? scale = null) =>
         Line(tag, year, SharesUnit, text, scale, null);
 
+    /// <summary>A printed line without a tag, such as a heading, a row label or the unit after a number.</summary>
+    public EsefPerShareReport Text(string text)
+    {
+        _lines.Append(CultureInfo.InvariantCulture, $"<p>{text}</p>");
+        return this;
+    }
+
     public string Build(string legalEntityIdentifier, string currency = "EUR")
     {
         var contexts = string.Concat(
