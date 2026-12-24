@@ -6,7 +6,9 @@ namespace Equibles.EquityMarkets.BusinessLogic.Firds;
 /// <summary>
 /// Whether a register's rows prove that one share line of a market continues another under a new ISIN. The register never
 /// says so itself, so the proof is that nothing else fits: the company had one ordinary line on the market, it ended,
-/// and its next one of the same class opened there the next session. Anything short of that is no succession.
+/// and its next one opened there the next session, filed alike but for a change between bearer and registered. That
+/// change is a reason for a new ISIN which leaves the share as it was; without one the register gives no reason, and a
+/// consolidation looks the same there. Anything short of that is no succession.
 /// </summary>
 public static class RegisterSuccessionEvidence
 {
@@ -44,6 +46,8 @@ public static class RegisterSuccessionEvidence
                 || successor.FirstTradeDate == null
                 || successor.FirstTradeDate > now
                 || !SameShare(replaced, successor)
+                || !FiledAlike(replaced)
+                || !FiledAlike(successor)
                 || LastDay(replaced) is not { } ended
             )
                 continue;
@@ -60,6 +64,10 @@ public static class RegisterSuccessionEvidence
                 return (started, successor.Mic);
         }
         return null;
+
+        // No register files the ISIN under another class, on any venue.
+        bool FiledAlike(FirdsInstrumentRecord line) =>
+            rows.All(row => row.Isin != line.Isin || row.Cfi == null || row.Cfi == line.Cfi);
 
         // Another equity line of the issuer, whatever its class, that traded on the market when one line gave way to the
         // other: which of them the new ISIN continues is then not proven.
@@ -81,10 +89,10 @@ public static class RegisterSuccessionEvidence
             );
     }
 
-    // One issuer, one currency and one ordinary class by the first three letters of ISO 10962; the third is the voting
-    // right, and the last, bearer or registered, may change. A line filed without a voting right (N) or with none stated
-    // (X) is refused, since that is how temporary shares and tender lines are filed, and so is a successor that already
-    // has a last day.
+    // One issuer, one currency and one ordinary class by the first five letters of ISO 10962, with the sixth turning from
+    // bearer to registered or back. The third is the voting right: a line filed without one (N) or with none stated (X) is
+    // refused, since that is how temporary shares and tender lines are filed, and so is a successor that already has a
+    // last day.
     private static bool SameShare(
         FirdsInstrumentRecord replaced,
         FirdsInstrumentRecord successor
@@ -97,7 +105,8 @@ public static class RegisterSuccessionEvidence
         && successor.Cfi is { Length: 6 } current
         && former.StartsWith("ES", StringComparison.Ordinal)
         && former[2] is not ('N' or 'X')
-        && former[..3] == current[..3]
+        && former[..5] == current[..5]
+        && (former[5], current[5]) is ('B', 'R') or ('R', 'B')
         && successor.TerminationDate == null
         && successor.RemovedAt == null;
 

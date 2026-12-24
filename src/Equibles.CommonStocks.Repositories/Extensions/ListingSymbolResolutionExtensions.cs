@@ -554,6 +554,7 @@ public static class ListingSymbolResolutionExtensions
         if (
             claims is not [{ Listing: var successor } claimed]
             || !successor.Active
+            || successor.IsSecondLine
             || successor.IdentityState != EquityIdentityState.Verified
             || EquityMarketCatalog.CodesAwaitingPrices.Contains(successor.MarketIdentifierCode)
             || successor.Security.Isin != claimed.SuccessorIsin

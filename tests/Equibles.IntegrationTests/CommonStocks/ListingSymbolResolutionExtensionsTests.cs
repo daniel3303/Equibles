@@ -792,14 +792,16 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
     }
 
     [Fact]
-    public async Task ASuccessorThatNoLongerTradesOrIsUnverified_NamesNothing()
+    public async Task ASuccessorThatNoLongerTradesOrIsUnverifiedOrASecondLine_NamesNothing()
     {
         Replaced("OLD1", "NEW1", "XETR", "DE", "Ended since").Active = false;
         Replaced("OLD2", "NEW2", "XETR", "DE", "Unverified since").IdentityState =
             EquityIdentityState.Legacy;
+        Replaced("OLD3", "NEW3", "XETR", "DE", "A second line since").IsSecondLine = true;
         await _dbContext.SaveChangesAsync();
 
         (await Successor("XETR:OLD1")).Should().BeNull();
         (await Successor("XETR:OLD2")).Should().BeNull();
+        (await Successor("XETR:OLD3")).Should().BeNull();
     }
 }

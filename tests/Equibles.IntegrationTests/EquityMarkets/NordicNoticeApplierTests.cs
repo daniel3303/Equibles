@@ -826,6 +826,31 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         (await Lines()).Select(State).Should().BeEquivalentTo(lines.Select(State));
     }
 
+    // A second line is a quotation the company never asked for, so its end says nothing of the share's own symbol.
+    [Fact]
+    public async Task AChangeOfIsinOfASecondLine_SwapsTheLinesAndRecordsNoSuccession()
+    {
+        await using var services = Services();
+        await Listed(services, Sveafastigheter, "main");
+        await RefreshedAt("2026-09-17T09:00:00Z");
+        await End(Sveafastigheter, "XSTO", "2026-09-17T23:59:59Z");
+        await Register(SveafastigheterAfter, "XSTO", first: "2026-09-18T06:00:00Z");
+        await Store(services, Sveafastigheter);
+        await DbContext
+            .Set<EquityListing>()
+            .Where(line => line.Security.Isin == Sveafastigheter.Isin)
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(line => line.IsSecondLine, true)
+                    .SetProperty(line => line.SecondLineIsin, Sveafastigheter.Isin)
+            );
+
+        var swapped = await Apply(services, Sveafastigheter, Utc("2026-09-18T12:00:00Z"));
+
+        swapped.Renumbered.Should().Be(1);
+        (await RecordSuccessions(services, Sveafastigheter)).Should().Be(0);
+        (await Successions()).Should().BeEmpty();
+    }
+
     // Both lines stood when the notice was followed. The old one's end is saved, and the process stops before the succession
     // is: the day's reading of the stored notices finds exactly that state and records it.
     [Fact]

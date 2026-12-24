@@ -2,23 +2,30 @@ using Equibles.CommonStocks.BusinessLogic.Directory;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
+using Equibles.CorporateActions.Repositories;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.EquityMarkets.Data.Models;
 using Equibles.EquityMarkets.Repositories;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.EquityMarkets.BusinessLogic.Firds;
 
 /// <summary>
 /// Reads, from the lines a market's directory withdrew and the market's register, which of them trade on under a new ISIN
-/// and another symbol, and records each so the old symbol keeps answering. It changes no line, and a line an exchange
-/// notice speaks of is the notice's to say (<see cref="EquityListingSuccessionManager"/>).
+/// and another symbol, and records each so the old symbol keeps answering. The register never says how many new shares one
+/// old share became, so no split may be stored for the change and the stored closes have to run on
+/// (<see cref="SuccessionPriceEvidence"/>). It changes no line, and a line an exchange notice speaks of is the notice's to
+/// say (<see cref="EquityListingSuccessionManager"/>).
 /// </summary>
 [Service]
 public class RegisterSuccessionRecorder(
     EquityListingRepository listings,
     FirdsInstrumentRecordRepository register,
     FirdsImportRunRepository imports,
+    EquityDailyStockPriceRepository prices,
+    StockSplitRepository splits,
     EquityListingSuccessionManager successions
 )
 {
@@ -55,6 +62,7 @@ public class RegisterSuccessionRecorder(
             .Where(pair => pair.Proof != null)
             .ToList();
         var successors = new List<EquityListingSuccessionInput>();
+        var untold = new List<EquityListingSuccessionInput>();
         foreach (var pair in proven)
         {
             // One line continues one line: a second candidate on either side leaves both unproven.
@@ -68,7 +76,16 @@ public class RegisterSuccessionRecorder(
             if (rivals > 1 || pair.Replaced.Ticker == pair.Successor.Ticker)
                 continue;
             var (effectiveOn, venue) = pair.Proof.Value;
-            successors.Add(
+            var runsOn = await RunsOn(
+                pair.Replaced,
+                pair.Successor,
+                effectiveOn,
+                DateOnly.FromDateTime(now),
+                cancellationToken
+            );
+            if (runsOn == false)
+                continue;
+            (runsOn == true ? successors : untold).Add(
                 new EquityListingSuccessionInput
                 {
                     MarketIdentifierCode = pair.Replaced.Mic,
@@ -82,10 +99,11 @@ public class RegisterSuccessionRecorder(
                 }
             );
         }
-        // The register is corrected and lines change after a claim is written, so every pass proves each one again.
+        // The register is corrected, and lines, splits and prices change, after a claim is written, so every pass proves
+        // each one again.
         await successions.RetractRegister(
             market.MarketIdentifierCodes,
-            successors,
+            [.. successors, .. untold],
             cancellationToken
         );
         var recorded = 0;
@@ -97,8 +115,44 @@ public class RegisterSuccessionRecorder(
         return recorded;
     }
 
+    // Whether the closes run on from one line to the other with no split stored for the company in between. Null once the
+    // company split after that: its closes since are restated and the ended line's may not be, so they no longer tell, and
+    // a claim they proved before stands.
+    private async Task<bool?> RunsOn(
+        Line replaced,
+        Line successor,
+        DateOnly effectiveOn,
+        DateOnly today,
+        CancellationToken cancellationToken
+    )
+    {
+        var from = effectiveOn.AddDays(-SuccessionPriceEvidence.Reach);
+        var to = effectiveOn.AddDays(SuccessionPriceEvidence.Reach);
+        var lines = new[] { replaced.Id, successor.Id };
+        var bars = await prices
+            .GetAllSeries()
+            .AsNoTracking()
+            .Where(bar => lines.Contains(bar.EquityListingId) && bar.Date >= from && bar.Date <= to)
+            .ToListAsync(cancellationToken);
+        var closes = SuccessionPriceEvidence.Read(Of(replaced), Of(successor), effectiveOn);
+        if (closes == null)
+            return false;
+        var stored = await splits
+            .GetByStock(replaced.IssuerId)
+            .Where(split => split.EffectiveDate >= closes.From && split.EffectiveDate <= today)
+            .Select(split => split.EffectiveDate)
+            .ToListAsync(cancellationToken);
+        if (stored.Any(day => day <= closes.To))
+            return false;
+        return stored.Count > 0 ? null : closes.RunsOn();
+
+        IEnumerable<EquityDailyStockPrice> Of(Line line) =>
+            bars.Where(bar => bar.EquityListingId == line.Id);
+    }
+
     // Every withdrawn share line beside the only other share its company lists on the market now, in the same unit. A
-    // company with two listed shares there is left out, whatever the register calls them.
+    // company with two listed shares there is left out, whatever the register calls them, and so is a second line on
+    // either side: the company never asked for it, and its home line is the one that says what became of the share.
     private async Task<List<(Line Replaced, Line Successor)>> Pairs(
         EquityMarket market,
         CancellationToken cancellationToken
@@ -123,6 +177,7 @@ public class RegisterSuccessionRecorder(
                 )
             )
             .Select(line => new Line(
+                line.Id,
                 line.Security.EquityIssuerId,
                 line.Security.Isin,
                 line.MarketIdentifierCode,
@@ -130,7 +185,8 @@ public class RegisterSuccessionRecorder(
                 line.TradingCurrency,
                 line.QuoteUnitMultiplier,
                 line.Active,
-                line.IdentityState == EquityIdentityState.Verified
+                line.IdentityState == EquityIdentityState.Verified,
+                line.IsSecondLine
             ))
             .ToListAsync(cancellationToken);
         return
@@ -139,11 +195,12 @@ public class RegisterSuccessionRecorder(
             where
                 company.Where(line => line.Active).Select(line => line.Isin).Distinct().Count() == 1
             from successor in company
-            where successor.Active && successor.Verified
+            where successor.Active && successor.Verified && !successor.SecondLine
             from replaced in company
             where
                 !replaced.Active
                 && replaced.Verified
+                && !replaced.SecondLine
                 && replaced.Isin != successor.Isin
                 && replaced.Mic == successor.Mic
                 && replaced.Currency == successor.Currency
@@ -183,6 +240,7 @@ public class RegisterSuccessionRecorder(
     }
 
     private sealed record Line(
+        Guid Id,
         Guid IssuerId,
         string Isin,
         string Mic,
@@ -190,6 +248,7 @@ public class RegisterSuccessionRecorder(
         string Currency,
         decimal? Unit,
         bool Active,
-        bool Verified
+        bool Verified,
+        bool SecondLine
     );
 }

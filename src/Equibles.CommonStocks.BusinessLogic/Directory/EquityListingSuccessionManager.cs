@@ -15,7 +15,8 @@ public class EquityListingSuccessionManager(IServiceScopeFactory scopeFactory)
 {
     /// <summary>
     /// Records a succession between two lines already stored. Returns false, storing nothing, while the replaced line is
-    /// still listed or its successor is not, when their symbols are equal, or when the claim is already recorded.
+    /// still listed or its successor is not, when their symbols are equal, when either is a second line (a quotation its
+    /// company never asked for), or when the claim is already recorded.
     /// </summary>
     public virtual async Task<bool> Record(
         EquityListingSuccessionInput input,
@@ -184,8 +185,9 @@ public class EquityListingSuccessionManager(IServiceScopeFactory scopeFactory)
         }
         else if (related.Count > 0)
             return false;
-        // The successor answers its own symbol as a live line does.
-        if (ticker == successor.Ticker)
+        // The successor answers its own symbol as a live line does, and a second line (one the company never asked for)
+        // neither replaces a line nor is replaced by one: the share's home line says what became of it.
+        if (ticker == successor.Ticker || replaced.IsSecondLine || successor.IsSecondLine)
         {
             if (recorded != null)
                 issuers.RemoveListingSuccession(recorded);
