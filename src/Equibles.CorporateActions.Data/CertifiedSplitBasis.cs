@@ -11,6 +11,8 @@ namespace Equibles.CorporateActions.Data;
 /// re-auditing a material marker against the stored closes at the boundary. Only the consumers
 /// that opt in cross such a split: charts and backtests on <see cref="RemainingBoundaries"/>, the
 /// 52-week ranges on the stricter <see cref="RemainingRangeBoundaries"/>. Day changes still clip.
+/// The stamp says a rewrite ran, not what the closes look like now; a figure that needs that reads
+/// <see cref="WindowOnEvidence"/>, which holds for a listing of any country and for a ratio of any size.
 /// </summary>
 public static class CertifiedSplitBasis
 {
@@ -78,6 +80,62 @@ public static class CertifiedSplitBasis
             return [.. applicableSplits];
 
         return applicableSplits.Where(split => !IsCertified(split, listedTicker)).ToList();
+    }
+
+    /// <summary>
+    /// The window a figure reads from the stored closes of <paramref name="equityListingId"/> when evidence
+    /// about those closes may carry it over a split. <paramref name="boundaries"/> are the splits out of
+    /// <paramref name="applicableSplits"/> that end the window under the reader's own rule; one of them is
+    /// crossed only when its closes were judged continuous, and no further back than that judgment reaches,
+    /// so the window can start before the split that ends it. An unjudged listing keeps the reader's rule.
+    /// </summary>
+    public static ComparablePriceWindow WindowOnEvidence(
+        DateOnly requestedStart,
+        DateOnly end,
+        IReadOnlyCollection<StockSplit> applicableSplits,
+        IReadOnlyCollection<StockSplit> boundaries,
+        Guid equityListingId
+    )
+    {
+        var window = ComparablePriceWindow.Resolve(requestedStart, end, boundaries);
+        if (!window.IsSplitLimited)
+            return window;
+
+        var newestFirst = boundaries
+            .Union(applicableSplits ?? [])
+            .Where(split => split.EffectiveDate > requestedStart && split.EffectiveDate <= end)
+            .OrderByDescending(split => split.EffectiveDate)
+            .ToList();
+        for (var index = 0; index < newestFirst.Count; index++)
+        {
+            var split = newestFirst[index];
+            if (!boundaries.Contains(split))
+                continue;
+            if (!split.HasContinuousPriceHistory(equityListingId))
+                return window with
+                {
+                    Start = split.EffectiveDate,
+                    SplitBoundaryDate = split.EffectiveDate,
+                };
+
+            // The evidence has to reach the split before this one, whose own evidence speaks for the days before it.
+            var reach =
+                index + 1 < newestFirst.Count
+                    ? newestFirst[index + 1].EffectiveDate
+                    : requestedStart;
+            if (split.PriceHistoryEvidenceFrom > reach)
+                return window with
+                {
+                    Start = split.PriceHistoryEvidenceFrom.Value,
+                    SplitBoundaryDate = split.EffectiveDate,
+                };
+        }
+
+        return window with
+        {
+            Start = requestedStart,
+            SplitBoundaryDate = null,
+        };
     }
 
     /// <summary>

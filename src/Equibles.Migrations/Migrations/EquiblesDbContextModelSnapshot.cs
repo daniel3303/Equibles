@@ -2069,6 +2069,19 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateTime?>("PriceAdjustmentAppliedTime")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("PriceHistoryEvidence")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateOnly?>("PriceHistoryEvidenceFrom")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime?>("PriceHistoryEvidenceTime")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly?>("PriceHistoryEvidenceTo")
+                        .HasColumnType("date");
+
                     b.Property<string>("PriceSeriesTicker")
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");

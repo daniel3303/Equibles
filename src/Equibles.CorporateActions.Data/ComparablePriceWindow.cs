@@ -9,7 +9,9 @@ namespace Equibles.CorporateActions.Data;
 /// Stored raw bars carry no row-level split-basis metadata, and a completed provider refresh does
 /// not prove which basis the provider returned. When a requested window crosses a captured split,
 /// only bars on or after the latest split are guaranteed to share one interval without classifying
-/// price movements heuristically.
+/// price movements heuristically. <see cref="Start"/> is the first day that may be read and
+/// <see cref="SplitBoundaryDate"/> the split that limits it; they are the same day unless
+/// <see cref="CertifiedSplitBasis.WindowOnEvidence"/> carried the window part of the way past that split.
 /// </remarks>
 public readonly record struct ComparablePriceWindow(
     DateOnly RequestedStart,

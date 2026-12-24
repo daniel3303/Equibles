@@ -386,6 +386,45 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
             );
     }
 
+    // The split was judged on the predecessor's own closes; the shell's join them now.
+    [Fact]
+    public async Task TheFoldChangesTheSurvivorsCloses_ItsSplitLosesThePriceHistoryVerdict()
+    {
+        var pair = await SeedSplitPair();
+        var restated = new DateTime(2026, 10, 31, 0, 0, 0, DateTimeKind.Utc);
+        DbContext.Add(
+            new StockSplit
+            {
+                EquityIssuerId = pair.Predecessor,
+                EquityListingId = pair.PredecessorListing,
+                PriceSeriesTicker = Ticker,
+                EffectiveDate = Day2,
+                Numerator = 2,
+                Denominator = 1,
+                Source = StockSplitSource.ChartFeed,
+                PriceAdjustmentAppliedTime = restated,
+                PriceHistoryEvidence = StockSplitPriceHistoryEvidence.Continuous,
+                PriceHistoryEvidenceFrom = Day1,
+                PriceHistoryEvidenceTo = Day4,
+                PriceHistoryEvidenceTime = restated,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var report = await Manager().Merge(Request(pair));
+
+        report.Executed.Should().BeTrue();
+        DbContext.ChangeTracker.Clear();
+        var split = await DbContext.Set<StockSplit>().SingleAsync();
+        split.EquityListingId.Should().Be(pair.PredecessorListing);
+        split.PriceAdjustmentAppliedTime.Should().Be(restated);
+        split.PriceHistoryEvidence.Should().BeNull();
+        split.PriceHistoryEvidenceFrom.Should().BeNull();
+        split.PriceHistoryEvidenceTo.Should().BeNull();
+        split.PriceHistoryEvidenceTime.Should().BeNull();
+    }
+
     // Every US identity rule ignores second lines: the security continues as without one, and the line follows it.
     [Theory]
     [InlineData(true)]
