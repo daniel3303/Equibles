@@ -129,6 +129,9 @@ public class ParadeDbFixtureVisibilityTests(ParadeDbFixture fixture) : IAsyncLif
         context.Set<InstitutionalHolder>().Add(holder);
         for (var i = 0; i < 200; i++)
         {
+            // The row identity index is (issuer, holder, report date, ...), so each row takes its own date.
+            var reportDate = new DateOnly(2024, 1, 1).AddDays(i);
+            var filingDate = reportDate.AddDays(45);
             var accession = $"0000000099-24-{i:D6}";
             if (includeFilings)
             {
@@ -139,8 +142,8 @@ public class ParadeDbFixtureVisibilityTests(ParadeDbFixture fixture) : IAsyncLif
                         {
                             AccessionNumber = accession,
                             InstitutionalHolderId = holder.Id,
-                            ReportDate = new DateOnly(2024, 6, 30),
-                            FilingDate = new DateOnly(2024, 8, 14),
+                            ReportDate = reportDate,
+                            FilingDate = filingDate,
                             FilingType = FilingType.Form13F,
                             PositionCount = 1,
                             TotalValue = 50_000,
@@ -155,8 +158,8 @@ public class ParadeDbFixtureVisibilityTests(ParadeDbFixture fixture) : IAsyncLif
                         Id = Guid.NewGuid(),
                         EquityIssuerId = issuer.Id,
                         InstitutionalHolderId = holder.Id,
-                        ReportDate = new DateOnly(2024, 6, 30),
-                        FilingDate = new DateOnly(2024, 8, 14),
+                        ReportDate = reportDate,
+                        FilingDate = filingDate,
                         Shares = 1_000,
                         Value = 50_000,
                         ShareType = ShareType.Shares,
