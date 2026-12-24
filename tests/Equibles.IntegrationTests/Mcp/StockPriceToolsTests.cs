@@ -269,6 +269,58 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
             .Contain("| XLON:BP | 2026-03-03 | 452.35 | — | — |");
     }
 
+    // Tokyo's judged closes carry the 52-week range over a split, never the day change. London's judgments were not
+    // checked against another source, so the same verdict changes nothing there.
+    [Theory]
+    [InlineData("6758", "XTKS", "JP", "JPY", "| 315.00 | 300.00 |", false)]
+    [InlineData("BP", "XLON", "GB", "GBP", "| 305.00\\* | 305.00\\* |", true)]
+    public async Task VenueSymbol_ClosesJudgedToRunThroughASplit_WidenTheRangeInACheckedMarketOnly(
+        string ticker,
+        string mic,
+        string country,
+        string currency,
+        string rangeCells,
+        bool splitLimited
+    )
+    {
+        var splitDate = new DateOnly(2026, 8, 4);
+        var issuer = SeedVenue(
+            ticker,
+            mic,
+            country,
+            "Venue company",
+            currency,
+            (new DateOnly(2025, 8, 12), 300m),
+            (splitDate.AddDays(-1), 315m),
+            (splitDate, 305m)
+        );
+        DbContext.Add(
+            new StockSplit
+            {
+                EquityIssuerId = issuer.Id,
+                EquityListingId = issuer.Presentation.Listing.Id,
+                PriceSeriesTicker = ticker,
+                EffectiveDate = splitDate,
+                Numerator = 5m,
+                Denominator = 1m,
+                Source = StockSplitSource.ChartFeed,
+                PriceHistoryEvidence = StockSplitPriceHistoryEvidence.Continuous,
+                PriceHistoryEvidenceFrom = new DateOnly(1900, 1, 1),
+                PriceHistoryEvidenceTo = splitDate,
+                PriceHistoryEvidenceTime = DateTime.UtcNow,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetLatestClosingPrices([$"{mic}:{ticker}"]);
+
+        result
+            .Should()
+            .Contain($"| {mic}:{ticker} | 2026-08-04 | 305.00 | — | — | 1,000 {rangeCells}")
+            .And.Contain("previous session falls before a recorded split");
+        result.Contains("latest recorded split").Should().Be(splitLimited);
+    }
+
     // A venue change spans one session only: an untraded session or a long gap leaves it blank.
     [Fact]
     public async Task VenueSymbol_ChangeNeverSpansAnUntradedSessionOrALongGap()

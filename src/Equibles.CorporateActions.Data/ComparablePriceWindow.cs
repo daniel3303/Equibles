@@ -22,6 +22,13 @@ public readonly record struct ComparablePriceWindow(
 {
     public bool IsSplitLimited => SplitBoundaryDate != null;
 
+    /// <summary>
+    /// The window of a reader whose words name the split as the first day: nothing from before the split
+    /// that limits it, however far evidence would have carried it.
+    /// </summary>
+    public ComparablePriceWindow FromSplit() =>
+        SplitBoundaryDate is { } split ? this with { Start = split } : this;
+
     public static ComparablePriceWindow Resolve(
         DateOnly requestedStart,
         DateOnly end,

@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data.Models;
 
 namespace Equibles.CorporateActions.Data;
@@ -14,7 +15,8 @@ namespace Equibles.CorporateActions.Data;
 /// <see cref="RemainingRangeBoundaries"/>. Day changes still clip.
 /// The stamp says a rewrite ran, not what the closes look like now; <see cref="WindowOnEvidence"/> reads
 /// that, for a listing of any country and a ratio of any size, and may carry a window over a split the
-/// stamp cannot.
+/// stamp cannot. Outside the United States no stamp is trusted: <see cref="VenueWindow"/> reads the
+/// evidence alone.
 /// </summary>
 public static class CertifiedSplitBasis
 {
@@ -24,6 +26,10 @@ public static class CertifiedSplitBasis
     /// </summary>
     public const decimal MaterialRatioFloor = 0.5m;
     public const decimal MaterialRatioCeiling = 2m;
+
+    // The judge's rule is the same everywhere; how often it is right was measured market by market, against a price
+    // of the same company from another source. Add a market only with that count.
+    private static readonly HashSet<string> CheckedVenueMarkets = ["CA", "JP"];
 
     /// <summary>
     /// The splits that still bound a 52-week range: <see cref="RemainingBoundaries"/>, plus every
@@ -124,17 +130,35 @@ public static class CertifiedSplitBasis
         IReadOnlyList<StockSplit> applicableSplits,
         IReadOnlyCollection<StockSplit> boundaries,
         string listedTicker
-    )
-    {
-        var window = WindowOnEvidence(
+    ) =>
+        WindowOnEvidence(
+                requestedStart,
+                end,
+                applicableSplits,
+                boundaries,
+                SeriesListing(applicableSplits, listedTicker)
+            )
+            .FromSplit();
+
+    /// <summary>
+    /// The window a price history reads for one listing outside the United States. Every split the caller scoped
+    /// in ends it, except one the listing's stored closes were judged to run through, and that only in a market
+    /// whose judgments were checked. A cut window may start before its split
+    /// (<see cref="ComparablePriceWindow.FromSplit"/> takes those days off).
+    /// </summary>
+    public static ComparablePriceWindow VenueWindow(
+        DateOnly requestedStart,
+        DateOnly end,
+        IReadOnlyCollection<StockSplit> applicableSplits,
+        EquityListing listing
+    ) =>
+        WindowOnEvidence(
             requestedStart,
             end,
             applicableSplits,
-            boundaries,
-            SeriesListing(applicableSplits, listedTicker)
+            applicableSplits,
+            CheckedVenueMarkets.Contains(listing.MarketCountryCode) ? listing.Id : Guid.Empty
         );
-        return window.SplitBoundaryDate is { } split ? window with { Start = split } : window;
-    }
 
     /// <summary>
     /// The splits of a listing's whole <paramref name="history"/> that its stored closes are not confirmed
@@ -143,17 +167,23 @@ public static class CertifiedSplitBasis
     public static List<StockSplit> UnconfirmedRestatements(
         IReadOnlyList<StockSplit> history,
         string listedTicker
-    ) =>
-        RemainingRangeBoundaries(history, listedTicker)
+    )
+    {
+        var venue = history
+            .Select(split => split.Listing)
+            .FirstOrDefault(listing => listing is { MarketCountryCode: not "US" });
+        return RemainingRangeBoundaries(history, listedTicker)
             .Where(split =>
-                RangeWindow(
-                    split.EffectiveDate.AddDays(-365),
-                    split.EffectiveDate,
-                    history,
-                    listedTicker
-                ).SplitBoundaryDate == split.EffectiveDate
-            )
+            {
+                var yearBefore = split.EffectiveDate.AddDays(-365);
+                var range =
+                    venue == null
+                        ? RangeWindow(yearBefore, split.EffectiveDate, history, listedTicker)
+                        : VenueWindow(yearBefore, split.EffectiveDate, history, venue);
+                return range.SplitBoundaryDate == split.EffectiveDate;
+            })
             .ToList();
+    }
 
     /// <summary>
     /// The window a figure reads from the stored closes of <paramref name="equityListingId"/> when evidence

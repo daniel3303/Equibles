@@ -508,7 +508,7 @@ public class StockPriceTools
                     // stock that stopped trading doesn't fabricate a fresh range. A completed
                     // provider refresh cannot certify the basis of raw rows, so a captured split
                     // inside the requested year moves the comparison start to that split date,
-                    // unless the split history confirms this exact US series restated across it.
+                    // unless the split history confirms this exact series restated across it.
                     // The day change keeps the strict window either way.
                     var cutoff = price.Date.AddDays(-365);
                     var applicableSplits =
@@ -538,7 +538,9 @@ public class StockPriceTools
                                 applicableSplits,
                                 listing.PriceTicker
                             )
-                            : comparableWindow;
+                            : CertifiedSplitBasis
+                                .VenueWindow(cutoff, price.Date, applicableSplits, listing.Venue)
+                                .FromSplit();
                     var venueSessionSkipped =
                         listing.Venue != null
                         && previous != null
@@ -1349,7 +1351,7 @@ public class StockPriceTools
         : McpFormat.Price(number);
 
     // The latest captured split inside the read that the raw series cannot cross, chosen as the price chart
-    // chooses it: a US series crosses only its own splits the history confirms restated; a venue series none.
+    // chooses it: a series crosses only its own splits the history confirms restated.
     private async Task<DateOnly?> IndicatorSplitBoundary(
         PricedListing listing,
         DateOnly first,
@@ -1370,12 +1372,16 @@ public class StockPriceTools
                     PriceSeriesSplitScope.ForPriceComparison(splits, listing.PriceTicker),
                     listing.PriceTicker
                 )
-                : ComparablePriceWindow.Resolve(
+                : CertifiedSplitBasis.VenueWindow(
                     first,
                     last,
-                    splits.Where(split =>
-                        split.EquityListingId == listing.Venue.Id || split.EquityListingId == null
-                    )
+                    splits
+                        .Where(split =>
+                            split.EquityListingId == listing.Venue.Id
+                            || split.EquityListingId == null
+                        )
+                        .ToList(),
+                    listing.Venue
                 );
         return window.SplitBoundaryDate;
     }
