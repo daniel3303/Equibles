@@ -1,6 +1,5 @@
 using Equibles.Data;
 using Equibles.Sec.Data.Models;
-using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Microsoft.EntityFrameworkCore;
@@ -8,9 +7,10 @@ using Microsoft.EntityFrameworkCore;
 namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 
 /// <summary>
-/// The European reports read before <see cref="PerShareScaleGate"/> existed whose stored per-share figures can carry a
-/// fault it judges. The worker that knows the gate picks them itself: a migration that sent them back would run while
-/// the previous release still reads, and that one would store them the old way.
+/// The stored per-share figures of European reports that <see cref="PerShareScaleGate"/> compares, and the reports read
+/// before it existed whose fault only that comparison shows. The worker that knows the gate picks them itself: a
+/// migration that sent them back would run while the previous release still reads, and that one would store them the old
+/// way.
 /// </summary>
 internal static class PerShareScaleReplay
 {
@@ -18,97 +18,86 @@ internal static class PerShareScaleReplay
     private static readonly TimeSpan ScanTimeout = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// The stored European per-share figures of an issuer that are exactly a hundred times what another of its reports
-    /// states for the same line, unit and period.
+    /// The IFRS concepts a European report files in money per share: each says so in its name. Read before the facts,
+    /// because the index of the facts takes a list of concepts and not a condition on their names. The rule itself goes
+    /// by the unit.
     /// </summary>
-    public static IQueryable<MinorUnitPair> MinorUnitPairs(EquiblesFinancialDbContext dbContext)
-    {
-        var facts = dbContext
+    public static Task<List<Guid>> PerShareConcepts(
+        EquiblesFinancialDbContext dbContext,
+        CancellationToken cancellationToken
+    ) =>
+        dbContext
+            .Set<FinancialConcept>()
+            .Where(concept =>
+                concept.Taxonomy == FactTaxonomy.IfrsFull && concept.Tag.Contains("PerShare")
+            )
+            .Select(concept => concept.Id)
+            .ToListAsync(cancellationToken);
+
+    /// <summary>The stored consolidated figures of European reports in money per share.</summary>
+    public static IQueryable<FinancialFact> PerShareFigures(
+        EquiblesFinancialDbContext dbContext,
+        List<Guid> conceptIds
+    ) =>
+        dbContext
             .Set<FinancialFact>()
+            .AsNoTracking()
             .Where(fact =>
-                fact.DimensionsKey == ""
+                conceptIds.Contains(fact.FinancialConceptId)
+                && fact.DimensionsKey == ""
+                && EF.Functions.Like(fact.Unit, "___/shares")
                 && (
                     fact.Form == DocumentType.EsefAnnualReport
                     || fact.Form == DocumentType.EsefReport
                 )
             );
-        return from concept in PerShareConcepts(dbContext)
-            join larger in facts on concept.Id equals larger.FinancialConceptId
-            join smaller in facts
-                on new
-                {
-                    larger.EquityIssuerId,
-                    larger.FinancialConceptId,
-                    larger.Unit,
-                    larger.PeriodStart,
-                    larger.PeriodEnd,
-                } equals new
-                {
-                    smaller.EquityIssuerId,
-                    smaller.FinancialConceptId,
-                    smaller.Unit,
-                    smaller.PeriodStart,
-                    smaller.PeriodEnd,
-                }
-            where smaller.Value != 0 && larger.Value == smaller.Value * 100
-            select new MinorUnitPair { Larger = larger, Smaller = smaller };
-    }
 
     /// <summary>
-    /// A thousand and up: inline reports only, since an xBRL-JSON copy is corrected from its inline one without being
-    /// read again. A hundred: every report, since its own profit and share count can prove it too.
+    /// The xBRL-JSON reports holding a thousand or a million times what another report states, which have no scale to show
+    /// it by, and every report holding a hundred times, whose page or profit can say that it counts in pence or cents.
     /// </summary>
     public static async Task<List<Guid>> Due(
         EquiblesFinancialDbContext dbContext,
+        IQueryable<Document> documents,
         CancellationToken cancellationToken
     )
     {
-        // A stored value keeps the places its text printed, so one multiplied by a thousand ends in three zeros and
-        // one that lost its decimal separator has no places at all.
-        var suspect = dbContext
-            .Set<FinancialFact>()
-            .FromSql(
-                $"""
-                SELECT * FROM "FinancialFact"
-                WHERE "DimensionsKey" = '' AND "Value" <> 0
-                  AND (scale("Value") = 0 OR "Value" % power(10::numeric, 3 - scale("Value")) = 0)
-                """
-            );
-        var due =
-            from concept in PerShareConcepts(dbContext)
-            join fact in suspect on concept.Id equals fact.FinancialConceptId
-            join document in dbContext.Set<Document>()
-                on new { fact.EquityIssuerId, fact.AccessionNumber } equals new
+        var pairs = Pairs(
+            PerShareFigures(dbContext, await PerShareConcepts(dbContext, cancellationToken))
+        );
+        // The rule compares to the digit; a tenth either way only spares it the reports it cannot act on.
+        var copies =
+            from document in Unread(documents, XbrlFactExtractionService.PerShareScaleReplayVersion)
+            join pair in pairs
+                on new { document.EquityIssuerId, document.AccessionNumber } equals new
                 {
-                    document.EquityIssuerId,
-                    document.AccessionNumber,
+                    pair.Larger.EquityIssuerId,
+                    pair.Larger.AccessionNumber,
                 }
             where
-                document.XbrlFactsVersion < XbrlFactExtractionService.PerShareScaleReplayVersion
-                && document.XbrlStatus == XbrlCaptureStatus.Captured
-                && document.XbrlType != XbrlType.JsonXbrl
+                document.XbrlType == XbrlType.JsonXbrl
                 && (
-                    document.DocumentType == DocumentType.EsefAnnualReport
-                    || document.DocumentType == DocumentType.EsefReport
+                    Math.Abs(pair.Larger.Value) >= Math.Abs(pair.Smaller.Value) * 900
+                        && Math.Abs(pair.Larger.Value) <= Math.Abs(pair.Smaller.Value) * 1100
+                    || Math.Abs(pair.Larger.Value) >= Math.Abs(pair.Smaller.Value) * 900_000
+                        && Math.Abs(pair.Larger.Value) <= Math.Abs(pair.Smaller.Value) * 1_100_000
                 )
             select document.Id;
         var minorUnits =
-            from pair in MinorUnitPairs(dbContext)
-            join document in dbContext.Set<Document>()
-                on new { pair.Larger.EquityIssuerId, pair.Larger.AccessionNumber } equals new
+            from document in Unread(documents, XbrlFactExtractionService.MinorUnitReplayVersion)
+            join pair in pairs
+                on new { document.EquityIssuerId, document.AccessionNumber } equals new
                 {
-                    document.EquityIssuerId,
-                    document.AccessionNumber,
+                    pair.Larger.EquityIssuerId,
+                    pair.Larger.AccessionNumber,
                 }
-            where
-                document.XbrlFactsVersion < XbrlFactExtractionService.MinorUnitReplayVersion
-                && document.XbrlStatus == XbrlCaptureStatus.Captured
+            where pair.Larger.Value == pair.Smaller.Value * 100
             select document.Id;
         var timeout = dbContext.Database.GetCommandTimeout();
         dbContext.Database.SetCommandTimeout(ScanTimeout);
         try
         {
-            var reports = await due.Distinct().ToListAsync(cancellationToken);
+            var reports = await copies.Distinct().ToListAsync(cancellationToken);
             return reports
                 .Union(await minorUnits.Distinct().ToListAsync(cancellationToken))
                 .ToList();
@@ -119,19 +108,45 @@ internal static class PerShareScaleReplay
         }
     }
 
-    private static IQueryable<FinancialConcept> PerShareConcepts(
-        EquiblesFinancialDbContext dbContext
-    )
-    {
-        var tags = PerShareScale.Tags;
-        return dbContext
-            .Set<FinancialConcept>()
-            .Where(concept =>
-                concept.Taxonomy == FactTaxonomy.IfrsFull && tags.Contains(concept.Tag)
-            );
-    }
+    // The selection the worker applies to this list (XbrlFactsExtractionWorker.SelectDueDocuments): a report it would
+    // pass over must not keep the list from ever emptying.
+    private static IQueryable<Document> Unread(IQueryable<Document> documents, int version) =>
+        documents.Where(document =>
+            document.XbrlFactsVersion < version
+            && (
+                document.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                || document.XbrlFactsAttemptVersion < version
+            )
+            && document.XbrlStatus == XbrlCaptureStatus.Captured
+            && (
+                document.DocumentType == DocumentType.EsefAnnualReport
+                || document.DocumentType == DocumentType.EsefReport
+            )
+        );
 
-    internal sealed class MinorUnitPair
+    // Two reports of one company stating the same line, unit and period.
+    private static IQueryable<Pair> Pairs(IQueryable<FinancialFact> figures) =>
+        from larger in figures
+        join smaller in figures
+            on new
+            {
+                larger.EquityIssuerId,
+                larger.FinancialConceptId,
+                larger.Unit,
+                larger.PeriodStart,
+                larger.PeriodEnd,
+            } equals new
+            {
+                smaller.EquityIssuerId,
+                smaller.FinancialConceptId,
+                smaller.Unit,
+                smaller.PeriodStart,
+                smaller.PeriodEnd,
+            }
+        where smaller.Value != 0
+        select new Pair { Larger = larger, Smaller = smaller };
+
+    private sealed class Pair
     {
         public FinancialFact Larger { get; init; }
         public FinancialFact Smaller { get; init; }

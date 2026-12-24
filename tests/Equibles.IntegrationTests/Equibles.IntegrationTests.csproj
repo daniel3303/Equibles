@@ -122,7 +122,7 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
-      Include="../Equibles.UnitTests/TestAssets/Esef/*-per-share-excerpt.xhtml"
+      Include="../Equibles.UnitTests/TestAssets/Esef/*-per-share-excerpt.*"
       Link="TestAssets/Esef/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />

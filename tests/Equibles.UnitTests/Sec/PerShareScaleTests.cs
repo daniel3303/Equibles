@@ -319,16 +319,241 @@ public class PerShareScaleTests
         verdict.Single().Proof.Should().Be(expected);
     }
 
-    // Weighted shares filed in thousands without a scale make the product agree with the wrong figure.
-    [Fact]
-    public void Judge_OtherFilingAgainstTheOwnProduct_TakesTheOtherFiling()
+    // One proof says the figure is wrong and another that it is right: neither is acted on.
+    [Theory]
+    [InlineData(PerShareScaleFault.FiledScale, PerShareScaleProof.None)]
+    [InlineData(PerShareScaleFault.GroupAfterDigits, PerShareScaleProof.LeftAsFiled)]
+    [InlineData(PerShareScaleFault.GroupAfterZero, PerShareScaleProof.LeftAsFiled)]
+    public void Judge_OtherFilingAgainstTheOwnProduct_CorrectsNothing(
+        PerShareScaleFault fault,
+        PerShareScaleProof expected
+    )
     {
-        var candidate = Candidate(1470m, 2024, witnesses: Witness(1.47m)) with
+        var conflicted = Candidate(1470m, 2024, witnesses: Witness(1.47m)) with
         {
+            Fault = fault,
             Product = PerShareScaleProduct.ConfirmsFigure,
         };
+        var sibling = Candidate(2290m, 2025);
 
-        PerShareScale.Judge([candidate], []).Single().IsCorrected.Should().BeTrue();
+        var verdicts = PerShareScale.Judge([conflicted, sibling], []);
+
+        verdicts[0].Proof.Should().Be(expected);
+        verdicts[1].Proof.Should().Be(PerShareScaleProof.None);
+    }
+
+    // INPRO's FY2021 report files an EPS of 1.0148 with a scale of 3 and a precision of 1. The places agree by chance:
+    // printed in thousands, it would be an EPS of 1,014.8.
+    [Fact]
+    public void Fault_PlacesThatAgreeOnAFigurePrintedInFull_IsTheScale()
+    {
+        var fact = Parse(
+                new EsefPerShareReport().PerShare(
+                    EsefPerShareReport.DilutedEps,
+                    2021,
+                    "1,0148",
+                    scale: 3,
+                    decimals: 1
+                )
+            )
+            .Single();
+
+        PerShareScale.Fault(fact).Should().Be(PerShareScaleFault.FiledScale);
+    }
+
+    // Maurel et Prom's FY2024 and GVS's FY2021 reports print their EPS in thousands, five places for a precision of two.
+    [Theory]
+    [InlineData("0,00106", 3, 2, "1.06")]
+    [InlineData("0,00057", 3, 2, "0.57")]
+    public void Fault_FigurePrintedInTheScaleItIsFiledWith_IsNone(
+        string text,
+        int scale,
+        int decimals,
+        string value
+    )
+    {
+        var fact = Parse(
+                new EsefPerShareReport().PerShare(
+                    EsefPerShareReport.BasicEps,
+                    2024,
+                    text,
+                    scale,
+                    decimals
+                )
+            )
+            .Single();
+
+        fact.Value.Should().Be(decimal.Parse(value, CultureInfo.InvariantCulture));
+        PerShareScale.Fault(fact).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("1.17", PerShareScaleCopy.OtherReport, true)]
+    // Neither the same report again nor digits software wrote out say how the figure was printed.
+    [InlineData("1.17", PerShareScaleCopy.SameReport, false)]
+    [InlineData("1.17", PerShareScaleCopy.Json, false)]
+    // Digits that end in three zeros can be another scaled figure, and a whole number a lost separator.
+    [InlineData("1.17000", PerShareScaleCopy.OtherReport, false)]
+    [InlineData("1", PerShareScaleCopy.OtherReport, false)]
+    public void Judge_OtherReportStatesTheFiledValueInDigits_LeavesItAsFiled(
+        string other,
+        PerShareScaleCopy copy,
+        bool confirmed
+    )
+    {
+        var witness = Witness(decimal.Parse(other, CultureInfo.InvariantCulture)) with
+        {
+            Copy = copy,
+        };
+
+        PerShareScale
+            .Judge([Candidate(1.17000m, 2024, witnesses: witness)], [])
+            .Single()
+            .Proof.Should()
+            .Be(confirmed ? PerShareScaleProof.LeftAsFiled : PerShareScaleProof.None);
+    }
+
+    // The unit decides, not a list of names.
+    [Theory]
+    [InlineData("BasicEarningsLossPerShareFromDiscontinuedOperations")]
+    [InlineData(
+        "DividendsProposedOrDeclaredBeforeFinancialStatementsAuthorisedForIssueButNotRecognisedAsDistributionToOwnersPerShare"
+    )]
+    [InlineData("DividendsPaidOrdinarySharesPerShare")]
+    [InlineData("ParValuePerShare")]
+    public void Fault_AnyLineInMoneyPerShare_IsInDoubtWithAScale(string tag)
+    {
+        var fact = Parse(new EsefPerShareReport().PerShare(tag, 2025, "0,85", scale: 6)).Single();
+
+        PerShareScale.Fault(fact).Should().Be(PerShareScaleFault.FiledScale);
+        PerShareScale.OwnProduct(fact, [fact]).Should().Be(PerShareScaleProduct.Silent);
+    }
+
+    // Boreo's FY2021 report tags an EPS of 1,99 in plain euros at a scale of 6. A dividend so tagged can be the whole
+    // amount paid: Globe Trade Centre's 132.1 million zloty.
+    [Theory]
+    [InlineData(EsefPerShareReport.BasicEps, true)]
+    [InlineData("DividendsRecognisedAsDistributionsToOwnersPerShare", false)]
+    public void Fault_LineTaggedInPlainMoney_IsInDoubtOnlyForEarnings(string tag, bool expected)
+    {
+        var fact = new ParsedXbrlFact
+        {
+            Taxonomy = "ifrs-full",
+            Tag = tag,
+            Unit = "EUR",
+            Value = 1_990_000m,
+            FiledScale = 6,
+            Decimals = 2,
+        };
+
+        PerShareScale.Fault(fact).Should().Be(expected ? PerShareScaleFault.FiledScale : null);
+    }
+
+    [Theory]
+    [InlineData("EUR/shares", true)]
+    [InlineData("EUR", false)]
+    [InlineData("shares", false)]
+    [InlineData("pure/shares", false)]
+    [InlineData("eur/shares", false)]
+    [InlineData(null, false)]
+    public void IsMoneyPerShare_OnlyACurrencyOverShares(string unit, bool expected) =>
+        PerShareScale.IsMoneyPerShare(unit).Should().Be(expected);
+
+    [Theory]
+    [InlineData("6560000", "6.56", 6)]
+    [InlineData("7143.0", "7.14", 3)]
+    [InlineData("7143.0", "7.18", null)]
+    [InlineData("6.56", "6.56", null)]
+    // One digit against another is too good a chance match at a thousand, not at a million.
+    [InlineData("300", "0.3", null)]
+    [InlineData("4000", "4.0", null)]
+    [InlineData("1000000", "1", 6)]
+    // The other report prints thousands and leaves its scale out: the JSON figure is the right one.
+    [InlineData("1.17", "0.00117", null)]
+    public void ScaleOverOtherFilings_JsonFigure(string value, string other, int? expected) =>
+        PerShareScale
+            .ScaleOverOtherFilings(
+                decimal.Parse(value, CultureInfo.InvariantCulture),
+                [Witness(decimal.Parse(other, CultureInfo.InvariantCulture))]
+            )
+            .Should()
+            .Be(expected);
+
+    [Theory]
+    [InlineData(6, null, null, PerShareScaleProof.OtherFiling)]
+    [InlineData(3, 200_000_000L, 201_000_000L, PerShareScaleProof.OtherFiling)]
+    [InlineData(3, 200_000_000L, null, PerShareScaleProof.None)]
+    [InlineData(3, null, null, PerShareScaleProof.None)]
+    // A consolidation of a thousand to one, which the counts show.
+    [InlineData(3, 200_000L, 200_000_000L, PerShareScaleProof.None)]
+    public void Judge_JsonFigureAgainstAnotherFiling(
+        int scale,
+        long? shares,
+        long? otherShares,
+        PerShareScaleProof expected
+    )
+    {
+        var value = scale == 6 ? 6_560_000m : 6560m;
+        var candidate = Candidate(
+            value,
+            2024,
+            scale: scale,
+            witnesses: Witness(6.56m) with
+            {
+                WeightedShares = otherShares,
+            }
+        ) with
+        {
+            Fault = PerShareScaleFault.UnscaledCopy,
+            WeightedShares = shares,
+        };
+
+        PerShareScale.Judge([candidate], []).Single().Proof.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("6560.5", PerShareScaleCopy.OtherReport, PerShareScaleProof.LeftAsFiled)]
+    // The inline copy of the same report states the very value, so it is as filed there too.
+    [InlineData("6560", PerShareScaleCopy.SameReport, PerShareScaleProof.LeftAsFiled)]
+    [InlineData("6560", PerShareScaleCopy.OtherReport, PerShareScaleProof.None)]
+    [InlineData("6560.5", PerShareScaleCopy.Json, PerShareScaleProof.None)]
+    public void Judge_JsonFigureAnotherReportAlsoStates_LeavesItAsFiled(
+        string other,
+        PerShareScaleCopy copy,
+        PerShareScaleProof expected
+    )
+    {
+        var value = decimal.Parse(other, CultureInfo.InvariantCulture);
+        var candidate = Candidate(
+            value,
+            2024,
+            witnesses: [Witness(6.56m), Witness(value) with { Copy = copy }]
+        ) with
+        {
+            Fault = PerShareScaleFault.UnscaledCopy,
+        };
+
+        PerShareScale.Judge([candidate], []).Single().Proof.Should().Be(expected);
+    }
+
+    [Fact]
+    public void Judge_JsonFigureTheOwnProductOrASplitExplains_LeavesItAsFiled()
+    {
+        var candidate = Candidate(6560m, 2024, witnesses: Witness(6.56m)) with
+        {
+            Fault = PerShareScaleFault.UnscaledCopy,
+        };
+
+        PerShareScale
+            .Judge([candidate with { Product = PerShareScaleProduct.ConfirmsFigure }], [])
+            .Single()
+            .Proof.Should()
+            .Be(PerShareScaleProof.LeftAsFiled);
+        PerShareScale
+            .Judge([candidate], [new DateOnly(2025, 2, 5)])
+            .Single()
+            .Proof.Should()
+            .Be(PerShareScaleProof.LeftAsFiled);
     }
 
     // 18.55 a share over 24.1 million of profit is 1.3 million shares; the report files 1.3 billion.
@@ -400,53 +625,109 @@ public class PerShareScaleTests
 
     // LSL's FY2024 report files 36.9 pence under a unit of pounds, and its FY2023 report 0.369.
     [Theory]
-    [InlineData("0.369", PrintedPerShareUnit.Minor, "Silent", "OtherFilingAndPrintedUnit")]
-    [InlineData("0.369", PrintedPerShareUnit.None, "RefutesScale", "OtherFilingAndOwnProduct")]
+    [InlineData(
+        "0.369",
+        PrintedPerShareUnit.Minor,
+        null,
+        PerShareUnitProof.OtherFilingAndPrintedUnit
+    )]
+    [InlineData("0.369", PrintedPerShareUnit.None, 100, PerShareUnitProof.OtherFilingAndOwnProduct)]
     // Never one proof alone: a share consolidation leaves the same pair, and most correct figures are printed in pence.
-    [InlineData("0.369", PrintedPerShareUnit.None, "Silent", "LeftAsFiled")]
-    [InlineData(null, PrintedPerShareUnit.Minor, "RefutesScale", "LeftAsFiled")]
+    [InlineData("0.369", PrintedPerShareUnit.None, null, PerShareUnitProof.None)]
+    [InlineData(null, PrintedPerShareUnit.Minor, 100, PerShareUnitProof.None)]
     // The page or the profit says the larger figure is the right one.
-    [InlineData("0.369", PrintedPerShareUnit.Main, "RefutesScale", "LeftAsFiled")]
-    [InlineData("0.369", PrintedPerShareUnit.Minor, "ConfirmsFigure", "LeftAsFiled")]
+    [InlineData("0.369", PrintedPerShareUnit.Main, 100, PerShareUnitProof.None)]
+    [InlineData("0.369", PrintedPerShareUnit.Minor, 1, PerShareUnitProof.None)]
     // Only the same digits.
-    [InlineData("0.37", PrintedPerShareUnit.Minor, "Silent", "LeftAsFiled")]
-    [InlineData("-0.369", PrintedPerShareUnit.Minor, "Silent", "LeftAsFiled")]
+    [InlineData("0.37", PrintedPerShareUnit.Minor, null, PerShareUnitProof.None)]
+    [InlineData("-0.369", PrintedPerShareUnit.Minor, null, PerShareUnitProof.None)]
     public void Judge_FigureInPence_TakesTwoProofs(
         string other,
         PrintedPerShareUnit printed,
-        string product,
-        string expected
+        int? ownRatio,
+        PerShareUnitProof expected
     )
     {
         PerShareScaleWitness[] witnesses =
             other == null ? [] : [Witness(decimal.Parse(other, CultureInfo.InvariantCulture))];
-        var candidate = Candidate(36.9m, 2024, scale: 2, witnesses: witnesses) with
+
+        var verdict = PerShareScale
+            .Judge([InPence(36.9m, printed, ownRatio, witnesses)], [])
+            .Single();
+
+        verdict.Unit.Should().Be(expected);
+        verdict.Proof.Should().Be(PerShareScaleProof.LeftAsFiled, "nothing is withheld for a unit");
+        verdict.IsCorrected.Should().Be(expected != PerShareUnitProof.None);
+        verdict.Corrected.Should().Be(verdict.IsCorrected ? 0.369m : 36.9m);
+    }
+
+    // Vistry's FY2023 report files 114.6 pence at a scale of thousands. Its next report states 114.6, which proves the
+    // scale and says nothing about the unit: only a report in pounds does.
+    [Theory]
+    [InlineData(false, false, PrintedPerShareUnit.Minor, null, "114.6")]
+    [InlineData(true, false, PrintedPerShareUnit.Minor, null, "1.146")]
+    [InlineData(true, false, PrintedPerShareUnit.None, 100_000, "1.146")]
+    [InlineData(true, false, PrintedPerShareUnit.None, null, "114.6")]
+    [InlineData(true, false, PrintedPerShareUnit.Main, 100_000, "114.6")]
+    // The profit agrees with the figure once its scale is gone.
+    [InlineData(true, false, PrintedPerShareUnit.Minor, 1000, "114.6")]
+    // The next report's own figure is stored in pounds by then; what it filed still proves the scale.
+    [InlineData(true, true, PrintedPerShareUnit.Minor, null, "1.146")]
+    public void Judge_CorrectedScale_IsNoProofOfTheUnit(
+        bool inPounds,
+        bool nextIsCorrected,
+        PrintedPerShareUnit printed,
+        int? ownRatio,
+        string expected
+    )
+    {
+        var next = nextIsCorrected ? Witness(1.146m) with { BeforeUnit = 114.6m } : Witness(114.6m);
+        var candidate = Candidate(
+            114_600m,
+            2023,
+            witnesses: inPounds ? [next, Witness(1.146m)] : [next]
+        ) with
         {
-            Fault = PerShareScaleFault.MinorUnit,
             PrintedUnit = printed,
-            Product = Enum.Parse<PerShareScaleProduct>(product),
+            OwnRatio = ownRatio,
         };
 
         var verdict = PerShareScale.Judge([candidate], []).Single();
 
-        verdict.Proof.ToString().Should().Be(expected);
-        verdict.Corrected.Should().Be(0.369m);
+        verdict.Proof.Should().Be(PerShareScaleProof.OtherFiling);
+        verdict.Corrected.Should().Be(decimal.Parse(expected, CultureInfo.InvariantCulture));
+        (verdict.Unit != PerShareUnitProof.None).Should().Be(expected == "1.146");
+    }
+
+    // A figure withheld for its scale has no value to judge the unit of.
+    [Fact]
+    public void Judge_UnprovenScale_IsNotJudgedForItsUnit()
+    {
+        var candidate = Candidate(114_600m, 2023, witnesses: Witness(1.146m)) with
+        {
+            PrintedUnit = PrintedPerShareUnit.Minor,
+        };
+
+        PerShareScale.Judge([candidate], []).Single().IsCorrected.Should().BeFalse();
     }
 
     [Fact]
     public void Judge_FigureInPence_NeedsATaggedReportAndNoSplitBetween()
     {
-        var candidate = Candidate(36.9m, 2024, scale: 2, witnesses: Witness(0.369m)) with
-        {
-            Fault = PerShareScaleFault.MinorUnit,
-            PrintedUnit = PrintedPerShareUnit.Minor,
-        };
+        var candidate = InPence(36.9m, witnesses: Witness(0.369m));
         var untagged = candidate with
         {
             Witnesses = [Witness(0.369m) with { IsTaggedReport = false }],
         };
+        var consolidated = candidate with
+        {
+            WeightedShares = 1_000_000m,
+            Witnesses = [Witness(0.369m) with { WeightedShares = 100_000_000m }],
+        };
 
+        PerShareScale.Judge([candidate], []).Single().IsCorrected.Should().BeTrue();
         PerShareScale.Judge([untagged], []).Single().IsCorrected.Should().BeFalse();
+        PerShareScale.Judge([consolidated], []).Single().IsCorrected.Should().BeFalse();
         PerShareScale
             .Judge([candidate], [new DateOnly(2025, 2, 1)])
             .Single()
@@ -458,23 +739,25 @@ public class PerShareScaleTests
     [Fact]
     public void Judge_FigureInPence_DoesNotProveTheSameLineOfTheOtherYear()
     {
-        var proven = Candidate(36.9m, 2024, scale: 2, witnesses: Witness(0.369m)) with
-        {
-            Fault = PerShareScaleFault.MinorUnit,
-            PrintedUnit = PrintedPerShareUnit.Minor,
-        };
-        var other = Candidate(16.9m, 2025, scale: 2) with
-        {
-            Fault = PerShareScaleFault.MinorUnit,
-            PrintedUnit = PrintedPerShareUnit.Minor,
-        };
-
         PerShareScale
-            .Judge([proven, other], [])
+            .Judge([InPence(36.9m, witnesses: Witness(0.369m)), InPence(16.9m)], [])
             .Select(verdict => verdict.IsCorrected)
             .Should()
             .Equal(true, false);
     }
+
+    private static PerShareScaleCandidate InPence(
+        decimal value,
+        PrintedPerShareUnit printed = PrintedPerShareUnit.Minor,
+        decimal? ownRatio = null,
+        params PerShareScaleWitness[] witnesses
+    ) =>
+        Candidate(value, 2024, scale: 0, witnesses: witnesses) with
+        {
+            Fault = PerShareScaleFault.MinorUnit,
+            PrintedUnit = printed,
+            OwnRatio = ownRatio,
+        };
 
     private static List<ParsedXbrlFact> Excerpt(string name) =>
         EsefInlineXbrlParser.Parse(
