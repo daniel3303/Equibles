@@ -52,18 +52,28 @@ public sealed class OperatingCashFlowQuarterEvidence
     }
 
     public IEnumerable<FinancialFact> WithoutRefused(IEnumerable<FinancialFact> facts) =>
-        _echoes.Count == 0 ? facts : facts.Where(f => !_echoes.Any(echo =>
-            f.PeriodType == FactPeriodType.Duration
-            && f.PeriodStart == echo.PeriodStart && f.PeriodEnd == echo.PeriodEnd
-            && (Scope(f) == Scope(echo)
-                && (!IsTaggedFlow(f) || f.FiledDate < echo.FiledDate || SameFiling(f, echo))
-                || IsUnprovedAliasRemainder(f, echo))));
+        _echoes.Count == 0 ? facts : facts.Where(f => !_echoes.Any(echo => Refuses(f, echo)));
 
-    // A generic remainder under another tag of the alias can be another cash-flow scope.
-    // It cannot fill the refused quarter without its own independent proof.
-    private bool IsUnprovedAliasRemainder(FinancialFact candidate, FinancialFact echo) =>
-        StatementQuarterDerivation.IsDerived(candidate)
-        && _conceptIds.Contains(candidate.FinancialConceptId)
+    private bool Refuses(FinancialFact candidate, FinancialFact echo)
+    {
+        if (candidate.PeriodType != FactPeriodType.Duration || !SameAliasScope(candidate, echo))
+            return false;
+        if (candidate.PeriodStart == echo.PeriodStart && candidate.PeriodEnd == echo.PeriodEnd)
+        {
+            // A generic remainder under another tag can be another cash-flow scope.
+            return StatementQuarterDerivation.IsDerived(candidate)
+                || (Scope(candidate) == Scope(echo) && (!IsTaggedFlow(candidate)
+                    || candidate.FiledDate < echo.FiledDate || SameFiling(candidate, echo)));
+        }
+
+        // A filing can stamp its comparative with the current quarter's label. When the current
+        // quarter is withheld, the older value may still stand under its own label.
+        return candidate.FiscalYear == echo.FiscalYear && candidate.FiscalPeriod == echo.FiscalPeriod
+            && candidate.PeriodEnd < echo.PeriodStart && IsQuarter(candidate);
+    }
+
+    private bool SameAliasScope(FinancialFact candidate, FinancialFact echo) =>
+        _conceptIds.Contains(candidate.FinancialConceptId)
         && candidate.EquityIssuerId == echo.EquityIssuerId
         && candidate.Unit == echo.Unit
         && candidate.DimensionsKey == echo.DimensionsKey;

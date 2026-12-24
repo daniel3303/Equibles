@@ -123,6 +123,19 @@ public class OperatingCashFlowQuarterEvidenceTests
         normalized.Where(f => f.PeriodStart == April).Select(f => f.Value).Should().Equal(expected);
     }
 
+    [Fact]
+    public void AppendDerived_OlderComparative_KeepsItsOwnLabelAndCannotFillTheHeldLabel()
+    {
+        var q1 = Row(YearStart, March, 6_000m, MayFiling);
+        var h1 = Row(YearStart, June, 44_000m, AugustFiling);
+        var echo = Row(April, June, 44_000m, AugustFiling);
+        var earlier = Row(April.AddYears(-1), June.AddYears(-1), 18_000m, AugustFiling.AddYears(-1));
+        earlier.FiscalYear--;
+        var comparative = Row(earlier.PeriodStart, earlier.PeriodEnd, earlier.Value, AugustFiling);
+
+        Normalize(q1, h1, echo, earlier, comparative).Should().Equal(q1, h1, earlier);
+    }
+
     private IReadOnlyList<FinancialFact> Normalize(params FinancialFact[] facts) =>
         StatementQuarterDerivation.AppendDerived(facts, null, new HashSet<Guid> { _concept });
 
