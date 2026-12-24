@@ -256,6 +256,26 @@ public class FilingVintageTests
         return FilingVintage.Refuses(year, quarters, versions);
     }
 
+    [Theory]
+    [InlineData(-332_848, true)]
+    [InlineData(-1_153_244, false)]
+    public void PerExactPeriod_InterimFirstStatedAfterTheAnnualReport_CannotReplaceARefusedPeriod(
+        int comparative,
+        bool withheld
+    )
+    {
+        var adjacent = Period("2023-01-01", "2023-06-20", 7_007m, "2025-10-31");
+        List<Version> versions =
+        [
+            Period("2022-01-01", "2022-12-31", -1_153_244m, "2024-03-05"),
+            Period("2022-01-01", "2022-12-31", comparative, "2025-03-26"),
+            Period("2023-01-01", "2023-12-31", 1_206_581m, "2025-03-26"),
+            adjacent,
+        ];
+
+        FilingVintage.PerExactPeriod(versions).Contains(adjacent).Should().Be(!withheld);
+    }
+
     private static readonly string[] QuartersOf2011 = ["2011-01-01", "2011-04-01", "2011-07-01"];
 
     [Fact]
