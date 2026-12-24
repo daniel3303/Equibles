@@ -1,4 +1,6 @@
+using System.Data;
 using System.Linq.Expressions;
+using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Sec.Data.Models;
@@ -145,7 +147,7 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
         SleepInterval = TimeSpan.FromHours(options.Value.SleepIntervalHours);
     }
 
-    // A changed classifier leaves statements to read again; a restart must not wait a full interval for them.
+    // A changed classifier or newly readable cover leaves work a fresh cycle stamp does not cover.
     protected override async Task<DateTimeOffset?> ReadLastCycleCompletion(
         CancellationToken stoppingToken
     )
@@ -153,6 +155,11 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
         await using var scope = ScopeFactory.CreateAsyncScope();
         var sweep = scope.ServiceProvider.GetRequiredService<ReportedStatementKindSweep>();
         if (await sweep.AnyDue(stoppingToken))
+            return null;
+        var documents = scope.ServiceProvider.GetRequiredService<DocumentRepository>();
+        var statements = scope.ServiceProvider.GetRequiredService<ReportedFinancialStatementRepository>();
+        var captured = documents.GetByReportedStatementsStatus(XbrlCaptureStatus.Captured).AsNoTracking();
+        if (await DueOwnership(statements.GetOwnership(captured)).AnyAsync(stoppingToken))
             return null;
         return await base.ReadLastCycleCompletion(stoppingToken);
     }
@@ -202,18 +209,19 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
         {
             await using var scope = ScopeFactory.CreateAsyncScope();
             var documentRepository = scope.ServiceProvider.GetRequiredService<DocumentRepository>();
-            var parseService =
-                scope.ServiceProvider.GetRequiredService<ReportedStatementsParseService>();
-
-            // Captured bundles whose parse is below the current parser version.
-            var captured = documentRepository.GetByReportedStatementsStatus(
-                XbrlCaptureStatus.Captured
-            );
-            var batch = await NextReplayBatch(
-                captured.Where(NeedsCurrentParser),
-                batchSize,
+            var statementsRepository = scope.ServiceProvider.GetRequiredService<ReportedFinancialStatementRepository>();
+            var captured = documentRepository.GetByReportedStatementsStatus(XbrlCaptureStatus.Captured).AsNoTracking();
+            var ownership = statementsRepository.GetOwnership(captured);
+            var batch = await DueOwnership(ownership)
+                .OrderByDescending(document => document.ReportingDate)
+                .ThenBy(document => document.Id)
+                .Take(batchSize)
+                .ToListAsync(stoppingToken);
+            batch.AddRange(await NextReplayBatch(
+                ownership.Where(row => !row.RequiresProof).Select(row => row.Document).Where(NeedsCurrentParser),
+                batchSize - batch.Count,
                 stoppingToken
-            );
+            ));
             if (batch.Count < batchSize)
             {
                 var queued = batch.Select(document => document.Id).ToList();
@@ -240,51 +248,7 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
             foreach (var document in batch)
             {
                 stoppingToken.ThrowIfCancellationRequested();
-                try
-                {
-                    BeginCurrentParserAttempt(document);
-                    statements += await parseService.Parse(document, stoppingToken);
-                    CompleteCurrentParserAttempt(document);
-                }
-                // Shutdown mid-batch is not a document failure: let it surface so the
-                // base loop winds down quietly instead of burning one of the document's
-                // attempts and landing a phantom row in Errors.
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                // The database row can outlive a lost filesystem blob after a storage restore or
-                // manual volume repair. Retire that stale row and let the capture sweep fetch a
-                // fresh bundle instead of spending the parse retry budget on the same missing path.
-                catch (Exception ex)
-                    when (ex is FileNotFoundException or DirectoryNotFoundException)
-                {
-                    parseService.RequeueMissingBundle(document);
-                    Logger.LogWarning(
-                        ex,
-                        "As-reported statements bundle is missing for document {DocumentId} ({Accession}); requeued for capture.",
-                        document.Id,
-                        document.AccessionNumber
-                    );
-                }
-                // Per-document fault isolation: count the attempt and keep the cycle going.
-                catch (Exception ex)
-                {
-                    document.ReportedStatementsParseAttempts++;
-                    Logger.LogWarning(
-                        ex,
-                        "As-reported statements parse failed for document {DocumentId} ({Accession}); will retry.",
-                        document.Id,
-                        document.AccessionNumber
-                    );
-                    await ErrorReporter.Report(
-                        ErrorSource,
-                        "ReportedStatementsParse.Parse",
-                        ex,
-                        $"documentId: {document.Id}, accession: {document.AccessionNumber}"
-                    );
-                }
-                await documentRepository.SaveChanges();
+                statements += await ParseOne(document.Id, stoppingToken);
             }
 
             Logger.LogInformation(
@@ -301,4 +265,105 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
             }
         }
     }
+
+    internal static IQueryable<Document> DueOwnership(IQueryable<ReportedStatementOwnership> states) =>
+        states.Where(row =>
+            row.RequiresProof
+            && (row.Key == null
+                ? row.Document.ReportedStatementsOwnershipKey != ReportedStatementOwnership.AwaitingCover
+                : row.Document.ReportedStatementsOwnershipKey != row.Key
+                    || ((row.Document.ReportedStatementsParseVersion < Document.ReportedStatementsParserVersion
+                        || row.Document.ReportedStatementsParseAttempts > 0)
+                        && (row.Document.ReportedStatementsParseAttemptVersion < Document.ReportedStatementsParserVersion
+                            || row.Document.ReportedStatementsParseAttempts < Document.MaxReportedStatementsParseAttempts)))
+        ).Select(row => row.Document);
+
+    private async Task<int> ParseOne(Guid documentId, CancellationToken token)
+    {
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var documents = scope.ServiceProvider.GetRequiredService<DocumentRepository>();
+        var parser = scope.ServiceProvider.GetRequiredService<ReportedStatementsParseService>();
+        var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        string ownershipKey = null;
+
+        try
+        {
+            return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                documents.ClearChangeTracker();
+                var document = await documents.GetAll().SingleOrDefaultAsync(row => row.Id == documentId, token);
+                if (document == null || document.ReportedStatementsStatus != XbrlCaptureStatus.Captured)
+                    return 0;
+
+                // The replacement and its ownership checkpoint must become visible in the same commit.
+                await using var transaction = await documents.CreateTransaction(IsolationLevel.ReadCommitted, token);
+                if (documents.SupportsSecAccessionLock && !string.IsNullOrEmpty(document.AccessionNumber))
+                    await documents.LockSecAccession(document.AccessionNumber, token);
+
+                BeginCurrentParserAttempt(document);
+                int count;
+                try
+                {
+                    count = await parser.Parse(document, token);
+                }
+                finally
+                {
+                    ownershipKey = document.ReportedStatementsOwnershipKey;
+                }
+                CompleteCurrentParserAttempt(document);
+                await db.SaveChangesAsync(token);
+                await transaction.CommitAsync(token);
+                return count;
+            });
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            documents.ClearChangeTracker();
+            var document = await documents.GetAll().SingleOrDefaultAsync(row => row.Id == documentId, token);
+            if (document == null || document.ReportedStatementsStatus != XbrlCaptureStatus.Captured)
+                return 0;
+
+            BeginCurrentParserAttempt(document);
+            if (ownershipKey == null)
+            {
+                var statements = scope.ServiceProvider.GetRequiredService<ReportedFinancialStatementRepository>();
+                var state = await statements.GetOwnership(document).SingleAsync(token);
+                if (state.RequiresProof)
+                    ownershipKey = state.Key ?? ReportedStatementOwnership.AwaitingCover;
+            }
+            if (ownershipKey != document.ReportedStatementsOwnershipKey)
+            {
+                document.ReportedStatementsOwnershipKey = ownershipKey;
+                document.ReportedStatementsParseAttempts = 0;
+            }
+
+            var missing = ex is FileNotFoundException or DirectoryNotFoundException;
+            if (missing)
+                parser.RecordMissingInput(document);
+            else
+                document.ReportedStatementsParseAttempts++;
+
+            await db.SaveChangesAsync(token);
+            Logger.LogWarning(
+                ex,
+                "As-reported statements parse failed for document {DocumentId} ({Accession}), attempt {Attempt}.",
+                document.Id,
+                document.AccessionNumber,
+                document.ReportedStatementsParseAttempts
+            );
+            if (!missing)
+                await ErrorReporter.Report(
+                    ErrorSource,
+                    "ReportedStatementsParse.Parse",
+                    ex,
+                    $"documentId: {document.Id}, accession: {document.AccessionNumber}"
+                );
+            return 0;
+        }
+    }
+
 }

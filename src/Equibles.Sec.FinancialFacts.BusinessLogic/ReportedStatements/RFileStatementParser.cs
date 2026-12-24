@@ -103,6 +103,11 @@ public static class RFileStatementParser
         var (scaleNote, currency, scale) = ParseTitle(table);
         var columns = ParseColumns(table, scaleNote, out var plainPeriodColumns);
         var rows = ParseRows(table, out var headings);
+        result.HasLegalEntityReference = table.QuerySelectorAll("a[onclick]")
+            .Any(link =>
+                HeadingReference(link.GetAttribute("onclick"))
+                    ?.StartsWith(LegalEntityReferencePrefix, StringComparison.Ordinal) == true
+            );
         if (rows.Count == 0)
         {
             return result;
@@ -118,11 +123,6 @@ public static class RFileStatementParser
         result.Scale = scale;
         result.RowHeadings = headings;
         result.PlainPeriodColumns = plainPeriodColumns;
-        result.HasLegalEntityReference = table.QuerySelectorAll("a[onclick]")
-            .Any(link =>
-                HeadingReference(link.GetAttribute("onclick"))
-                    ?.StartsWith(LegalEntityReferencePrefix, StringComparison.Ordinal) == true
-            );
         SetPrimaryPeriod(result, columns);
         return result;
     }

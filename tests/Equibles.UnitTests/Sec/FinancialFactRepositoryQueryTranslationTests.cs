@@ -4,8 +4,10 @@ using Equibles.CorporateActions.Data;
 using Equibles.Data;
 using Equibles.Media.Data;
 using Equibles.Sec.Data;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Microsoft.EntityFrameworkCore;
 
@@ -42,6 +44,20 @@ public class FinancialFactRepositoryQueryTranslationTests
         Id: Guid.NewGuid(),
         Ticker: "HD"
     );
+
+    [Fact]
+    public void ReadStatements_TranslatesTheOwnershipGuardAndTargetedReplay()
+    {
+        using var context = CreateContext();
+        var statements = new ReportedFinancialStatementRepository(context);
+        var facts = new FinancialFactRepository(context);
+        var outcomes = statements.GetOwnership(context.Set<Document>());
+
+        statements.GetByIssuerId(Stock.Id).ToQueryString().Should().Contain("NOT EXISTS");
+        facts.GetReportedStatements().ToQueryString().Should().Contain("IssuerCoverStatement");
+        ReportedStatementsParseWorker.DueOwnership(outcomes).ToQueryString().Should()
+            .Contain("ReportedStatementsOwnershipKey").And.Contain("SecSubmissionParty");
+    }
 
     [Fact]
     public void GetMeasuredFlows_FullYear_TranslatesTheAnnualBoundsAgainstThePeriodStart()

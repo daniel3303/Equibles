@@ -58,7 +58,10 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     /// </summary>
     public virtual IQueryable<ReportedFinancialStatement> GetReportedStatements()
     {
-        var statements = DbContext.Set<ReportedFinancialStatement>().AsQueryable();
+        var statements = ReportedStatementOwnership.Readable(
+            DbContext,
+            DbContext.Set<ReportedFinancialStatement>()
+        );
         return _knownOn is { } day ? statements.Where(s => s.FiledDate <= day) : statements;
     }
 

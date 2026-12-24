@@ -1,7 +1,12 @@
+using System.Text;
 using Equibles.Core.AutoWiring;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.BusinessLogic.ReportedStatements;
+using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Microsoft.EntityFrameworkCore;
@@ -48,6 +53,19 @@ public class ReportedStatementsParseService
             );
         }
 
+        var ownership = await _statementRepository.GetOwnership(document).SingleAsync(cancellationToken);
+        if (ownership.RequiresProof)
+        {
+            BeginOwnershipAttempt(document, ownership.Key);
+            if (ownership.Key == null)
+            {
+                // Remember this evidence even if the second copy is later retired while the
+                // cover is unread. A legacy parent payload cannot become eligible again.
+                await _statementRepository.GetStoredByDocument(document).ExecuteDeleteAsync(cancellationToken);
+                return 0;
+            }
+        }
+
         var bytes = await _fileManager.GetContent(document.ReportedStatementsContent);
         if (bytes is not { Length: > 0 })
         {
@@ -61,6 +79,7 @@ public class ReportedStatementsParseService
         var reports = FilingSummaryParser.StatementReports(summaryXml);
 
         var parsed = new List<(FilingSummaryReport Report, RFileStatement Statement)>();
+        var hasLegalEntityReference = false;
         foreach (var report in reports)
         {
             if (!files.TryGetValue(report.HtmlFileName, out var html))
@@ -68,16 +87,24 @@ public class ReportedStatementsParseService
                 continue;
             }
             var statement = RFileStatementParser.Parse(html);
+            hasLegalEntityReference |= statement.HasLegalEntityReference;
             if (!statement.IsEmpty)
             {
                 parsed.Add((report, statement));
             }
         }
 
-        // Re-parse is idempotent: clear the document's prior statements, then write the new set.
-        await _statementRepository.GetByDocument(document).ExecuteDeleteAsync(cancellationToken);
+        if (XbrlFactExtractionService.DomesticPeriodicForms.Contains(document.DocumentType)
+            && (ownership.RequiresProof || hasLegalEntityReference))
+        {
+            BeginOwnershipAttempt(document, ownership.Key);
+            var projection = await ReadProjection(document, ownership, cancellationToken);
+            parsed.RemoveAll(item => projection == null || !projection.Keep(item.Statement));
+        }
+
         if (parsed.Count == 0)
         {
+            await _statementRepository.GetStoredByDocument(document).ExecuteDeleteAsync(cancellationToken);
             return 0;
         }
 
@@ -86,8 +113,71 @@ public class ReportedStatementsParseService
         var entities = parsed
             .Select(p => Build(document, p.Report, p.Statement, fiscalYear, fiscalPeriod))
             .ToList();
+        await _statementRepository.GetStoredByDocument(document).ExecuteDeleteAsync(cancellationToken);
         _statementRepository.AddRange(entities);
         return entities.Count;
+    }
+
+    private static void BeginOwnershipAttempt(Document document, string key)
+    {
+        key ??= ReportedStatementOwnership.AwaitingCover;
+        if (document.ReportedStatementsOwnershipKey == key)
+            return;
+        document.ReportedStatementsOwnershipKey = key;
+        document.ReportedStatementsParseAttempts = 0;
+    }
+
+    private async Task<ReportedStatementProjection> ReadProjection(
+        Document document,
+        ReportedStatementOwnership ownership,
+        CancellationToken cancellationToken
+    )
+    {
+        if (ownership.Key == null
+            || document.XbrlContent == null
+            || document.XbrlUncompressedSize > XbrlFactExtractionService.MaxParseableEnvelopeBytes)
+            return null;
+
+        var bytes = GzipCompressor.Decompress(await _fileManager.GetContent(document.XbrlContent));
+        if (bytes.LongLength > XbrlFactExtractionService.MaxParseableEnvelopeBytes)
+            return null;
+        cancellationToken.ThrowIfCancellationRequested();
+        var contents = Encoding.UTF8.GetString(bytes);
+        var (facts, registrants) = document.XbrlType switch
+        {
+            XbrlType.StandaloneXbrl => ReadStandalone(contents),
+            null or XbrlType.InlineIxbrl => ReadInline(contents),
+            _ => (null, null),
+        };
+        if (facts == null || registrants.FilerCik == null)
+            return null;
+
+        var claim = new RegistrantClaim(ownership.Role, ownership.Member, true);
+        var issuer = document.Issuer;
+        var current = RegistrantOwnership.Resolve(registrants, [issuer.Cik, .. issuer.SecondaryCiks],
+            issuer.PeriodicReportFileNumber, true);
+        if (current.Role != ownership.Role || current.Member != ownership.Member)
+            return null;
+        if (ownership.Role == FilingRegistrantRole.CoRegistrant)
+        {
+            var own = RegistrantOwnership.OwnFigures(
+                facts.Where(fact => !fact.HasUnparsedContext), ownership.Member, issuer.Cik);
+            if (!RegistrantOwnership.StatesBalanceSheet(own, document.ReportingForDate))
+                return null;
+        }
+        return new ReportedStatementProjection(claim, registrants.FilerCik, facts);
+    }
+
+    private static (List<ParsedXbrlFact>, FilingRegistrants) ReadStandalone(string contents)
+    {
+        var parser = new StandaloneXbrlParser();
+        return (parser.Parse(contents), parser.ParseRegistrants(contents));
+    }
+
+    private static (List<ParsedXbrlFact>, FilingRegistrants) ReadInline(string contents)
+    {
+        var result = new InlineXbrlParser().ParseEnvelope(contents);
+        return (result.Facts, result.Registrants);
     }
 
     /// <summary>
@@ -105,6 +195,16 @@ public class ReportedStatementsParseService
         document.ReportedStatementsCaptureAttempts = 0;
         document.ReportedStatementsParseAttempts = 0;
         document.ReportedStatementsParseAttemptVersion = Document.ReportedStatementsParserVersion;
+    }
+
+    internal void RecordMissingInput(Document document)
+    {
+        // A combined filing's ownership repair uses what is held locally. A new basis gets its
+        // own attempt budget, but a missing blob must not keep this basis in the workset.
+        if (document.ReportedStatementsOwnershipKey != null)
+            document.ReportedStatementsParseAttempts = Document.MaxReportedStatementsParseAttempts;
+        else
+            RequeueMissingBundle(document);
     }
 
     internal static ReportedFinancialStatement Build(
