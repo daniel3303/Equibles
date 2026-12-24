@@ -89,7 +89,7 @@ public sealed class FinraDailyListImportService(
                 position = await repository.Observe(
                     scope,
                     position,
-                    Digests(page.Records),
+                    Observations(page.Records),
                     [],
                     null,
                     null,
@@ -121,7 +121,7 @@ public sealed class FinraDailyListImportService(
             await repository.Observe(
                 scope,
                 null,
-                Digests(received),
+                Observations(received),
                 [],
                 null,
                 null,
@@ -195,14 +195,7 @@ public sealed class FinraDailyListImportService(
         // Keep former aliases in the required query even after a source row disappears.
         if (baseline?.Snapshot is { } prior)
         {
-            using var manifest = JsonDocument.Parse(prior.PageManifestJson);
-            if (
-                manifest.RootElement.TryGetProperty("Filter", out var filter)
-                && filter.TryGetProperty("Aliases", out var recorded)
-            )
-                aliases.UnionWith(
-                    Aliases(recorded.EnumerateArray().Select(value => value.GetString()))
-                );
+            aliases.UnionWith(FinraDailyListScope.ReadConnectedAliases(prior.PageManifestJson));
 
             aliases.UnionWith(
                 Aliases(
@@ -256,7 +249,7 @@ public sealed class FinraDailyListImportService(
             position = await repository.Observe(
                 scope,
                 position,
-                Digests(page.Records),
+                Observations(page.Records),
                 closed ? requested : [],
                 closed ? capture.From : null,
                 closed ? capture.Through : null,
@@ -268,6 +261,12 @@ public sealed class FinraDailyListImportService(
                 throw new InvalidDataException(
                     "The combined response does not reconcile to the total and required history bounds."
                 );
+
+            if (position == null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return;
+            }
 
             if (closed)
             {
@@ -330,8 +329,8 @@ public sealed class FinraDailyListImportService(
         Task<(long, long)?> Recheck() =>
             repository.Observe(
                 scope,
-                null,
-                Digests(records),
+                position,
+                Observations(records),
                 aliases,
                 from,
                 through,
@@ -417,12 +416,18 @@ public sealed class FinraDailyListImportService(
     private static IEnumerable<string> Aliases(IEnumerable<string> values) =>
         values.Where(value => !string.IsNullOrWhiteSpace(value));
 
-    private static Dictionary<string, string> Digests(
+    private static Dictionary<string, FinraDailyListObservedRow> Observations(
         IReadOnlyList<FinraDailyListRecord> records
     ) =>
         records.ToDictionary(
             row => row.OtcDailyListId,
-            row => row.PayloadDigest,
+            row => new FinraDailyListObservedRow(
+                row.OtcDailyListId,
+                row.PayloadDigest,
+                row.CalendarDay,
+                row.OldSymbol,
+                row.NewSymbol
+            ),
             StringComparer.Ordinal
         );
 

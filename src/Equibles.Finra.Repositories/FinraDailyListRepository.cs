@@ -65,7 +65,7 @@ public class FinraDailyListRepository(EquiblesFinancialDbContext dbContext)
     public async Task<(long Archive, long Scope)?> Observe(
         string scope,
         (long Archive, long Scope)? expected,
-        IReadOnlyDictionary<string, string> observed,
+        IReadOnlyDictionary<string, FinraDailyListObservedRow> observed,
         string[] coveredAliases,
         DateOnly? from,
         DateOnly? through,
@@ -76,44 +76,111 @@ public class FinraDailyListRepository(EquiblesFinancialDbContext dbContext)
         await using var transaction = await Lock(CancellationToken.None);
         var position = await Position(scope, CancellationToken.None);
         var keys = observed.Keys.ToArray();
-        var affected = await WithEvidence()
+        DateOnly? firstObserved =
+            keys.Length > 0 ? observed.Values.Min(row => row.CalendarDay) : null;
+        DateOnly? lastObserved =
+            keys.Length > 0 ? observed.Values.Max(row => row.CalendarDay) : null;
+        var affected = await GetAll()
+            .AsNoTracking()
             .Where(head =>
                 head.ScopeHash != FinraDailyListScope.Archive
                 && head.SnapshotId != null
-                && head.Snapshot.Entries.Any(entry =>
-                    keys.Contains(entry.OtcDailyListId)
-                    || coveredAliases.Contains(entry.OldSymbol)
-                    || coveredAliases.Contains(entry.NewSymbol)
+                && (
+                    head.Snapshot.FromDate <= lastObserved
+                        && head.Snapshot.ThroughDate >= firstObserved
+                    || head.Snapshot.FromDate <= through && head.Snapshot.ThroughDate >= from
+                    || head.Snapshot.Entries.Any(entry => keys.Contains(entry.OtcDailyListId))
                 )
             )
+            .Select(head => new
+            {
+                head.ScopeHash,
+                head.Snapshot.FromDate,
+                head.Snapshot.ThroughDate,
+                head.Snapshot.PageManifestJson,
+                Entries = head
+                    .Snapshot.Entries.Where(entry =>
+                        keys.Contains(entry.OtcDailyListId)
+                        || coveredAliases.Contains(entry.OldSymbol)
+                        || coveredAliases.Contains(entry.NewSymbol)
+                    )
+                    .Select(entry => new FinraDailyListObservedRow(
+                        entry.OtcDailyListId,
+                        entry.PayloadDigest,
+                        entry.CalendarDay,
+                        entry.OldSymbol,
+                        entry.NewSymbol
+                    ))
+                    .ToList(),
+            })
+            .AsSingleQuery()
             .ToListAsync();
+        var byAlias = observed
+            .Values.SelectMany(row =>
+                new[] { (Alias: row.OldSymbol, Row: row), (Alias: row.NewSymbol, Row: row) }
+            )
+            .Where(item => !string.IsNullOrWhiteSpace(item.Alias))
+            .ToLookup(item => item.Alias, item => item.Row, StringComparer.Ordinal);
+        var rootsByScope = byAlias.ToDictionary(
+            group => FinraDailyListScope.Connected(group.Key),
+            group => group.Key,
+            StringComparer.Ordinal
+        );
 
         var disputes = new Dictionary<string, HashSet<FinraDailyListObservation>>(
             StringComparer.Ordinal
         );
         foreach (var head in affected)
         {
-            foreach (var entry in head.Snapshot.Entries)
+            var known = head.Entries.ToDictionary(entry => entry.SourceId, StringComparer.Ordinal);
+            var aliases = FinraDailyListScope
+                .ReadConnectedAliases(head.PageManifestJson)
+                .ToHashSet(StringComparer.Ordinal);
+            if (rootsByScope.TryGetValue(head.ScopeHash, out var root))
+                aliases.Add(root);
+
+            foreach (var entry in known.Values)
             {
-                var old = new FinraDailyListObservation(entry.OtcDailyListId, entry.PayloadDigest);
-                var contrary = observed.TryGetValue(entry.OtcDailyListId, out var digest)
-                    ? digest != entry.PayloadDigest
-                    : from.HasValue
-                        && through.HasValue
-                        && head.Snapshot.FromDate >= from
-                        && head.Snapshot.ThroughDate <= through
-                        && (
-                            coveredAliases.Contains(entry.OldSymbol)
-                            || coveredAliases.Contains(entry.NewSymbol)
-                        );
+                var old = new FinraDailyListObservation(entry.SourceId, entry.PayloadDigest);
+                var contrary = observed.TryGetValue(entry.SourceId, out var seen)
+                    ? seen.PayloadDigest != entry.PayloadDigest
+                    : InRange(entry.CalendarDay, from, through)
+                        && InRange(entry.CalendarDay, head.FromDate, head.ThroughDate);
                 if (!contrary)
                     continue;
 
-                // Even a positively reconciled replacement must revoke the evidence it supersedes
-                // before publication. Only the replacement's own scope can use its attestation.
+                // Rows eligible for absence were selected by an attested alias on either side.
+                // Reconciliation can clear the replacement's own scope after it commits.
                 AddDispute(head.ScopeHash, old);
                 if (scope != FinraDailyListScope.Archive && !reconciled.Contains(old))
                     AddDispute(scope, old);
+            }
+
+            // A late response for this scope cannot introduce a new ID into a newer
+            // capture of the same scope. Other attested scopes still need the positive observation.
+            if (
+                head.ScopeHash == scope
+                && expected is { } started
+                && position.Scope != started.Scope
+            )
+                continue;
+
+            foreach (
+                var added in aliases
+                    .SelectMany(alias => byAlias[alias])
+                    .DistinctBy(row => row.SourceId)
+                    .Where(row =>
+                        InRange(row.CalendarDay, head.FromDate, head.ThroughDate)
+                        && !known.ContainsKey(row.SourceId)
+                    )
+            )
+            {
+                // A positive observation contradicts a prior omission. An attested replacement
+                // can account for it by including this exact observation.
+                AddDispute(
+                    head.ScopeHash,
+                    new(added.SourceId, added.PayloadDigest, MissingFromCapture: true)
+                );
             }
         }
 
@@ -165,6 +232,9 @@ public class FinraDailyListRepository(EquiblesFinancialDbContext dbContext)
         }
     }
 
+    private static bool InRange(DateOnly day, DateOnly? from, DateOnly? through) =>
+        from <= day && day <= through;
+
     public async Task<(long Archive, long Scope)> Position(
         string scope,
         CancellationToken cancellationToken
@@ -212,7 +282,23 @@ public class FinraDailyListRepository(EquiblesFinancialDbContext dbContext)
             return false;
 
         var pending = Pending(head);
-        pending.ExceptWith(reconciled);
+        var included =
+            snapshot.State == FinraDailyListState.Complete
+                ? snapshot
+                    .Entries.Where(entry =>
+                        InRange(entry.CalendarDay, snapshot.FromDate, snapshot.ThroughDate)
+                    )
+                    .Select(entry => new FinraDailyListObservation(
+                        entry.OtcDailyListId,
+                        entry.PayloadDigest,
+                        MissingFromCapture: true
+                    ))
+                    .ToHashSet()
+                : [];
+        pending.RemoveWhere(observation =>
+            reconciled.Contains(observation with { MissingFromCapture = false })
+            || included.Contains(observation)
+        );
         if (pending.Count > 0)
             snapshot.State = FinraDailyListState.Disputed;
         if (

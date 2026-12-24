@@ -275,6 +275,198 @@ public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Archive_NewInRangeNoticeFencesConnectedCoverageBeforeCancellation(
+        bool priorRows,
+        bool onNewSide
+    )
+    {
+        const string alias = "TESTB";
+        var first = priorRows ? new[] { Row(1, next: alias) } : [];
+        var match = priorRows ? alias : Seed;
+        var added = onNewSide ? Row(2, old: "TESTC", next: match) : Row(2, old: match);
+        var current = Capture(first);
+        var source = new TestSource(
+            (aliases, _) => Task.FromResult(aliases.Contains(Other) ? Capture() : current)
+        );
+        var client = Substitute.For<IFinraClient>();
+        using var cts = new CancellationTokenSource();
+        client
+            .GetOtcDailyListPage(0, 5000, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                cts.Cancel();
+                return new FinraDailyListPage(0, 1, "1", null, [added]);
+            });
+        await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
+        var importer = Importer(client, repository, source);
+        await importer.ImportConnected([Seed, Other], From, Through);
+        var scope = FinraDailyListScope.Connected(Seed);
+        var before = await repository.Read(scope, default);
+        before.State.Should().Be(FinraDailyListState.Complete);
+
+        await ((Func<Task>)(() => importer.Import(cts.Token)))
+            .Should()
+            .ThrowAsync<OperationCanceledException>();
+
+        var after = await repository.Read(scope, default);
+        after.State.Should().Be(FinraDailyListState.Disputed);
+        after.VerifiedThrough.Should().BeNull();
+        after.SnapshotId.Should().Be(before.SnapshotId);
+        after.Generation.Should().BeGreaterThan(before.Generation);
+        (await Resolve(repository, Other))
+            .Coverage.Should()
+            .Be(OtcDailyListCoverage.CompleteCapture);
+        var evidence = await Resolve(repository, Seed);
+        evidence
+            .PendingReconciliations.Should()
+            .ContainSingle()
+            .Which.SourceId.Should()
+            .Be(added.OtcDailyListId);
+
+        await importer.ImportConnected([Seed], From, Through);
+        (await Resolve(repository, Seed)).Coverage.Should().Be(OtcDailyListCoverage.Disputed);
+
+        current = Capture([.. first, added]);
+        await importer.ImportConnected([Seed], From, Through);
+        var recovered = await Resolve(repository, Seed);
+        recovered.Coverage.Should().Be(OtcDailyListCoverage.CompleteCapture);
+        recovered.PendingReconciliations.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Connected_NewNoticeFencesAnotherScopeWithoutPoisoningTheCoherentRefresh()
+    {
+        const string alias = "TESTB";
+        var link = Row(1, next: alias);
+        var current = Capture(link);
+        var source = new TestSource((_, _) => Task.FromResult(current));
+        await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
+        var importer = Importer(Substitute.For<IFinraClient>(), repository, source);
+        await importer.ImportConnected([Seed, alias], From, Through);
+
+        current = Capture(link, Row(2, old: alias));
+        await importer.ImportConnected([alias], From, Through);
+
+        var displaced = await Resolve(repository, Seed);
+        displaced.Coverage.Should().Be(OtcDailyListCoverage.Disputed);
+        displaced.PendingReconciliations.Should().ContainSingle().Which.SourceId.Should().Be("2");
+        var refreshed = await Resolve(repository, alias);
+        refreshed.Coverage.Should().Be(OtcDailyListCoverage.CompleteCapture);
+        refreshed.PendingReconciliations.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Connected_DisappearanceInsideOverlappingAttestationsRequiresReconciliation()
+    {
+        var current = Capture(Row(1)) with { From = From.AddDays(-5) };
+        var source = new TestSource((_, _) => Task.FromResult(current));
+        var client = Substitute.For<IFinraClient>();
+        Page(client, 0, 0);
+        await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
+        var importer = Importer(client, repository, source);
+        await importer.ImportConnected([Seed], From, Through);
+
+        await importer.Import();
+        (await Resolve(repository, Seed))
+            .Coverage.Should()
+            .Be(OtcDailyListCoverage.CompleteCapture);
+
+        current = Capture();
+        await importer.ImportConnected([Seed], From, Through);
+        var missing = await Resolve(repository, Seed);
+        missing.Coverage.Should().Be(OtcDailyListCoverage.Disputed);
+        missing
+            .PendingReconciliations.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Be(new FinraDailyListObservation("1", "test-1"));
+
+        current = current with { Reconciled = [new("1", "test-1")] };
+        await importer.ImportConnected([Seed], From, Through);
+        (await Resolve(repository, Seed))
+            .Coverage.Should()
+            .Be(OtcDailyListCoverage.CompleteCapture);
+    }
+
+    [Fact]
+    public async Task Connected_FailedAliasRefetchKeepsTheNewNoticePending()
+    {
+        const string addedAlias = "TESTB";
+        var discovering = false;
+        var source = new TestSource(
+            (aliases, _) =>
+                Task.FromResult(
+                    !discovering ? Capture()
+                    : aliases.Contains(addedAlias) ? null
+                    : Capture(Row(1, next: addedAlias))
+                )
+        );
+        await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
+        var importer = Importer(Substitute.For<IFinraClient>(), repository, source);
+        await importer.ImportConnected([Seed], From, Through);
+
+        discovering = true;
+        await importer.ImportConnected([Seed], From, Through);
+        var failed = await Resolve(repository, Seed);
+        failed.Coverage.Should().Be(OtcDailyListCoverage.Disputed);
+        failed
+            .PendingReconciliations.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Be(new FinraDailyListObservation("1", "test-1", MissingFromCapture: true));
+
+        discovering = false;
+        await importer.ImportConnected([Seed], From, Through);
+        (await Resolve(repository, Seed)).VerifiedThrough.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Archive_NoticeOutsideAttestedDatesLeavesCoverageIntact()
+    {
+        var source = new TestSource((_, _) => Task.FromResult(Capture()));
+        var client = Substitute.For<IFinraClient>();
+        Page(client, 0, 1, Row(1, calendarDay: Through.AddDays(1)));
+        await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
+        var importer = Importer(client, repository, source);
+        await importer.ImportConnected([Seed], From, Through);
+
+        await importer.Import();
+
+        var coverage = await Resolve(repository, Seed);
+        coverage.Coverage.Should().Be(OtcDailyListCoverage.CompleteCapture);
+        coverage.PendingReconciliations.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Connected_DisappearanceOutsideOverlapLeavesNarrowerCoverageIntact()
+    {
+        var firstDay = From.AddDays(-1);
+        var current = Capture(Row(1, calendarDay: firstDay)) with { From = firstDay };
+        var source = new TestSource((_, _) => Task.FromResult(current));
+        await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
+        var importer = Importer(Substitute.For<IFinraClient>(), repository, source);
+        await importer.ImportConnected([Seed], From, Through);
+
+        current = Capture();
+        await importer.ImportConnected([Seed], From, Through);
+
+        var coverage = await Resolve(repository, Seed);
+        coverage.Coverage.Should().Be(OtcDailyListCoverage.CompleteCapture);
+        coverage.PendingReconciliations.Should().BeEmpty();
+        coverage.Candidates.Should().BeEmpty();
+    }
+
+    [Theory]
     [InlineData("oversized")]
     [InlineData("unattested")]
     [InlineData("short-bounds")]
@@ -495,8 +687,18 @@ public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
         var scopeA = FinraDailyListScope.Connected(Seed);
         var scopeB = FinraDailyListScope.Connected(Other);
         var none = new HashSet<FinraDailyListObservation>();
-        var observationsA = new Dictionary<string, string>(StringComparer.Ordinal) { ["1"] = "A" };
-        var observationsB = new Dictionary<string, string>(StringComparer.Ordinal) { ["1"] = "B" };
+        var observationsA = new Dictionary<string, FinraDailyListObservedRow>(
+            StringComparer.Ordinal
+        )
+        {
+            ["1"] = new("1", "A", Through, Seed, Other),
+        };
+        var observationsB = new Dictionary<string, FinraDailyListObservedRow>(
+            StringComparer.Ordinal
+        )
+        {
+            ["1"] = new("1", "B", Through, Seed, Other),
+        };
         var positionA = await first.Observe(
             scopeA,
             (0, 0),
@@ -642,12 +844,13 @@ public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
         int id,
         string digest = null,
         string old = Seed,
-        string next = null
+        string next = null,
+        DateOnly? calendarDay = null
     ) =>
         new()
         {
             OtcDailyListId = id.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            CalendarDay = Through,
+            CalendarDay = calendarDay ?? Through,
             OldSymbol = old,
             NewSymbol = next,
             PayloadDigest = digest ?? $"test-{id}",
