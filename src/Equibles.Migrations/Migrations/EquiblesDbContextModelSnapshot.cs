@@ -6977,6 +6977,10 @@ namespace Equibles.Migrations.Migrations
                     b.Property<Guid?>("ReportedStatementsContentId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ReportedStatementsOwnershipKey")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
+
                     b.Property<int>("ReportedStatementsParseAttemptVersion")
                         .HasColumnType("integer");
 
@@ -9681,6 +9685,10 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<int>("KindVersion")
                         .HasColumnType("integer");
+
+                    b.Property<string>("OwnershipKey")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
 
                     b.Property<string>("Payload")
                         .IsRequired()
