@@ -934,7 +934,7 @@ public class StockTabService
                 conceptIdByKey
             );
             facts = StatementQuarterDerivation
-                .AppendDerived(facts, rejectNegativeConceptIds)
+                .AppendDerived(facts, rejectNegativeConceptIds, OperatingCashFlowQuarterEvidence.ConceptIds(conceptIdByKey))
                 .ToList();
         }
         if (balanceSheetDate == null)

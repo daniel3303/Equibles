@@ -33,6 +33,12 @@ public static class StatementQuarterDerivation
     public static IReadOnlyList<FinancialFact> AppendDerived(
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlySet<Guid> rejectNegativeConceptIds = null
+    ) => AppendDerived(facts, rejectNegativeConceptIds, null);
+
+    public static IReadOnlyList<FinancialFact> AppendDerived(
+        IReadOnlyCollection<FinancialFact> facts,
+        IReadOnlySet<Guid> rejectNegativeConceptIds,
+        IReadOnlySet<Guid> operatingCashFlowConceptIds
     )
     {
         var result = facts.ToList();
@@ -67,7 +73,10 @@ public static class StatementQuarterDerivation
             }
         }
 
-        return result;
+        if (operatingCashFlowConceptIds == null || operatingCashFlowConceptIds.Count == 0)
+            return result;
+        var cashFlow = OperatingCashFlowQuarterEvidence.Read(facts, operatingCashFlowConceptIds);
+        return [.. cashFlow.WithoutRefused(result), .. cashFlow.Replacements];
     }
 
     /// <summary>Whether a derived quarter of the canonical alias is dropped when it comes out negative.</summary>

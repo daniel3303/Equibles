@@ -655,7 +655,8 @@ public class FinancialFactsTools
                     FinancialConceptAliases.Canonical(concept)
                 ),
                 revenueTotals,
-                derived
+                derived,
+                FinancialConceptAliases.Canonical(concept) == "operating-cash-flow"
             );
         return PickFlowRows(facts, conceptPriority, asOriginallyReported, formFilter);
     }
@@ -787,7 +788,8 @@ public class FinancialFactsTools
         IReadOnlyDictionary<Guid, int> conceptPriority,
         bool nonNegative,
         ComparableRevenueTotals revenueTotals,
-        HashSet<FinancialFact> derived
+        HashSet<FinancialFact> derived,
+        bool operatingCashFlow
     )
     {
         var filed = new HashSet<FinancialFact>(facts, ReferenceEqualityComparer.Instance);
@@ -798,6 +800,11 @@ public class FinancialFactsTools
                 StatementQuarterDerivation.AppendDerived(year.ToList(), rejectNegative)
             )
             .ToList();
+        if (operatingCashFlow)
+        {
+            var cashFlow = OperatingCashFlowQuarterEvidence.Read(facts, conceptPriority.Keys.ToHashSet());
+            withQuarters = [.. cashFlow.WithoutRefused(withQuarters), .. cashFlow.Replacements];
+        }
         derived.UnionWith(withQuarters.Where(f => !filed.Contains(f)));
         var picked = PickFlowRows(withQuarters, conceptPriority, false, null);
         var shown = new HashSet<FinancialFact>(picked, ReferenceEqualityComparer.Instance);

@@ -504,7 +504,7 @@ public class FinancialStatementTools
                 conceptIdByKey
             );
             facts = StatementQuarterDerivation
-                .AppendDerived(facts, rejectNegativeConceptIds)
+                .AppendDerived(facts, rejectNegativeConceptIds, OperatingCashFlowQuarterEvidence.ConceptIds(conceptIdByKey))
                 .ToList();
             if (deriveFourthQuarter)
                 facts = StatementFourthQuarter.Append(
