@@ -203,7 +203,11 @@ public class ParadeDbFixture : IAsyncLifetime
         if (legacyMappings)
             configured = configured.Append(new Equibles.TestSupport.LegacyEquityTestMappings());
         if (pinned)
-            configured = configured.Append(new Equibles.TestSupport.PinnedSchemaTestMappings());
+            configured = configured.Append(
+                pinnedSchema == null
+                    ? new Equibles.TestSupport.HistoricalSchemaTestMappings()
+                    : new Equibles.TestSupport.PinnedSchemaTestMappings()
+            );
         return new EquiblesFinancialDbContext(
             optionsBuilder.Options,
             new ModuleConfigurationSet<EquiblesFinancialDbContext>(configured)

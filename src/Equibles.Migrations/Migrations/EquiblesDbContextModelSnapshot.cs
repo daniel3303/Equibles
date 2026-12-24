@@ -511,6 +511,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<Guid?>("PreviousEquityListingId")
                         .HasColumnType("uuid");
 
+                    b.Property<DateOnly?>("SilentUsMovedOn")
+                        .HasColumnType("date");
+
                     b.HasKey("EquityIssuerId");
 
                     b.HasIndex("EquityListingId")
