@@ -152,16 +152,18 @@ public static class XbrlMemberRenames
                 member =>
                     XbrlMemberNames.Fold(joinedNames.GetValueOrDefault(member.Key, member.Key)),
                 StringComparer.Ordinal
-            );
-        foreach (var line in lines)
-        {
-            var members = line.Select(member =>
-                    (
-                        Name: member.Key,
-                        Periods: member.ToLookup(r => (r.PeriodStart, r.PeriodEnd, r.Unit))
+            )
+            .Select(line =>
+                line.Select(member =>
+                        (
+                            Name: member.Key,
+                            Periods: member.ToLookup(r => (r.PeriodStart, r.PeriodEnd, r.Unit))
+                        )
                     )
-                )
-                .ToList();
+                    .ToList()
+            );
+        foreach (var members in lines)
+        {
             for (var i = 0; i < members.Count; i++)
             {
                 for (var j = i + 1; j < members.Count; j++)
