@@ -31,6 +31,7 @@ public static class XbrlMemberRenames
     // is returned exactly as tagged. Breakdown axes carry well under this in practice.
     public const int MaxMembers = 64;
 
+    /// <summary>Rewrites every proven spelling of a line to its latest-filed one; other rows stay as tagged.</summary>
     /// <param name="compareByBasis">
     /// Compare an external amount only with an external one and an operating-segment amount only with
     /// an operating-segment one, so a filing that states both still proves or contradicts a pair.
@@ -150,22 +151,19 @@ public static class XbrlMemberRenames
             {
                 continue;
             }
-            var equal = false;
-            foreach (var (basis, value) in stated)
+            var sameBasis = stated
+                .Join(others, x => x.Basis, y => y.Basis, (x, y) => (x.Value, Other: y.Value))
+                .ToList();
+            if (sameBasis.Exists(pair => pair.Value != pair.Other))
             {
-                foreach (var (otherBasis, other) in others)
-                {
-                    if (basis != otherBasis)
-                    {
-                        continue;
-                    }
-                    if (value != other)
-                    {
-                        return Verdict.Contradicted;
-                    }
-                    equal |= value > 0m;
-                }
+                return Verdict.Contradicted;
             }
+            // A filer can move a line to the other basis while renaming it. With no basis in common, a repeated
+            // amount still speaks for the pair, but a different one may only be sales between segments.
+            var equal =
+                sameBasis.Count > 0
+                    ? sameBasis.Exists(pair => pair.Value > 0m)
+                    : stated.Exists(x => x.Value > 0m && others.Exists(y => y.Value == x.Value));
             // Two equal bases of one period are still one overlap.
             if (equal)
             {

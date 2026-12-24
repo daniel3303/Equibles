@@ -427,6 +427,38 @@ public class RevenueBreakdownCoreMemberRenameTests
         }
     }
 
+    [Theory]
+    [InlineData(82.954, 1)]
+    [InlineData(90, 2)]
+    public void Unify_ARenameThatAlsoMovesToTheOtherBasisNeedsTwoRepeatedAmounts(
+        decimal fy2022Amount,
+        int lines
+    )
+    {
+        // Transcat's 2022 report states the distribution segment bare; the 2023 report renames it and states
+        // the same amounts on the segment basis.
+        const string retired = "trns:DistributionMember";
+        const string current = "trns:DistributionSegmentMember";
+        var fy2021 = new DateOnly(2021, 3, 27);
+        var fy2022 = new DateOnly(2022, 3, 26);
+        List<DimensionalRevenueRow> rows =
+        [
+            External(retired, new DateOnly(2022, 6, 9), fy2021, 72.061m),
+            External(retired, new DateOnly(2022, 6, 9), fy2022, 82.954m),
+            Segment(current, new DateOnly(2023, 6, 6), fy2021, 72.061m),
+            Segment(current, new DateOnly(2023, 6, 6), fy2022, fy2022Amount),
+        ];
+        foreach (var order in new[] { rows, Enumerable.Reverse(rows).ToList() })
+        {
+            XbrlMemberRenames
+                .Unify(order, compareByBasis: true)
+                .Select(row => row.Member)
+                .Distinct()
+                .Should()
+                .HaveCount(lines);
+        }
+    }
+
     [Fact]
     public void BuildAxisSeries_ConceptRanksThatDifferByBasisStillProveARename()
     {
