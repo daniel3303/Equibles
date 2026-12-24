@@ -47,6 +47,9 @@ public class ReportedStatementProjectionTests
         var ownTable = RFileStatementParser.Parse(parentTable);
         parentProjection.Keep(ownTable).Should().BeTrue();
         ownTable.Payload.Rows.Single(row => row.Concept == "Assets").Values[0].Should().Be(96_171m);
+        var repeatedParentRows = RFileStatementParser.Parse(mixedTable);
+        parentProjection.Keep(repeatedParentRows).Should().BeTrue();
+        ReportedStatementProjection.IsCoveredBy(repeatedParentRows, ownTable).Should().BeTrue();
     }
 
     [Fact]

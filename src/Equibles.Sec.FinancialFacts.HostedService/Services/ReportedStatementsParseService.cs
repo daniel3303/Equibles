@@ -100,6 +100,17 @@ public class ReportedStatementsParseService
             BeginOwnershipAttempt(document, ownership.Key);
             var projection = await ReadProjection(document, ownership, cancellationToken);
             parsed.RemoveAll(item => projection == null || !projection.Keep(item.Statement));
+            if (ownership.Role == FilingRegistrantRole.Filer)
+            {
+                var standalone = parsed.Where(item => !item.Statement.HasLegalEntityReference).ToList();
+                // A report for another registrant can repeat the filer's rows before its own.
+                // Keep those rows only once when the filer has already stated them on its face.
+                parsed.RemoveAll(item => item.Statement.HasLegalEntityReference
+                    && standalone.Any(other =>
+                        ReportedStatementKindClassifier.IsParenthetical(item.Report.ShortName)
+                            == ReportedStatementKindClassifier.IsParenthetical(other.Report.ShortName)
+                        && ReportedStatementProjection.IsCoveredBy(item.Statement, other.Statement)));
+            }
         }
 
         if (parsed.Count == 0)

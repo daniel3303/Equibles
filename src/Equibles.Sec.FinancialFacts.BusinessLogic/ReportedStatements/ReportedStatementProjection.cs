@@ -74,6 +74,23 @@ public sealed class ReportedStatementProjection(
         return true;
     }
 
+    public static bool IsCoveredBy(RFileStatement mixed, RFileStatement standalone)
+    {
+        var left = mixed.Payload;
+        var right = standalone.Payload;
+        if (!left.Columns.Select(ColumnIdentity).SequenceEqual(right.Columns.Select(ColumnIdentity)))
+            return false;
+
+        var stated = right.Rows.ToLookup(row => (row.Taxonomy, row.Concept, row.PresentationContext));
+        return left.Rows.Where(row => row.Values.Any(value => value != null)).All(row =>
+            stated[(row.Taxonomy, row.Concept, row.PresentationContext)]
+                .Any(other => other.Values.SequenceEqual(row.Values))
+        );
+    }
+
+    private static (DateOnly?, string, string, long?, long?) ColumnIdentity(ReportedStatementColumn column) =>
+        (column.PeriodEnd, column.Duration, column.Currency, column.Scale, column.PerShareScale);
+
     private static string MemberReference(string member, IReadOnlyCollection<ParsedXbrlFact> facts)
     {
         if (member == null)
