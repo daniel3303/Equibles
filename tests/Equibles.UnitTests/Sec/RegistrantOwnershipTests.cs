@@ -101,6 +101,8 @@ public class RegistrantOwnershipTests
     [InlineData("30", null, true, FilingRegistrantRole.CoRegistrant, null)]
     // The member states another company's CIK, so a file number typed beside it proves nothing.
     [InlineData("99", "001-00020", true, FilingRegistrantRole.CoRegistrant, null)]
+    [InlineData("99", "001-00021", true, FilingRegistrantRole.CoRegistrant, null)]
+    [InlineData("99", "001-00021", false, FilingRegistrantRole.CoRegistrant, null)]
     public void Resolve_IssuerOtherThanTheFiler_GetsAMemberOnlyWhenOneIsItsOwn(
         string cik,
         string fileNumber,
@@ -115,6 +117,8 @@ public class RegistrantOwnershipTests
             Members =
             [
                 Member("x:ByCikMember", ["20"], ["001-00020"]),
+                Member("x:ConflictingCikMember", ["21"], ["001-00021"]),
+                Member("x:NoCikMember", [], ["1-21"]),
                 Member("x:ByNumberMember", ["10"], ["1-3672"]),
                 Member("x:TwinAMember", ["30"], ["1-7"]),
                 Member("x:TwinBMember", ["30"], []),
@@ -138,8 +142,13 @@ public class RegistrantOwnershipTests
             .Be(FilingRegistrantRole.Unresolved);
     }
 
-    [Fact]
-    public void ParseRegistrants_StandaloneInstance_ReadsTheSameCover()
+    [Theory]
+    [InlineData("001-32379", "soho:SotherlyHotelsLpMember")]
+    [InlineData("1-36091", null)]
+    public void ParseRegistrants_StandaloneInstance_ReservesTheFilersFileNumber(
+        string filerNumber,
+        string expectedMember
+    )
     {
         // Shape of Sotherly's standalone 10-K for 2019 (0001564590-20-011160).
         const string Cik = "<identifier scheme=\"http://www.sec.gov/CIK\">0001301236</identifier>";
@@ -153,7 +162,7 @@ public class RegistrantOwnershipTests
             + $"soho:SotherlyHotelsLpMember</xbrldi:explicitMember></segment></entity>{Period}</context>"
             + "<dei:EntityCentralIndexKey contextRef=\"d\">0001301236</dei:EntityCentralIndexKey>"
             + "<dei:EntityCentralIndexKey contextRef=\"lp\">0001301236</dei:EntityCentralIndexKey>"
-            + "<dei:EntityFileNumber contextRef=\"d\">001-32379</dei:EntityFileNumber>"
+            + $"<dei:EntityFileNumber contextRef=\"d\">{filerNumber}</dei:EntityFileNumber>"
             + "<dei:EntityFileNumber contextRef=\"lp\">001-36091</dei:EntityFileNumber>"
             + "</xbrl>";
 
@@ -163,7 +172,7 @@ public class RegistrantOwnershipTests
         RegistrantOwnership
             .Resolve(registrants, ["1313536"], "001-36091", true)
             .Member.Should()
-            .Be("soho:SotherlyHotelsLpMember");
+            .Be(expectedMember);
     }
 
     private static IEnumerable<decimal> Undimensioned(

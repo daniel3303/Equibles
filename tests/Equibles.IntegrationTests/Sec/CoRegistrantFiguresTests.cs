@@ -12,6 +12,7 @@ using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
@@ -135,8 +136,16 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
         (await Snapshot(subsidiary)).Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task Import_CompanyWithoutACopyOfItsOwn_RefusesWhatTheFilersCoverSettles()
+    [Theory]
+    [InlineData(false, false, 0L, 0d)]
+    [InlineData(false, true, 0L, 0d)]
+    [InlineData(true, true, ParentShares, 1_000d)]
+    public async Task Import_CompanyWithoutACopyOfItsOwn_RefusesWhatTheFilersCoverSettles(
+        bool laterStandalone,
+        bool ledgerOnly,
+        long expectedShares,
+        double expectedCap
+    )
     {
         var (parent, subsidiary) = await SeedCompanies();
         var parentCopy = await SeedCopy(parent);
@@ -145,36 +154,98 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
         await Import(subsidiary, ParentFigures());
         (await Assets(subsidiary)).Should().HaveCount(1, "an unread cover changes nothing stored");
 
+        if (laterStandalone)
+            await SeedLaterStandaloneCover(subsidiary);
+        if (ledgerOnly)
+            await MoveFactToRefusalLedger(subsidiary);
         await Extract(parentCopy);
         await Import(subsidiary, ParentFigures());
         (await Assets(subsidiary)).Should().BeEmpty();
+        (await FilesAsCoRegistrant(subsidiary)).Should().Be(laterStandalone ? null : true);
+        (await LineFigures(subsidiary)).Should().Be((expectedShares, expectedCap));
 
         await Import(parent, ParentFigures());
         (await Assets(parent)).Should().Equal((ParentAssets, FinancialFactSource.CompanyFacts));
     }
 
     [Theory]
-    [InlineData(ListedSecurityType.Unknown, 0, 0)]
-    [InlineData(ListedSecurityType.CommonShares, 84_108_789, 0)]
+    [InlineData(ListedSecurityType.Unknown, true, 0)]
+    [InlineData(ListedSecurityType.CommonShares, true, 84_108_789)]
+    [InlineData(ListedSecurityType.CommonShares, false, 0)]
     public async Task Import_CoRegistrantsLine_KeepsACountOnlyUnderItsOwnCommonTitle(
         ListedSecurityType title,
-        long shares,
-        double marketCap
+        bool hasOwnFigures,
+        long shares
     )
     {
         // The line starts with the parent's count and a market cap built on it.
         var (parent, subsidiary) = await SeedCompanies(title);
         await SeedCopy(parent);
-        await Extract(await SeedCopy(subsidiary));
+        await Extract(await SeedCopy(subsidiary, hasOwnFigures ? ReportDate : ReportDate.AddDays(1)));
 
         await Import(subsidiary, ParentFigures());
+        (await LineFigures(subsidiary)).Should().Be((shares, 0d));
+    }
 
+    private async Task<(long Shares, double Cap)> LineFigures(Guid issuerId)
+    {
         await using var db = fixture.CreateDbContext();
         var line = await db.Set<EquitySecurity>()
-            .Where(security => security.EquityIssuerId == subsidiary)
+            .Where(security => security.EquityIssuerId == issuerId)
             .Select(security => new { security.SharesOutstanding, security.MarketCapitalization })
             .SingleAsync();
-        line.Should().Be(new { SharesOutstanding = shares, MarketCapitalization = marketCap });
+        return (line.SharesOutstanding, line.MarketCapitalization);
+    }
+
+    private async Task SeedLaterStandaloneCover(Guid issuerId)
+    {
+        var document = new Document
+        {
+            EquityIssuerId = issuerId,
+            Content = Stored("standalone-doc", [0x20]),
+            DocumentType = DocumentType.TenK,
+            ReportingDate = Filed.AddMonths(4),
+            ReportingForDate = ReportDate.AddMonths(3),
+            AccessionNumber = "0000201533-27-000001",
+        };
+        await using var db = fixture.CreateDbContext();
+        db.Add(new IssuerCoverStatement
+        {
+            Document = document,
+            EquityIssuerId = issuerId,
+            Form = document.DocumentType,
+            FiledDate = document.ReportingDate,
+            AccessionNumber = document.AccessionNumber,
+            RegistrantRole = FilingRegistrantRole.Filer,
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private async Task MoveFactToRefusalLedger(Guid issuerId)
+    {
+        await using var db = fixture.CreateDbContext();
+        var fact = await db.Set<FinancialFact>().SingleAsync(row => row.EquityIssuerId == issuerId);
+        db.Add(new FinancialFactRefusal
+        {
+            EquityIssuerId = issuerId,
+            FinancialConceptId = fact.FinancialConceptId,
+            AccessionNumber = fact.AccessionNumber,
+            Source = fact.Source,
+            Unit = fact.Unit,
+            Value = fact.Value,
+            PeriodStart = fact.PeriodStart,
+            PeriodEnd = fact.PeriodEnd,
+            PeriodType = fact.PeriodType,
+            FiledDate = fact.FiledDate,
+            Form = fact.Form,
+            FiscalYear = fact.FiscalYear,
+            FiscalPeriod = fact.FiscalPeriod,
+            Rule = nameof(BalanceSheetRule.TotalBelowOwnLine),
+            Evidence = "{}",
+            RefusedAt = DateTime.UtcNow,
+        });
+        db.Remove(fact);
+        await db.SaveChangesAsync();
     }
 
     private async Task<(Guid Parent, Guid Subsidiary)> SeedCompanies(

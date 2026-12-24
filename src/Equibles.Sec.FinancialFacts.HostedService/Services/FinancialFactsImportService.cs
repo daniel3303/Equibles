@@ -172,8 +172,8 @@ public class FinancialFactsImportService
         // Ahead of every reader below: a refused filing's figures are another company's, so they are no evidence for
         // this one's calendar, fiscal naming or share count either.
         var ownership = await _ownership.Withhold(stock, responses, cancellationToken);
-        await RemoveRefusedFacts(stock, ownership.Refused, cancellationToken);
-        await ClearBorrowedShareCounts(stock, cancellationToken);
+        await RemoveRefusedFacts(stock, ownership, cancellationToken);
+        await ClearBorrowedShareCounts(stock.Id, cancellationToken);
 
         var annualSpanValues = responses
             .SelectMany(response => response.Facts.Values)
@@ -232,6 +232,8 @@ public class FinancialFactsImportService
             // Nothing to import, but the stored balance sheets (filing-XBRL fills included) are still judged.
             await using (await _refusalGate.Hold(stock.Id, cancellationToken))
                 await _refusalGate.JudgeFills(stock.Id, [], cancellationToken);
+            if (stock.FilesAsCoRegistrant == true || ownership.LatestInferredCoRegistrant != null)
+                await UpdateSharesOutstanding(stock, cancellationToken, coRegistrantsOnly: true);
             await _attempts.Complete(
                 stock.Id,
                 attemptId,
@@ -288,14 +290,14 @@ public class FinancialFactsImportService
 
     private async Task RemoveRefusedFacts(
         EquityIssuer stock,
-        IReadOnlyCollection<string> refused,
+        CompanyFactsOwnership.Verdict ownership,
         CancellationToken cancellationToken
     )
     {
-        if (refused.Count == 0)
+        if (ownership.Refused.Count == 0)
             return;
         await using var hold = await _refusalGate.Hold(stock.Id, cancellationToken);
-        var removed = await _ownership.RemoveRefused(stock, refused, cancellationToken);
+        var removed = await _ownership.RemoveRefused(stock, ownership, cancellationToken);
         if (removed > 0)
             _logger.LogWarning(
                 "Removed {Count} Company Facts rows of filings another company files for {Ticker} (CIK {Cik})",
@@ -309,18 +311,17 @@ public class FinancialFactsImportService
     // count is the parent's common, or its own, which its parent owns. UpdateSharesOutstanding only ever replaces a
     // count, so the borrowed one and the market cap built on it are cleared here.
     private async Task ClearBorrowedShareCounts(
-        EquityIssuer stock,
+        Guid issuerId,
         CancellationToken cancellationToken
     )
     {
-        if (stock.FilesAsCoRegistrant != true)
-            return;
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         await dbContext
             .Set<EquitySecurity>()
             .Where(security =>
-                security.EquityIssuerId == stock.Id
+                security.EquityIssuerId == issuerId
+                && security.Issuer.FilesAsCoRegistrant == true
                 && security.RegistrationType != ListedSecurityType.CommonShares
                 && (security.SharesOutstanding != 0 || security.MarketCapitalization != 0)
             )
@@ -406,23 +407,49 @@ public class FinancialFactsImportService
     // ownership percentages (#3575/#2503). Takes the more-recently-filed of the single-class
     // consolidated fact (#3575) and the summed per-class facts (#2503), so a dual-class issuer
     // whose classless series ended years ago is not frozen on a stale consolidated value (#5158).
-    // No-ops when neither is on record or the value is unchanged.
+    // On a co-registrant's titled common line, no proven count means the inherited pair must clear too.
     private async Task UpdateSharesOutstanding(
         EquityIssuer stock,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool coRegistrantsOnly = false
     )
     {
         if (stock.Presentation?.Listing is not { MarketCountryCode: "US", Active: true })
             return;
-        // The cover-page count is the common's; it never belongs on a listed note, preferred,
-        // warrant or right, nor on an untitled line of a company that reports inside its parent's filing.
+        // A registered non-common line cannot take the cover count, even when the issuer files alone.
         if (stock.Presentation.Listing.Security.HasNoShareCount(stock))
             return;
         using var scope = _scopeFactory.CreateScope();
         var sharesProvider = scope.ServiceProvider.GetRequiredService<ISharesOutstandingProvider>();
         var shares = await sharesProvider.GetCurrentSharesOutstanding(stock, cancellationToken);
-        if (shares == null)
+        if (shares == null && !coRegistrantsOnly && stock.FilesAsCoRegistrant != true)
             return;
+
+        EquityIssuerRepository stockRepository =
+            scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+        EquityIssuer tracked = await stockRepository
+            .GetCurrentUsDirectoryByIds([stock.Id])
+            .FirstOrDefaultAsync(cancellationToken);
+        if (tracked == null || (coRegistrantsOnly && tracked.FilesAsCoRegistrant != true))
+            return;
+
+        // An import may just have recorded the role from another issuer's cover.
+        var security = tracked.Presentation.Listing.Security;
+        if (security.HasNoShareCount(tracked))
+            return;
+        if (shares == null)
+        {
+            if (
+                tracked.FilesAsCoRegistrant == true
+                && (security.SharesOutstanding != 0 || security.MarketCapitalization != 0)
+            )
+            {
+                security.SharesOutstanding = 0;
+                security.MarketCapitalization = 0;
+                await stockRepository.SaveChanges();
+            }
+            return;
+        }
 
         // A foreign private issuer (20-F/40-F filer) reports its cover-page count in ordinary
         // shares — a different unit from the US-listed ADR that price feeds quote and that FINRA
@@ -432,7 +459,7 @@ public class FinancialFactsImportService
         // inflating shares outstanding e.g. ~2000x for Latam Airlines and burying (or exploding)
         // every ratio derived from it. Leave the ADR figure in place; the reconciliation stays in
         // force for domestic 10-K/10-Q filers.
-        if (await sharesProvider.IsForeignPrivateIssuer(stock, cancellationToken))
+        if (await sharesProvider.IsForeignPrivateIssuer(tracked, cancellationToken))
             return;
 
         // Same unit problem, one step further out: a company that lost foreign private issuer
@@ -443,20 +470,12 @@ public class FinancialFactsImportService
         // on the ADS base, and the two writers undo each other forever.
         if (
             ListedSecurityClassifier.IsAmericanDepositary(
-                stock.Presentation.Listing.Security.RegistrationTitle
+                security.RegistrationTitle
             )
         )
             return;
 
-        EquityIssuerRepository stockRepository =
-            scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
-        EquityIssuer tracked = await stockRepository
-            .GetCurrentUsDirectoryByIds([stock.Id])
-            .FirstOrDefaultAsync(cancellationToken);
-        if (
-            tracked == null
-            || tracked.Presentation.Listing.Security.SharesOutstanding == shares.Value
-        )
+        if (security.SharesOutstanding == shares.Value)
             return;
 
         // The FPI guard above can't see a DOMESTIC filer whose US listing is still an ADS (a
@@ -473,21 +492,19 @@ public class FinancialFactsImportService
         // corrected by the price importer, which writes the EDGAR count once the feed's own share
         // base confirms it plausible.
         if (
-            ShareBasisPlausibility.IsUnitMismatch(
-                shares.Value,
-                tracked.Presentation.Listing.Security.SharesOutstanding
-            )
+            tracked.FilesAsCoRegistrant != true
+            && ShareBasisPlausibility.IsUnitMismatch(shares.Value, security.SharesOutstanding)
             && ShareBasisPlausibility.ImpliesPlausibleSharePrice(
-                tracked.Presentation.Listing.Security.MarketCapitalization,
-                tracked.Presentation.Listing.Security.SharesOutstanding
+                security.MarketCapitalization,
+                security.SharesOutstanding
             )
         )
             return;
 
         // Never leave a new share count paired with a market cap computed on the old share count;
         // withhold the inconsistent cap until restatement prices the new count on a valid close.
-        tracked.Presentation.Listing.Security.SharesOutstanding = shares.Value;
-        tracked.Presentation.Listing.Security.MarketCapitalization = 0;
+        security.SharesOutstanding = shares.Value;
+        security.MarketCapitalization = 0;
         await stockRepository.SaveChanges();
     }
 
