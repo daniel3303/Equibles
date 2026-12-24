@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
@@ -14,6 +15,7 @@ using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using NSubstitute;
 using Xunit;
 using File = Equibles.Media.Data.Models.File;
@@ -419,6 +421,77 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
 
         (await Stored(grouped)).Should().BeEquivalentTo([(2022, 1.47m)]);
         (await ReadVersion(right)).Should().Be(XbrlFactExtractionService.CurrentVersion);
+    }
+
+    // The worker restarts with every release. Stopped right after it stored the smaller figure, the next read finds
+    // nothing new in this report, so the other one must have been sent back by then.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Extract_WorkerStoppedOnceTheSmallerFigureIsStored_HasSentTheLargerReportBack(
+        bool anEarlierReadStoredIt
+    )
+    {
+        var grouped = await Seed(
+            2022,
+            new EsefPerShareReport().DotDecimal(Eps, 2022, "1,470").Build(Lei)
+        );
+        var right = await Seed(
+            2023,
+            new EsefPerShareReport().DotDecimal(Eps, 2022, "1,47").Build(Lei)
+        );
+        await Extract(grouped);
+        grouped.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        await DbContext.SaveChangesAsync();
+        if (anEarlierReadStoredIt)
+            await Store(right, 2022, 147m, FinancialFactSource.FilingXbrl);
+
+        var stopped = () => Extract(right, new StopAfterStoringAFigure());
+        await stopped.Should().ThrowAsync<OperationCanceledException>();
+
+        (await Stored(right)).Should().BeEquivalentTo([(2022, 1.47m)]);
+        (await ReadVersion(grouped)).Should().Be(0);
+        await Extract(right);
+        await Extract(grouped);
+        (await Stored(grouped)).Should().BeEquivalentTo([(2022, 1.47m)]);
+    }
+
+    // Lets the command that stores or corrects a figure through and stops at the next one.
+    private sealed class StopAfterStoringAFigure : DbCommandInterceptor
+    {
+        private bool _isStored;
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Check(command);
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Check(command);
+            return ValueTask.FromResult(result);
+        }
+
+        private void Check(DbCommand command)
+        {
+            if (_isStored)
+                throw new OperationCanceledException("The worker stops here.");
+            _isStored =
+                command.CommandText.Contains("UPDATE \"FinancialFact\"")
+                || command.CommandText.Contains("INTO")
+                    && command.CommandText.Contains("\"FinancialFact\"");
+        }
     }
 
     // A stored consolidation leaves both reports a figure a thousand times the other's. Each would send the other back on
@@ -860,9 +933,13 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
             Path.Combine(AppContext.BaseDirectory, "TestAssets", "Esef", name)
         );
 
-    private async Task Extract(Document document)
+    private async Task Extract(Document document, IInterceptor interceptor = null)
     {
-        await using var context = Fixture.CreateDbContext();
+        await using var context = Fixture.CreateDbContext(options =>
+        {
+            if (interceptor != null)
+                options.AddInterceptors(interceptor);
+        });
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(EquiblesFinancialDbContext), context),
             (typeof(FinancialConceptRepository), new FinancialConceptRepository(context)),
