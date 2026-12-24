@@ -110,7 +110,13 @@ public class XbrlFactExtractionService
     // Version 20: a cover's 12(b) title split across ix:continuation, trailing block text or untagged
     // continuation rows is read in full. The replay is every filing behind a stored 12(b) row whose title
     // stops at a split boundary (SplitTitleReplayVersion).
-    public const int CurrentVersion = 20;
+    // Version 21: a European report's per-share figure filed with a scale of thousands or millions loses it once proven
+    // wrong and is withheld until then (PerShareScaleGate), and a decimal separator the declared format does not have
+    // is read as one. The replay is the European reports whose stored figures show either fault (PerShareScaleReplay).
+    public const int CurrentVersion = 21;
+
+    /// <summary>The version the reports <see cref="PerShareScaleReplay"/> picks were last re-read at.</summary>
+    public const int PerShareScaleReplayVersion = 21;
 
     /// <summary>The version the filings behind stored 12(b) rows with a split-truncated title were last re-read at.</summary>
     public const int SplitTitleReplayVersion = 20;
@@ -243,6 +249,7 @@ public class XbrlFactExtractionService
     private readonly int _insertBatchSize;
     private readonly ILogger<XbrlFactExtractionService> _logger;
     private readonly BalanceSheetRefusalGate _refusalGate;
+    private readonly PerShareScaleGate _perShareScaleGate;
 
     public XbrlFactExtractionService(
         IServiceScopeFactory scopeFactory,
@@ -252,10 +259,14 @@ public class XbrlFactExtractionService
         ILogger<XbrlFactExtractionService> logger,
         FiscalCalendarEvidenceReader calendarReader = null,
         IOptions<FinancialFactsPersistenceOptions> persistenceOptions = null,
-        BalanceSheetRefusalGate refusalGate = null
+        BalanceSheetRefusalGate refusalGate = null,
+        PerShareScaleGate perShareScaleGate = null
     )
     {
         _scopeFactory = scopeFactory;
+        _perShareScaleGate =
+            perShareScaleGate
+            ?? new PerShareScaleGate(scopeFactory, NullLogger<PerShareScaleGate>.Instance);
         _refusalGate =
             refusalGate
             ?? new BalanceSheetRefusalGate(
@@ -425,6 +436,7 @@ public class XbrlFactExtractionService
                 : await _calendarReader.Read(stock.Id, incomingAnnualPeriods, cancellationToken);
         var facts = new List<FinancialFact>();
         var consolidatedFills = new List<FinancialFact>();
+        var filedByFill = new Dictionary<FinancialFact, ParsedXbrlFact>();
         var dimensionsByKey = new Dictionary<string, List<ParsedXbrlDimension>>(
             StringComparer.Ordinal
         );
@@ -450,7 +462,10 @@ public class XbrlFactExtractionService
                 continue;
             var fact = BuildFact(document, stock, candidate, conceptId, calendar);
             if (consolidatedFill)
+            {
                 consolidatedFills.Add(fact);
+                filedByFill.Add(fact, candidate.Fact);
+            }
             else
                 facts.Add(fact);
             dimensionsByKey.TryAdd(candidate.DimensionsKey, candidate.Fact.Dimensions);
@@ -465,8 +480,15 @@ public class XbrlFactExtractionService
             consolidatedFills.Count > 0
                 ? await _refusalGate.Hold(stock.Id, cancellationToken)
                 : null;
-        if (consolidatedFills.Count > 0)
+        var hadFills = consolidatedFills.Count > 0;
+        if (hadFills)
         {
+            consolidatedFills = await _perShareScaleGate.JudgeFills(
+                document,
+                parsed,
+                consolidatedFills.Select(fact => (fact, filedByFill[fact])).ToList(),
+                cancellationToken
+            );
             var verdict = await _refusalGate.JudgeFills(
                 stock.Id,
                 consolidatedFills,
@@ -487,12 +509,16 @@ public class XbrlFactExtractionService
             );
         }
 
+        if (hadFills)
+            await _perShareScaleGate.LiftProven(document, cancellationToken);
+
         // The unit is part of the natural key, so the corrected rows land beside the ones an earlier read
         // stored under the filed currency; those go only once their replacement is stored.
         await RemoveSupersededPerShare(
             document,
             supersededPerShare,
-            facts.Concat(consolidatedFills),
+            // A withheld figure replaces its old row too: that row holds the same scaled value.
+            facts.Concat(filedByFill.Keys),
             conceptIds,
             cancellationToken
         );

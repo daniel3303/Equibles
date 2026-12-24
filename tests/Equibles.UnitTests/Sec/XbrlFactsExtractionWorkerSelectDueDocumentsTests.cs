@@ -16,6 +16,29 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     private static readonly Guid IssuerId = Guid.NewGuid();
 
     [Theory]
+    [InlineData(XbrlFactExtractionService.PrecisionReplayVersion, true, true)]
+    [InlineData(XbrlFactExtractionService.PrecisionReplayVersion, false, false)]
+    [InlineData(XbrlFactExtractionService.PerShareScaleReplayVersion, true, false)]
+    public void SelectDueDocuments_PerShareScaleReplay_ReadsAPickedReportOnce(
+        int version,
+        bool picked,
+        bool due
+    )
+    {
+        var report = Filing(version, "EsefAnnualReport", "2025-03-31");
+
+        XbrlFactsExtractionWorker
+            .SelectDueDocuments(
+                new[] { report }.AsQueryable(),
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+                Array.Empty<IssuerSecurityRegistration>().AsQueryable(),
+                picked ? [report.Id] : []
+            )
+            .Should()
+            .HaveCount(due ? 1 : 0);
+    }
+
+    [Theory]
     [InlineData(0, "EightK", "2020-01-01", true)]
     // A filing a combined copy's withdrawal sent back rejoins whatever its form or date.
     [InlineData(XbrlFactExtractionService.CoverRestatementVersion, "EightK", "2020-01-01", true)]

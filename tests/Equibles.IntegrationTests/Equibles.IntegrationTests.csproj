@@ -122,6 +122,11 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
+      Include="../Equibles.UnitTests/TestAssets/Esef/*-per-share-excerpt.xhtml"
+      Link="TestAssets/Esef/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/TestAssets/Esef/legrand-2025-json-excerpt.json"
       Link="TestAssets/Esef/legrand-2025-json-excerpt.json"
       CopyToOutputDirectory="PreserveNewest"
@@ -296,6 +301,7 @@
     <Compile Include="../Shared/CareTrustRelease.cs" Link="Helpers/CareTrustRelease.cs" />
     <Compile Include="../Shared/YearEndReleases.cs" Link="Helpers/YearEndReleases.cs" />
     <Compile Include="../Shared/RecordedHalfYears.cs" Link="Helpers/RecordedHalfYears.cs" />
+    <Compile Include="../Shared/EsefPerShareReport.cs" Link="Helpers/EsefPerShareReport.cs" />
     <Compile
       Include="../Shared/FinancialDimensionSeed.cs"
       Link="Helpers/FinancialDimensionSeed.cs"

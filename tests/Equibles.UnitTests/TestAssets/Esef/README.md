@@ -129,3 +129,18 @@
 ## Schneider Electric FY2025 calculation linkbase
 
 - `schneider-2025-calculation/` holds the unchanged `969500A1YF1XUYYXS284-2025-12-31_cal.xml` and `969500A1YF1XUYYXS284-2025-12-31.xsd` of Schneider Electric's FY2025 ESEF package (`969500A1YF1XUYYXS284-2025-12-31-fr`, filings.xbrl.org), at their package paths. The linkbase states its summation-item arcs with the Calculations 1.1 arcrole and mixes filer and IFRS concepts, so it exercises the calculation read of the package taxonomy parser.
+
+## Per-share figures filed a hundred to a hundred thousand times too large
+
+Excerpts of annual reports read from the filings.xbrl.org index on 2026-12-24. Each keeps, unchanged, the first tagged
+copy of its consolidated per-share figures, profit to owners and weighted-average shares, with the contexts and units
+they reference and the namespace declarations those need; everything else is left out.
+
+| Fixture | Report | Original SHA-256 | What it states |
+|---|---|---|---|
+| `luve-2025-per-share-excerpt.xhtml` | [LU-VE FY2025](https://filings.xbrl.org/815600E90F75EE920594/2025-12-31/ESEF/IT/0/815600E90F75EE920594-2025-12-31-1-it/reports/815600E90F75EE920594-2025-12-31-1-it.html) | `3f811271ed42412cb6b593ad443a3ac26e40616f57a1d171eabe9714c63f3ffd` | EPS of 1,72 and 1,55 with a scale of 3 |
+| `martela-2020-per-share-excerpt.xhtml` | [Martela FY2020](https://filings.xbrl.org/743700M4EIEVD61PNN55/2020-12-31/ESEF/FI/0/743700M4EIEVD61PNN55-2020-12-31_en/reports/743700M4EIEVD61PNN55-2020-12-31_en.html) | `a673fbf20f57ed51c5f23cd204efbef72e89dcba6bbc67c239f6d83cc6d443fd` | A loss per share of 1,16 as dot-decimal beside a loss of 4,806 thousand |
+| `bioarctic-2024-per-share-excerpt.xhtml` | [BioArctic FY2024](https://filings.xbrl.org/549300Y0OI2WVUNHLC33/2024-12-31/ESEF/SE/0/bioa-2024-12-31-0-sv/reports/bioa-2024-12-31-0-sv.xhtml) | `73daa56bde860fb9db2895071250a01bfcf312363e7935521d7f88d422999045` | Both faults: 2,60 as dot-decimal with a scale of 3 |
+| `revenio-2022-en-per-share-excerpt.xhtml` | [Revenio FY2022, English](https://filings.xbrl.org/743700I27E0FWSXLKK04/2022-12-31/ESEF/FI/0/reveniogroup-2022-12-31-en/reports/reveniogroup-2022-12-31-en.xhtml) | `fb30d9c4bcec6630ddda4514b773732fe66c6ee75b8c067044c0738fd976c4ea` | 0,818 as dot-decimal beside 0.652 |
+| `revenio-2022-fi-per-share-excerpt.xhtml` | [Revenio FY2022, Finnish](https://filings.xbrl.org/743700I27E0FWSXLKK04/2022-12-31/ESEF/FI/1/reveniogroup-2022-12-31-fi/reports/reveniogroup-2022-12-31-fi.xhtml) | `d5a8fdf839744d04a46b7879b235bbdb63612b491a351cea19c5e421a1877c5f` | The same report with 0,818 as comma-decimal |
+| `hydratec-2025-per-share-excerpt.xhtml` | [Hydratec FY2025](https://filings.xbrl.org/724500V8D4IPLZ5TWT46/2025-12-31/ESEF/NL/0/724500V8D4IPLZ5TWT46-2025-12-31-1-nl/reports/724500V8D4IPLZ5TWT46-2025-12-31-1-nl.xhtml) | `6c4f23113184050cc8fbdb5ced3b8f5a37620454571b3e707c1ae4c8e9675100` | A right EPS beside a share count printed in full with a scale of 3 |

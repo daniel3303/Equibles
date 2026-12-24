@@ -1381,9 +1381,10 @@ public partial class InlineXbrlParser
         if (!units.TryGetValue(unitRef, out var unit))
             return false;
 
-        if (!TryDecodeValue(element, out var value))
+        if (!TryDecodeValue(element, out var value, out var loneGroup, out var earlierReadValue))
             return false;
 
+        var (format, formatIsRegistered) = ReadFormat(element, namespaces);
         fact = new ParsedXbrlFact
         {
             Taxonomy = taxonomy,
@@ -1398,13 +1399,48 @@ public partial class InlineXbrlParser
             ConsolidatedCik = context.ConsolidatedCik,
             ConsolidatedLei = context.ConsolidatedLei,
             Decimals = XbrlValueParser.ParseDecimals(element.GetAttribute("decimals")),
+            FiledScale = TryReadScale(element, out var scale) ? scale : null,
+            FiledFormat = format,
+            FiledFormatIsRegistered = formatIsRegistered,
+            LoneGroup = loneGroup,
+            EarlierReadValue = earlierReadValue,
         };
         return true;
     }
 
-    private static bool TryDecodeValue(IElement element, out decimal value)
+    private static (string LocalName, bool IsRegistered) ReadFormat(
+        IElement element,
+        Dictionary<string, string> namespaces
+    )
+    {
+        var format = element.GetAttribute("format")?.Trim();
+        if (string.IsNullOrEmpty(format))
+            return (null, false);
+        var parts = format.Split(':');
+        if (parts.Length != 2)
+            return (format, false);
+        var formatNamespace =
+            namespaces.GetValueOrDefault(parts[0]) ?? ResolveNamespace(element, parts[0]);
+        return (
+            parts[1],
+            Uri.TryCreate(formatNamespace, UriKind.Absolute, out var uri)
+                && TransformationRegistryHosts.Contains(uri.Host)
+        );
+    }
+
+    private static bool TryDecodeValue(IElement element, out decimal value) =>
+        TryDecodeValue(element, out value, out _, out _);
+
+    private static bool TryDecodeValue(
+        IElement element,
+        out decimal value,
+        out LoneGroupSeparator loneGroup,
+        out decimal? earlierReadValue
+    )
     {
         value = 0m;
+        loneGroup = LoneGroupSeparator.None;
+        earlierReadValue = null;
 
         var raw = element.TextContent?.Trim();
         if (string.IsNullOrEmpty(raw))
@@ -1439,19 +1475,25 @@ public partial class InlineXbrlParser
             format.EndsWith("numcommadecimal", StringComparison.OrdinalIgnoreCase)
             || format.Contains("num-comma-decimal", StringComparison.OrdinalIgnoreCase);
 
-        var cleaned = NormaliseDigits(raw, commaDecimal);
-        if (string.IsNullOrEmpty(cleaned))
+        var digits = StripGlyphs(raw);
+        var fit = SeparatorFit.AsDeclared;
+        if (commaDecimal || IsDotDecimal(format))
+            fit = FitSeparators(digits, commaDecimal, out loneGroup);
+        if (fit == SeparatorFit.Refused)
             return false;
-
+        var decimalIsComma = fit == SeparatorFit.GroupingIsDecimal ? !commaDecimal : commaDecimal;
+        if (!TryParseDigits(digits, decimalIsComma, out var parsed))
+            return false;
         if (
-            !decimal.TryParse(
-                cleaned,
-                NumberStyles.Float,
-                CultureInfo.InvariantCulture,
-                out var parsed
+            fit == SeparatorFit.GroupingIsDecimal
+            && TryParseDigits(digits, commaDecimal, out var earlier)
+            && TryApplyScaleAndSign(
+                parenthesised && element.GetAttribute("sign") != "-" ? -earlier : earlier,
+                element,
+                out var earlierValue
             )
         )
-            return false;
+            earlierReadValue = earlierValue;
 
         // Accounting parentheses and the sign="-" attribute are two encodings of
         // the same negativity; applying both would double-negate into a positive.
@@ -1468,13 +1510,72 @@ public partial class InlineXbrlParser
         return TryApplyScaleAndSign(parsed, element, out value);
     }
 
-    private static string NormaliseDigits(string raw, bool commaDecimal)
+    private enum SeparatorFit
+    {
+        AsDeclared,
+        GroupingIsDecimal,
+        Refused,
+    }
+
+    // The Indian formats ("-in") group by two and keep the tolerant path, as every format not named here does.
+    private static bool IsDotDecimal(string format) =>
+        format.EndsWith("numdotdecimal", StringComparison.OrdinalIgnoreCase)
+        || format.EndsWith("num-dot-decimal", StringComparison.OrdinalIgnoreCase)
+        || format.EndsWith("num-dot-decimal-apos", StringComparison.OrdinalIgnoreCase);
+
+    // Filers declare a format their text does not follow: Martela's FY2020 report files a loss per share of 1,16 as
+    // dot-decimal, and stripping the comma read 116. A grouping separator is followed by exactly three digits (or
+    // groups as the Indian system does). One followed by one or two digits to the end, alone in the text, can only be
+    // the decimal separator; every other misfit has no single reading and gives no fact.
+    private static SeparatorFit FitSeparators(
+        string text,
+        bool commaDecimal,
+        out LoneGroupSeparator loneGroup
+    )
+    {
+        loneGroup = LoneGroupSeparator.None;
+        var (grouping, point) = commaDecimal ? ('.', ',') : (',', '.');
+        var unsigned = text.TrimStart('-', '+');
+        var pointAt = unsigned.IndexOf(point);
+        var groups = (pointAt < 0 ? unsigned : unsigned[..pointAt]).Split(grouping);
+        if (pointAt >= 0 && unsigned.IndexOf(grouping, pointAt) >= 0)
+            return SeparatorFit.Refused;
+        if (groups.Length == 1)
+            return SeparatorFit.AsDeclared;
+        if (pointAt < 0 && groups.Length == 2 && groups[1].Length is 1 or 2)
+            return SeparatorFit.GroupingIsDecimal;
+        var middle = groups[1..^1];
+        if (
+            groups[0].Length == 0
+            || groups[^1].Length != 3
+            || !(middle.All(g => g.Length == 3) || middle.All(g => g.Length == 2))
+        )
+            return SeparatorFit.Refused;
+        if (pointAt < 0 && groups.Length == 2)
+            loneGroup =
+                groups[0] == "0" ? LoneGroupSeparator.AfterZero
+                : groups[0].Length <= 3 ? LoneGroupSeparator.AfterDigits
+                : LoneGroupSeparator.None;
+        return SeparatorFit.AsDeclared;
+    }
+
+    // Collapses thousands separators and aligns the decimal one to '.' so InvariantCulture parsing succeeds
+    // regardless of the document's locale.
+    private static bool TryParseDigits(string digits, bool commaDecimal, out decimal value) =>
+        decimal.TryParse(
+            commaDecimal
+                ? digits.Replace(".", string.Empty).Replace(',', '.')
+                : digits.Replace(",", string.Empty),
+            NumberStyles.Float,
+            CultureInfo.InvariantCulture,
+            out value
+        );
+
+    private static string StripGlyphs(string raw)
     {
         // Strip currency / spacing / apostrophe-grouping glyphs filers
         // routinely use ($, NBSP, narrow NBSP, thin spaces, Swiss-style
-        // apostrophes). Then collapse thousands separators and align the
-        // decimal separator to '.' so InvariantCulture parsing succeeds
-        // regardless of the document's locale.
+        // apostrophes).
         var buffer = new System.Text.StringBuilder(raw.Length);
         foreach (var ch in raw)
         {
@@ -1494,33 +1595,21 @@ public partial class InlineXbrlParser
             }
             buffer.Append(ch);
         }
-        var stripped = buffer.ToString();
-
-        if (commaDecimal)
-        {
-            stripped = stripped.Replace(".", string.Empty).Replace(',', '.');
-        }
-        else
-        {
-            stripped = stripped.Replace(",", string.Empty);
-        }
-
-        return stripped;
+        return buffer.ToString();
     }
+
+    private static bool TryReadScale(IElement element, out int scale) =>
+        int.TryParse(
+            element.GetAttribute("scale"),
+            NumberStyles.Integer,
+            CultureInfo.InvariantCulture,
+            out scale
+        );
 
     private static bool TryApplyScaleAndSign(decimal parsed, IElement element, out decimal value)
     {
         value = 0m;
-        var scaleAttribute = element.GetAttribute("scale");
-        if (
-            !string.IsNullOrEmpty(scaleAttribute)
-            && int.TryParse(
-                scaleAttribute,
-                NumberStyles.Integer,
-                CultureInfo.InvariantCulture,
-                out var scale
-            )
-        )
+        if (TryReadScale(element, out var scale))
         {
             // Positive scale shifts the value up; negative shifts down.
             // We use Pow over a literal multiplier so non-trivial scales
