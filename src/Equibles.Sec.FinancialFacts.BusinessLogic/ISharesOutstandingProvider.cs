@@ -44,6 +44,9 @@ public interface ISharesOutstandingProvider
     /// collapse by both the issuer's previous cover-page count and the same filing's
     /// balance-sheet count — in which case EDGAR abstains and the caller's fallback source (the
     /// price feed's listed-security count) stands.
+    /// A 10-Q or 10-K for a later period whose cover states no usable count replaces an older cover
+    /// count with its own balance-sheet count, dated the day of that balance sheet, when it counts
+    /// the same shares.
     /// The count is restated onto today's split basis: a captured primary-series split effective
     /// after the fact's as-of date rescales it (a 1-for-30 reverse split divides it by 30), so
     /// the months between a split and the issuer's next cover page do not serve a stale-basis
@@ -57,9 +60,10 @@ public interface ISharesOutstandingProvider
     /// <summary>
     /// The resolved current share count together with its effective as-of date, filing date, and
     /// source kind (periodic cover page, corroborated post-closing Schedule 13D/13G issuer-supplied
-    /// basic common share count, or balance-sheet fallback). When a post-closing 13D/13G count
-    /// supersedes an earlier periodic count, <see cref="CurrentSharesOutstanding.SupersededPeriodicShares"/>
-    /// carries the split-adjusted periodic count it replaced.
+    /// basic common share count, or balance-sheet count). When a post-closing 13D/13G count or a newer
+    /// report's balance sheet supersedes an earlier periodic count,
+    /// <see cref="CurrentSharesOutstanding.SupersededPeriodicShares"/> carries the split-adjusted
+    /// periodic count it replaced.
     /// </summary>
     Task<CurrentSharesOutstanding> GetCurrentSharesEvidence(
         EquityIssuer stock,

@@ -27,7 +27,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         var due = XbrlFactsExtractionWorker.SelectDueDocuments(
             new DocumentRepository(DbContext).GetByXbrlStatus(XbrlCaptureStatus.Captured),
             DbContext.Set<FinancialFactsSyncStatus>(),
-            DbContext.Set<IssuerSecurityRegistration>()
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>()
         );
 
         (await due.Select(d => d.Id).ToListAsync())
@@ -60,7 +61,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         var due = XbrlFactsExtractionWorker.SelectDueDocuments(
             new DocumentRepository(DbContext),
             DbContext.Set<FinancialFactsSyncStatus>(),
-            DbContext.Set<IssuerSecurityRegistration>()
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>()
         );
 
         (await due.Select(d => d.Id).ToListAsync()).Should().Equal(live.Id);
@@ -94,7 +96,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         var due = XbrlFactsExtractionWorker.SelectDueDocuments(
             new DocumentRepository(DbContext),
             DbContext.Set<FinancialFactsSyncStatus>(),
-            DbContext.Set<IssuerSecurityRegistration>()
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>()
         );
 
         (await due.Select(d => d.Id).ToListAsync())
@@ -133,7 +136,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         var due = XbrlFactsExtractionWorker.SelectDueDocuments(
             new DocumentRepository(DbContext),
             DbContext.Set<FinancialFactsSyncStatus>(),
-            DbContext.Set<IssuerSecurityRegistration>()
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>()
         );
 
         (await due.Select(d => d.Id).ToListAsync()).Should().Equal(right.Id);
@@ -176,7 +180,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         var due = XbrlFactsExtractionWorker.SelectDueDocuments(
             new DocumentRepository(DbContext),
             DbContext.Set<FinancialFactsSyncStatus>(),
-            DbContext.Set<IssuerSecurityRegistration>()
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>()
         );
 
         (await due.Select(d => d.Id).ToListAsync())
