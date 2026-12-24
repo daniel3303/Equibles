@@ -125,8 +125,13 @@ public partial class EquityIdentityManager
             .ToList();
         if (held.Listings.Count == 0 && retired.Count == 0)
             return PredecessorConversionResult.Gone;
-        // A listing that still trades would be left without a number.
-        if (retired.SelectMany(security => security.Listings).Any(listing => listing.Active))
+        // A listing that still trades would be left without a number; a second line is an unrequested
+        // quote of the retired security, and clearing the number is what withdraws it.
+        if (
+            retired
+                .SelectMany(security => security.Listings)
+                .Any(listing => listing.Active && !listing.IsSecondLine)
+        )
             return PredecessorConversionResult.StillTrading;
 
         foreach (var claim in held.Listings)

@@ -1,8 +1,11 @@
+using System.IO.Compression;
+using System.Text;
 using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.BusinessLogic.CusipHandover;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.Core.Configuration;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Holdings.Data.Models;
@@ -19,9 +22,11 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
+using Equibles.Worker;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 
@@ -87,6 +92,9 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
         services.AddScoped<CusipHandoverVerdictService>();
         services.AddScoped<CusipHandoverConversionService>();
         services.AddScoped<HoldingLabelConvergenceService>();
+        services.AddScoped<TickerMapService>();
+        services.AddScoped<FtdImportService>();
+        services.AddSingleton(Options.Create(new WorkerOptions()));
         services.AddSingleton<CusipHandoverFilingLists>();
         services.AddSingleton<ErrorReporter>();
         services.AddSingleton<TimeProvider>(_clock);
@@ -205,6 +213,27 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Convert_NumberOnASecurityWhoseOnlyLiveListingIsASecondLine_ClearsItAndItsIsin()
+    {
+        var company = Renamed();
+        var retired = Retired(company, "OLD", company.Old);
+        retired.Active = true;
+        retired.IsSecondLine = true;
+        retired.Security.Isin = $"US{company.Old}5";
+        await SaveSeedAndJudge();
+
+        (await Convert()).Should().Be(1);
+
+        await using var read = Read();
+        var security = await read.Set<EquitySecurity>()
+            .SingleAsync(row => row.Id == retired.EquitySecurityId);
+        security.Cusip.Should().BeNull();
+        security.Isin.Should().BeNull();
+        (await read.Set<EquityIssuerCusipAlias>().SingleAsync()).Cusip.Should().Be(company.Old);
+        await AssertASecondPassWritesNothing();
+    }
+
+    [Fact]
     public async Task Convert_NumberUnderASymbolThatStillTrades_StaysThere()
     {
         var company = Renamed();
@@ -239,6 +268,7 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
         var verdict = await Verdict(company.Old);
         verdict.Verdict.Should().Be(CusipHandoverOutcome.Refused);
         verdict.Reason.Should().Be(CusipHandoverReason.SameCoverPage);
+        verdict.EvaluatedAt.Should().Be(_clock.GetUtcNow().UtcDateTime);
     }
 
     [Fact]
@@ -459,6 +489,73 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
         claim.LastSettledOn.Should().Be(new DateOnly(2018, 3, 8));
     }
 
+    [Fact]
+    public async Task Convert_RetiredCusipTiedAcrossTwoNamedSymbols_StaysWhereItIs()
+    {
+        var company = Renamed();
+        const string rights = "000009118";
+        _seed.Add(new EquityIssuerCusipAlias { EquityIssuerId = company.Id, Cusip = rights });
+        Span(rights, "RTS", new(2017, 7, 3), new(2017, 9, 1));
+        Span(rights, "WTS", new(2017, 7, 10), new(2017, 9, 1));
+        Registration(company, "RTS", "Rights to receive one share", new(2017, 8, 1));
+        Registration(company, "WTS", "Warrants to purchase one share", new(2017, 8, 1));
+        await SaveSeedAndJudge();
+        var before = await Identities();
+
+        (await Convert()).Should().Be(0);
+
+        (await Identities()).Should().Equal(before);
+        _published.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Convert_WrongAliasMovedToListing_SecondPassAndAliasWritersLeaveTheClaimUntouched()
+    {
+        var company = Renamed();
+        // Same six-character issuer number as the main share, so the retired-CUSIP sweep offers it as an alias.
+        var rights = $"{company.New[..6]}118";
+        _seed.Add(new EquityIssuerCusipAlias { EquityIssuerId = company.Id, Cusip = rights });
+        Span(rights, "RTS", new(2017, 7, 3), new(2017, 9, 1));
+        Registration(company, "RTS", "Rights to receive one share", new(2017, 8, 1));
+        Retired(company, "RTS", cusip: null);
+        await SaveSeedAndJudge();
+
+        (await Convert()).Should().Be(1);
+
+        var before = await Identities();
+        _published.Clear();
+        _edgar
+            .DownloadStream(Arg.Any<string>())
+            .Returns(_ =>
+                FtdArchiveStream(
+                    $"SETTLEMENT DATE|CUSIP|SYMBOL|QUANTITY (FAILS)|DESCRIPTION|PRICE\n20170801|{rights}|NEW1|100|RIGHTS|1.00\n"
+                )
+            );
+        await using (var scope = _services.CreateAsyncScope())
+        {
+            await scope
+                .ServiceProvider.GetRequiredService<CusipHandoverVerdictService>()
+                .Refresh(CancellationToken.None);
+            await scope
+                .ServiceProvider.GetRequiredService<FtdImportService>()
+                .BackfillRetiredCusips(CancellationToken.None);
+            var issuer = await scope
+                .ServiceProvider.GetRequiredService<EquityIssuerRepository>()
+                .GetAll()
+                .SingleAsync(row => row.Id == company.Id);
+            var manager = scope.ServiceProvider.GetRequiredService<EquityIdentityManager>();
+            (await manager.RecordRetiredCusipAliases(issuer, [rights])).Should().Be(0);
+            (await manager.SetCusip(issuer, rights)).Should().BeFalse();
+            (await manager.RecordListedTickerCusips(issuer, [("RTS", rights)], ["RTS"]))
+                .Should()
+                .Be(0);
+        }
+        (await Convert()).Should().Be(0);
+
+        (await Identities()).Should().Equal(before);
+        _published.Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData("a rescan is open")]
     [InlineData("a replay is owed after a rescan")]
@@ -592,6 +689,21 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
             FilingDate = OldLast,
             Items = "1.03,9.01",
         };
+
+    private static MemoryStream FtdArchiveStream(string content)
+    {
+        var stream = new MemoryStream();
+        using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using var writer = new StreamWriter(
+                archive.CreateEntry("cnsfails201708a.txt").Open(),
+                Encoding.ASCII
+            );
+            writer.Write(content);
+        }
+        stream.Position = 0;
+        return stream;
+    }
 
     private sealed class Clock : TimeProvider
     {
