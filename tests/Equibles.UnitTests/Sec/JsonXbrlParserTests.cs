@@ -210,6 +210,60 @@ public class JsonXbrlParserTests
         new JsonXbrlParser().Parse(root.ToString()).Should().HaveCount(expected);
     }
 
+    [Theory]
+    [InlineData("6327000", -3, "6327424")]
+    [InlineData("6328000", -3, null)]
+    public void Parse_FactStatedAtACoarserPrecisionToo_KeepsThePreciseOneWhenTheyAgree(
+        string roundedValue,
+        int roundedDecimals,
+        string kept
+    )
+    {
+        var root = SingleFact();
+        root["facts"]["f-3"]["value"] = "6327424";
+        root["facts"]["f-3"]["decimals"] = 0;
+        var rounded = root["facts"]["f-3"].DeepClone();
+        rounded["value"] = roundedValue;
+        rounded["decimals"] = roundedDecimals;
+        root["facts"]["rounded"] = rounded;
+
+        new JsonXbrlParser()
+            .Parse(root.ToString(), chooseAmongRoundings: true)
+            .Select(fact => fact.Value.ToString())
+            .Should()
+            .Equal(kept == null ? [] : [kept]);
+    }
+
+    // A filer's own concept overwrites what an earlier read stored, so it takes no value a report states two ways.
+    [Theory]
+    [InlineData("1.2", 1, null)]
+    [InlineData("1.24", 1, "1.24")]
+    public void Parse_FilerConceptStatedAtACoarserPrecisionToo_IsKeptOnlyWhenTheValuesAreEqual(
+        string roundedValue,
+        int roundedDecimals,
+        string kept
+    )
+    {
+        var root = SingleFact();
+        root["documentInfo"]["namespaces"]["filer"] = "http://www.example.com/2025";
+        var own = root["facts"]["f-3"].DeepClone();
+        own["value"] = "1.24";
+        own["decimals"] = 2;
+        own["dimensions"]["concept"] = "filer:AdjustedEarningsPerShare";
+        var rounded = own.DeepClone();
+        rounded["value"] = roundedValue;
+        rounded["decimals"] = roundedDecimals;
+        root["facts"]["own"] = own;
+        root["facts"]["own-rounded"] = rounded;
+
+        new JsonXbrlParser()
+            .Parse(root.ToString(), includeExtensions: true, chooseAmongRoundings: true)
+            .Where(fact => fact.Taxonomy == "filer")
+            .Select(fact => fact.Value.ToString())
+            .Should()
+            .Equal(kept == null ? [] : [kept]);
+    }
+
     [Fact]
     public void Parse_ConflictingLaterFacts_CannotHideThatTheRequestedPeriodIsComparative()
     {

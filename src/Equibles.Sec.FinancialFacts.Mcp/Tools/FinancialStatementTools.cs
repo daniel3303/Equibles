@@ -53,6 +53,7 @@ public class FinancialStatementTools
     private readonly IAnnualFinancialFactsReader _annualFactsReader;
     private readonly RevenueTotalsOptIn _revenueTotalsOptIn;
     private readonly InterimReportForms _interimReportForms;
+    private readonly ILogger<FinancialStatementTools> _logger;
 
     public FinancialStatementTools(
         StatementFactRepository financialFactRepository,
@@ -85,6 +86,7 @@ public class FinancialStatementTools
         _financialConceptRepository = financialConceptRepository;
         _commonStockRepository = commonStockRepository;
         _stockSplitRepository = stockSplitRepository;
+        _logger = logger;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -719,6 +721,13 @@ public class FinancialStatementTools
             knownOn,
             annual
         );
+        // Counts how often half-years are asked for: the tool's own log line names no company.
+        if (table != null && selectedPeriod is SecFiscalPeriod.H1 or SecFiscalPeriod.H2)
+            _logger.LogInformation(
+                "Answered {Count} half-years of {Ticker}",
+                1,
+                EquityListingSymbol.Display(stock)
+            );
         return (
             table,
             table == null

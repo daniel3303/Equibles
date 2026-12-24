@@ -343,6 +343,9 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
         (await Due().CountAsync()).Should().Be(1);
         document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
         await DbContext.SaveChangesAsync();
+        (await Due().CountAsync()).Should().Be(1, "an earlier version counted those attempts");
+        document.XbrlFactsAttemptVersion = XbrlFactExtractionService.CurrentVersion;
+        await DbContext.SaveChangesAsync();
         (await Due().CountAsync()).Should().Be(0);
     }
 }
