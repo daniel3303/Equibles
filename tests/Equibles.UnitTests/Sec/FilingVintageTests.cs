@@ -256,6 +256,26 @@ public class FilingVintageTests
         return FilingVintage.Refuses(year, quarters, versions);
     }
 
+    [Theory]
+    [InlineData(-332_848, true)]
+    [InlineData(-1_153_244, false)]
+    public void PerExactPeriod_InterimFirstStatedAfterTheAnnualReport_CannotReplaceARefusedPeriod(
+        int comparative,
+        bool withheld
+    )
+    {
+        var adjacent = Period("2023-01-01", "2023-06-20", 7_007m, "2025-10-31");
+        List<Version> versions =
+        [
+            Period("2022-01-01", "2022-12-31", -1_153_244m, "2024-03-05"),
+            Period("2022-01-01", "2022-12-31", comparative, "2025-03-26"),
+            Period("2023-01-01", "2023-12-31", 1_206_581m, "2025-03-26"),
+            adjacent,
+        ];
+
+        FilingVintage.PerExactPeriod(versions).Contains(adjacent).Should().Be(!withheld);
+    }
+
     private static readonly string[] QuartersOf2011 = ["2011-01-01", "2011-04-01", "2011-07-01"];
 
     [Fact]
@@ -298,6 +318,39 @@ public class FilingVintageTests
         ];
 
         Refuses(versions, ["2025-01-01", "2025-04-01", "2025-07-01"]).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public void Refuses_LaterRecastWithinAnAnnualRun_UsesTheRecastDate(
+        bool repeatedAfterRecast,
+        bool refused
+    )
+    {
+        // The 2026-02-26 filing recast 2023 cash flow while practically repeating 2024's amount.
+        List<Version> versions =
+        [
+            Period("2023-01-01", "2023-12-31", 92_427_000m, "2024-03-01"),
+            Period("2023-01-01", "2023-12-31", 92_427_000m, "2025-03-07"),
+            Period("2023-01-01", "2023-12-31", 90_969_000m, "2026-02-26"),
+            Period("2024-01-01", "2024-12-31", 61_402_000m, "2025-03-07"),
+            Period("2024-01-01", "2024-12-31", 61_409_000m, "2026-02-26"),
+            Period("2024-01-01", "2024-09-30", 44_072_000m, "2025-10-30"),
+        ];
+
+        var year = versions[4];
+        if (repeatedAfterRecast)
+        {
+            versions.Add(Period("2023-01-01", "2023-12-31", 90_969_000m, "2027-02-23"));
+            year = Period("2024-01-01", "2024-12-31", 61_409_000m, "2027-02-23");
+            versions.Add(year);
+        }
+        if (!refused)
+            versions.Add(Period("2024-01-01", "2024-09-30", 44_072_000m, "2026-02-26"));
+
+        FilingVintage.Refuses(year, [versions[5]], versions).Should().Be(refused);
     }
 
     // Williams Companies' 2011 10-K moves 2010 operating income from 44M to 1,407M, leaving out a business
