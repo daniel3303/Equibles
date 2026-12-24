@@ -121,9 +121,16 @@ public static class StatementLineFacts
     public static bool MeasuresGranularity(FinancialFact fact, SecFiscalPeriod fiscalPeriod)
     {
         var spanDays = fact.PeriodEnd.DayNumber - fact.PeriodStart.DayNumber;
-        return fiscalPeriod == SecFiscalPeriod.FullYear
-            ? spanDays >= MinAnnualSpanDays && spanDays <= MaxSupportedDurationDays
-            : spanDays >= 1 && spanDays <= MaxDiscreteQuarterDays;
+        return fiscalPeriod switch
+        {
+            SecFiscalPeriod.FullYear => spanDays
+                is >= MinAnnualSpanDays
+                    and <= MaxSupportedDurationDays,
+            SecFiscalPeriod.H1 or SecFiscalPeriod.H2 => spanDays
+                is >= FiscalPeriodSpanDays.MinHalfYear
+                    and <= FiscalPeriodSpanDays.MaxHalfYear,
+            _ => spanDays is >= 1 and <= MaxDiscreteQuarterDays,
+        };
     }
 
     /// <summary>
@@ -133,13 +140,18 @@ public static class StatementLineFacts
     public static Expression<Func<FinancialFact, bool>> MeasuresGranularityInSql(
         SecFiscalPeriod fiscalPeriod
     ) =>
-        fiscalPeriod == SecFiscalPeriod.FullYear
-            ? f =>
+        fiscalPeriod switch
+        {
+            SecFiscalPeriod.FullYear => f =>
                 f.PeriodEnd >= f.PeriodStart.AddDays(MinAnnualSpanDays)
-                && f.PeriodEnd <= f.PeriodStart.AddDays(MaxSupportedDurationDays)
-            : f =>
+                && f.PeriodEnd <= f.PeriodStart.AddDays(MaxSupportedDurationDays),
+            SecFiscalPeriod.H1 or SecFiscalPeriod.H2 => f =>
+                f.PeriodEnd >= f.PeriodStart.AddDays(FiscalPeriodSpanDays.MinHalfYear)
+                && f.PeriodEnd <= f.PeriodStart.AddDays(FiscalPeriodSpanDays.MaxHalfYear),
+            _ => f =>
                 f.PeriodEnd >= f.PeriodStart.AddDays(1)
-                && f.PeriodEnd <= f.PeriodStart.AddDays(MaxDiscreteQuarterDays);
+                && f.PeriodEnd <= f.PeriodStart.AddDays(MaxDiscreteQuarterDays),
+        };
 
     /// <summary>
     /// Where a period's own flows end: the latest end among the spans that carry at least
@@ -604,7 +616,12 @@ public static class StatementLineFacts
                 && factByConceptId.TryGetValue(conceptId, out var fact)
             )
             {
-                if (!StatementQuarterDerivation.IsDerived(fact))
+                // A second half is worked out only for a tag whose year and first half the filings state,
+                // so it keeps the measure they show; a later tag's stated second half may be another one.
+                if (
+                    !StatementQuarterDerivation.IsDerived(fact)
+                    || fact.FiscalPeriod == SecFiscalPeriod.H2
+                )
                     return (StatedUnder(reference, conceptId, fact), fact);
                 if (derivedFallback.Item2 == null)
                     derivedFallback = (reference, fact);

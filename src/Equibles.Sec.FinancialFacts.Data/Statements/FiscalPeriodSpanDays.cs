@@ -11,6 +11,15 @@ public static class FiscalPeriodSpanDays
 {
     public const int MinQuarter = 80;
     public const int MaxQuarter = 119;
+
+    // Two quarters, at most one of them long: 24 weeks is 167 days, 28 weeks 195.
+    public const int MinHalfYear = 2 * MinQuarter;
+    public const int MaxHalfYear = MinQuarter + MaxQuarter;
+
+    // A cumulative third quarter: 36 weeks span 251 days and 41 weeks 286, with the tolerance the
+    // reported-statement lane keeps for non-calendar filers.
+    public const int MinNineMonths = 250;
+    public const int MaxNineMonths = 292;
     public const int MinAnnual = 350;
     public const int MaxAnnual = 380;
 }

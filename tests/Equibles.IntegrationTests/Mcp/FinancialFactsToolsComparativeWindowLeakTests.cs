@@ -228,10 +228,10 @@ public class FinancialFactsToolsComparativeWindowLeakTests : ParadeDbMcpTestBase
         DbContext.Set<EquityIssuer>().Add(stock);
         await DbContext.SaveChangesAsync();
 
-        var result = await Sut().GetFinancialFact("NVDA", "revenue", fiscalPeriod: "H1");
+        var result = await Sut().GetFinancialFact("NVDA", "revenue", fiscalPeriod: "H3");
 
-        result.Should().Contain("Unknown fiscalPeriod 'H1'");
-        result.Should().Contain("'FY' or 'Q1'..'Q4'");
+        result.Should().Contain("Unknown fiscalPeriod 'H3'");
+        result.Should().Contain("'FY', 'Q1'..'Q4', 'H1' or 'H2'");
     }
 
     [Fact]

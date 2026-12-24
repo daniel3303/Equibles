@@ -433,11 +433,8 @@ public static class DepreciationTotalFacts
             .ToListAsync(cancellationToken);
         var candidateIds = ifrsPartIds.Concat(companyCandidates).Distinct().ToList();
         var blockKeys = await financialConceptCalculationRepository
-            .GetAll()
-            .Where(c =>
-                issuers.Contains(c.Document.EquityIssuerId)
-                && candidateIds.Contains(c.ChildConceptId)
-            )
+            .GetByIssuerIds(issuerIds)
+            .Where(c => candidateIds.Contains(c.ChildConceptId))
             .Select(c => new
             {
                 c.DocumentId,
