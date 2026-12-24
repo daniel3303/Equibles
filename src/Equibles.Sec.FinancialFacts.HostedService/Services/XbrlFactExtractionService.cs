@@ -507,6 +507,7 @@ public class XbrlFactExtractionService
                 document,
                 parsed,
                 consolidatedFills.Select(fact => (fact, filedByFill[fact])).ToList(),
+                storedPerShare,
                 cancellationToken
             );
             var verdict = await _refusalGate.JudgeFills(

@@ -52,12 +52,15 @@ public class PerShareScaleGate
 
     /// <summary>
     /// Judges the document's fills before they are stored and returns the ones to store. Rows an earlier read stored
-    /// as filed are corrected or removed here, because a fill never overwrites a stored value.
+    /// as filed are corrected or removed here, because a fill never overwrites a stored value. A report that stores a
+    /// thousand times what this one now states is sent back to be read again first of all: the fills are stored in
+    /// batches of their own, so a worker stopped in between must leave a needless read behind and never a lost one.
     /// </summary>
     internal async Task<List<FinancialFact>> JudgeFills(
         Document document,
         IReadOnlyCollection<ParsedXbrlFact> filing,
         IReadOnlyList<(FinancialFact Fact, ParsedXbrlFact Filed)> fills,
+        IReadOnlyDictionary<Slot, decimal> storedBefore,
         CancellationToken cancellationToken
     )
     {
@@ -66,12 +69,14 @@ public class PerShareScaleGate
             return facts;
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        await CorrectEarlierReads(dbContext, fills, cancellationToken);
         var issuerId = document.EquityIssuerId;
         var judged = fills.Where(fill => PerShareScale.Judges(fill.Filed)).ToList();
         var recorded = await Recorded(dbContext, issuerId, cancellationToken);
         if (judged.Count == 0 && recorded.Count == 0)
+        {
+            await CorrectEarlierReads(dbContext, fills, cancellationToken);
             return facts;
+        }
 
         var isJson = document.XbrlType == XbrlType.JsonXbrl;
         var refusals = isJson
@@ -109,12 +114,25 @@ public class PerShareScaleGate
             }
         }
 
+        var standing = recorded
+            .Where(row => row.AccessionNumber == document.AccessionNumber)
+            .ToList();
+        var refused = refusals.ToDictionary(refusal => refusal.Key);
+        await SendBackLarger(
+            dbContext,
+            issuerId,
+            NewlyStated(judged, refused, standing, storedBefore),
+            cancellationToken
+        );
+        await CorrectEarlierReads(dbContext, fills, cancellationToken);
         await Write(
             dbContext,
+            issuerId,
             refusals,
-            recorded.Where(row => row.AccessionNumber == document.AccessionNumber).ToList(),
+            standing,
             asFiled: facts,
             restore: false,
+            storedBefore,
             cancellationToken
         );
         if (refusals.Count == 0)
@@ -128,7 +146,6 @@ public class PerShareScaleGate
             refusals.Count(refusal => refusal.Corrected != null),
             refusals.Count(refusal => refusal.Corrected == null)
         );
-        var refused = refusals.ToDictionary(refusal => refusal.Key);
         var kept = new List<FinancialFact>();
         foreach (var fact in facts)
         {
@@ -179,8 +196,7 @@ public class PerShareScaleGate
 
     /// <summary>
     /// Judges the issuer's stored and withheld figures again once the document's facts are stored: this filing may state
-    /// one without the scale. A withheld figure so settled is stored, an xBRL-JSON copy follows its inline one, and a
-    /// report that stores a thousand times what this one now states is read again.
+    /// one without the scale. A withheld figure so settled is stored, and an xBRL-JSON copy follows its inline one.
     /// </summary>
     internal async Task LiftProven(
         Document document,
@@ -196,13 +212,17 @@ public class PerShareScaleGate
         var lifted = 0;
         while (true)
         {
-            var settled = await SettleWithheld(dbContext, issuerId, cancellationToken);
+            var settled = await SettleWithheld(
+                dbContext,
+                issuerId,
+                storedBefore,
+                cancellationToken
+            );
             if (settled == 0)
                 break;
             lifted += settled;
         }
-        await SettleJsonCopies(dbContext, issuerId, cancellationToken);
-        await SendBackLarger(dbContext, document, storedBefore, cancellationToken);
+        await SettleJsonCopies(dbContext, issuerId, storedBefore, cancellationToken);
         if (lifted > 0)
             _logger.LogInformation(
                 "Per-share figures of issuer {IssuerId}: {Lifted} withheld ones settled by document {DocumentId} and stored.",
@@ -215,6 +235,7 @@ public class PerShareScaleGate
     private async Task<int> SettleWithheld(
         EquiblesFinancialDbContext dbContext,
         Guid issuerId,
+        IReadOnlyDictionary<Slot, decimal> storedBefore,
         CancellationToken cancellationToken
     )
     {
@@ -279,53 +300,82 @@ public class PerShareScaleGate
             .ToHashSet();
         await Write(
             dbContext,
+            issuerId,
             refusals,
             withheld.Where(row => keys.Contains(Slot.Of(row.ToFact()))).ToList(),
             released,
             restore: true,
+            storedBefore,
             cancellationToken
         );
         return keys.Count;
     }
 
+    // The figures of this read that the store does not hold yet. One that keeps its stored value counts for nothing: two
+    // reports that each keep the larger of two figures would otherwise send each other back for ever.
+    private static IEnumerable<(Slot Slot, decimal Value)> NewlyStated(
+        IEnumerable<(FinancialFact Fact, ParsedXbrlFact Filed)> judged,
+        IReadOnlyDictionary<Slot, Refusal> refused,
+        IEnumerable<FinancialFactRefusal> standing,
+        IReadOnlyDictionary<Slot, decimal> storedBefore
+    )
+    {
+        var corrections = standing.ToDictionary(
+            row => Slot.Of(row.ToFact()),
+            row => Number(row, "corrected")
+        );
+        foreach (var (fact, filed) in judged)
+        {
+            var slot = Slot.Of(fact);
+            var value = refused.TryGetValue(slot, out var refusal) ? refusal.Corrected : fact.Value;
+            if (value is not { } stated)
+                continue;
+            // A stored value is replaced only where this gate or an earlier read of the same text put it.
+            if (
+                !storedBefore.TryGetValue(slot, out var stored)
+                || stored != stated
+                    && (
+                        stored == fact.Value
+                        || stored == filed.EarlierReadValue
+                        || stored == corrections.GetValueOrDefault(slot)
+                    )
+            )
+                yield return (slot, stated);
+        }
+    }
+
+    private static bool IsStoredAs(
+        IReadOnlyDictionary<Slot, decimal> storedBefore,
+        (Slot Slot, decimal Value) figure
+    ) => storedBefore.TryGetValue(figure.Slot, out var stored) && stored == figure.Value;
+
     // A figure filed with one group of digits (3,841) stays as filed until another report contradicts it, and a JSON
-    // figure until one states it smaller. When this report does, the page of the other has to be read again to be
-    // judged. Only a figure this read added or changed sends one back: two reports that each keep the larger of two
-    // figures would otherwise send each other back for ever.
+    // figure until one states it smaller. When a report does, the page of the other has to be read again to be judged.
     private static async Task SendBackLarger(
         EquiblesFinancialDbContext dbContext,
-        Document document,
-        IReadOnlyDictionary<Slot, decimal> storedBefore,
+        Guid issuerId,
+        IEnumerable<(Slot Slot, decimal Value)> figures,
         CancellationToken cancellationToken
     )
     {
-        var perShare = await PerShareScaleReplay.PerShareConcepts(dbContext, cancellationToken);
-        var own = (await StoredFigures(dbContext, document, perShare, cancellationToken))
-            .Where(fact =>
-                fact.Value != 0
-                && !(
-                    storedBefore.TryGetValue(Slot.Of(fact), out var before) && before == fact.Value
-                )
-            )
-            .ToList();
-        if (own.Count == 0)
+        var stated = figures
+            .Where(figure => figure.Value != 0)
+            .ToLookup(figure => figure.Slot with { Accession = null });
+        if (stated.Count == 0)
             return;
-        var conceptIds = own.Select(fact => fact.FinancialConceptId).Distinct().ToList();
-        var stated = own.ToLookup(fact =>
-            (fact.FinancialConceptId, fact.Unit, fact.PeriodStart, fact.PeriodEnd)
-        );
+        var conceptIds = stated.Select(figure => figure.Key.ConceptId).Distinct().ToList();
         var larger = (
             await PerShareScaleReplay
                 .PerShareFigures(dbContext, conceptIds)
-                .Where(fact =>
-                    fact.EquityIssuerId == document.EquityIssuerId
-                    && fact.AccessionNumber != document.AccessionNumber
-                )
+                .Where(fact => fact.EquityIssuerId == issuerId)
                 .ToListAsync(cancellationToken)
         )
             .Where(fact =>
-                stated[(fact.FinancialConceptId, fact.Unit, fact.PeriodStart, fact.PeriodEnd)]
-                    .Any(small => PerShareScale.IsScaledCopyOf(fact.Value, small.Value))
+                stated[Slot.Of(fact) with { Accession = null }]
+                    .Any(small =>
+                        small.Slot.Accession != fact.AccessionNumber
+                        && PerShareScale.IsScaledCopyOf(fact.Value, small.Value)
+                    )
             )
             .Select(fact => fact.AccessionNumber)
             .Distinct()
@@ -335,7 +385,7 @@ public class PerShareScaleGate
         await dbContext
             .Set<Document>()
             .Where(other =>
-                other.EquityIssuerId == document.EquityIssuerId
+                other.EquityIssuerId == issuerId
                 && larger.Contains(other.AccessionNumber)
                 && other.XbrlStatus == XbrlCaptureStatus.Captured
                 && other.XbrlFactsVersion >= XbrlFactExtractionService.PerShareScaleReplayVersion
@@ -349,7 +399,7 @@ public class PerShareScaleGate
             );
     }
 
-    /// <summary>The document's per-share figures as stored before a read, for <see cref="LiftProven"/> to compare with.</summary>
+    /// <summary>The document's per-share figures as stored before a read, for the gate to tell what the read adds.</summary>
     internal async Task<IReadOnlyDictionary<Slot, decimal>> StoredFigures(
         Document document,
         CancellationToken cancellationToken
@@ -449,6 +499,7 @@ public class PerShareScaleGate
     private async Task SettleJsonCopies(
         EquiblesFinancialDbContext dbContext,
         Guid issuerId,
+        IReadOnlyDictionary<Slot, decimal> storedBefore,
         CancellationToken cancellationToken
     )
     {
@@ -522,6 +573,7 @@ public class PerShareScaleGate
             return;
         await Write(
             dbContext,
+            issuerId,
             refusals,
             refusals
                 .Select(refusal => refusal.Key)
@@ -531,6 +583,7 @@ public class PerShareScaleGate
                 .ToList(),
             released,
             restore: true,
+            storedBefore,
             cancellationToken
         );
     }
@@ -699,10 +752,12 @@ public class PerShareScaleGate
     // value. A stored row is touched only while it holds the value as filed or the one the standing row corrected it to.
     private async Task Write(
         EquiblesFinancialDbContext dbContext,
+        Guid issuerId,
         IReadOnlyCollection<Refusal> refusals,
         IReadOnlyCollection<FinancialFactRefusal> standing,
         IEnumerable<FinancialFact> asFiled,
         bool restore,
+        IReadOnlyDictionary<Slot, decimal> storedBefore,
         CancellationToken cancellationToken
     )
     {
@@ -728,6 +783,17 @@ public class PerShareScaleGate
                 await using var transaction = await dbContext.Database.BeginTransactionAsync(
                     cancellationToken
                 );
+                if (restore)
+                    await SendBackLarger(
+                        dbContext,
+                        issuerId,
+                        refusals
+                            .Where(refusal => refusal.Corrected != null)
+                            .Select(refusal => (refusal.Key, refusal.Corrected.Value))
+                            .Concat(released.Select(fact => (Slot.Of(fact), fact.Value)))
+                            .Where(figure => !IsStoredAs(storedBefore, figure)),
+                        cancellationToken
+                    );
                 var replaced = standing.Select(row => row.Id).ToList();
                 if (replaced.Count > 0)
                     await dbContext
