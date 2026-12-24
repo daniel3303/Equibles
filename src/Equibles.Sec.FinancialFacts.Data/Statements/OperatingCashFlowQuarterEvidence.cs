@@ -9,8 +9,11 @@ public sealed class OperatingCashFlowQuarterEvidence
     private static readonly IReadOnlyList<FinancialConceptAliases.ConceptRef> Concepts =
         FinancialConceptAliases.TryResolve("operating-cash-flow", out var concepts) ? concepts : [];
 
+    private readonly IReadOnlySet<Guid> _conceptIds;
     private readonly List<FinancialFact> _echoes = [];
     private readonly List<FinancialFact> _replacements = [];
+
+    private OperatingCashFlowQuarterEvidence(IReadOnlySet<Guid> conceptIds) => _conceptIds = conceptIds;
 
     public IReadOnlyList<FinancialFact> Replacements => _replacements;
 
@@ -27,7 +30,7 @@ public sealed class OperatingCashFlowQuarterEvidence
         IReadOnlySet<Guid> conceptIds
     )
     {
-        var evidence = new OperatingCashFlowQuarterEvidence();
+        var evidence = new OperatingCashFlowQuarterEvidence(conceptIds);
         if (conceptIds == null || conceptIds.Count == 0)
             return evidence;
 
@@ -52,8 +55,18 @@ public sealed class OperatingCashFlowQuarterEvidence
         _echoes.Count == 0 ? facts : facts.Where(f => !_echoes.Any(echo =>
             f.PeriodType == FactPeriodType.Duration
             && f.PeriodStart == echo.PeriodStart && f.PeriodEnd == echo.PeriodEnd
-            && Scope(f) == Scope(echo)
-            && (!IsTaggedFlow(f) || f.FiledDate < echo.FiledDate || SameFiling(f, echo))));
+            && (Scope(f) == Scope(echo)
+                && (!IsTaggedFlow(f) || f.FiledDate < echo.FiledDate || SameFiling(f, echo))
+                || IsUnprovedAliasRemainder(f, echo))));
+
+    // A generic remainder under another tag of the alias can be another cash-flow scope.
+    // It cannot fill the refused quarter without its own independent proof.
+    private bool IsUnprovedAliasRemainder(FinancialFact candidate, FinancialFact echo) =>
+        StatementQuarterDerivation.IsDerived(candidate)
+        && _conceptIds.Contains(candidate.FinancialConceptId)
+        && candidate.EquityIssuerId == echo.EquityIssuerId
+        && candidate.Unit == echo.Unit
+        && candidate.DimensionsKey == echo.DimensionsKey;
 
     public IEnumerable<DateOnly> RefusedEnds(string unit) =>
         _echoes.Where(echo => echo.Unit == unit).Select(echo => echo.PeriodEnd).Distinct();

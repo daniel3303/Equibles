@@ -98,6 +98,31 @@ public class OperatingCashFlowQuarterEvidenceTests
         Normalize(q1, witness, recastQ1, h1, q2).Should().Equal(q1, witness, recastQ1, h1);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AppendDerived_OtherCashFlowScope_CanFillHeldPeriodOnlyWithItsOwnEvidence(bool standalone)
+    {
+        var q1 = Row(YearStart, March, 6_000m, MayFiling);
+        var h1 = Row(YearStart, June, 44_000m, AugustFiling);
+        var echo = Row(April, June, 44_000m, AugustFiling);
+        var otherConcept = Guid.NewGuid();
+        var otherQ1 = Row(YearStart, March, 6_000m, ComparativeFiling);
+        var otherH1 = Row(YearStart, June, 44_000m, ComparativeFiling);
+        otherQ1.FinancialConceptId = otherH1.FinancialConceptId = otherConcept;
+        var facts = new List<FinancialFact> { q1, h1, echo, otherQ1, otherH1 };
+        if (standalone)
+        {
+            var otherQ2 = Row(April, June, 38_000m, ComparativeFiling);
+            otherQ2.FinancialConceptId = otherConcept;
+            facts.Add(otherQ2);
+        }
+
+        var normalized = StatementQuarterDerivation.AppendDerived(facts, null, new HashSet<Guid> { _concept, otherConcept });
+        decimal[] expected = standalone ? [38_000m] : [];
+        normalized.Where(f => f.PeriodStart == April).Select(f => f.Value).Should().Equal(expected);
+    }
+
     private IReadOnlyList<FinancialFact> Normalize(params FinancialFact[] facts) =>
         StatementQuarterDerivation.AppendDerived(facts, null, new HashSet<Guid> { _concept });
 
