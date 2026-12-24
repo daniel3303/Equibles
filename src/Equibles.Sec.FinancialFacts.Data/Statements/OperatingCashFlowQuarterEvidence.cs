@@ -68,7 +68,27 @@ public sealed class OperatingCashFlowQuarterEvidence
     }
 
     public IEnumerable<FinancialFact> WithoutRefused(IEnumerable<FinancialFact> facts) =>
+        WithoutHeldContexts(facts).Where(f => !StandsInForHeldQuarter(f));
+
+    /// <summary>
+    /// Drops the held quarters alone. A comparative stamped with a held quarter's label stays, for a
+    /// reader that proves its own year's fourth quarter with it; such a reader keeps it off the held
+    /// label with <see cref="StandsInForHeldQuarter"/>.
+    /// </summary>
+    public IEnumerable<FinancialFact> WithoutHeldContexts(IEnumerable<FinancialFact> facts) =>
         _echoes.Count == 0 ? facts : facts.Where(f => !_echoes.Any(echo => Refuses(f, echo)));
+
+    // A filing can stamp its comparative with the current quarter's label. When the current
+    // quarter is withheld, the older value may still stand under its own label.
+    public bool StandsInForHeldQuarter(FinancialFact candidate) =>
+        _echoes.Any(echo =>
+            candidate.PeriodType == FactPeriodType.Duration
+            && SameAliasScope(candidate, echo)
+            && candidate.FiscalYear == echo.FiscalYear
+            && candidate.FiscalPeriod == echo.FiscalPeriod
+            && candidate.PeriodEnd < echo.PeriodStart
+            && IsQuarter(candidate)
+        );
 
     private bool Refuses(FinancialFact candidate, FinancialFact echo)
     {
@@ -88,12 +108,7 @@ public sealed class OperatingCashFlowQuarterEvidence
                 );
         }
 
-        // A filing can stamp its comparative with the current quarter's label. When the current
-        // quarter is withheld, the older value may still stand under its own label.
-        return candidate.FiscalYear == echo.FiscalYear
-            && candidate.FiscalPeriod == echo.FiscalPeriod
-            && candidate.PeriodEnd < echo.PeriodStart
-            && IsQuarter(candidate);
+        return false;
     }
 
     private bool SameAliasScope(FinancialFact candidate, FinancialFact echo) =>
