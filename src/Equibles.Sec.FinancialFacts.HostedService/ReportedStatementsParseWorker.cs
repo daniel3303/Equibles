@@ -157,8 +157,11 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
         if (await sweep.AnyDue(stoppingToken))
             return null;
         var documents = scope.ServiceProvider.GetRequiredService<DocumentRepository>();
-        var statements = scope.ServiceProvider.GetRequiredService<ReportedFinancialStatementRepository>();
-        var captured = documents.GetByReportedStatementsStatus(XbrlCaptureStatus.Captured).AsNoTracking();
+        var statements =
+            scope.ServiceProvider.GetRequiredService<ReportedFinancialStatementRepository>();
+        var captured = documents
+            .GetByReportedStatementsStatus(XbrlCaptureStatus.Captured)
+            .AsNoTracking();
         if (await DueOwnership(statements.GetOwnership(captured)).AnyAsync(stoppingToken))
             return null;
         return await base.ReadLastCycleCompletion(stoppingToken);
@@ -209,19 +212,27 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
         {
             await using var scope = ScopeFactory.CreateAsyncScope();
             var documentRepository = scope.ServiceProvider.GetRequiredService<DocumentRepository>();
-            var statementsRepository = scope.ServiceProvider.GetRequiredService<ReportedFinancialStatementRepository>();
-            var captured = documentRepository.GetByReportedStatementsStatus(XbrlCaptureStatus.Captured).AsNoTracking();
+            var statementsRepository =
+                scope.ServiceProvider.GetRequiredService<ReportedFinancialStatementRepository>();
+            var captured = documentRepository
+                .GetByReportedStatementsStatus(XbrlCaptureStatus.Captured)
+                .AsNoTracking();
             var ownership = statementsRepository.GetOwnership(captured);
             var batch = await DueOwnership(ownership)
                 .OrderByDescending(document => document.ReportingDate)
                 .ThenBy(document => document.Id)
                 .Take(batchSize)
                 .ToListAsync(stoppingToken);
-            batch.AddRange(await NextReplayBatch(
-                ownership.Where(row => !row.RequiresProof).Select(row => row.Document).Where(NeedsCurrentParser),
-                batchSize - batch.Count,
-                stoppingToken
-            ));
+            batch.AddRange(
+                await NextReplayBatch(
+                    ownership
+                        .Where(row => !row.RequiresProof)
+                        .Select(row => row.Document)
+                        .Where(NeedsCurrentParser),
+                    batchSize - batch.Count,
+                    stoppingToken
+                )
+            );
             if (batch.Count < batchSize)
             {
                 var queued = batch.Select(document => document.Id).ToList();
@@ -266,18 +277,34 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
         }
     }
 
-    internal static IQueryable<Document> DueOwnership(IQueryable<ReportedStatementOwnership> states) =>
-        states.Where(row =>
-            row.RequiresProof
-            && (row.Key == null
-                ? row.Document.ReportedStatementsOwnershipKey != ReportedStatementOwnership.AwaitingCover
-                : row.Document.ReportedStatementsOwnershipKey != row.Key
-                    || ((row.Document.ReportedStatementsParseVersion < Document.ReportedStatementsParserVersion
-                        || row.Document.ReportedStatementsParseAttempts > 0
-                        || row.HasLegacyRows)
-                        && (row.Document.ReportedStatementsParseAttemptVersion < Document.ReportedStatementsParserVersion
-                            || row.Document.ReportedStatementsParseAttempts < Document.MaxReportedStatementsParseAttempts)))
-        ).Select(row => row.Document);
+    internal static IQueryable<Document> DueOwnership(
+        IQueryable<ReportedStatementOwnership> states
+    ) =>
+        states
+            .Where(row =>
+                row.RequiresProof
+                && (
+                    row.Key == null
+                        ? row.Document.ReportedStatementsOwnershipKey
+                            != ReportedStatementOwnership.AwaitingCover
+                        : row.Document.ReportedStatementsOwnershipKey != row.Key
+                            || (
+                                (
+                                    row.Document.ReportedStatementsParseVersion
+                                        < Document.ReportedStatementsParserVersion
+                                    || row.Document.ReportedStatementsParseAttempts > 0
+                                    || row.HasLegacyRows
+                                )
+                                && (
+                                    row.Document.ReportedStatementsParseAttemptVersion
+                                        < Document.ReportedStatementsParserVersion
+                                    || row.Document.ReportedStatementsParseAttempts
+                                        < Document.MaxReportedStatementsParseAttempts
+                                )
+                            )
+                )
+            )
+            .Select(row => row.Document);
 
     private async Task<int> ParseOne(Guid documentId, CancellationToken token)
     {
@@ -289,33 +316,46 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
 
         try
         {
-            return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
-            {
-                documents.ClearChangeTracker();
-                var document = await documents.GetAll().SingleOrDefaultAsync(row => row.Id == documentId, token);
-                if (document == null || document.ReportedStatementsStatus != XbrlCaptureStatus.Captured)
-                    return 0;
-
-                // The replacement and its ownership checkpoint must become visible in the same commit.
-                await using var transaction = await documents.CreateTransaction(IsolationLevel.ReadCommitted, token);
-                if (documents.SupportsSecAccessionLock && !string.IsNullOrEmpty(document.AccessionNumber))
-                    await documents.LockSecAccession(document.AccessionNumber, token);
-
-                BeginCurrentParserAttempt(document);
-                int count;
-                try
+            return await db
+                .Database.CreateExecutionStrategy()
+                .ExecuteAsync(async () =>
                 {
-                    count = await parser.Parse(document, token);
-                }
-                finally
-                {
-                    ownershipKey = document.ReportedStatementsOwnershipKey;
-                }
-                CompleteCurrentParserAttempt(document);
-                await db.SaveChangesAsync(token);
-                await transaction.CommitAsync(token);
-                return count;
-            });
+                    documents.ClearChangeTracker();
+                    var document = await documents
+                        .GetAll()
+                        .SingleOrDefaultAsync(row => row.Id == documentId, token);
+                    if (
+                        document == null
+                        || document.ReportedStatementsStatus != XbrlCaptureStatus.Captured
+                    )
+                        return 0;
+
+                    // The replacement and its ownership checkpoint must become visible in the same commit.
+                    await using var transaction = await documents.CreateTransaction(
+                        IsolationLevel.ReadCommitted,
+                        token
+                    );
+                    if (
+                        documents.SupportsSecAccessionLock
+                        && !string.IsNullOrEmpty(document.AccessionNumber)
+                    )
+                        await documents.LockSecAccession(document.AccessionNumber, token);
+
+                    BeginCurrentParserAttempt(document);
+                    int count;
+                    try
+                    {
+                        count = await parser.Parse(document, token);
+                    }
+                    finally
+                    {
+                        ownershipKey = document.ReportedStatementsOwnershipKey;
+                    }
+                    CompleteCurrentParserAttempt(document);
+                    await db.SaveChangesAsync(token);
+                    await transaction.CommitAsync(token);
+                    return count;
+                });
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -324,14 +364,17 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
         catch (Exception ex)
         {
             documents.ClearChangeTracker();
-            var document = await documents.GetAll().SingleOrDefaultAsync(row => row.Id == documentId, token);
+            var document = await documents
+                .GetAll()
+                .SingleOrDefaultAsync(row => row.Id == documentId, token);
             if (document == null || document.ReportedStatementsStatus != XbrlCaptureStatus.Captured)
                 return 0;
 
             BeginCurrentParserAttempt(document);
             if (ownershipKey == null)
             {
-                var statements = scope.ServiceProvider.GetRequiredService<ReportedFinancialStatementRepository>();
+                var statements =
+                    scope.ServiceProvider.GetRequiredService<ReportedFinancialStatementRepository>();
                 var state = await statements.GetOwnership(document).SingleAsync(token);
                 if (state.RequiresProof)
                     ownershipKey = state.Key ?? ReportedStatementOwnership.AwaitingCover;
@@ -366,5 +409,4 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
             return 0;
         }
     }
-
 }

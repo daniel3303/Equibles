@@ -250,6 +250,8 @@ public class ReportedStatementsParseWorkerVersionTests
 
         document.ReportedStatementsStatus.Should().Be(XbrlCaptureStatus.Captured);
         document.ReportedStatementsContent.Should().BeSameAs(bundle);
-        document.ReportedStatementsParseAttempts.Should().Be(Document.MaxReportedStatementsParseAttempts);
+        document
+            .ReportedStatementsParseAttempts.Should()
+            .Be(Document.MaxReportedStatementsParseAttempts);
     }
 }

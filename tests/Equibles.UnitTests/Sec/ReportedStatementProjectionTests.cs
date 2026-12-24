@@ -12,7 +12,9 @@ public class ReportedStatementProjectionTests
     // Byte-for-byte SEC artifacts from accession 0000827052-26-000059.
     private static string Load(string name)
     {
-        using var file = File.OpenRead(Path.Combine("TestAssets", "ReportedStatements", "combined", name + ".gz"));
+        using var file = File.OpenRead(
+            Path.Combine("TestAssets", "ReportedStatements", "combined", name + ".gz")
+        );
         using var gzip = new GZipStream(file, CompressionMode.Decompress);
         using var text = new StreamReader(gzip);
         return text.ReadToEnd();
@@ -23,27 +25,45 @@ public class ReportedStatementProjectionTests
     {
         var filing = new InlineXbrlParser().ParseEnvelope(Load("cover.htm"));
         var reports = FilingSummaryParser.StatementReports(Load("FilingSummary.xml"));
-        string StatementFile(string file) => Load(reports.Single(report => report.HtmlFileName == file).HtmlFileName);
+        string StatementFile(string file) =>
+            Load(reports.Single(report => report.HtmlFileName == file).HtmlFileName);
         var parentTable = StatementFile("R4.htm");
         var mixedTable = StatementFile("R10.htm");
 
         var child = RegistrantOwnership.Resolve(filing.Registrants, ["92103"], null, true);
         child.Role.Should().Be(FilingRegistrantRole.CoRegistrant);
-        var project = new ReportedStatementProjection(child, filing.Registrants.FilerCik, filing.Facts);
+        var project = new ReportedStatementProjection(
+            child,
+            filing.Registrants.FilerCik,
+            filing.Facts
+        );
 
         var mixed = RFileStatementParser.Parse(mixedTable);
         mixed.Payload.Rows.First(row => row.Concept == "Assets").Values[0].Should().Be(96_171m);
         project.Keep(RFileStatementParser.Parse(parentTable)).Should().BeFalse();
         project.Keep(mixed).Should().BeTrue();
         mixed.Payload.Rows.Single(row => row.Concept == "Assets").Values[0].Should().Be(96_018m);
-        mixed.Payload.Rows.Single(row => row.Concept == "LiabilitiesAndStockholdersEquity").Values[0].Should().Be(96_018m);
-        var detail = mixed.Payload.Rows.Where(row => row.Concept == "InsuranceSettlementsReceivableNoncurrent");
+        mixed
+            .Payload.Rows.Single(row => row.Concept == "LiabilitiesAndStockholdersEquity")
+            .Values[0]
+            .Should()
+            .Be(96_018m);
+        var detail = mixed.Payload.Rows.Where(row =>
+            row.Concept == "InsuranceSettlementsReceivableNoncurrent"
+        );
         detail.Select(row => row.Values[0]).Should().Equal(697m, 118m);
-        detail.Select(row => row.PresentationContext).Should().OnlyHaveUniqueItems()
+        detail
+            .Select(row => row.PresentationContext)
+            .Should()
+            .OnlyHaveUniqueItems()
             .And.OnlyContain(context => context != null);
 
         var parent = RegistrantOwnership.Resolve(filing.Registrants, ["827052"], null, true);
-        var parentProjection = new ReportedStatementProjection(parent, filing.Registrants.FilerCik, filing.Facts);
+        var parentProjection = new ReportedStatementProjection(
+            parent,
+            filing.Registrants.FilerCik,
+            filing.Facts
+        );
         var ownTable = RFileStatementParser.Parse(parentTable);
         parentProjection.Keep(ownTable).Should().BeTrue();
         ownTable.Payload.Rows.Single(row => row.Concept == "Assets").Values[0].Should().Be(96_171m);
@@ -80,7 +100,10 @@ public class ReportedStatementProjectionTests
             IsInstant = true,
             Unit = "USD",
             Value = 500m,
-            Dimensions = [new ParsedXbrlDimension { Axis = "dei:LegalEntityAxis", Member = claim.Member }],
+            Dimensions =
+            [
+                new ParsedXbrlDimension { Axis = "dei:LegalEntityAxis", Member = claim.Member },
+            ],
         };
         var projection = new ReportedStatementProjection(claim, "1234", [fact]);
 
@@ -99,7 +122,8 @@ public class ReportedStatementProjectionTests
         bool expected
     )
     {
-        var statement = RFileStatementParser.Parse($$"""
+        var statement = RFileStatementParser.Parse(
+            $$"""
             <table class="report">
               <tr><th class="tl">Statements of Income - USD ($) {{note}}</th>
                 <th class="th">3 Months Ended</th></tr>
@@ -110,7 +134,8 @@ public class ReportedStatementProjectionTests
                 </a>
               </td><td class="num">125</td></tr>
             </table>
-            """);
+            """
+        );
         var fact = new ParsedXbrlFact
         {
             Taxonomy = "us-gaap",

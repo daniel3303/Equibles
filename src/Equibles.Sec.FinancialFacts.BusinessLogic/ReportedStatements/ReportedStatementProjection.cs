@@ -11,15 +11,18 @@ public sealed class ReportedStatementProjection(
     IReadOnlyCollection<ParsedXbrlFact> facts
 )
 {
-    private readonly ILookup<(string Taxonomy, string Tag, DateOnly End, bool Instant), ParsedXbrlFact> _facts =
-        facts.ToLookup(fact => (fact.Taxonomy, fact.Tag, fact.PeriodEnd, fact.IsInstant));
+    private readonly ILookup<
+        (string Taxonomy, string Tag, DateOnly End, bool Instant),
+        ParsedXbrlFact
+    > _facts = facts.ToLookup(fact => (fact.Taxonomy, fact.Tag, fact.PeriodEnd, fact.IsInstant));
 
     private readonly string _memberReference = MemberReference(claim.Member, facts);
 
     public bool Keep(RFileStatement statement)
     {
         var payload = statement.Payload;
-        var columns = Enumerable.Range(0, payload.Columns.Count)
+        var columns = Enumerable
+            .Range(0, payload.Columns.Count)
             .Where(index => statement.PlainPeriodColumns[index])
             .ToList();
         if (columns.Count == 0)
@@ -34,33 +37,49 @@ public sealed class ReportedStatementProjection(
                 continue;
 
             var source = payload.Rows[index];
-            var detail = heading != null
-                && (claim.Role == FilingRegistrantRole.Filer || heading.Label?.Contains('|') == true);
+            var detail =
+                heading != null
+                && (
+                    claim.Role == FilingRegistrantRole.Filer || heading.Label?.Contains('|') == true
+                );
             var context = detail ? $"r-file-heading:{heading.Label}" : null;
             // SEC's drill-down names only the first dimension of a composite heading.
             // Keep the entire visible heading for direct reads, and keep it out of face-line reads.
             if (detail && !ReferenceEquals(heading, previousHeading))
             {
-                rows.Add(new ReportedStatementRow
-                {
-                    Label = heading.Label,
-                    IsAbstract = true,
-                    PresentationContext = context,
-                    Values = columns.Select(_ => (decimal?)null).ToList(),
-                });
+                rows.Add(
+                    new ReportedStatementRow
+                    {
+                        Label = heading.Label,
+                        IsAbstract = true,
+                        PresentationContext = context,
+                        Values = columns.Select(_ => (decimal?)null).ToList(),
+                    }
+                );
             }
             previousHeading = heading;
-            source.Values = source.Values.Count == payload.Columns.Count
-                ? columns.Select(column =>
-                        ProvenValue(source, column, payload.Columns[column], statement.ShareScale, detail, heading))
-                    .ToList()
-                : columns.Select(_ => (decimal?)null).ToList();
+            source.Values =
+                source.Values.Count == payload.Columns.Count
+                    ? columns
+                        .Select(column =>
+                            ProvenValue(
+                                source,
+                                column,
+                                payload.Columns[column],
+                                statement.ShareScale,
+                                detail,
+                                heading
+                            )
+                        )
+                        .ToList()
+                    : columns.Select(_ => (decimal?)null).ToList();
             source.PresentationContext = context;
             if (source.IsAbstract || source.Values.Any(value => value != null))
                 rows.Add(source);
         }
         var face = rows.Where(row => row.PresentationContext == null).ToList();
-        var provenColumns = Enumerable.Range(0, columns.Count)
+        var provenColumns = Enumerable
+            .Range(0, columns.Count)
             .Where(index => face.Any(row => row.Values[index] != null))
             .ToList();
         if (provenColumns.Count == 0)
@@ -78,18 +97,25 @@ public sealed class ReportedStatementProjection(
     {
         var left = mixed.Payload;
         var right = standalone.Payload;
-        if (!left.Columns.Select(ColumnIdentity).SequenceEqual(right.Columns.Select(ColumnIdentity)))
+        if (
+            !left.Columns.Select(ColumnIdentity).SequenceEqual(right.Columns.Select(ColumnIdentity))
+        )
             return false;
 
-        var stated = right.Rows.ToLookup(row => (row.Taxonomy, row.Concept, row.PresentationContext));
-        return left.Rows.Where(row => row.Values.Any(value => value != null)).All(row =>
-            stated[(row.Taxonomy, row.Concept, row.PresentationContext)]
-                .Any(other => other.Values.SequenceEqual(row.Values))
+        var stated = right.Rows.ToLookup(row =>
+            (row.Taxonomy, row.Concept, row.PresentationContext)
         );
+        return left
+            .Rows.Where(row => row.Values.Any(value => value != null))
+            .All(row =>
+                stated[(row.Taxonomy, row.Concept, row.PresentationContext)]
+                    .Any(other => other.Values.SequenceEqual(row.Values))
+            );
     }
 
-    private static (DateOnly?, string, string, long?, long?) ColumnIdentity(ReportedStatementColumn column) =>
-        (column.PeriodEnd, column.Duration, column.Currency, column.Scale, column.PerShareScale);
+    private static (DateOnly?, string, string, long?, long?) ColumnIdentity(
+        ReportedStatementColumn column
+    ) => (column.PeriodEnd, column.Duration, column.Currency, column.Scale, column.PerShareScale);
 
     private static string MemberReference(string member, IReadOnlyCollection<ParsedXbrlFact> facts)
     {
@@ -98,21 +124,32 @@ public sealed class ReportedStatementProjection(
         var rendered = member.Replace(':', '_');
         // SEC flattens the QName separator. The raw instance must rule out another
         // member with the same flattened spelling before the handle can attribute a group.
-        return facts.SelectMany(fact => fact.Dimensions).Any(dimension =>
-            dimension.Axis == RegistrantOwnership.LegalEntityAxis
-            && dimension.Member != member
-            && dimension.Member.Replace(':', '_') == rendered
-        ) ? null : RFileStatementParser.LegalEntityReferencePrefix + rendered;
+        return facts
+            .SelectMany(fact => fact.Dimensions)
+            .Any(dimension =>
+                dimension.Axis == RegistrantOwnership.LegalEntityAxis
+                && dimension.Member != member
+                && dimension.Member.Replace(':', '_') == rendered
+            )
+            ? null
+            : RFileStatementParser.LegalEntityReferencePrefix + rendered;
     }
 
-    private bool OwnsHeading(RFileHeading heading) => claim.Role switch
-    {
-        FilingRegistrantRole.Filer => heading == null
-            || (heading.Reference?.Contains('=') == true
-                && !heading.Reference.StartsWith(RFileStatementParser.LegalEntityReferencePrefix, StringComparison.Ordinal)),
-        FilingRegistrantRole.CoRegistrant => _memberReference != null && heading?.Reference == _memberReference,
-        _ => false,
-    };
+    private bool OwnsHeading(RFileHeading heading) =>
+        claim.Role switch
+        {
+            FilingRegistrantRole.Filer => heading == null
+                || (
+                    heading.Reference?.Contains('=') == true
+                    && !heading.Reference.StartsWith(
+                        RFileStatementParser.LegalEntityReferencePrefix,
+                        StringComparison.Ordinal
+                    )
+                ),
+            FilingRegistrantRole.CoRegistrant => _memberReference != null
+                && heading?.Reference == _memberReference,
+            _ => false,
+        };
 
     private decimal? ProvenValue(
         ReportedStatementRow row,
@@ -123,10 +160,16 @@ public sealed class ReportedStatementProjection(
         RFileHeading heading
     )
     {
-        if (index >= row.Values.Count || row.Values[index] is not { } value || column.PeriodEnd is not { } end)
+        if (
+            index >= row.Values.Count
+            || row.Values[index] is not { } value
+            || column.PeriodEnd is not { } end
+        )
             return null;
 
-        var expectedStart = column.IsInstant ? end : RFileStatementParser.DurationStart(end, column.Duration);
+        var expectedStart = column.IsInstant
+            ? end
+            : RFileStatementParser.DurationStart(end, column.Duration);
         var candidates = _facts[(row.Taxonomy, row.Concept, end, column.IsInstant)]
             .Where(fact =>
                 Math.Abs(fact.PeriodStart.DayNumber - expectedStart.DayNumber) <= 7
@@ -136,17 +179,22 @@ public sealed class ReportedStatementProjection(
             .ToList();
         // Equality corroborates the structurally attributed cell only. An equal value in a
         // different context is no proof that the renderer chose the consolidated one.
-        return candidates.Count > 0 && candidates.All(fact =>
-            fact.PeriodStart == candidates[0].PeriodStart
-            && fact.Unit == candidates[0].Unit
-            && ProvesContext(fact, detail))
+        return
+            candidates.Count > 0
+            && candidates.All(fact =>
+                fact.PeriodStart == candidates[0].PeriodStart
+                && fact.Unit == candidates[0].Unit
+                && ProvesContext(fact, detail)
+            )
             ? value
             : null;
     }
 
     private bool CouldBelong(ParsedXbrlFact fact, RFileHeading heading)
     {
-        var entities = fact.Dimensions.Where(dimension => dimension.Axis == RegistrantOwnership.LegalEntityAxis);
+        var entities = fact.Dimensions.Where(dimension =>
+            dimension.Axis == RegistrantOwnership.LegalEntityAxis
+        );
         if (fact.HasUnparsedContext)
             return true;
         if (claim.Role == FilingRegistrantRole.CoRegistrant)
@@ -155,7 +203,9 @@ public sealed class ReportedStatementProjection(
         return heading == null
             ? !entities.Any()
             : fact.Dimensions.Any(dimension =>
-                $"defref_{dimension.Axis.Replace(':', '_')}={dimension.Member.Replace(':', '_')}" == heading.Reference);
+                $"defref_{dimension.Axis.Replace(':', '_')}={dimension.Member.Replace(':', '_')}"
+                == heading.Reference
+            );
     }
 
     private bool ProvesContext(ParsedXbrlFact fact, bool detail)
@@ -165,10 +215,13 @@ public sealed class ReportedStatementProjection(
         if (claim.Role == FilingRegistrantRole.Filer)
             return detail
                 ? fact.ContextCik?.TrimStart('0') == filerCik
-                    && fact.Dimensions.All(dimension => dimension.Axis != RegistrantOwnership.LegalEntityAxis)
+                    && fact.Dimensions.All(dimension =>
+                        dimension.Axis != RegistrantOwnership.LegalEntityAxis
+                    )
                 : fact.Dimensions.Count == 0 && fact.ConsolidatedCik?.TrimStart('0') == filerCik;
 
-        var entities = fact.Dimensions.Where(dimension => dimension.Axis == RegistrantOwnership.LegalEntityAxis)
+        var entities = fact
+            .Dimensions.Where(dimension => dimension.Axis == RegistrantOwnership.LegalEntityAxis)
             .ToList();
         return RegistrantOwnership.IsOwnMember(entities, claim.Member)
             && (detail ? fact.Dimensions.Count > 1 : fact.Dimensions.Count == 1);
@@ -181,7 +234,8 @@ public sealed class ReportedStatementProjection(
         long? shareScale
     )
     {
-        var scale = fact.Unit == column.Currency ? column.Scale
+        var scale =
+            fact.Unit == column.Currency ? column.Scale
             : fact.Unit == $"{column.Currency}/shares" ? column.PerShareScale
             : fact.Unit == "shares" ? shareScale
             : fact.Unit == "pure" ? 1L

@@ -322,7 +322,8 @@ public class StandaloneXbrlParser
         var identifier = contextElement
             .Element(XName.Get("entity", XbrliNamespace))
             ?.Element(XName.Get("identifier", XbrliNamespace));
-        var qualifiers = contextElement.Descendants(XName.Get("segment", XbrliNamespace))
+        var qualifiers = contextElement
+            .Descendants(XName.Get("segment", XbrliNamespace))
             .Concat(contextElement.Descendants(XName.Get("scenario", XbrliNamespace)))
             .ToList();
         var unqualified = qualifiers.Count == 0;
@@ -343,7 +344,16 @@ public class StandaloneXbrlParser
             filerCik = null;
             unparsed = true;
         }
-        contexts[id] = new ParsedContext(isInstant, start, end, dimensions, cik, lei, filerCik, unparsed);
+        contexts[id] = new ParsedContext(
+            isInstant,
+            start,
+            end,
+            dimensions,
+            cik,
+            lei,
+            filerCik,
+            unparsed
+        );
     }
 
     private static bool TryParsePeriod(

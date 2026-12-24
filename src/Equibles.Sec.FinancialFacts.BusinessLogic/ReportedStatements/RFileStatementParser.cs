@@ -113,7 +113,8 @@ public static class RFileStatementParser
         var (scaleNote, currency, scale, shareScale) = ParseTitle(table);
         var columns = ParseColumns(table, scaleNote, out var plainPeriodColumns);
         var rows = ParseRows(table, out var headings);
-        result.HasLegalEntityReference = table.QuerySelectorAll("a[onclick]")
+        result.HasLegalEntityReference = table
+            .QuerySelectorAll("a[onclick]")
             .Any(link =>
                 HeadingReference(link.GetAttribute("onclick"))
                     ?.StartsWith(LegalEntityReferencePrefix, StringComparison.Ordinal) == true
@@ -138,7 +139,9 @@ public static class RFileStatementParser
         return result;
     }
 
-    private static (string ScaleNote, string Currency, long Scale, long? ShareScale) ParseTitle(IElement table)
+    private static (string ScaleNote, string Currency, long Scale, long? ShareScale) ParseTitle(
+        IElement table
+    )
     {
         var titleCell = table.QuerySelector("th.tl");
         var title = Clean(titleCell?.TextContent);
@@ -162,15 +165,18 @@ public static class RFileStatementParser
 
     private static long? ParseShareScale(string title)
     {
-        var scales = ShareScalePattern.Matches(title)
+        var scales = ShareScalePattern
+            .Matches(title)
             .Where(match => !PerSharePrefix.IsMatch(title[..match.Index]))
-            .Select(match => match.Groups["scale"].Value.ToLowerInvariant() switch
-            {
-                "billions" => 1_000_000_000L,
-                "millions" => 1_000_000L,
-                "thousands" => 1_000L,
-                _ => 1L,
-            })
+            .Select(match =>
+                match.Groups["scale"].Value.ToLowerInvariant() switch
+                {
+                    "billions" => 1_000_000_000L,
+                    "millions" => 1_000_000L,
+                    "thousands" => 1_000L,
+                    _ => 1L,
+                }
+            )
             .Distinct()
             .ToList();
         return scales.Count switch
@@ -300,16 +306,17 @@ public static class RFileStatementParser
             var explicitCurrency = ParseColumnCurrency(header);
             var unit = columnUnits[i];
             var ambiguousCurrency = explicitCurrency == null && titleCurrencies.Count > 1;
-            var duration = periodCells[i].Start < durationByColumn.Count
-                ? durationByColumn[periodCells[i].Start]
-                : null;
+            var duration =
+                periodCells[i].Start < durationByColumn.Count
+                    ? durationByColumn[periodCells[i].Start]
+                    : null;
             plainPeriodColumns.Add(
                 !hasOtherHeader
-                && dateCells[i].QuerySelector("a[onclick]") == null
-                && periodEnd != null
-                && header == label
-                && (!hasDurations || (duration != null && PlainDuration.IsMatch(duration)))
-                && durationRow?.QuerySelector("a[onclick]") == null
+                    && dateCells[i].QuerySelector("a[onclick]") == null
+                    && periodEnd != null
+                    && header == label
+                    && (!hasDurations || (duration != null && PlainDuration.IsMatch(duration)))
+                    && durationRow?.QuerySelector("a[onclick]") == null
             );
             columns.Add(
                 new ReportedStatementColumn
@@ -574,7 +581,10 @@ public static class RFileStatementParser
                 var contextCell = tr.QuerySelector("td.pl");
                 var onclick = contextCell?.QuerySelector("a")?.GetAttribute("onclick");
                 var match = PresentationContextPattern.Match(onclick ?? string.Empty);
-                heading = new RFileHeading(HeadingReference(onclick), Clean(contextCell?.TextContent));
+                heading = new RFileHeading(
+                    HeadingReference(onclick),
+                    Clean(contextCell?.TextContent)
+                );
                 presentationContext = match.Success
                     ? match.Value
                     : $"r-file-heading:{Clean(contextCell?.TextContent)}";

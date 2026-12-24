@@ -55,8 +55,12 @@ public class FinancialFactRepositoryQueryTranslationTests
 
         statements.GetByIssuerId(Stock.Id).ToQueryString().Should().Contain("NOT EXISTS");
         facts.GetReportedStatements().ToQueryString().Should().Contain("IssuerCoverStatement");
-        ReportedStatementsParseWorker.DueOwnership(outcomes).ToQueryString().Should()
-            .Contain("ReportedStatementsOwnershipKey").And.Contain("SecSubmissionParty");
+        ReportedStatementsParseWorker
+            .DueOwnership(outcomes)
+            .ToQueryString()
+            .Should()
+            .Contain("ReportedStatementsOwnershipKey")
+            .And.Contain("SecSubmissionParty");
     }
 
     [Fact]

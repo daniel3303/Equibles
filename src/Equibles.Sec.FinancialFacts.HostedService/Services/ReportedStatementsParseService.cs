@@ -53,7 +53,9 @@ public class ReportedStatementsParseService
             );
         }
 
-        var ownership = await _statementRepository.GetOwnership(document).SingleAsync(cancellationToken);
+        var ownership = await _statementRepository
+            .GetOwnership(document)
+            .SingleAsync(cancellationToken);
         if (ownership.RequiresProof)
         {
             BeginOwnershipAttempt(document, ownership.Key);
@@ -61,7 +63,9 @@ public class ReportedStatementsParseService
             {
                 // Remember this evidence even if the second copy is later retired while the
                 // cover is unread. A legacy parent payload cannot become eligible again.
-                await _statementRepository.GetStoredByDocument(document).ExecuteDeleteAsync(cancellationToken);
+                await _statementRepository
+                    .GetStoredByDocument(document)
+                    .ExecuteDeleteAsync(cancellationToken);
                 return 0;
             }
         }
@@ -94,28 +98,39 @@ public class ReportedStatementsParseService
             }
         }
 
-        if (XbrlFactExtractionService.DomesticPeriodicForms.Contains(document.DocumentType)
-            && (ownership.RequiresProof || hasLegalEntityReference))
+        if (
+            XbrlFactExtractionService.DomesticPeriodicForms.Contains(document.DocumentType)
+            && (ownership.RequiresProof || hasLegalEntityReference)
+        )
         {
             BeginOwnershipAttempt(document, ownership.Key);
             var projection = await ReadProjection(document, ownership, cancellationToken);
             parsed.RemoveAll(item => projection == null || !projection.Keep(item.Statement));
             if (ownership.Role == FilingRegistrantRole.Filer)
             {
-                var standalone = parsed.Where(item => !item.Statement.HasLegalEntityReference).ToList();
+                var standalone = parsed
+                    .Where(item => !item.Statement.HasLegalEntityReference)
+                    .ToList();
                 // A report for another registrant can repeat the filer's rows before its own.
                 // Keep those rows only once when the filer has already stated them on its face.
-                parsed.RemoveAll(item => item.Statement.HasLegalEntityReference
+                parsed.RemoveAll(item =>
+                    item.Statement.HasLegalEntityReference
                     && standalone.Any(other =>
                         ReportedStatementKindClassifier.IsParenthetical(item.Report.ShortName)
-                            == ReportedStatementKindClassifier.IsParenthetical(other.Report.ShortName)
-                        && ReportedStatementProjection.IsCoveredBy(item.Statement, other.Statement)));
+                            == ReportedStatementKindClassifier.IsParenthetical(
+                                other.Report.ShortName
+                            )
+                        && ReportedStatementProjection.IsCoveredBy(item.Statement, other.Statement)
+                    )
+                );
             }
         }
 
         if (parsed.Count == 0)
         {
-            await _statementRepository.GetStoredByDocument(document).ExecuteDeleteAsync(cancellationToken);
+            await _statementRepository
+                .GetStoredByDocument(document)
+                .ExecuteDeleteAsync(cancellationToken);
             return 0;
         }
 
@@ -124,7 +139,9 @@ public class ReportedStatementsParseService
         var entities = parsed
             .Select(p => Build(document, p.Report, p.Statement, fiscalYear, fiscalPeriod))
             .ToList();
-        await _statementRepository.GetStoredByDocument(document).ExecuteDeleteAsync(cancellationToken);
+        await _statementRepository
+            .GetStoredByDocument(document)
+            .ExecuteDeleteAsync(cancellationToken);
         _statementRepository.AddRange(entities);
         return entities.Count;
     }
@@ -144,9 +161,11 @@ public class ReportedStatementsParseService
         CancellationToken cancellationToken
     )
     {
-        if (ownership.Key == null
+        if (
+            ownership.Key == null
             || document.XbrlContent == null
-            || document.XbrlUncompressedSize > XbrlFactExtractionService.MaxParseableEnvelopeBytes)
+            || document.XbrlUncompressedSize > XbrlFactExtractionService.MaxParseableEnvelopeBytes
+        )
             return null;
 
         var bytes = GzipCompressor.Decompress(await _fileManager.GetContent(document.XbrlContent));
@@ -165,14 +184,21 @@ public class ReportedStatementsParseService
 
         var claim = new RegistrantClaim(ownership.Role, ownership.Member, true);
         var issuer = document.Issuer;
-        var current = RegistrantOwnership.Resolve(registrants, [issuer.Cik, .. issuer.SecondaryCiks],
-            issuer.PeriodicReportFileNumber, true);
+        var current = RegistrantOwnership.Resolve(
+            registrants,
+            [issuer.Cik, .. issuer.SecondaryCiks],
+            issuer.PeriodicReportFileNumber,
+            true
+        );
         if (current.Role != ownership.Role || current.Member != ownership.Member)
             return null;
         if (ownership.Role == FilingRegistrantRole.CoRegistrant)
         {
             var own = RegistrantOwnership.OwnFigures(
-                facts.Where(fact => !fact.HasUnparsedContext), ownership.Member, issuer.Cik);
+                facts.Where(fact => !fact.HasUnparsedContext),
+                ownership.Member,
+                issuer.Cik
+            );
             if (!RegistrantOwnership.StatesBalanceSheet(own, document.ReportingForDate))
                 return null;
         }

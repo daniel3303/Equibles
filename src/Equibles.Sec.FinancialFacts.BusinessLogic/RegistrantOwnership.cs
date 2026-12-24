@@ -105,8 +105,10 @@ public static class RegistrantOwnership
             .ToList();
     }
 
-    internal static bool IsOwnMember(IReadOnlyList<ParsedXbrlDimension> legalEntities, string member) =>
-        member != null && legalEntities.Count == 1 && legalEntities[0].Member == member;
+    internal static bool IsOwnMember(
+        IReadOnlyList<ParsedXbrlDimension> legalEntities,
+        string member
+    ) => member != null && legalEntities.Count == 1 && legalEntities[0].Member == member;
 
     /// <summary>
     /// Whether the figures state both balance-sheet totals at the report date. A co-registrant whose member does not is

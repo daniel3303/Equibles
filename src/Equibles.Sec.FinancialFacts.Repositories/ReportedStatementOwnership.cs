@@ -29,9 +29,9 @@ public sealed class ReportedStatementOwnership
         var stored = db.Set<ReportedFinancialStatement>();
         var archive = db.Set<SecArchiveDocument>();
         var live = db.Set<Document>().Where(copy => !archive.Any(row => row.DocumentId == copy.Id));
-        var parties = db.Set<SecSubmissionParty>().Where(row => row.Role == SecSubmissionPartyRole.Filer);
-        return
-            from document in documents
+        var parties = db.Set<SecSubmissionParty>()
+            .Where(row => row.Role == SecSubmissionPartyRole.Filer);
+        return from document in documents
             join statement in covers on document.Id equals statement.DocumentId into coverRows
             from cover in coverRows.DefaultIfEmpty()
             let domestic = document.DocumentType == DocumentType.TenK
@@ -41,30 +41,44 @@ public sealed class ReportedStatementOwnership
             let role = cover == null ? FilingRegistrantRole.NotEvaluated : cover.RegistrantRole
             let member = cover == null ? null : cover.RegistrantMember
             let hasAccession = document.AccessionNumber != null && document.AccessionNumber != ""
-            let knownShared = hasAccession && (
-                live.Any(copy => copy.AccessionNumber != null
-                    && copy.AccessionNumber == document.AccessionNumber
-                    && copy.EquityIssuerId != document.EquityIssuerId)
-                || parties.Any(first => first.AccessionNumber == document.AccessionNumber
-                    && parties.Any(second => second.AccessionNumber == first.AccessionNumber
-                        && second.Cik != first.Cik))
-            )
+            let knownShared = hasAccession
+                && (
+                    live.Any(copy =>
+                        copy.AccessionNumber != null
+                        && copy.AccessionNumber == document.AccessionNumber
+                        && copy.EquityIssuerId != document.EquityIssuerId
+                    )
+                    || parties.Any(first =>
+                        first.AccessionNumber == document.AccessionNumber
+                        && parties.Any(second =>
+                            second.AccessionNumber == first.AccessionNumber
+                            && second.Cik != first.Cik
+                        )
+                    )
+                )
             let key = document.XbrlContentId == null ? null
-                : role == FilingRegistrantRole.Filer ? FilerKey + document.XbrlContentId.Value.ToString()
-                : role == FilingRegistrantRole.CoRegistrant && member != null && member != ""
-                    ? MemberKey + member + ":" + document.XbrlContentId.Value.ToString()
-                    : null
+            : role == FilingRegistrantRole.Filer
+                ? FilerKey + document.XbrlContentId.Value.ToString()
+            : role == FilingRegistrantRole.CoRegistrant && member != null && member != ""
+                ? MemberKey + member + ":" + document.XbrlContentId.Value.ToString()
+            : null
             select new ReportedStatementOwnership
             {
                 Document = document,
-                RequiresProof = domestic && (document.ReportedStatementsOwnershipKey != null
-                    || role == FilingRegistrantRole.CoRegistrant
-                    || role == FilingRegistrantRole.Unresolved
-                    || knownShared),
+                RequiresProof =
+                    domestic
+                    && (
+                        document.ReportedStatementsOwnershipKey != null
+                        || role == FilingRegistrantRole.CoRegistrant
+                        || role == FilingRegistrantRole.Unresolved
+                        || knownShared
+                    ),
                 Role = role,
                 Member = member,
                 Key = key,
-                HasLegacyRows = stored.Any(row => row.DocumentId == document.Id && row.OwnershipKey != key),
+                HasLegacyRows = stored.Any(row =>
+                    row.DocumentId == document.Id && row.OwnershipKey != key
+                ),
             };
     }
 
@@ -74,12 +88,18 @@ public sealed class ReportedStatementOwnership
     )
     {
         var shared = Read(db, db.Set<Document>()).Where(ownership => ownership.RequiresProof);
-        return statements.Where(statement => !shared.Any(ownership =>
-            ownership.Document.Id == statement.DocumentId
-            && (ownership.Key == null
-                || statement.OwnershipKey != ownership.Key
-                || ownership.Document.ReportedStatementsOwnershipKey != ownership.Key
-                || ownership.Document.ReportedStatementsParseVersion < Document.ReportedStatementsParserVersion
-                || ownership.Document.ReportedStatementsParseAttempts != 0)));
+        return statements.Where(statement =>
+            !shared.Any(ownership =>
+                ownership.Document.Id == statement.DocumentId
+                && (
+                    ownership.Key == null
+                    || statement.OwnershipKey != ownership.Key
+                    || ownership.Document.ReportedStatementsOwnershipKey != ownership.Key
+                    || ownership.Document.ReportedStatementsParseVersion
+                        < Document.ReportedStatementsParserVersion
+                    || ownership.Document.ReportedStatementsParseAttempts != 0
+                )
+            )
+        );
     }
 }
