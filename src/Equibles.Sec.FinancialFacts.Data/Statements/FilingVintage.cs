@@ -87,7 +87,7 @@ public static class FilingVintage
                         ? group.Where(version => version.FiledDate <= year.FiledDate).ToList()
                         : [];
                 if (asFiled.Count == 0)
-                    return Best(group);
+                    return year != null && ChangesBasis(all, year) ? null : Best(group);
                 var period = Best(asFiled);
                 return Refuses(year, [period], all) ? null : period;
             })
@@ -110,36 +110,26 @@ public static class FilingVintage
         IReadOnlyCollection<IFiledPeriod> versions
     )
     {
-        if (!ChangesBasis(versions, year))
+        if (ProofSince(versions, year) is not { } since)
             return false;
-        var since = CurrentRun(versions, year).Start.FiledDate;
         return !subtracted.All(period =>
             StatedAlike(period, versions.Where(version => version.FiledDate >= since))
         );
     }
 
     /// <summary>
-    /// Whether <paramref name="year"/> may stand on another basis than its inner periods as filed: it
-    /// restates its own earlier figure or recasts the year before it, judged at the filing it is read
-    /// from and at the first filing of the uninterrupted run that states it alike. A later annual report
-    /// repeating the restated figure would otherwise hide the restatement.
+    /// Whether the year changed its own figure or a filing in the current run recast the year before it.
     /// </summary>
-    public static bool ChangesBasis(IReadOnlyCollection<IFiledPeriod> versions, IFiledPeriod year)
-    {
-        if (RecastsPriorYear(versions, year) || RestatesItself(versions, year))
-            return true;
-        var run = CurrentRun(versions, year);
-        return run.Moved || RecastsPriorYear(versions, run.Start);
-    }
+    public static bool ChangesBasis(IReadOnlyCollection<IFiledPeriod> versions, IFiledPeriod year) =>
+        ProofSince(versions, year).HasValue;
 
-    // The first filing of the uninterrupted run that states the year as shown, and whether the year stood
-    // at another figure before it. A filing of a lower rank than the shown one neither starts nor ends a run.
-    private static (IFiledPeriod Start, bool Moved) CurrentRun(
-        IEnumerable<IFiledPeriod> versions,
-        IFiledPeriod year
-    )
+    // Walk the annual value's current run back to its start. The newest actual recast of the prior year within
+    // that run supersedes its start date, regardless of how many filings later repeat the same annual value.
+    private static DateOnly? ProofSince(IReadOnlyCollection<IFiledPeriod> versions, IFiledPeriod year)
     {
-        var start = year;
+        if (RecastsPriorYear(versions, year))
+            return year.FiledDate;
+        var start = year.FiledDate;
         foreach (
             var version in versions
                 .Where(version =>
@@ -153,10 +143,13 @@ public static class FilingVintage
         )
         {
             if (!Agree(version, year))
-                return (start, true);
-            start = version;
+                return start;
+            if (RecastsPriorYear(versions, version))
+                return version.FiledDate;
+            start = version.FiledDate;
         }
-        return (start, false);
+        // Preserve the comparison with the best previous filing even when it ranks below the shown one.
+        return RestatesItself(versions, year) ? start : null;
     }
 
     /// <summary>

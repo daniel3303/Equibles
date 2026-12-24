@@ -300,6 +300,39 @@ public class FilingVintageTests
         Refuses(versions, ["2025-01-01", "2025-04-01", "2025-07-01"]).Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public void Refuses_LaterRecastWithinAnAnnualRun_UsesTheRecastDate(
+        bool repeatedAfterRecast,
+        bool refused
+    )
+    {
+        // The 2026-02-26 filing recast 2023 cash flow while practically repeating 2024's amount.
+        List<Version> versions =
+        [
+            Period("2023-01-01", "2023-12-31", 92_427_000m, "2024-03-01"),
+            Period("2023-01-01", "2023-12-31", 92_427_000m, "2025-03-07"),
+            Period("2023-01-01", "2023-12-31", 90_969_000m, "2026-02-26"),
+            Period("2024-01-01", "2024-12-31", 61_402_000m, "2025-03-07"),
+            Period("2024-01-01", "2024-12-31", 61_409_000m, "2026-02-26"),
+            Period("2024-01-01", "2024-09-30", 44_072_000m, "2025-10-30"),
+        ];
+
+        var year = versions[4];
+        if (repeatedAfterRecast)
+        {
+            versions.Add(Period("2023-01-01", "2023-12-31", 90_969_000m, "2027-02-23"));
+            year = Period("2024-01-01", "2024-12-31", 61_409_000m, "2027-02-23");
+            versions.Add(year);
+        }
+        if (!refused)
+            versions.Add(Period("2024-01-01", "2024-09-30", 44_072_000m, "2026-02-26"));
+
+        FilingVintage.Refuses(year, [versions[5]], versions).Should().Be(refused);
+    }
+
     // Williams Companies' 2011 10-K moves 2010 operating income from 44M to 1,407M, leaving out a business
     // spun off after the 10-Qs of 2011 restated the nine months from -398M to -395M: the quarters add up to
     // those nine months and still hold the business, so the year less them (1,802M) is no quarter.
