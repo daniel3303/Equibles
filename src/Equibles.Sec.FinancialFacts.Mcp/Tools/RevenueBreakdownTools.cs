@@ -81,7 +81,9 @@ public class RevenueBreakdownTools
             + "values in the reporting currency as filed (each table names it, never converted), "
             + "one table per axis the company reports; source values are never estimated, while "
             + "segment operating margin is derived as operating income divided by revenue for "
-            + "the same folded raw member QName and exact period. Rows within "
+            + "the same member and exact period (a renamed member is one row under its newest "
+            + "filed name, and income filed under the older name is matched there unless it "
+            + "conflicts). Rows within "
             + "one table can OVERLAP when the issuer tags several granularities on the same "
             + "axis (a parent segment alongside its components), so never sum rows to derive "
             + "total revenue — use the consolidated total row each table carries. For "
@@ -648,9 +650,10 @@ public class RevenueBreakdownTools
         {
             AppendSeriesTable(result, "Segment operating margin", marginSeries, readable);
             result.AppendLine(
-                "_Derived as segment operating income ÷ revenue × 100 only where the same folded "
-                    + "raw member QName and exact period match and revenue is positive; missing cells "
-                    + "are not estimated._"
+                "_Derived as segment operating income ÷ revenue × 100 only where the member and exact "
+                    + "period match and revenue is positive; a renamed member is shown under its newest "
+                    + "filed name, and income filed under the older name is matched there "
+                    + "unless it conflicts; missing cells are not estimated._"
             );
         }
     }

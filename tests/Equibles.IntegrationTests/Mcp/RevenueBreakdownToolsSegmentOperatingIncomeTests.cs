@@ -85,7 +85,7 @@ public class RevenueBreakdownToolsSegmentOperatingIncomeTests : ParadeDbMcpTestB
         result.Should().Contain("**Segment operating income**");
         result.Should().Contain("**Segment operating margin** (%)");
         result.Should().Contain("| Americas Segment | 34.0 |");
-        result.Should().Contain("same folded raw member QName and exact period match");
+        result.Should().Contain("only where the member and exact period match");
         result.Should().Contain("Total operating income (consolidated)");
         // The profit total must never be presented as revenue.
         result.Should().NotContain("| **Total revenue (consolidated)** | $123,000,000,000");
