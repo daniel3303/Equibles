@@ -143,6 +143,8 @@ public partial class Program
 
         builder.Services.AddHttpClient();
 
+        // Both public hosts read proven revenue totals everywhere revenue is shown.
+        builder.Services.AddSingleton<Equibles.Sec.FinancialFacts.Repositories.RevenueTotalsOptIn>();
         builder.Services.AddScoped<Equibles.Web.Filters.StatusBadgeFilter>();
         builder.Services.AddScoped<Equibles.Web.Filters.VersionCheckFilter>();
         builder

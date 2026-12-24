@@ -386,6 +386,112 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
             );
     }
 
+    // The split was judged on the predecessor's own closes; the shell's join them now.
+    [Fact]
+    public async Task TheFoldChangesTheSurvivorsCloses_ItsSplitLosesThePriceHistoryVerdict()
+    {
+        var pair = await SeedSplitPair();
+        var restated = new DateTime(2026, 10, 31, 0, 0, 0, DateTimeKind.Utc);
+        DbContext.Add(
+            new StockSplit
+            {
+                EquityIssuerId = pair.Predecessor,
+                EquityListingId = pair.PredecessorListing,
+                PriceSeriesTicker = Ticker,
+                EffectiveDate = Day2,
+                Numerator = 2,
+                Denominator = 1,
+                Source = StockSplitSource.ChartFeed,
+                PriceAdjustmentAppliedTime = restated,
+                PriceHistoryEvidence = StockSplitPriceHistoryEvidence.Continuous,
+                PriceHistoryEvidenceFrom = Day1,
+                PriceHistoryEvidenceTo = Day4,
+                PriceHistoryEvidenceTime = restated,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var report = await Manager().Merge(Request(pair));
+
+        report.Executed.Should().BeTrue();
+        DbContext.ChangeTracker.Clear();
+        var split = await DbContext.Set<StockSplit>().SingleAsync();
+        split.EquityListingId.Should().Be(pair.PredecessorListing);
+        split.PriceAdjustmentAppliedTime.Should().Be(restated);
+        split.PriceHistoryEvidence.Should().BeNull();
+        split.PriceHistoryEvidenceFrom.Should().BeNull();
+        split.PriceHistoryEvidenceTo.Should().BeNull();
+        split.PriceHistoryEvidenceTime.Should().BeNull();
+    }
+
+    // Every US identity rule ignores second lines: the security continues as without one, and the line follows it.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASecondLineOfTheShellsShare_FollowsTheSecurityThatContinues(bool active)
+    {
+        var pair = await SeedSplitPair();
+        var second = new EquityListing
+        {
+            EquitySecurityId = pair.ShellSecurity,
+            Ticker = "S9X",
+            MarketIdentifierCode = "XETR",
+            MarketCountryCode = "DE",
+            TradingCurrency = "EUR",
+            QuoteUnitMultiplier = 1m,
+            IdentityState = EquityIdentityState.Verified,
+            IdentitySourceUrl = "https://example.org/venue/S9X",
+            Active = active,
+            IsDirectoryListed = active,
+            IsSecondLine = true,
+        };
+        DbContext.Add(second);
+        await DbContext.SaveChangesAsync();
+        DbContext.AddRange(
+            Price(second.Id, Day4, 35m),
+            Dividend(pair.Shell, second.Id, Day4, 0.15m, "EUR")
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var report = await Manager().Merge(Request(pair));
+
+        report.Refusals.Should().BeEmpty();
+        report.Executed.Should().BeTrue();
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<EquitySecurity>().AnyAsync(row => row.Id == pair.ShellSecurity))
+            .Should()
+            .BeFalse();
+        var security = await DbContext
+            .Set<EquitySecurity>()
+            .SingleAsync(row => row.Id == pair.PredecessorSecurity);
+        (security.Cusip, security.Isin).Should().Be((NewCusip, NewIsin));
+        (await DbContext.Set<EquitySecuritySourceIdentifier>().SingleAsync())
+            .EquitySecurityId.Should()
+            .Be(pair.PredecessorSecurity);
+        var aliases = await DbContext
+            .Set<EquityIssuerCusipAlias>()
+            .Where(row => row.EquityIssuerId == pair.Predecessor)
+            .ToListAsync();
+        aliases.Select(row => row.Cusip).Should().BeEquivalentTo([OldCusip, ShellRetiredCusip]);
+        aliases.Should().OnlyContain(row => row.EquitySecurityId == pair.PredecessorSecurity);
+        var line = await DbContext.Set<EquityListing>().SingleAsync(row => row.Id == second.Id);
+        (line.EquitySecurityId, line.Ticker, line.Active, line.IsSecondLine)
+            .Should()
+            .Be((pair.PredecessorSecurity, "S9X", active, true));
+        (
+            await DbContext
+                .Set<EquityDailyStockPrice>()
+                .SingleAsync(row => row.EquityListingId == second.Id)
+        )
+            .Close.Should()
+            .Be(35m);
+        (await DbContext.Set<CashDividend>().SingleAsync(row => row.EquityListingId == second.Id))
+            .EquityIssuerId.Should()
+            .Be(pair.Predecessor);
+    }
+
     // A guard keeps the two listings apart: nothing moves, and the merge is held rather than refused for good.
     [Fact]
     public async Task AGuardHoldsTheFold_NothingMovesAndTheMergeIsHeld()

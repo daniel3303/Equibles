@@ -4,6 +4,7 @@ public class RateLimiter : IRateLimiter
 {
     private readonly int _maxRequests;
     private readonly TimeSpan _timeWindow;
+    private readonly TimeProvider _clock;
     private readonly Queue<DateTime> _requestTimes;
     private readonly Queue<DateTime> _urgentTimes = new();
     private readonly Queue<DateTime> _backgroundTimes = new();
@@ -18,10 +19,18 @@ public class RateLimiter : IRateLimiter
     private static readonly TimeSpan YieldInterval = TimeSpan.FromMilliseconds(100);
 
     /// <param name="backgroundReserve">
-    /// Requests per window kept for background callers while urgent ones are waiting. Zero keeps
-    /// one class: every caller is served as it arrives.
+    /// Requests per window kept for background callers while urgent ones are waiting. With zero,
+    /// a background caller can take a slot only when no urgent caller is waiting.
     /// </param>
     public RateLimiter(int maxRequests = 5, TimeSpan? timeWindow = null, int backgroundReserve = 0)
+        : this(TimeProvider.System, maxRequests, timeWindow, backgroundReserve) { }
+
+    internal RateLimiter(
+        TimeProvider clock,
+        int maxRequests,
+        TimeSpan? timeWindow = null,
+        int backgroundReserve = 0
+    )
     {
         // A capacity of zero or less can never release a request; fail fast at
         // construction rather than throwing InvalidOperationException from the
@@ -32,6 +41,7 @@ public class RateLimiter : IRateLimiter
         ArgumentOutOfRangeException.ThrowIfNegative(backgroundReserve);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(backgroundReserve, maxRequests);
 
+        _clock = clock;
         _maxRequests = maxRequests;
         _timeWindow = timeWindow ?? TimeSpan.FromMinutes(1);
         _requestTimes = new Queue<DateTime>();
@@ -41,10 +51,8 @@ public class RateLimiter : IRateLimiter
     public Task WaitAsync(CancellationToken cancellationToken = default) =>
         WaitAsync(urgent: false, cancellationToken);
 
-    // Two classes share one window. An urgent caller goes ahead of background ones, which keep
-    // the reserved share while they wait, so time-critical requests are never queued behind
-    // refreshes and the refreshes are never starved. Capacity either class leaves unused serves
-    // the other.
+    // Both classes share one window. While both have waiting callers, each stays within its
+    // share. Either class can use free capacity once the other has no waiting callers.
     public async Task WaitAsync(bool urgent, CancellationToken cancellationToken = default)
     {
         var waiting = false;
@@ -56,7 +64,7 @@ public class RateLimiter : IRateLimiter
 
                 lock (_lock)
                 {
-                    var now = DateTime.UtcNow;
+                    var now = _clock.GetUtcNow().UtcDateTime;
                     waitTime = CalculateWaitTime(now);
 
                     // If a 429 triggered a pause, wait for the longer of the two
@@ -97,7 +105,7 @@ public class RateLimiter : IRateLimiter
                     }
                 }
 
-                await Task.Delay(waitTime, cancellationToken);
+                await Task.Delay(waitTime, _clock, cancellationToken);
             }
         }
         finally
@@ -137,7 +145,7 @@ public class RateLimiter : IRateLimiter
         {
             lock (_lock)
             {
-                return DateTime.UtcNow < _pauseUntil;
+                return _clock.GetUtcNow().UtcDateTime < _pauseUntil;
             }
         }
     }
@@ -146,7 +154,7 @@ public class RateLimiter : IRateLimiter
     {
         lock (_lock)
         {
-            var newPauseUntil = DateTime.UtcNow + duration;
+            var newPauseUntil = _clock.GetUtcNow().UtcDateTime + duration;
             if (newPauseUntil > _pauseUntil)
             {
                 _pauseUntil = newPauseUntil;

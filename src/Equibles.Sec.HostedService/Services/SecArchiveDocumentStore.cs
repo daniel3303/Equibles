@@ -1,4 +1,5 @@
 using System.Data;
+using System.Security.Cryptography;
 using System.Text;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
@@ -21,6 +22,7 @@ internal sealed class SecArchiveDocumentStore(
     EquityIssuerRepository issuers,
     DocumentRepository documents,
     SecArchiveDocumentRepository archive,
+    SecSubmissionPartyRepository parties,
     DocumentPersistenceService persistence,
     FileStorageRouter media,
     ISecDocumentHtmlNormalizer normalizer,
@@ -34,41 +36,136 @@ internal sealed class SecArchiveDocumentStore(
         IEnumerable<SecArchiveListingEntry> entries,
         IReadOnlySet<string> selectedCiks,
         CancellationToken token
+    ) =>
+        (await FindHeld(entries, selectedCiks, null, token)).Keys.ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The accessions whose content is held. <paramref name="selection"/>, when given, also judges
+    /// each one's stored item codes the way it judged the listing's.
+    /// </summary>
+    internal async Task<IReadOnlyDictionary<string, SecArchiveHeldFiling>> FindHeld(
+        IEnumerable<SecArchiveListingEntry> entries,
+        IReadOnlySet<string> selectedCiks,
+        SecArchiveSelection selection,
+        CancellationToken token
     )
     {
         token.ThrowIfCancellationRequested();
         var candidates = await ResolveIssuers(selectedCiks, token);
-        var verified = new HashSet<string>(StringComparer.Ordinal);
+        var verified = new Dictionary<string, SecArchiveHeldFiling>(StringComparer.Ordinal);
         foreach (var batch in entries.Chunk(128))
         {
             var matches = await FindDocuments(batch, candidates, token);
             foreach (var (accession, document) in matches)
             {
                 token.ThrowIfCancellationRequested();
-                if (!verified.Contains(accession) && await HasContent(document, token))
-                    verified.Add(accession);
+                var agrees =
+                    selection == null
+                    || selection.Matches(
+                        new(
+                            accession,
+                            document.Date,
+                            null,
+                            document.Type.DisplayName,
+                            null,
+                            null,
+                            document.Items,
+                            null,
+                            null
+                        )
+                    ) == SecArchiveMatch.Selected;
+                // Of two copies the one a filtered reader can see is the one that counts.
+                if (verified.TryGetValue(accession, out var known) && (known.ItemsAgree || !agrees))
+                    continue;
+                if (await HasContent(document, token))
+                    verified[accession] = new(document.IsChunked, agrees);
             }
         }
 
         return verified;
     }
 
-    internal async Task<(bool Stored, Guid? NewDocumentId)> Store(
-        SecArchiveListingEntry entry,
-        ReadOnlyMemory<byte> bytes,
+    /// <summary>
+    /// The accessions whose recorded header names a selected CIK of the listing, never as a filer.
+    /// </summary>
+    internal async Task<IReadOnlySet<string>> FindAssociated(
+        IEnumerable<SecArchiveListingEntry> entries,
         IReadOnlySet<string> selectedCiks,
         CancellationToken token
     )
     {
+        var associated = new HashSet<string>(StringComparer.Ordinal);
+        var filings = entries.SelectMany(entry =>
+            GetFilingKey(entry) is { } key ? new[] { (Entry: entry, Key: key) } : []
+        );
+        foreach (var keyed in filings.Chunk(128))
+        {
+            var evidence = (
+                await parties
+                    .GetByAccessions(keyed.Select(row => row.Key.Accession).ToArray())
+                    .AsNoTracking()
+                    .Select(party => new
+                    {
+                        party.AccessionNumber,
+                        party.Role,
+                        party.Cik,
+                        party.FilingDate,
+                        party.Form,
+                    })
+                    .ToListAsync(token)
+            ).ToLookup(party => party.AccessionNumber, StringComparer.Ordinal);
+
+            bool IsAssociated(SecArchiveListingEntry entry, FilingKey key)
+            {
+                var ciks = Locators(entry)
+                    .Select(SecArchiveStorage.CanonicalFilerCik)
+                    .Where(cik => cik != null && selectedCiks.Contains(cik))
+                    .ToHashSet(StringComparer.Ordinal);
+                var roles = evidence[key.Accession]
+                    .Where(party =>
+                        ciks.Contains(party.Cik)
+                        && party.FilingDate == key.Date
+                        && party.Form == entry.Filing.Form
+                    )
+                    .Select(party => party.Role)
+                    .ToArray();
+                return roles.Length > 0 && !roles.Contains(SecSubmissionPartyRole.Filer);
+            }
+
+            associated.UnionWith(
+                keyed
+                    .Where(row => IsAssociated(row.Entry, row.Key))
+                    .Select(row => row.Key.Accession)
+            );
+        }
+        return associated;
+    }
+
+    /// <summary>
+    /// <paramref name="recordParties"/> keeps the header's roles as evidence, which is what tells
+    /// a filing known by association from a header that names nobody selected.
+    /// </summary>
+    internal async Task<SecArchiveStoreResult> Store(
+        SecArchiveListingEntry entry,
+        ReadOnlyMemory<byte> bytes,
+        IReadOnlySet<string> selectedCiks,
+        CancellationToken token,
+        bool recordParties = false
+    )
+    {
         if (GetFilingKey(entry) is not FilingKey key)
-            return (false, null);
+            return new(SecArchiveStoreOutcome.InvalidContent);
 
         var (type, date, accession) = key;
         var submission = Encoding.UTF8.GetString(bytes.Span).TrimStart('\uFEFF');
         var header = SecSubmissionFilers.Parse(submission);
+        var evidenced = recordParties && header.FilingDate == date && header.Parties.Count > 0;
+        if (evidenced)
+            await RecordParties(entry, date, accession, submission, header, token);
+
         var issuersByCik = await ResolveIssuers(selectedCiks, token);
-        var issuer = Locators(entry)
-            .Where(header.ListsFiler)
+        var filers = Locators(entry).Where(header.ListsFiler).ToArray();
+        var issuer = filers
             .Select(SecArchiveStorage.CanonicalFilerCik)
             .OfType<string>()
             .Select(issuersByCik.GetValueOrDefault)
@@ -79,7 +176,21 @@ internal sealed class SecArchiveDocumentStore(
         {
             // A selected owner may have committed while this locator's body was in flight.
             var held = await FindDocuments([entry], issuersByCik, token);
-            return (await AnyRetainedContent(held, token), null);
+            if (await AnyRetainedContent(held, token))
+                return new(SecArchiveStoreOutcome.AlreadyHeld);
+            if (!dateMatches || issuer != null)
+                return new(SecArchiveStoreOutcome.InvalidContent);
+            if (filers.Length > 0)
+                return new(SecArchiveStoreOutcome.UnresolvedIssuer);
+            var named = header.Parties.Select(party => party.Cik).ToHashSet(StringComparer.Ordinal);
+            return new(
+                evidenced
+                && Locators(entry)
+                    .Select(SecArchiveStorage.CanonicalFilerCik)
+                    .Any(cik => cik != null && selectedCiks.Contains(cik) && named.Contains(cik))
+                    ? SecArchiveStoreOutcome.AssociationOnly
+                    : SecArchiveStoreOutcome.InvalidContent
+            );
         }
 
         var filing = ToFilingData(entry, date, accession);
@@ -127,7 +238,11 @@ internal sealed class SecArchiveDocumentStore(
             // has finished settling ownership and need not hold up an overlapping live save.
             archive.ClearChangeTracker();
             await tx.RollbackAsync(token);
-            return (await AnyRetainedContent(matches, token), null);
+            return new(
+                await AnyRetainedContent(matches, token)
+                    ? SecArchiveStoreOutcome.AlreadyHeld
+                    : SecArchiveStoreOutcome.HeldWithoutContent
+            );
         }
 
         // A canonical accession can also appear under another issuer or have incomplete content.
@@ -152,7 +267,7 @@ internal sealed class SecArchiveDocumentStore(
         )
         {
             archive.ClearChangeTracker();
-            return (false, null);
+            return new(SecArchiveStoreOutcome.OwnershipConflict);
         }
 
         archive.Add(
@@ -168,8 +283,43 @@ internal sealed class SecArchiveDocumentStore(
         );
         await archive.SaveChanges(token);
         await tx.CommitAsync(token);
-        return (true, document.Id);
+        return new(SecArchiveStoreOutcome.Stored, document.Id);
     }
+
+    private async Task RecordParties(
+        SecArchiveListingEntry entry,
+        DateOnly date,
+        string accession,
+        string submission,
+        SecSubmissionFilers header,
+        CancellationToken token
+    )
+    {
+        var digest = Convert.ToHexStringLower(
+            SHA256.HashData(Encoding.UTF8.GetBytes(SecSubmissionFilers.HeaderOf(submission)))
+        );
+        await parties.Record(
+            header
+                .Parties.Select(party => new SecSubmissionParty
+                {
+                    AccessionNumber = accession,
+                    Role = party.Role,
+                    Cik = party.Cik,
+                    BlockOrdinal = party.BlockOrdinal,
+                    ConformedName = Shorten(party.ConformedName, 256),
+                    FileNumber = Shorten(party.FileNumber, 32),
+                    FilingDate = date,
+                    Form = entry.Filing.Form,
+                    HeaderSource = ToFilingData(entry, date, accession).DocumentUrl,
+                    EvidenceDigest = digest,
+                })
+                .ToArray(),
+            token
+        );
+    }
+
+    private static string Shorten(string value, int length) =>
+        value?.Length > length ? value[..length] : value;
 
     private string Normalize(string submission, string accession)
     {
@@ -307,6 +457,8 @@ internal sealed class SecArchiveDocumentStore(
                             && d.Content.StorageProvider == StorageProvider.Database
                             && d.Content.Size > 0
                             && d.Content.FileContent.Bytes.Length == d.Content.Size,
+                        d.ChunkedAt != null,
+                        d.Items,
                         a
                     )
             )
@@ -394,7 +546,7 @@ internal sealed class SecArchiveDocumentStore(
     private static IEnumerable<string> Locators(SecArchiveListingEntry entry) =>
         entry.AlternateCiks.Prepend(entry.Cik);
 
-    private static DocumentType GetDocumentType(string form)
+    internal static DocumentType GetDocumentType(string form)
     {
         var type = DocumentType.FromDisplayName(form);
         return type?.DisplayName == form ? type : null;
@@ -432,6 +584,8 @@ internal sealed class SecArchiveDocumentStore(
         string SourceUrl,
         File Content,
         bool HasDatabaseContent,
+        bool IsChunked,
+        string Items,
         SecArchiveDocument Archive
     );
 }
