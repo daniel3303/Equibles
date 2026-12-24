@@ -13,14 +13,15 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// </summary>
 public static class FirstFiledFourthQuarter
 {
-    // A fourth quarter of ten times the largest of the first three is another company's year (a shell's
-    // quarters before its merger) or a figure tagged on another scale.
+    // A fourth quarter of ten times the largest of the first three may be another company's year (a shell's
+    // quarters before its merger) or a figure tagged on another scale. It is a guard, not a proof: a first
+    // sale in the fourth quarter looks the same and is refused too.
     private const decimal ScaleBreak = 10m;
 
     /// <param name="year">The year as shown.</param>
     /// <param name="quarters">Its first, second and third quarters as shown, in order.</param>
     /// <param name="versions">Every filed version of the line under the one tag: years, quarters and cumulative figures, the prior year included.</param>
-    /// <param name="reports">What else the same filings state, other tags included, to tell a year's own report from a later one that repeats it, and a restated year from one it states twice; <paramref name="versions"/> alone when null.</param>
+    /// <param name="reports">What else the same filings state, other tags included, to tell a year's own report from a later one that repeats it, a restated year from one it states twice, and a prior year recast under a new tag; <paramref name="versions"/> alone when null.</param>
     public static FirstFiledYear<T> Judge<T>(
         T year,
         IReadOnlyList<T> quarters,
@@ -29,17 +30,18 @@ public static class FirstFiledFourthQuarter
     )
         where T : class, IFiledPeriod
     {
+        reports ??= versions;
         var stated = AnnualVersions(year, versions);
         if (stated.Count == 0)
             return Verdict<T>(FirstFiledOutcome.YearNotRestated);
 
-        var original = OriginalReport(year, stated, reports ?? versions);
+        var original = OriginalReport(year, stated, reports);
         // Without the original, the earliest annual figure still shows that a later one moved it.
         var first = original ?? stated[0];
-        // A figure moved and later moved back counts too, however many reports repeat it since.
+        // A figure moved and later moved back counts too, however many reports repeat it since. Only annual
+        // reports restate a year: an earnings release before the original may differ from it.
         if (
             FilingVintage.Agree(year.Value, first.Value)
-            && !FilingVintage.RestatesItself(versions, year)
             && stated
                 .Where(version => version.FiledDate < year.FiledDate)
                 .All(version => FilingVintage.Agree(version.Value, year.Value))
@@ -51,7 +53,7 @@ public static class FirstFiledFourthQuarter
         if (
             original != null
             && !FilingVintage.Agree(year.Value, original.Value)
-            && (reports ?? versions).Any(version =>
+            && reports.Any(version =>
                 version.SourceRank == 0
                 && version.PeriodStart == year.PeriodStart
                 && version.PeriodEnd == year.PeriodEnd
@@ -77,7 +79,7 @@ public static class FirstFiledFourthQuarter
             return Verdict<T>(FirstFiledOutcome.OriginalReportNotOnRecord);
         if (then == null)
             return Verdict<T>(FirstFiledOutcome.QuarterFiledAfterOriginalReport);
-        if (Refusal(original, then, versions) is { } refusal)
+        if (Refusal(original, then, versions, reports) is { } refusal)
             return Verdict<T>(refusal);
         if (Math.Sign(year.Value) * Math.Sign(original.Value) < 0)
             return Verdict<T>(FirstFiledOutcome.SignsDiffer);
@@ -98,25 +100,69 @@ public static class FirstFiledFourthQuarter
     )
         where T : class, IFiledPeriod
     {
-        var original = OriginalReport(year, AnnualVersions(year, versions), reports ?? versions);
+        reports ??= versions;
+        var original = OriginalReport(year, AnnualVersions(year, versions), reports);
         if (original == null || original.Value != year.Value)
             return false;
         var then = InnerPeriods<T>.StandingOn(original.FiledDate, year, quarters, versions);
         return then != null
-            && Refusal(original, then, versions) == null
+            && Refusal(original, then, versions, reports) == null
             && then.Subtracted.Sum(period => period.Value)
                 == quarters.Sum(quarter => quarter.Value);
     }
+
+    /// <summary>
+    /// The first day an annual report states <paramref name="year"/> at its present figure after another
+    /// annual report stated it otherwise; null where none did.
+    /// </summary>
+    internal static DateOnly? RestatedOn<T>(T year, IReadOnlyCollection<T> versions)
+        where T : class, IFiledPeriod
+    {
+        var stated = AnnualVersions(year, versions);
+        var other = stated.FindLastIndex(version =>
+            version.FiledDate < year.FiledDate && !FilingVintage.Agree(version.Value, year.Value)
+        );
+        return other < 0
+            ? null
+            : stated
+                .Skip(other + 1)
+                .FirstOrDefault(version => FilingVintage.Agree(version.Value, year.Value))
+                ?.FiledDate;
+    }
+
+    /// <summary>Whether an annual report filed before <paramref name="day"/> states the year, at any figure.</summary>
+    internal static bool StatesYearBefore<T>(DateOnly day, T year, IReadOnlyCollection<T> versions)
+        where T : class, IFiledPeriod =>
+        AnnualVersions(year, versions).Exists(version => version.FiledDate < day);
+
+    /// <summary>
+    /// Whether the filings from <paramref name="day"/> on state the three quarters shown alike, each on its
+    /// own or inside a cumulative figure.
+    /// </summary>
+    internal static bool QuartersStandSince<T>(
+        DateOnly day,
+        T year,
+        IReadOnlyList<T> quarters,
+        IReadOnlyCollection<T> versions
+    )
+        where T : class, IFiledPeriod =>
+        InnerPeriods<T>.StandingOn(DateOnly.MaxValue, year, quarters, versions) is { } now
+        && now.States(quarters)
+        && FilingVintage.StandsAfter(now.Evidence, versions, day.AddDays(-1));
 
     // Why the original report's year does not share the basis of the quarters filed before it, or null.
     private static FirstFiledOutcome? Refusal<T>(
         T original,
         InnerPeriods<T> quarters,
-        IReadOnlyCollection<T> versions
+        IReadOnlyCollection<T> versions,
+        IReadOnlyCollection<T> reports
     )
         where T : class, IFiledPeriod
     {
-        if (FilingVintage.RecastsPriorYear(versions, original))
+        if (
+            FilingVintage.RecastsPriorYear(versions, original)
+            || RecastsPriorYearOfAnotherTag(original, versions, reports)
+        )
             return FirstFiledOutcome.OriginalReportRecastsPriorYear;
         if (!quarters.AddUp || quarters.WereRevised(versions, original.FiledDate))
             return FirstFiledOutcome.QuarterRevisedBeforeOriginalReport;
@@ -128,6 +174,39 @@ public static class FirstFiledFourthQuarter
             && original.Value != nineMonths
             ? FirstFiledOutcome.ScaleBreak
             : null;
+    }
+
+    // The report states the year before under a tag that no earlier filing used for it: then the earlier
+    // figure under any tag is the one to compare with, and one that none of them agrees with is a recast.
+    private static bool RecastsPriorYearOfAnotherTag<T>(
+        T original,
+        IReadOnlyCollection<T> versions,
+        IReadOnlyCollection<T> reports
+    )
+        where T : class, IFiledPeriod
+    {
+        return reports
+            .Where(version => FilingVintage.IsYearBefore(version, original))
+            .GroupBy(version => (version.PeriodStart, version.PeriodEnd))
+            .Any(prior =>
+            {
+                var standing = prior.Where(IsEarlier).ToList();
+                var own = versions
+                    .Where(version => FilingVintage.SamePeriod(version, prior.First()))
+                    .ToList();
+                var stated = own.Where(version => IsSameFiling(version, original)).ToList();
+                if (stated.Count == 0)
+                    stated = prior.Where(version => IsSameFiling(version, original)).ToList();
+                else if (own.Any(IsEarlier))
+                    return false;
+                return stated.Count > 0
+                    && standing.Count > 0
+                    && !stated.Any(version =>
+                        standing.Any(earlier => FilingVintage.Agree(version.Value, earlier.Value))
+                    );
+            });
+
+        bool IsEarlier(T version) => version.FiledDate < original.FiledDate;
     }
 
     private static FirstFiledYear<T> Verdict<T>(FirstFiledOutcome outcome)
@@ -148,15 +227,19 @@ public static class FirstFiledFourthQuarter
             .ToList();
 
     // The earliest annual report that is no amendment, unless it states a period after the year too: then
-    // it is a later year's report, and the year's own one is not on record.
+    // it is a later year's report, and the year's own one is not on record. A late filer can file two
+    // years' reports on one day.
     private static T OriginalReport<T>(T year, List<T> stated, IReadOnlyCollection<T> reports)
-        where T : class, IFiledPeriod =>
-        stated.FirstOrDefault(version => version.IsOriginalAnnualReport) is { } earliest
-        && !reports.Any(period =>
-            period.PeriodEnd > year.PeriodEnd && IsSameFiling(period, earliest)
-        )
-            ? earliest
-            : null;
+        where T : class, IFiledPeriod
+    {
+        var originals = stated.Where(version => version.IsOriginalAnnualReport).ToList();
+        return originals.FirstOrDefault(version =>
+            version.FiledDate == originals[0].FiledDate
+            && !reports.Any(period =>
+                period.PeriodEnd > year.PeriodEnd && IsSameFiling(period, version)
+            )
+        );
+    }
 
     private static bool IsSameFiling(IFiledPeriod left, IFiledPeriod right) =>
         string.IsNullOrEmpty(left.AccessionNumber) || string.IsNullOrEmpty(right.AccessionNumber)
@@ -236,16 +319,16 @@ public static class FirstFiledFourthQuarter
                 FilingVintage.AsFiledCumulative(versions, start, end, day);
         }
 
-        // Figures printed in thousands or millions add up to within half of one each.
+        // Printed figures add up to within half of their last printed digit each, and no further.
         private static bool AgreeAsPrinted(decimal toDate, IReadOnlyList<decimal> quarters)
         {
             var unit = 1m;
-            foreach (var printed in new[] { 1_000m, 1_000_000m })
+            foreach (var printed in new[] { 1_000m, 10_000m, 100_000m, 1_000_000m })
             {
                 if (quarters.Append(toDate).All(value => value % printed == 0m))
                     unit = printed;
             }
-            return FilingVintage.Agree(toDate, quarters.Sum(), unit * (quarters.Count + 1) / 2m);
+            return Math.Abs(toDate - quarters.Sum()) <= unit * (quarters.Count + 1) / 2m;
         }
 
         public bool States(IReadOnlyList<T> quarters) =>

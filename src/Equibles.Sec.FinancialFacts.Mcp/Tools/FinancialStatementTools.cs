@@ -1159,7 +1159,8 @@ public class FinancialStatementTools
                 DerivedQuarterNote
             );
 
-        if (lines.Any(line => line.Fact.AsFirstFiled))
+        var hasFirstFiled = lines.Any(line => line.Fact.AsFirstFiled);
+        if (hasFirstFiled)
             Note(AsFirstFiledNote, AsFirstFiledCardNote);
 
         // Each line independently takes its latest restatement, so one
@@ -1167,9 +1168,13 @@ public class FinancialStatementTools
         // total that disagrees with non-restated components is explainable.
         if (earliestFiled != latestFiled)
             Note(
-                $"Values reflect the latest restatement per line; source filings span "
+                "Values reflect the latest restatement per line"
+                    + (hasFirstFiled ? ", except revenue as first filed" : "")
+                    + "; source filings span "
                     + $"{earliestFiled:yyyy-MM-dd} to {latestFiled:yyyy-MM-dd} — see the Filed column.",
-                "Each line takes its latest restatement, so filing dates differ."
+                hasFirstFiled
+                    ? "Each line but revenue as first filed takes its latest restatement, so filing dates differ."
+                    : "Each line takes its latest restatement, so filing dates differ."
             );
         if (omitted > 0)
             notes.Add("Lines the company did not report are left out.");

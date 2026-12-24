@@ -168,11 +168,7 @@ public static class FilingVintage
         IFiledPeriod year
     ) =>
         annualVersions
-            .Where(prior =>
-                IsAnnual(prior.PeriodStart, prior.PeriodEnd)
-                && prior.PeriodEnd < year.PeriodStart
-                && year.PeriodStart.DayNumber - prior.PeriodEnd.DayNumber <= MaxPriorYearGapDays
-            )
+            .Where(prior => IsYearBefore(prior, year))
             .GroupBy(prior => (prior.PeriodStart, prior.PeriodEnd))
             .Any(prior =>
             {
@@ -246,7 +242,12 @@ public static class FilingVintage
         Math.Abs(left - right)
         <= Math.Max(0.002m * Math.Max(Math.Abs(left), Math.Abs(right)), 1.02m * rounding);
 
-    private static bool SamePeriod(IFiledPeriod left, IFiledPeriod right) =>
+    internal static bool IsYearBefore(IFiledPeriod prior, IFiledPeriod year) =>
+        IsAnnual(prior.PeriodStart, prior.PeriodEnd)
+        && prior.PeriodEnd < year.PeriodStart
+        && year.PeriodStart.DayNumber - prior.PeriodEnd.DayNumber <= MaxPriorYearGapDays;
+
+    internal static bool SamePeriod(IFiledPeriod left, IFiledPeriod right) =>
         left.PeriodStart == right.PeriodStart && left.PeriodEnd == right.PeriodEnd;
 
     private static bool IsAnnual(DateOnly start, DateOnly end) =>

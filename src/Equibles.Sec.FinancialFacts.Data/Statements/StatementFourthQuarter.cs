@@ -26,7 +26,7 @@ public static class StatementFourthQuarter
     /// <param name="fiscalYear">The fiscal stamp of the requested year.</param>
     /// <param name="asFirstFiledConceptIds">Concepts whose quarter is read as first filed where a later annual report restates the year without its quarters (<see cref="FirstFiledFourthQuarter"/>); null or empty keeps it withheld.</param>
     /// <param name="laterReports">Those concepts' figures under the next fiscal stamp, which show a report to be a later year's.</param>
-    /// <param name="refusedStandIns">Filled with the concepts that may not stand in for the line whose preferred one the first-filed reading withholds: they state its year at another figure, so they measure a part of it. Withheld is a year that changed basis with nothing to prove its quarters on it, asked for as first filed or not. A line that names such a concept as its own keeps it.</param>
+    /// <param name="refusedStandIns">Filled with the concepts that may not stand in for the line whose preferred one the first-filed reading withholds: they state its year at another figure, so they measure a part of it, or state it only since it was restated and nothing since then states their quarters. Withheld is a year that changed basis with nothing to prove its quarters on it, asked for as first filed or not. A line that names such a concept as its own keeps it.</param>
     public static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlyCollection<FinancialFact> annualEvidence,
@@ -82,11 +82,15 @@ public static class StatementFourthQuarter
             // priority of the tags.
             .Where(concepts => !concepts.Any(reportedFourth.Contains))
             .ToList();
-        // Each concept is read alone, but its report may state the year under another tag of the line too.
+        // Each concept is read alone, but its report may state the year, or the one before, under another
+        // tag of the line too.
         List<FinancialFact> reports =
         [
             .. laterReports ?? [],
-            .. years.SelectMany(year => year).Where(f => IsAsked(f.FinancialConceptId)),
+            .. years
+                .SelectMany(year => year)
+                .Concat(vintages)
+                .Where(f => IsAsked(f.FinancialConceptId)),
         ];
         FinancialFact Work(Guid conceptId, bool asFirstFiled) =>
             Derive(
@@ -120,32 +124,65 @@ public static class StatementFourthQuarter
             if (withheld != Guid.Empty)
                 refusedStandIns.UnionWith(
                     concepts.Where(conceptId =>
-                        workedOut.Contains(conceptId)
-                        && !FilingVintage.Agree(YearOf(conceptId), YearOf(withheld))
+                        workedOut.Contains(conceptId) && !StandsIn(conceptId, withheld)
                     )
                 );
         }
         return result;
 
         bool ChangedBasis(Guid conceptId) =>
-            Gather(conceptId, years[conceptId], own, vintages) is { } figures
-            && FilingVintage.ChangesBasis(
-                figures
-                    .Stated.Where(f =>
-                        f.Unit == figures.Rows[^1].Unit
-                        && f.DimensionsKey == figures.Rows[^1].DimensionsKey
-                        && StatementQuarterDerivation.OneBasis(f, figures.Rows[^1])
-                    )
-                    .Select(f => new FiledFactVersion(f))
-                    .ToList(),
-                new FiledFactVersion(figures.Rows[^1])
-            );
+            FiledUnder(conceptId) is { } figures
+            && FilingVintage.ChangesBasis(figures.Versions, figures.Year);
 
-        // Asked only of a concept whose fourth quarter was worked out or withheld, which needs a year.
-        decimal YearOf(Guid conceptId) =>
-            StatementLineFacts
-                .PickCurrentlyReported(years[conceptId], SecFiscalPeriod.FullYear)
-                .Value;
+        // A tag that states the year only since the withheld one restated it has its old quarters beside the
+        // restated year, the mix the reading refuses, unless a filing since then states them alike.
+        bool StandsIn(Guid conceptId, Guid withheldId)
+        {
+            if (
+                FiledUnder(conceptId) is not { } figures
+                || FiledUnder(withheldId) is not { } withheld
+                || !FilingVintage.Agree(figures.Year.Value, withheld.Year.Value)
+            )
+                return false;
+            return FirstFiledFourthQuarter.RestatedOn(withheld.Year, withheld.Versions)
+                    is not { } restated
+                || FirstFiledFourthQuarter.StatesYearBefore(
+                    restated,
+                    figures.Year,
+                    figures.Versions
+                )
+                || FirstFiledFourthQuarter.QuartersStandSince(
+                    restated,
+                    figures.Year,
+                    figures.Quarters,
+                    figures.Versions
+                );
+        }
+
+        (
+            FiledFactVersion Year,
+            List<FiledFactVersion> Quarters,
+            List<FiledFactVersion> Versions
+        )? FiledUnder(Guid conceptId)
+        {
+            if (Gather(conceptId, years[conceptId], own, vintages) is not { } figures)
+                return null;
+            var year = figures.Rows[^1];
+            return (
+                new FiledFactVersion(year),
+                [.. figures.Rows.SkipLast(1).Select(f => new FiledFactVersion(f))],
+                [
+                    .. figures
+                        .Stated.Where(f =>
+                            f.Unit == year.Unit
+                            && f.DimensionsKey == year.DimensionsKey
+                            && !StatementQuarterDerivation.IsDerived(f)
+                            && StatementQuarterDerivation.OneBasis(f, year)
+                        )
+                        .Select(f => new FiledFactVersion(f)),
+                ]
+            );
+        }
     }
 
     private static FinancialFact Derive(

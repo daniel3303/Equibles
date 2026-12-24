@@ -71,8 +71,6 @@ public static class DerivedFourthQuarter
                 : new List<FinancialFact> { year }
                     .Concat(rows)
                     .ToList();
-            if (reading.FirstFiled != null && totals?.Comparable(sources) == false)
-                continue;
 
             var start = rows[2].PeriodEnd.AddDays(1);
             if (

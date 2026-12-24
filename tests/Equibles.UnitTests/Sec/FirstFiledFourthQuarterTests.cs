@@ -10,7 +10,7 @@ namespace Equibles.UnitTests.Sec;
 /// <summary>
 /// Fiscal 2024 filed at 1,000 with quarters of 200, 250 and 250, and what later filings do to it. A row is
 /// "period value filed form", a 10-K for a year and a 10-Q for the rest unless it says otherwise; rows of
-/// one date and form are one filing. An answer ending in * is marked as first filed, and - is none.
+/// one date and form are one filing, and a period ending in @ is stated under another tag. An answer ending in * is marked as first filed, and - is none.
 /// </summary>
 public class FirstFiledFourthQuarterTests
 {
@@ -21,6 +21,7 @@ public class FirstFiledFourthQuarterTests
 
     private static readonly Guid Issuer = Guid.NewGuid();
     private static readonly Guid Revenue = Guid.NewGuid();
+    private static readonly Guid OtherTag = Guid.NewGuid();
 
     private static readonly Dictionary<
         string,
@@ -32,6 +33,7 @@ public class FirstFiledFourthQuarterTests
         ["Q3"] = ("2024-07-01", "2024-09-30", SecFiscalPeriod.Q3),
         ["Q4"] = ("2024-10-01", "2024-12-31", SecFiscalPeriod.Q4),
         ["9M"] = ("2024-01-01", "2024-09-30", SecFiscalPeriod.Q3),
+        ["FY20"] = ("2020-01-01", "2020-12-31", SecFiscalPeriod.FullYear),
         ["FY23"] = ("2023-01-01", "2023-12-31", SecFiscalPeriod.FullYear),
         ["FY24"] = ("2024-01-01", "2024-12-31", SecFiscalPeriod.FullYear),
         ["FY24Jan"] = ("2024-02-01", "2025-01-31", SecFiscalPeriod.FullYear),
@@ -274,6 +276,128 @@ public class FirstFiledFourthQuarterTests
         "-",
         "220000000*"
     )]
+    // Only annual reports restate a year; the release that differs from the year's own one does not.
+    [InlineData(
+        "a release alone differs",
+        Quarters + "FY24 990 2025-01-30 8-K|" + Original,
+        "-",
+        "-"
+    )]
+    // The report states 2023 under a tag new to it, and no figure filed before under any tag agrees.
+    [InlineData(
+        "the original recasts the year before under a new tag",
+        Quarters
+            + "FY23@ 800 2024-02-20|FY23 700 2025-02-20|"
+            + Original
+            + Next
+            + "FY24 900 2026-02-20",
+        "-",
+        "-"
+    )]
+    [InlineData(
+        "the original repeats the year before under a new tag",
+        Quarters
+            + "FY23@ 800 2024-02-20|FY23 800 2025-02-20|"
+            + Original
+            + Next
+            + "FY24 900 2026-02-20",
+        "-",
+        "300*"
+    )]
+    [InlineData(
+        "the original recasts the year before under the old tag alone",
+        Quarters
+            + "FY23@ 800 2024-02-20|FY23@ 700 2025-02-20|"
+            + Original
+            + Next
+            + "FY24 900 2026-02-20",
+        "-",
+        "-"
+    )]
+    [InlineData(
+        "another tag recasts a part of the year before",
+        Quarters
+            + "FY23 800 2024-02-20|FY23 800 2025-02-20|FY23@ 500 2024-02-20|FY23@ 400 2025-02-20|"
+            + Original
+            + Next
+            + "FY24 900 2026-02-20",
+        "-",
+        "300*"
+    )]
+    // A late filer's reports for 2024 and 2025, filed on one day: only one of them states no later year.
+    [InlineData(
+        "two years' reports on one day, the later year's first",
+        Quarters
+            + Next
+            + "FY24 900 2026-02-20|FY24 1000 2026-02-20 10-K|"
+            + AfterNext
+            + "FY24 900 2027-02-20",
+        "-",
+        "300*"
+    )]
+    [InlineData(
+        "two years' reports on one day, the year's own first",
+        Quarters
+            + "FY24 1000 2026-02-20 10-K|FY24 900 2026-02-20|"
+            + Next
+            + AfterNext
+            + "FY24 900 2027-02-20",
+        "-",
+        "300*"
+    )]
+    [InlineData(
+        "nine months restated over quarters that stay",
+        Quarters + "9M 700 2024-11-07|" + Original + Next + "FY24 900 2026-02-20|9M 650 2026-02-20",
+        "-",
+        "-"
+    )]
+    [InlineData(
+        "a year of the other sign than its nine months",
+        "Q1 -200 2024-05-08|Q2 -250 2024-08-08|Q3 -250 2024-11-07|"
+            + Original
+            + Next
+            + "FY24 900 2026-02-20",
+        "-",
+        "-"
+    )]
+    [InlineData(
+        "ten times the largest quarter",
+        "Q1 10 2024-05-08|Q2 10 2024-08-08|Q3 10 2024-11-07|"
+            + "FY24 130 2025-02-20|FY24 120 2026-02-20",
+        "-",
+        "-"
+    )]
+    [InlineData(
+        "just below ten times the largest quarter",
+        "Q1 10 2024-05-08|Q2 10 2024-08-08|Q3 10 2024-11-07|"
+            + "FY24 129 2025-02-20|FY24 120 2026-02-20",
+        "-",
+        "99*"
+    )]
+    [InlineData(
+        "quarters of zero",
+        "Q1 0 2024-05-08|Q2 0 2024-08-08|Q3 0 2024-11-07|"
+            + Original
+            + Next
+            + "FY24 900 2026-02-20",
+        "-",
+        "-"
+    )]
+    // 1.3 million apart is within two tenths of a percent, and more than printed figures round.
+    [InlineData(
+        "nine months off by more than printed rounding",
+        "Q1 200000000 2024-05-08|Q2 250000000 2024-08-08|Q3 250000000 2024-11-07|"
+            + "9M 701300000 2024-11-07|FY24 1000000000 2025-02-20|FY24 900000000 2026-02-20",
+        "-",
+        "-"
+    )]
+    [InlineData(
+        "quarters that add up within their printed tenths of millions",
+        "Q1 200100000 2024-05-08|Q2 250200000 2024-08-08|Q3 250300000 2024-11-07|"
+            + "9M 700700000 2024-11-07|FY24 1000000000 2025-02-20|FY24 900000000 2026-02-20",
+        "-",
+        "299400000*"
+    )]
     // A year of other dates is another period: a filer that moved its year end restates nothing.
     [InlineData(
         "a new fiscal year end",
@@ -306,6 +430,121 @@ public class FirstFiledFourthQuarterTests
         fourth.PeriodStart.Should().Be(new DateOnly(2024, 10, 1));
         fourth.PeriodEnd.Should().Be(new DateOnly(2024, 12, 31));
         fourth.Restamped(2030, SecFiscalPeriod.Q4).AsFirstFiled.Should().BeTrue();
+    }
+
+    // The third quarter's report states nine months alone, so the row shown for it is worked out.
+    [Fact]
+    public void Append_AQuarterStatedOnlyInsideACumulativeFigure_SubtractsThatFigure()
+    {
+        var stated = Read(
+            "Q1 200 2024-05-08|Q2 250 2024-08-08|9M 700 2024-11-07|"
+                + Original
+                + Next
+                + "FY24 900 2026-02-20"
+        );
+        var third = Read("Q3 250 2024-11-07").Single();
+        (third.Form, third.AccessionNumber) = (null, null);
+        List<FinancialFact> shown = [.. Shown(stated), third];
+
+        var fourth = DerivedFourthQuarter
+            .Append(shown, rejectNegative: true, stated, asFirstFiled: true)
+            .Skip(shown.Count)
+            .Single();
+
+        fourth.AsFirstFiled.Should().BeTrue();
+        fourth.Value.Should().Be(300m);
+        fourth.WorkedOutFrom.Select(f => f.Value).Should().Equal(1_000m, 700m);
+    }
+
+    [Fact]
+    public void Judge_TheTagStatesOtherQuartersThanThoseShown_SaysSo()
+    {
+        var stated = Read(Quarters + Original + Next + "FY24 900 2026-02-20");
+        List<FiledFactVersion> versions = [.. stated.Select(f => new FiledFactVersion(f))];
+        var year = versions[^1];
+        List<FiledFactVersion> shown =
+        [
+            .. Read("Q1 200 2024-05-08|Q2 250 2024-08-08|Q3 100 2024-11-07")
+                .Select(f => new FiledFactVersion(f)),
+        ];
+
+        FirstFiledFourthQuarter
+            .Judge(year, shown, versions)
+            .Outcome.Should()
+            .Be(FirstFiledOutcome.QuartersNotStated);
+        FirstFiledFourthQuarter
+            .Judge(year, versions.Take(3).ToList(), versions)
+            .Outcome.Should()
+            .Be(FirstFiledOutcome.AsFirstFiled);
+    }
+
+    // Without accession numbers, figures of one day are one filing.
+    [Theory]
+    [InlineData(Original + Next + "FY24 900 2026-02-20", "300*")]
+    [InlineData(Next + "FY24 900 2026-02-20|FY24 850 2027-02-20", "-")]
+    public void Append_NoAccessionNumbers_TellsTheOriginalByItsDay(string years, string expected)
+    {
+        var stated = Read(Quarters + years);
+        stated.ForEach(f => f.AccessionNumber = null);
+
+        Answer(stated, asFirstFiled: true).Should().Be(expected);
+    }
+
+    // A fourth quarter worked out from the year filed on a day and the quarters as they stand now.
+    [Theory]
+    [InlineData("the original's figures", Quarters + Original, "2025-02-20", true)]
+    [InlineData("a later report's year", Quarters + Original, "2026-02-20", false)]
+    [InlineData(
+        "no original on record",
+        Quarters + "FY24 1000 2025-02-20 10-K/A|",
+        "2025-02-20",
+        false
+    )]
+    [InlineData(
+        "an original that recasts the year before",
+        Quarters + "FY23 800 2024-02-20|FY23 700 2025-02-20|" + Original,
+        "2025-02-20",
+        false
+    )]
+    [InlineData(
+        "a quarter filed after the original",
+        "Q1 200 2024-05-08|Q2 250 2024-08-08|Q3 250 2025-11-07|" + Original,
+        "2025-02-20",
+        false
+    )]
+    [InlineData(
+        "a quarter restated since",
+        Quarters + Original + "Q1 180 2026-02-20|",
+        "2025-02-20",
+        false
+    )]
+    public void IsAsFirstFiled_AWorkedOutQuarter_NeedsItsOwnReportsFigures(
+        string filings,
+        string rows,
+        string yearFiled,
+        bool expected
+    )
+    {
+        var stated = Read(rows + "FY24 900 2026-02-20");
+        var year = stated.Single(f =>
+            f.FiscalPeriod == SecFiscalPeriod.FullYear
+            && f.FiscalYear == 2024
+            && f.FiledDate == DateOnly.Parse(yearFiled)
+        );
+        var quarters = Shown(stated)
+            .Where(f => f.FiscalPeriod != SecFiscalPeriod.FullYear)
+            .OrderBy(f => f.PeriodStart);
+        var fourth = Fourth(2024, [year, .. quarters]);
+
+        FourthQuarterProof.IsAsFirstFiled(fourth, stated).Should().Be(expected, filings);
+    }
+
+    [Fact]
+    public void IsAsFirstFiled_AStatedQuarter_IsNone()
+    {
+        var stated = Read(Quarters + Original + "Q4 300 2025-02-20");
+
+        FourthQuarterProof.IsAsFirstFiled(stated[^1], stated).Should().BeFalse();
     }
 
     // A different unit, accounting basis or tag on the original states another measure, not this one.
@@ -406,7 +645,31 @@ public class FirstFiledFourthQuarterTests
             .Be(ChangeRefusal.FourthQuarterAsFirstFiled);
     }
 
-    private static FinancialFact Fourth(int year, FinancialFact from) =>
+    // 2020's quarter as first filed against 2025's, which only a report stating both years compares.
+    [Theory]
+    [InlineData("", ChangeRefusal.FourthQuarterAsFirstFiled)]
+    [InlineData("|FY20 500 2026-02-20", null)]
+    public void Against_FiveYearsBack_IsRefusedUnlessOneReportStatesBothYears(
+        string repeated,
+        ChangeRefusal? expected
+    )
+    {
+        var filed = Read("FY20 500 2021-02-20|FY25 1100 2026-02-20" + repeated);
+        var earlier = Fourth(2020, filed[0]).MarkedAsFirstFiled();
+        var later = Fourth(2025, filed[1]);
+
+        var refusals = new ChangeRefusals(
+            [earlier, later],
+            ComparableRevenueTotals.None,
+            [],
+            filed
+        );
+
+        refusals.Against(later, 5).Should().Be(expected);
+        refusals.Against(later, 1).Should().BeNull();
+    }
+
+    private static FinancialFact Fourth(int year, params FinancialFact[] from) =>
         new()
         {
             Unit = "USD",
@@ -416,7 +679,7 @@ public class FirstFiledFourthQuarterTests
             FiscalYear = year,
             FiscalPeriod = SecFiscalPeriod.Q4,
             Value = 300m,
-            WorkedOutFrom = [from],
+            WorkedOutFrom = from,
         };
 
     private static string Answer(List<FinancialFact> stated, bool asFirstFiled) =>
@@ -456,7 +719,7 @@ public class FirstFiledFourthQuarterTests
             .Select(row =>
             {
                 var parts = row.Split(' ');
-                var (start, end, period) = Periods[parts[0]];
+                var (start, end, period) = Periods[parts[0].TrimEnd('@')];
                 var form =
                     parts.Length > 3 ? parts[3]
                     : period == SecFiscalPeriod.FullYear ? "10-K"
@@ -464,7 +727,7 @@ public class FirstFiledFourthQuarterTests
                 return new FinancialFact
                 {
                     EquityIssuerId = Issuer,
-                    FinancialConceptId = Revenue,
+                    FinancialConceptId = parts[0].EndsWith('@') ? OtherTag : Revenue,
                     Unit = "USD",
                     PeriodType = FactPeriodType.Duration,
                     PeriodStart = DateOnly.Parse(start),

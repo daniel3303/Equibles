@@ -165,15 +165,20 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
     }
 
     // The total's own report is not on record, so its quarter is withheld. A tag stating the year at another
-    // figure is a part of it and must not take the line; one stating the same year may.
+    // figure is a part of it and must not take the line. One stating the same year may, but not where it
+    // states it only since the restatement: its old quarters are then no more on that basis than the total's.
     [Theory]
-    [InlineData(40, 5, null)]
-    [InlineData(90, 20, 20d)]
-    [InlineData(90.1, 20.1, 20.1)]
-    public async Task Statement_TheTotalIsWithheld_OnlyATagOfTheSameYearStandsIn(
+    [InlineData(40, "2026-02-14", false, 5, false)]
+    [InlineData(90, "2026-02-14", false, 20, false)]
+    [InlineData(90.1, "2026-02-14", false, 20.1, false)]
+    [InlineData(90, "2025-02-14", false, 20, true)]
+    [InlineData(90, "2026-02-14", true, 20, true)]
+    public async Task Statement_TheTotalIsWithheld_OnlyATagProvenOnTheSameYearStandsIn(
         double otherYear,
+        string otherFiled,
+        bool quartersRepeated,
         double today,
-        double? shown
+        bool standsIn
     )
     {
         var issuer = Issuer("PART");
@@ -184,12 +189,109 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
         Year(issuer, _revenue, 90m, 2023, "2027-02-14");
         var other = Concept("RealEstateRevenueNet");
         SeedQuarters(issuer, other, 2023, share: otherYear == 40 ? 0.5m : 1m);
-        Year(issuer, other, (decimal)otherYear, 2023, "2026-02-14");
+        Year(issuer, other, (decimal)otherYear, 2023, otherFiled);
+        if (quartersRepeated)
+            SeedQuarters(issuer, other, 2023, filedYear: 2026);
         await _db.SaveChangesAsync();
 
         (await RevenueLine("PART", optedIn: false)).Value.Should().Be((decimal)today * 1_000_000m);
-        (await RevenueLine("PART", optedIn: true))?.Value.Should().Be((decimal?)shown * 1_000_000m);
-        ((await RevenueLine("PART", optedIn: true)) == null).Should().Be(shown == null);
+        (await RevenueLine("PART", optedIn: true))
+            ?.Value.Should()
+            .Be(standsIn ? (decimal)today * 1_000_000m : null);
+        ((await RevenueLine("PART", optedIn: true)) != null).Should().Be(standsIn);
+    }
+
+    // The total's own report has the year ten times too large, so its quarter is refused. The second tag has
+    // the same quarters and states the year only in the report that corrects it: neither reader shows it.
+    [Fact]
+    public async Task BothReaders_ARefusedQuarter_DoesNotComeBackThroughASecondTag()
+    {
+        var issuer = Issuer("BACK");
+        SeedQuarters(issuer, _revenue, 2023);
+        Year(issuer, _revenue, 900m, 2023, "2024-02-14");
+        Year(issuer, _revenue, 90m, 2023, "2025-02-14");
+        var other = Concept("RealEstateRevenueNet");
+        SeedQuarters(issuer, other, 2023);
+        Year(issuer, other, 90m, 2023, "2025-02-14");
+        await _db.SaveChangesAsync();
+
+        (await RevenueLine("BACK", optedIn: false)).Value.Should().Be(20_000_000m);
+        (await RevenueLine("BACK", optedIn: true)).Should().BeNull();
+        (await Facts(optedIn: true).GetFinancialFact("BACK", "revenue"))
+            .Should()
+            .Contain("| 2023 | FY |")
+            .And.NotContain("| 2023 | Q4 |");
+    }
+
+    // The 2023 report puts 2022 at 70M under a tag new to it; the 2022 report had 80M under the old one.
+    [Theory]
+    [InlineData(70, false)]
+    [InlineData(80, true)]
+    public async Task BothReaders_TheOriginalStatesTheYearBeforeUnderANewTag_CompareItWithTheOldOne(
+        int restated,
+        bool shown
+    )
+    {
+        var issuer = Issuer("TAGS");
+        SeedQuarters(issuer, _revenue, 2023);
+        Year(issuer, Concept("SalesRevenueNet"), 80m, 2022, "2023-02-14");
+        Year(issuer, _revenue, restated, 2022, "2024-02-14");
+        Year(issuer, _revenue, 100m, 2023, "2024-02-14");
+        Year(issuer, _revenue, 90m, 2023, "2025-02-14");
+        await _db.SaveChangesAsync();
+
+        ((await RevenueLine("TAGS", optedIn: true))?.AsFirstFiled == true).Should().Be(shown);
+        (await Facts(optedIn: true).GetFinancialFact("TAGS", "revenue"))
+            .Contains(Marked)
+            .Should()
+            .Be(shown);
+    }
+
+    // A bank without a revenue tag: the series reads the sum of its two parts as one line, while the
+    // statement works out each part on its own and never as first filed.
+    [Fact]
+    public async Task ABanksSummedTopLine_IsReadAsFirstFiledInTheSeriesAlone()
+    {
+        var issuer = Issuer("BANK");
+        _db.Add(_revenue);
+        foreach (var tag in new[] { "InterestIncomeExpenseNet", "NoninterestIncome" })
+        {
+            var part = Concept(tag);
+            SeedQuarters(issuer, part, 2023, share: 0.5m);
+            Year(issuer, part, 50m, 2023, "2024-02-14");
+            Year(issuer, part, 45m, 2023, "2025-02-14");
+        }
+        await _db.SaveChangesAsync();
+
+        (await Facts(optedIn: true).GetFinancialFact("BANK", "revenue")).Should().Contain(Marked);
+        (await Facts(optedIn: false).GetFinancialFact("BANK", "revenue"))
+            .Should()
+            .NotContain("| 2023 | Q4 |");
+        (await RevenueLine("BANK", optedIn: true)).Should().BeNull();
+    }
+
+    // Another line restated later: the note must not call the revenue line a latest restatement.
+    [Fact]
+    public async Task Statement_LinesOfTwoFilings_ExceptsTheFirstFiledLineFromTheRestatementNote()
+    {
+        await SeedRestatedYear();
+        Fact(
+            await _db.Set<EquityIssuer>().SingleAsync(),
+            Concept("NetIncomeLoss"),
+            5m,
+            "2023-10-01",
+            "2023-12-31",
+            SecFiscalPeriod.Q4,
+            "2025-02-14",
+            DocumentType.TenK
+        );
+        await _db.SaveChangesAsync();
+
+        (await Statements(optedIn: true).GetFinancialStatement("MOVE", "income", 2023, "Q4"))
+            .Should()
+            .Contain(
+                "latest restatement per line, except revenue as first filed; source filings span"
+            );
     }
 
     // The year's own report states 90 under a second tag beside the 100 it corrects later.
@@ -236,6 +338,25 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             .Match<FinancialFactCaptureRow>(row => row.Value == 28_000_000m && !row.AsFirstFiled);
     }
 
+    // Parts that are worked out themselves state no quarter, so they do not displace the revenue line.
+    [Fact]
+    public async Task Statement_ThePartsAreWorkedOutToo_KeepsTheRevenueLine()
+    {
+        await SeedRestatedYear();
+        var issuer = await _db.Set<EquityIssuer>().SingleAsync();
+        foreach (var tag in new[] { "InterestIncomeExpenseNet", "NoninterestIncome" })
+        {
+            var part = Concept(tag);
+            SeedQuarters(issuer, part, 2023, share: 0.4m);
+            Year(issuer, part, 42m, 2023, "2024-02-14");
+        }
+        await _db.SaveChangesAsync();
+
+        (await RevenueLine("MOVE", optedIn: true))
+            .Should()
+            .Match<FinancialFactCaptureRow>(row => row.Value == 30_000_000m && row.AsFirstFiled);
+    }
+
     private async Task<FinancialFactCaptureRow> RevenueLine(string ticker, bool optedIn)
     {
         using var captured = McpResultCapture.Begin();
@@ -264,7 +385,8 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
         EquityIssuer issuer,
         FinancialConcept concept,
         int year,
-        decimal share = 1m
+        decimal share = 1m,
+        int? filedYear = null
     )
     {
         foreach (
@@ -283,7 +405,7 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
                 $"{year}-{start}",
                 $"{year}-{end}",
                 period,
-                $"{year}-{filed}",
+                $"{filedYear ?? year}-{filed}",
                 DocumentType.TenQ
             );
         }
