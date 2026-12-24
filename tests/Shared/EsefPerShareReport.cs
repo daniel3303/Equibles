@@ -63,19 +63,23 @@ internal sealed class EsefPerShareReport
             + "</body></html>";
     }
 
+    public EsefPerShareReport DotDecimal(string tag, int year, string text, int? scale = null) =>
+        Line(tag, year, PerShareUnit, text, scale, 2, "num-dot-decimal");
+
     private EsefPerShareReport Line(
         string tag,
         int year,
         string unit,
         string text,
         int? scale,
-        int? decimals
+        int? decimals,
+        string format = "num-comma-decimal"
     )
     {
         _years.Add(year);
         _lines.Append(
             CultureInfo.InvariantCulture,
-            $"<p><ix:nonFraction format=\"ixt:num-comma-decimal\" name=\"ifrs-full:{tag}\" contextRef=\"y{year}\" "
+            $"<p><ix:nonFraction format=\"ixt:{format}\" name=\"ifrs-full:{tag}\" contextRef=\"y{year}\" "
         );
         _lines.Append(CultureInfo.InvariantCulture, $"unitRef=\"{unit}\"");
         if (scale != null)

@@ -6,8 +6,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 /// Some European reports file a per-share figure a thousand times too large. LU-VE's FY2025 report prints 1,72 and
 /// tags it with the statement's scale of 3, so it reads 1720; Revenio's FY2022 report files 0,818 under a dot-decimal
 /// format, so it reads 818. The filed attributes only make a figure a candidate: a second fact has to prove it wrong,
-/// because a real figure can be a thousand times another filing's after a share consolidation. Precision
-/// (<c>decimals</c>) proves nothing: filers put a negative one on correct figures too.
+/// because a real figure can be a thousand times another filing's after a share consolidation.
 /// </summary>
 public static class PerShareScale
 {
@@ -30,16 +29,22 @@ public static class PerShareScale
     // millions fewer.
     private const decimal FullShareCount = 1_000_000m;
 
+    // Below one cent, a figure is as likely to be printed in thousands: a filer that prints 0.00117 and leaves its scale
+    // out would make the right 1.17 of another report look a thousand times too large.
+    private const decimal SmallestTrustedFigure = 0.01m;
+
     // Hundreds stay out: pence, cents and splits produce them on correct figures.
     private static readonly int[] MisfiledScales = [3, 6];
     private const int GroupScale = 3;
 
     private sealed record Statement(string[] Profits, string[] Shares);
 
-    // Each per-share line with the profit lines it divides, the closest first, and its own weighted average. Shares
-    // issued or outstanding are not a weighted average, whatever they equal. A dividend divides no profit line, so only
-    // other per-share figures can prove it.
-    private static readonly Dictionary<string, Statement> Judged = new(StringComparer.Ordinal)
+    private static readonly Statement NoStatement = new([], []);
+
+    // The earnings-per-share lines with the profit lines each divides, the closest first, and its own weighted average.
+    // Shares issued or outstanding are not a weighted average, whatever they equal. Any other line (a dividend, a par
+    // value) divides no profit, so only other per-share figures can prove it.
+    private static readonly Dictionary<string, Statement> Statements = new(StringComparer.Ordinal)
     {
         ["BasicEarningsLossPerShare"] = new(
             [
@@ -88,23 +93,61 @@ public static class PerShareScale
             ],
             [WeightedShares, DilutedWeightedShares]
         ),
-        ["DividendsRecognisedAsDistributionsToOwnersPerShare"] = new([], []),
+        ["BasicEarningsLossPerShareFromDiscontinuedOperations"] = new(
+            [
+                "ProfitLossFromDiscontinuedOperationsAttributableToOrdinaryEquityHoldersOfParentEntity",
+                "ProfitLossFromDiscontinuedOperations",
+            ],
+            [WeightedShares]
+        ),
+        ["DilutedEarningsLossPerShareFromDiscontinuedOperations"] = new(
+            [
+                "ProfitLossFromDiscontinuedOperationsAttributableToOrdinaryEquityHoldersOfParentEntityIncludingDilutiveEffects",
+                "ProfitLossFromDiscontinuedOperationsAttributableToOrdinaryEquityHoldersOfParentEntity",
+                "ProfitLossFromDiscontinuedOperations",
+            ],
+            [DilutedWeightedShares]
+        ),
+        ["BasicAndDilutedEarningsLossPerShareFromDiscontinuedOperations"] = new(
+            [
+                "ProfitLossFromDiscontinuedOperationsAttributableToOrdinaryEquityHoldersOfParentEntity",
+                "ProfitLossFromDiscontinuedOperations",
+            ],
+            [WeightedShares, DilutedWeightedShares]
+        ),
     };
 
-    /// <summary>The IFRS per-share concepts this rule covers.</summary>
-    public static IReadOnlyList<string> Tags { get; } = Judged.Keys.ToList();
+    /// <summary>The earnings-per-share lines: figures per share even where a filer tags them in plain money.</summary>
+    public static IReadOnlyCollection<string> EarningsLines => Statements.Keys;
 
-    /// <summary>True for a consolidated IFRS per-share figure this rule covers, whatever its scale.</summary>
+    /// <summary>
+    /// True for a consolidated IFRS figure stated in money per share, whichever line it is. Boreo's FY2021 report tags
+    /// its EPS in plain euros; a dividend so tagged can be the whole amount paid, so only earnings count without the
+    /// unit.
+    /// </summary>
     public static bool Judges(ParsedXbrlFact fact) =>
         fact.Dimensions.Count == 0
         && string.Equals(fact.Taxonomy, IfrsPrefix, StringComparison.OrdinalIgnoreCase)
         && fact.Tag != null
-        && Judged.ContainsKey(fact.Tag);
+        && (IsMoneyPerShare(fact.Unit) || IsMoney(fact.Unit) && Statements.ContainsKey(fact.Tag));
+
+    /// <summary>True for a bare currency code.</summary>
+    public static bool IsMoney(string unit) =>
+        unit?.Length == 3 && unit.AsSpan().IndexOfAnyExceptInRange('A', 'Z') < 0;
+
+    /// <summary>True for a currency code over shares, as the parsers write it (<c>EUR/shares</c>).</summary>
+    public static bool IsMoneyPerShare(string unit) =>
+        unit?.Length == 3 + PerShareSuffix.Length
+        && unit.EndsWith(PerShareSuffix, StringComparison.Ordinal)
+        && IsMoney(unit[..3]);
+
+    private static Statement StatementOf(string tag) =>
+        Statements.GetValueOrDefault(tag) ?? NoStatement;
 
     /// <summary>What makes a figure filed this way worth a proof, or null when nothing does.</summary>
     public static PerShareScaleFault? Fault(ParsedXbrlFact fact)
     {
-        if (fact.Value == 0 || !Judges(fact))
+        if (fact.Value == 0 || !Judges(fact) || IsPrintedInTheScale(fact))
             return null;
         if (fact.FiledScale is { } scale && MisfiledScales.Contains(scale))
             return PerShareScaleFault.FiledScale;
@@ -116,6 +159,16 @@ public static class PerShareScale
         };
     }
 
+    // GVS's FY2021 report prints its EPS of 0.57 in thousands of euros, 0,00057, with a scale of 3 and a precision of 2.
+    // The digits printed less the scale are then exactly the decimal places the figure claims, and the printed number is
+    // too small to be the figure itself. The places alone prove nothing: INPRO files 1,0148 with a scale of 3 and a
+    // precision of 1.
+    private static bool IsPrintedInTheScale(ParsedXbrlFact fact) =>
+        fact.FiledScale is > 0 and var scale
+        && fact.Decimals is >= 1 and var claimed
+        && fact.Value.Scale - scale == claimed
+        && Math.Abs(WithoutScale(fact.Value, scale)) < SmallestTrustedFigure;
+
     /// <summary>The power of ten the figure is too large by, if its fault is one.</summary>
     public static int SuspectScale(ParsedXbrlFact fact) =>
         Fault(fact) == PerShareScaleFault.FiledScale ? fact.FiledScale!.Value : GroupScale;
@@ -125,14 +178,16 @@ public static class PerShareScale
 
     /// <summary>
     /// What the same filing's profit and weighted-average shares, for the same period and currency, say about a
-    /// candidate: that its scale is wrong, that the figure is right as filed, or nothing.
+    /// candidate: that its scale is wrong, that the figure is right as filed, or nothing. A figure without a fault of
+    /// its own takes the scale in doubt from <paramref name="suspectScale"/>.
     /// </summary>
     public static PerShareScaleProduct OwnProduct(
         ParsedXbrlFact candidate,
-        IEnumerable<ParsedXbrlFact> filing
+        IEnumerable<ParsedXbrlFact> filing,
+        int? suspectScale = null
     )
     {
-        var statement = Judged[candidate.Tag];
+        var statement = StatementOf(candidate.Tag);
         var currency = Currency(candidate.Unit);
         var period = filing
             .Where(f =>
@@ -151,7 +206,7 @@ public static class PerShareScale
         )
             return PerShareScaleProduct.Silent;
         var ratio = candidate.Value * shares / profit;
-        if (IsNear(ratio, Factor(SuspectScale(candidate))))
+        if (IsNear(ratio, Factor(suspectScale ?? SuspectScale(candidate))))
             return PerShareScaleProduct.RefutesScale;
         return IsNear(ratio, 1m)
             ? PerShareScaleProduct.ConfirmsFigure
@@ -169,24 +224,42 @@ public static class PerShareScale
             filing
                 .Where(f => f.Dimensions.Count == 0 && f.PeriodStart == start && f.PeriodEnd == end)
                 .ToList(),
-            Judged[tag].Shares,
+            StatementOf(tag).Shares,
             "shares"
         );
 
     /// <summary>The weighted-average concepts that count the shares of a per-share line, the closest first.</summary>
-    public static IReadOnlyList<string> WeightedShareTags(string tag) => Judged[tag].Shares;
+    public static IReadOnlyList<string> WeightedShareTags(string tag) => StatementOf(tag).Shares;
+
+    /// <summary>
+    /// The power of ten an xBRL-JSON figure, which states no scale, is larger by than what another filing states for the
+    /// same line and period, or null. It says only that the two contradict each other.
+    /// </summary>
+    public static int? ScaleOverOtherFilings(
+        decimal value,
+        IReadOnlyCollection<PerShareScaleWitness> witnesses
+    )
+    {
+        foreach (var scale in MisfiledScales.OrderDescending())
+            if (witnesses.Any(witness => Contradicts(value, scale, witness)))
+                return scale;
+        return null;
+    }
 
     /// <summary>
     /// Judges one filing's candidates together. Another filing stating the figure without the scale proves it, unless a
     /// share split or consolidation, stored or visible in the weighted-average counts, could explain the difference.
     /// A line so proven for one period proves the same concept's other periods filed with the same scale. The filing's
     /// own product decides only what other filings leave open: where it holds, the shares can carry the same mistake.
+    /// A figure both proven wrong and confirmed as filed is a conflict: nothing is corrected on it, and one filed with a
+    /// scale is withheld.
     /// </summary>
     public static IReadOnlyList<PerShareScaleVerdict> Judge(
         IReadOnlyCollection<PerShareScaleCandidate> candidates,
         IReadOnlyCollection<DateOnly> splitDates
     )
     {
+        var confirmed = candidates.Where(IsConfirmed).ToHashSet(ReferenceEqualityComparer.Instance);
         var witnessed = candidates.ToDictionary<
             PerShareScaleCandidate,
             PerShareScaleCandidate,
@@ -200,22 +273,27 @@ public static class PerShareScale
 
         PerShareScaleVerdict Verdict(PerShareScaleCandidate candidate)
         {
-            if (witnessed[candidate] is { } witness)
-                return new(candidate, PerShareScaleProof.OtherFiling, witness);
-            var sibling = witnessed.Keys.FirstOrDefault(other =>
-                witnessed[other] != null
-                && other.Tag == candidate.Tag
-                && other.Unit == candidate.Unit
-                && other.Scale == candidate.Scale
-                && SameFault(other.Fault, candidate.Fault)
-            );
-            if (sibling != null)
-                return new(candidate, PerShareScaleProof.SameLine, witnessed[sibling]);
+            if (candidate.Fault == PerShareScaleFault.UnscaledCopy)
+                return JudgeCopy(candidate, confirmed.Contains(candidate), splitDates);
+            var proof =
+                witnessed[candidate] != null ? PerShareScaleProof.OtherFiling
+                : Sibling(candidate) != null ? PerShareScaleProof.SameLine
+                : PerShareScaleProof.None;
+            var witness = witnessed[candidate] ?? Sibling(candidate);
+            if (confirmed.Contains(candidate))
+                return new(
+                    candidate,
+                    witness != null && candidate.Fault == PerShareScaleFault.FiledScale
+                        ? PerShareScaleProof.None
+                        : PerShareScaleProof.LeftAsFiled,
+                    null
+                );
+            if (witness != null)
+                return new(candidate, proof, witness);
             return new(
                 candidate,
                 (candidate.Product, candidate.Fault) switch
                 {
-                    (PerShareScaleProduct.ConfirmsFigure, _) => PerShareScaleProof.LeftAsFiled,
                     (PerShareScaleProduct.RefutesScale, PerShareScaleFault.FiledScale) =>
                         PerShareScaleProof.OwnProduct,
                     // Four digits are an ordinary figure in won, yen or kroner (Samsung's EPS of 3,841).
@@ -226,6 +304,113 @@ public static class PerShareScale
                 null
             );
         }
+
+        PerShareScaleWitness Sibling(PerShareScaleCandidate candidate) =>
+            witnessed
+                .Where(other =>
+                    other.Value != null
+                    && !confirmed.Contains(other.Key)
+                    && other.Key.Tag == candidate.Tag
+                    && other.Key.Unit == candidate.Unit
+                    && other.Key.Scale == candidate.Scale
+                    && SameFault(other.Key.Fault, candidate.Fault)
+                )
+                .Select(other => other.Value)
+                .FirstOrDefault();
+    }
+
+    // xBRL-JSON shows neither a scale nor the printed text, so nothing in the report itself is in doubt and only another
+    // filing's figure raises the question. A million is no ratio a consolidation reaches; a thousand is, so there the two
+    // filings also have to count the same shares.
+    private static PerShareScaleVerdict JudgeCopy(
+        PerShareScaleCandidate candidate,
+        bool isConfirmed,
+        IReadOnlyCollection<DateOnly> splitDates
+    )
+    {
+        var against = candidate
+            .Witnesses.Where(w =>
+                Contradicts(candidate.Value, candidate.Scale, w)
+                && !IsExplainedBySplit(w, candidate, splitDates)
+            )
+            .ToList();
+        if (isConfirmed || against.Count == 0)
+            return new(candidate, PerShareScaleProof.LeftAsFiled, null);
+        var proof = against.FirstOrDefault(w =>
+            candidate.Scale > GroupScale
+            || candidate.WeightedShares is > 0
+                && w.WeightedShares is > 0
+                && IsNear(candidate.WeightedShares.Value / w.WeightedShares.Value, 1m)
+        );
+        return new(
+            candidate,
+            proof == null ? PerShareScaleProof.None : PerShareScaleProof.OtherFiling,
+            proof
+        );
+    }
+
+    /// <summary>True when one figure is what the other states, a thousand or a million times larger.</summary>
+    public static bool IsScaledCopyOf(decimal larger, decimal smaller) =>
+        MisfiledScales.Any(scale => StatesTheSame(larger, scale, smaller));
+
+    private static bool Contradicts(decimal value, int scale, PerShareScaleWitness witness)
+    {
+        // The JSON value was written out by software, so only the other figure's rounding counts.
+        if (!IsRounded(WithoutScale(value, scale), witness.Value))
+            return false;
+        // At a thousand, 0.3 against 300 is as good a chance match as a misfiled scale.
+        return scale > GroupScale
+            || Math.Abs(witness.Value) >= SmallestTrustedFigure
+                && SignificantDigits(witness.Value) >= 2;
+    }
+
+    private static bool IsConfirmed(PerShareScaleCandidate candidate) =>
+        candidate.Product == PerShareScaleProduct.ConfirmsFigure
+        || candidate.Witnesses.Any(w =>
+            w.Copy != PerShareScaleCopy.Json
+            && (
+                w.Copy == PerShareScaleCopy.SameReport
+                    ? candidate.Fault == PerShareScaleFault.UnscaledCopy
+                        && w.Value == candidate.Value
+                    : StatesInDigits(w.Value) && IsRounded(candidate.Value, w.Value)
+            )
+        );
+
+    /// <summary>
+    /// True for a value whose digits show no scale. A stored value keeps the places its text printed, so one multiplied
+    /// by a thousand ends in three zeros, and one that lost its decimal separator has no places at all.
+    /// </summary>
+    public static bool StatesInDigits(decimal value) =>
+        value.Scale > 0 && value * Factor(value.Scale) % Factor(GroupScale) != 0;
+
+    private static bool IsRounded(decimal exact, decimal stated)
+    {
+        if (stated == 0 || Math.Sign(exact) != Math.Sign(stated))
+            return false;
+        var difference = Math.Abs(exact - stated);
+        return difference <= HalfPlace(stated.Scale)
+            && difference <= RoundingShare * Math.Abs(stated);
+    }
+
+    private static decimal HalfPlace(int places)
+    {
+        var half = 0.5m;
+        for (var place = 0; place < places; place++)
+            half /= 10;
+        return half;
+    }
+
+    private static int SignificantDigits(decimal value)
+    {
+        var digits = Math.Abs(value);
+        while (digits % 1 != 0)
+            digits *= 10;
+        while (digits != 0 && digits % 10 == 0)
+            digits /= 10;
+        var count = 0;
+        for (; digits >= 1; digits = decimal.Floor(digits / 10))
+            count++;
+        return count;
     }
 
     private static bool SameFault(PerShareScaleFault one, PerShareScaleFault other) =>
@@ -247,15 +432,24 @@ public static class PerShareScale
     {
         if (!StatesTheSame(candidate.Value, candidate.Scale, witness.Value))
             return false;
-        // From the period's end: a consolidation can precede the first filing that states the figure on the old basis.
-        var later = witness.Filed > candidate.Filed ? witness.Filed : candidate.Filed;
-        if (splitDates.Any(date => date > candidate.PeriodEnd && date <= later))
+        if (IsExplainedBySplit(witness, candidate, splitDates))
             return false;
         if (candidate.WeightedShares is not > 0 || witness.WeightedShares is not > 0)
             return true;
         var counts = candidate.WeightedShares.Value / witness.WeightedShares.Value;
         var factor = Factor(candidate.Scale);
         return !(IsNear(counts, factor) || IsNear(1m / counts, factor));
+    }
+
+    private static bool IsExplainedBySplit(
+        PerShareScaleWitness witness,
+        PerShareScaleCandidate candidate,
+        IReadOnlyCollection<DateOnly> splitDates
+    )
+    {
+        // From the period's end: a consolidation can precede the first filing that states the figure on the old basis.
+        var later = witness.Filed > candidate.Filed ? witness.Filed : candidate.Filed;
+        return splitDates.Any(date => date > candidate.PeriodEnd && date <= later);
     }
 
     private static bool StatesTheSame(decimal filed, int scale, decimal other)
@@ -265,11 +459,8 @@ public static class PerShareScale
             return false;
         var difference = Math.Abs(corrected - other);
         // A decimal keeps the digits its text printed, and multiplying by a scale keeps them too.
-        var printed = Math.Min(filed.Scale, other.Scale);
-        var rounding = 0.5m;
-        for (var place = 0; place < printed; place++)
-            rounding /= 10;
-        return difference <= rounding && difference <= RoundingShare * Math.Abs(other);
+        return difference <= HalfPlace(Math.Min(filed.Scale, other.Scale))
+            && difference <= RoundingShare * Math.Abs(other);
     }
 
     private static bool IsNear(decimal ratio, decimal factor) =>
@@ -329,6 +520,9 @@ public enum PerShareScaleFault
 
     /// <summary>With a separator that groups three digits, as a figure in the thousands also has: 3,841.</summary>
     GroupAfterDigits,
+
+    /// <summary>In an xBRL-JSON report, which states no scale, a thousand or a million times another filing's.</summary>
+    UnscaledCopy,
 }
 
 /// <summary>What settles a candidate; <see cref="None"/> leaves it withheld.</summary>
@@ -365,8 +559,22 @@ public sealed record PerShareScaleWitness(
     DateOnly Filed,
     DateOnly PeriodEnd,
     decimal Value,
-    decimal? WeightedShares
+    decimal? WeightedShares,
+    PerShareScaleCopy Copy = PerShareScaleCopy.OtherReport
 );
+
+/// <summary>What the filing a figure is compared with is to the one judged.</summary>
+public enum PerShareScaleCopy
+{
+    /// <summary>Another report that prints its figures.</summary>
+    OtherReport,
+
+    /// <summary>The inline copy of the same report.</summary>
+    SameReport,
+
+    /// <summary>An xBRL-JSON report, whose digits software wrote out.</summary>
+    Json,
+}
 
 public sealed record PerShareScaleVerdict(
     PerShareScaleCandidate Candidate,

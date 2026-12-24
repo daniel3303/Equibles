@@ -18,7 +18,7 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 /// Applies <see cref="PerShareScale"/> to a European report's consolidated per-share fills. A figure whose filed scale
 /// is proven wrong is stored without it; one nothing settles is kept out of the store. Both leave the figure as filed
 /// in <see cref="FinancialFactRefusal"/>, which is what a later filing lifts and what an xBRL-JSON copy of the same
-/// report, which states no scale, is corrected from.
+/// report, which states no scale, follows. A JSON report without such a copy is judged against the other filings.
 /// </summary>
 /// <remarks>
 /// Run it while the issuer is held (<see cref="BalanceSheetRefusalGate.Hold"/>), so two reports of one issuer never
@@ -69,46 +69,37 @@ public class PerShareScaleGate
         await CorrectEarlierReads(dbContext, fills, cancellationToken);
         var issuerId = document.EquityIssuerId;
         var judged = fills.Where(fill => PerShareScale.Judges(fill.Filed)).ToList();
-        var candidates = judged.Where(fill => PerShareScale.Fault(fill.Filed) != null).ToList();
         var recorded = await Recorded(dbContext, issuerId, cancellationToken);
-        if (candidates.Count == 0 && recorded.Count == 0)
+        if (judged.Count == 0 && recorded.Count == 0)
             return facts;
 
-        var refusals = new List<Refusal>();
-        if (candidates.Count > 0)
+        var isJson = document.XbrlType == XbrlType.JsonXbrl;
+        var refusals = isJson
+            ? await FollowInlineCopy(dbContext, document, judged, recorded, cancellationToken)
+            : [];
+        var following = refusals.Select(refusal => refusal.Key).ToHashSet();
+        var inDoubt = judged
+            .Where(fill =>
+                fill.Fact.Value != 0
+                && !following.Contains(Slot.Of(fill.Fact))
+                && (isJson || PerShareScale.Fault(fill.Filed) != null)
+            )
+            .ToList();
+        if (inDoubt.Count > 0)
         {
             var evidence = await LoadEvidence(
                 dbContext,
                 issuerId,
-                candidates.Select(fill => fill.Fact.FinancialConceptId).Distinct().ToList(),
+                inDoubt.Select(fill => fill.Fact.FinancialConceptId).Distinct().ToList(),
                 cancellationToken
             );
-            var byCandidate = candidates.ToDictionary<
-                (FinancialFact Fact, ParsedXbrlFact Filed),
+            var byCandidate = new Dictionary<
                 PerShareScaleCandidate,
                 (FinancialFact Fact, ParsedXbrlFact Filed)
-            >(
-                fill => new PerShareScaleCandidate(
-                    PerShareScale.Fault(fill.Filed)!.Value,
-                    fill.Filed.Tag,
-                    fill.Fact.Unit,
-                    fill.Fact.PeriodStart,
-                    fill.Fact.PeriodEnd,
-                    fill.Fact.Value,
-                    PerShareScale.SuspectScale(fill.Filed),
-                    fill.Fact.FiledDate,
-                    PerShareScale.WeightedShareCount(
-                        fill.Filed.Tag,
-                        fill.Fact.PeriodStart,
-                        fill.Fact.PeriodEnd,
-                        filing
-                    ),
-                    PerShareScale.OwnProduct(fill.Filed, filing),
-                    evidence.Witnesses(fill.Fact, fill.Filed.Tag)
-                ),
-                fill => fill,
-                ReferenceEqualityComparer.Instance
-            );
+            >(ReferenceEqualityComparer.Instance);
+            foreach (var fill in inDoubt)
+                if (Candidate(fill, filing, evidence, document) is { } candidate)
+                    byCandidate.Add(candidate, fill);
             foreach (var verdict in PerShareScale.Judge(byCandidate.Keys, evidence.SplitDates))
             {
                 if (verdict.Proof == PerShareScaleProof.LeftAsFiled)
@@ -117,15 +108,13 @@ public class PerShareScaleGate
                 refusals.Add(Refusal.Of(fact, verdict, filed.EarlierReadValue));
             }
         }
-        if (document.XbrlType == XbrlType.JsonXbrl)
-            refusals.AddRange(
-                await FollowInlineCopy(dbContext, document, judged, recorded, cancellationToken)
-            );
 
         await Write(
             dbContext,
             refusals,
             recorded.Where(row => row.AccessionNumber == document.AccessionNumber).ToList(),
+            asFiled: facts,
+            restore: false,
             cancellationToken
         );
         if (refusals.Count == 0)
@@ -156,9 +145,42 @@ public class PerShareScaleGate
         return kept;
     }
 
+    private static PerShareScaleCandidate Candidate(
+        (FinancialFact Fact, ParsedXbrlFact Filed) fill,
+        IReadOnlyCollection<ParsedXbrlFact> filing,
+        Evidence evidence,
+        Document document
+    )
+    {
+        var (fact, filed) = fill;
+        var witnesses = evidence.Witnesses(fact, filed.Tag, document.ReportingForDate);
+        var fault = PerShareScale.Fault(filed);
+        var scale = PerShareScale.SuspectScale(filed);
+        if (document.XbrlType == XbrlType.JsonXbrl)
+        {
+            if (PerShareScale.ScaleOverOtherFilings(fact.Value, witnesses) is not { } over)
+                return null;
+            (fault, scale) = (PerShareScaleFault.UnscaledCopy, over);
+        }
+        return new PerShareScaleCandidate(
+            fault!.Value,
+            filed.Tag,
+            fact.Unit,
+            fact.PeriodStart,
+            fact.PeriodEnd,
+            fact.Value,
+            scale,
+            fact.FiledDate,
+            PerShareScale.WeightedShareCount(filed.Tag, fact.PeriodStart, fact.PeriodEnd, filing),
+            PerShareScale.OwnProduct(filed, filing, scale),
+            witnesses
+        );
+    }
+
     /// <summary>
-    /// Judges the issuer's withheld figures again once the document's facts are stored: this filing may state one
-    /// without the scale. A figure so proven is stored, and an xBRL-JSON copy of a corrected report follows it.
+    /// Judges the issuer's stored and withheld figures again once the document's facts are stored: this filing may state
+    /// one without the scale. A withheld figure so settled is stored, an xBRL-JSON copy follows its inline one, and a
+    /// report that stores a thousand times what this one states is read again.
     /// </summary>
     internal async Task LiftProven(Document document, CancellationToken cancellationToken)
     {
@@ -170,79 +192,154 @@ public class PerShareScaleGate
         var lifted = 0;
         while (true)
         {
-            var withheld = (await Recorded(dbContext, issuerId, cancellationToken))
-                .Where(row => row.Rule == nameof(PerShareScaleRule.UnprovenPerShareScale))
-                .ToList();
-            if (withheld.Count == 0)
+            var settled = await SettleWithheld(dbContext, issuerId, cancellationToken);
+            if (settled == 0)
                 break;
-            var evidence = await LoadEvidence(
-                dbContext,
-                issuerId,
-                withheld.Select(row => row.FinancialConceptId).Distinct().ToList(),
-                cancellationToken
-            );
-            var refusals = new List<Refusal>();
-            foreach (var filing in withheld.GroupBy(row => row.AccessionNumber))
-            {
-                var rows = filing.ToDictionary<
-                    FinancialFactRefusal,
-                    PerShareScaleCandidate,
-                    FinancialFactRefusal
-                >(
-                    row =>
-                    {
-                        var tag = evidence.Tags[row.FinancialConceptId];
-                        var fact = row.ToFact();
-                        return new PerShareScaleCandidate(
-                            Enum.Parse<PerShareScaleFault>(Text(row, "fault")),
-                            tag,
-                            row.Unit,
-                            row.PeriodStart,
-                            row.PeriodEnd,
-                            row.Value,
-                            Scale(row),
-                            row.FiledDate,
-                            evidence.WeightedShares(tag, fact, row.AccessionNumber),
-                            // The filing's own product was silent when the figure was withheld.
-                            PerShareScaleProduct.Silent,
-                            evidence.Witnesses(fact, tag)
-                        );
-                    },
-                    row => row,
-                    ReferenceEqualityComparer.Instance
-                );
-                refusals.AddRange(
-                    PerShareScale
-                        .Judge(rows.Keys, evidence.SplitDates)
-                        .Where(verdict => verdict.IsCorrected)
-                        .Select(verdict =>
-                            Refusal.Of(
-                                rows[verdict.Candidate].ToFact(),
-                                verdict,
-                                Number(rows[verdict.Candidate], "earlierRead")
-                            )
-                        )
-                );
-            }
-            if (refusals.Count == 0)
-                break;
-            var keys = refusals.Select(refusal => refusal.Key).ToHashSet();
-            await Write(
-                dbContext,
-                refusals,
-                withheld.Where(row => keys.Contains(Slot.Of(row.ToFact()))).ToList(),
-                cancellationToken,
-                restore: true
-            );
-            lifted += refusals.Count;
+            lifted += settled;
         }
-        await CorrectJsonCopies(dbContext, issuerId, cancellationToken);
+        await SettleJsonCopies(dbContext, issuerId, cancellationToken);
+        await SendBackLarger(dbContext, document, cancellationToken);
         if (lifted > 0)
             _logger.LogInformation(
-                "Per-share figures of issuer {IssuerId}: {Lifted} withheld ones proven by document {DocumentId} and stored.",
+                "Per-share figures of issuer {IssuerId}: {Lifted} withheld ones settled by document {DocumentId} and stored.",
                 issuerId,
                 lifted,
                 document.Id
+            );
+    }
+
+    private async Task<int> SettleWithheld(
+        EquiblesFinancialDbContext dbContext,
+        Guid issuerId,
+        CancellationToken cancellationToken
+    )
+    {
+        // A copy that follows an inline report is settled with it, never on its own.
+        var withheld = (await Recorded(dbContext, issuerId, cancellationToken))
+            .Where(row =>
+                row.Rule == nameof(PerShareScaleRule.UnprovenPerShareScale) && !FollowsInline(row)
+            )
+            .ToList();
+        if (withheld.Count == 0)
+            return 0;
+        var evidence = await LoadEvidence(
+            dbContext,
+            issuerId,
+            withheld.Select(row => row.FinancialConceptId).Distinct().ToList(),
+            cancellationToken
+        );
+        var refusals = new List<Refusal>();
+        var released = new List<FinancialFact>();
+        foreach (var filing in withheld.GroupBy(row => row.AccessionNumber))
+        {
+            var rows = filing.ToDictionary<
+                FinancialFactRefusal,
+                PerShareScaleCandidate,
+                FinancialFactRefusal
+            >(
+                row =>
+                {
+                    var tag = evidence.Tags[row.FinancialConceptId];
+                    var fact = row.ToFact();
+                    return new PerShareScaleCandidate(
+                        Enum.Parse<PerShareScaleFault>(Text(row, "fault")),
+                        tag,
+                        row.Unit,
+                        row.PeriodStart,
+                        row.PeriodEnd,
+                        row.Value,
+                        Scale(row),
+                        row.FiledDate,
+                        evidence.WeightedShares(tag, fact, row.AccessionNumber),
+                        Enum.Parse<PerShareScaleProduct>(Text(row, "product")),
+                        evidence.Witnesses(fact, tag, evidence.ReportDate(row))
+                    );
+                },
+                row => row,
+                ReferenceEqualityComparer.Instance
+            );
+            foreach (var verdict in PerShareScale.Judge(rows.Keys, evidence.SplitDates))
+            {
+                var row = rows[verdict.Candidate];
+                if (verdict.IsCorrected)
+                    refusals.Add(Refusal.Of(row.ToFact(), verdict, Number(row, "earlierRead")));
+                else if (verdict.Proof == PerShareScaleProof.LeftAsFiled)
+                    released.Add(row.ToFact());
+            }
+        }
+        if (refusals.Count == 0 && released.Count == 0)
+            return 0;
+        var keys = refusals
+            .Select(refusal => refusal.Key)
+            .Concat(released.Select(Slot.Of))
+            .ToHashSet();
+        await Write(
+            dbContext,
+            refusals,
+            withheld.Where(row => keys.Contains(Slot.Of(row.ToFact()))).ToList(),
+            released,
+            restore: true,
+            cancellationToken
+        );
+        return keys.Count;
+    }
+
+    // A figure filed with one group of digits (3,841) stays as filed until another report contradicts it, and a JSON
+    // figure until one states it smaller. When this report does, the page of the other has to be read again to be
+    // judged. Reading it sends nothing back in turn: only a larger figure is sent.
+    private static async Task SendBackLarger(
+        EquiblesFinancialDbContext dbContext,
+        Document document,
+        CancellationToken cancellationToken
+    )
+    {
+        var perShare = await PerShareScaleReplay.PerShareConcepts(dbContext, cancellationToken);
+        var own = await PerShareScaleReplay
+            .PerShareFigures(dbContext, perShare)
+            .Where(fact =>
+                fact.EquityIssuerId == document.EquityIssuerId
+                && fact.AccessionNumber == document.AccessionNumber
+                && fact.Value != 0
+            )
+            .ToListAsync(cancellationToken);
+        if (own.Count == 0)
+            return;
+        var conceptIds = own.Select(fact => fact.FinancialConceptId).Distinct().ToList();
+        var stated = own.ToLookup(fact =>
+            (fact.FinancialConceptId, fact.Unit, fact.PeriodStart, fact.PeriodEnd)
+        );
+        var larger = (
+            await PerShareScaleReplay
+                .PerShareFigures(dbContext, conceptIds)
+                .Where(fact =>
+                    fact.EquityIssuerId == document.EquityIssuerId
+                    && fact.AccessionNumber != document.AccessionNumber
+                )
+                .ToListAsync(cancellationToken)
+        )
+            .Where(fact =>
+                stated[(fact.FinancialConceptId, fact.Unit, fact.PeriodStart, fact.PeriodEnd)]
+                    .Any(small => PerShareScale.IsScaledCopyOf(fact.Value, small.Value))
+            )
+            .Select(fact => fact.AccessionNumber)
+            .Distinct()
+            .ToList();
+        if (larger.Count == 0)
+            return;
+        await dbContext
+            .Set<Document>()
+            .Where(other =>
+                other.EquityIssuerId == document.EquityIssuerId
+                && larger.Contains(other.AccessionNumber)
+                && other.XbrlStatus == XbrlCaptureStatus.Captured
+                && other.XbrlFactsVersion >= XbrlFactExtractionService.PerShareScaleReplayVersion
+            )
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetProperty(other => other.XbrlFactsVersion, 0)
+                        .SetProperty(other => other.XbrlFactsAttempts, 0),
+                cancellationToken
             );
     }
 
@@ -270,8 +367,8 @@ public class PerShareScaleGate
         }
     }
 
-    // xBRL-JSON states no scale, and a ratio between filings proves nothing on its own, so a figure is corrected only
-    // where the inline copy of the same report shows the scale on the very same value.
+    // xBRL-JSON states no scale. Where the inline copy of the same report shows one on the very same value, that copy's
+    // verdict holds for this one too, whichever it is.
     private static async Task<List<Refusal>> FollowInlineCopy(
         EquiblesFinancialDbContext dbContext,
         Document document,
@@ -284,9 +381,10 @@ public class PerShareScaleGate
             .Select(fill =>
                 (
                     fill.Fact,
-                    Inline: InlineCorrections(recorded)
+                    Inline: recorded
                         .Where(row =>
-                            row.AccessionNumber != document.AccessionNumber
+                            IsInlineVerdict(row)
+                            && row.AccessionNumber != document.AccessionNumber
                             && SameFigure(row, fill.Fact)
                         )
                         .ToList()
@@ -309,39 +407,43 @@ public class PerShareScaleGate
             .ToList();
     }
 
-    private async Task CorrectJsonCopies(
+    // Brings every JSON copy of the issuer to what its inline copy came to: corrected, withheld, or as filed again once
+    // the inline verdict it followed is gone.
+    private async Task SettleJsonCopies(
         EquiblesFinancialDbContext dbContext,
         Guid issuerId,
         CancellationToken cancellationToken
     )
     {
         var recorded = await Recorded(dbContext, issuerId, cancellationToken);
-        var corrections = InlineCorrections(recorded).ToList();
-        if (corrections.Count == 0)
+        var verdicts = recorded.Where(IsInlineVerdict).ToList();
+        if (verdicts.Count == 0 && !recorded.Any(FollowsInline))
             return;
-        var inlineIds = corrections.Select(row => row.DocumentId).Distinct().ToList();
         var reports = await dbContext
-            .Set<Document>()
-            .Where(document => inlineIds.Contains(document.Id))
-            .Select(document => new { document.Id, document.ReportingForDate })
-            .ToDictionaryAsync(
-                document => (Guid?)document.Id,
-                document => document.ReportingForDate,
-                cancellationToken
-            );
-        var copies = await dbContext
             .Set<Document>()
             .Where(document =>
                 document.EquityIssuerId == issuerId
                 && DocumentType.Esef.Contains(document.DocumentType)
-                && document.XbrlType == XbrlType.JsonXbrl
             )
-            .Select(document => new { document.Id, document.ReportingForDate })
+            .Select(document => new
+            {
+                document.Id,
+                document.ReportingForDate,
+                document.XbrlType,
+            })
             .ToListAsync(cancellationToken);
-        if (copies.Count == 0)
-            return;
-        var copyIds = copies.Select(document => (Guid?)document.Id).ToList();
-        var conceptIds = corrections.Select(row => row.FinancialConceptId).Distinct().ToList();
+        var reportOf = reports.ToDictionary(
+            document => (Guid?)document.Id,
+            document => document.ReportingForDate
+        );
+        var copyIds = reports
+            .Where(document => document.XbrlType == XbrlType.JsonXbrl)
+            .Select(document => (Guid?)document.Id)
+            .ToList();
+        var settled = recorded
+            .Where(row => copyIds.Contains(row.DocumentId))
+            .ToDictionary(row => Slot.Of(row.ToFact()));
+        var conceptIds = verdicts.Select(row => row.FinancialConceptId).Distinct().ToList();
         var stored = await dbContext
             .Set<FinancialFact>()
             .AsNoTracking()
@@ -351,42 +453,57 @@ public class PerShareScaleGate
                 && conceptIds.Contains(fact.FinancialConceptId)
             )
             .ToListAsync(cancellationToken);
-        var reportOf = copies.ToDictionary(
-            document => (Guid?)document.Id,
-            document => document.ReportingForDate
-        );
-        var refusals = stored
-            .Select(fact =>
-                (
-                    Fact: fact,
-                    Inline: corrections.FirstOrDefault(row =>
-                        SameFigure(row, fact)
-                        && reports.TryGetValue(row.DocumentId, out var report)
-                        && report == reportOf[fact.DocumentId]
-                    )
-                )
+        // A figure already settled is compared as filed, not as stored.
+        var copies = stored
+            .Where(fact => !settled.ContainsKey(Slot.Of(fact)))
+            .Concat(settled.Values.Select(row => row.ToFact()));
+        var refusals = new List<Refusal>();
+        var released = new List<FinancialFact>();
+        foreach (var fact in copies)
+        {
+            var row = settled.GetValueOrDefault(Slot.Of(fact));
+            var inline = verdicts.FirstOrDefault(verdict =>
+                SameFigure(verdict, fact)
+                && verdict.DocumentId is { } inlineId
+                && reportOf.TryGetValue(inlineId, out var report)
+                && fact.DocumentId is { } copyId
+                && report == reportOf[copyId]
+            );
+            if (inline == null)
+            {
+                if (row != null && FollowsInline(row))
+                    released.Add(fact);
+            }
+            else if (
+                row == null
+                || !FollowsInline(row)
+                || Number(row, "corrected") != Number(inline, "corrected")
             )
-            .Where(match => match.Inline != null)
-            .Select(match => Refusal.Following(match.Fact, match.Inline))
-            .ToList();
-        if (refusals.Count == 0)
+                refusals.Add(Refusal.Following(fact, inline));
+        }
+        if (refusals.Count == 0 && released.Count == 0)
             return;
-        var keys = refusals.Select(refusal => refusal.Key).ToHashSet();
         await Write(
             dbContext,
             refusals,
-            recorded.Where(row => keys.Contains(Slot.Of(row.ToFact()))).ToList(),
+            refusals
+                .Select(refusal => refusal.Key)
+                .Concat(released.Select(Slot.Of))
+                .Select(key => settled.GetValueOrDefault(key))
+                .Where(row => row != null)
+                .ToList(),
+            released,
+            restore: true,
             cancellationToken
         );
     }
 
-    private static IEnumerable<FinancialFactRefusal> InlineCorrections(
-        IEnumerable<FinancialFactRefusal> recorded
-    ) =>
-        recorded.Where(row =>
-            row.Rule == nameof(PerShareScaleRule.CorrectedPerShareScale)
-            && Text(row, "proof") != nameof(PerShareScaleProof.InlineCopy)
-        );
+    private static bool FollowsInline(FinancialFactRefusal row) =>
+        Text(row, "proof") == nameof(PerShareScaleProof.InlineCopy);
+
+    // A JSON report's own verdict says nothing about an inline one.
+    private static bool IsInlineVerdict(FinancialFactRefusal row) =>
+        !FollowsInline(row) && Text(row, "fault") != nameof(PerShareScaleFault.UnscaledCopy);
 
     private static bool SameFigure(FinancialFactRefusal filed, FinancialFact fact) =>
         filed.FinancialConceptId == fact.FinancialConceptId
@@ -454,17 +571,56 @@ public class PerShareScaleGate
             .Select(split => split.EffectiveDate)
             .Distinct()
             .ToListAsync(cancellationToken);
-        return new Evidence(tags, shareConcepts, stored, splitDates);
+        var reports = await dbContext
+            .Set<Document>()
+            .Where(document =>
+                document.EquityIssuerId == issuerId
+                && DocumentType.Esef.Contains(document.DocumentType)
+                && document.AccessionNumber != null
+            )
+            .Select(document => new
+            {
+                document.AccessionNumber,
+                document.ReportingForDate,
+                document.XbrlType,
+            })
+            .ToListAsync(cancellationToken);
+        return new Evidence(
+            tags,
+            shareConcepts,
+            stored,
+            splitDates,
+            reports
+                .DistinctBy(document => document.AccessionNumber)
+                .ToDictionary(
+                    document => document.AccessionNumber,
+                    document => (document.ReportingForDate, document.XbrlType)
+                )
+        );
     }
 
     private sealed record Evidence(
         Dictionary<Guid, string> Tags,
         Dictionary<Guid, string> ShareConcepts,
         List<FinancialFact> Stored,
-        List<DateOnly> SplitDates
+        List<DateOnly> SplitDates,
+        Dictionary<string, (DateOnly ReportDate, XbrlType? Type)> Reports
     )
     {
-        public List<PerShareScaleWitness> Witnesses(FinancialFact fact, string tag) =>
+        public DateOnly? ReportDate(FinancialFactRefusal row) =>
+            Reports.TryGetValue(row.AccessionNumber, out var report) ? report.ReportDate : null;
+
+        private PerShareScaleCopy Copy(string accession, DateOnly? reportDate) =>
+            !Reports.TryGetValue(accession, out var report) ? PerShareScaleCopy.OtherReport
+            : report.Type == XbrlType.JsonXbrl ? PerShareScaleCopy.Json
+            : report.ReportDate == reportDate ? PerShareScaleCopy.SameReport
+            : PerShareScaleCopy.OtherReport;
+
+        public List<PerShareScaleWitness> Witnesses(
+            FinancialFact fact,
+            string tag,
+            DateOnly? reportDate
+        ) =>
             Stored
                 .Where(other =>
                     other.FinancialConceptId == fact.FinancialConceptId
@@ -480,7 +636,8 @@ public class PerShareScaleGate
                     other.FiledDate,
                     other.PeriodEnd,
                     other.Value,
-                    WeightedShares(tag, fact, other.AccessionNumber)
+                    WeightedShares(tag, fact, other.AccessionNumber),
+                    Copy(other.AccessionNumber, reportDate)
                 ))
                 .ToList();
 
@@ -500,19 +657,31 @@ public class PerShareScaleGate
                 .FirstOrDefault(count => count != null);
     }
 
-    // Brings the stored rows and the ledger of these figures to the verdicts, in one transaction. A stored row is
-    // touched only while it still holds the value as filed. `standing` holds the ledger rows the refusals replace.
+    // Brings the stored rows and the ledger of these figures to the verdicts, in one transaction. `standing` holds the
+    // ledger rows the verdicts replace; a figure of `asFiled` with a standing row and no refusal goes back to its filed
+    // value. A stored row is touched only while it holds the value as filed or the one the standing row corrected it to.
     private async Task Write(
         EquiblesFinancialDbContext dbContext,
         IReadOnlyCollection<Refusal> refusals,
         IReadOnlyCollection<FinancialFactRefusal> standing,
-        CancellationToken cancellationToken,
-        bool restore = false
+        IEnumerable<FinancialFact> asFiled,
+        bool restore,
+        CancellationToken cancellationToken
     )
     {
         if (refusals.Count == 0 && standing.Count == 0)
             return;
         var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var corrections = standing.ToDictionary(
+            row => Slot.Of(row.ToFact()),
+            row => Number(row, "corrected")
+        );
+        var refused = refusals.Select(refusal => refusal.Key).ToHashSet();
+        var released = asFiled
+            .Where(fact =>
+                corrections.ContainsKey(Slot.Of(fact)) && !refused.Contains(Slot.Of(fact))
+            )
+            .ToList();
         await dbContext
             .Database.CreateExecutionStrategy()
             .ExecuteAsync(async () =>
@@ -530,9 +699,11 @@ public class PerShareScaleGate
                         .ExecuteDeleteAsync(cancellationToken);
                 foreach (var refusal in refusals)
                 {
-                    var asFiled = AsFiled(dbContext, refusal);
+                    var earlier = corrections.GetValueOrDefault(refusal.Key);
+                    var stored = SlotOf(dbContext, refusal.Fact)
+                        .Where(row => row.Value == refusal.Filed || row.Value == earlier);
                     if (refusal.Corrected is { } corrected)
-                        await asFiled.ExecuteUpdateAsync(
+                        await stored.ExecuteUpdateAsync(
                             setters =>
                                 setters
                                     .SetProperty(fact => fact.Value, corrected)
@@ -540,20 +711,30 @@ public class PerShareScaleGate
                             cancellationToken
                         );
                     else
-                        await asFiled.ExecuteDeleteAsync(cancellationToken);
+                        await stored.ExecuteDeleteAsync(cancellationToken);
                     dbContext.Add(refusal.ToRow(now));
+                    if (restore && refusal.Corrected is { } value)
+                        await Restore(dbContext, refusal.Fact, value, cancellationToken);
+                }
+                foreach (var fact in released)
+                {
+                    if (corrections[Slot.Of(fact)] is { } earlier)
+                        await SlotOf(dbContext, fact)
+                            .Where(row => row.Value == earlier)
+                            .ExecuteUpdateAsync(
+                                setters =>
+                                    setters
+                                        .SetProperty(row => row.Value, fact.Value)
+                                        .SetProperty(row => row.Decimals, fact.Decimals),
+                                cancellationToken
+                            );
                     if (restore)
-                        await Restore(dbContext, refusal, cancellationToken);
+                        await Restore(dbContext, fact, fact.Value, cancellationToken);
                 }
                 await dbContext.SaveChangesAsync(cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
             });
     }
-
-    private static IQueryable<FinancialFact> AsFiled(
-        EquiblesFinancialDbContext dbContext,
-        Refusal refusal
-    ) => SlotOf(dbContext, refusal.Fact).Where(row => row.Value == refusal.Filed);
 
     private static IQueryable<FinancialFact> SlotOf(
         EquiblesFinancialDbContext dbContext,
@@ -575,11 +756,11 @@ public class PerShareScaleGate
     // The unique index does not tell values apart, so a slot some other read filled keeps its row.
     private static async Task Restore(
         EquiblesFinancialDbContext dbContext,
-        Refusal refusal,
+        FinancialFact fact,
+        decimal value,
         CancellationToken cancellationToken
     )
     {
-        var fact = refusal.Fact;
         var taken = await dbContext
             .Set<FinancialFact>()
             .AnyAsync(
@@ -603,7 +784,7 @@ public class PerShareScaleGate
                 .AnyAsync(document => document.Id == documentId, cancellationToken)
         )
             fact.DocumentId = null;
-        fact.Value = refusal.Corrected!.Value;
+        fact.Value = value;
         fact.Decimals = null;
         dbContext.Add(fact);
     }
@@ -654,6 +835,7 @@ public class PerShareScaleGate
         int Scale,
         PerShareScaleFault Fault,
         PerShareScaleProof Proof,
+        PerShareScaleProduct Product,
         string Tag,
         PerShareScaleWitness Witness
     )
@@ -672,13 +854,14 @@ public class PerShareScaleGate
                 verdict.Candidate.Scale,
                 verdict.Candidate.Fault,
                 verdict.Proof,
+                verdict.Candidate.Product,
                 verdict.Candidate.Tag,
                 verdict.Witness
             );
 
         public static Refusal Following(FinancialFact fact, FinancialFactRefusal inline)
         {
-            var corrected = Number(inline, "corrected")!.Value;
+            var corrected = Number(inline, "corrected");
             return new(
                 fact,
                 Slot.Of(fact),
@@ -688,12 +871,13 @@ public class PerShareScaleGate
                 PerShareScaleGate.Scale(inline),
                 Enum.Parse<PerShareScaleFault>(Text(inline, "fault")),
                 PerShareScaleProof.InlineCopy,
+                PerShareScaleProduct.Silent,
                 Text(inline, "tag"),
                 new PerShareScaleWitness(
                     inline.AccessionNumber,
                     inline.FiledDate,
                     inline.PeriodEnd,
-                    corrected,
+                    corrected ?? inline.Value,
                     null
                 )
             );
@@ -732,6 +916,7 @@ public class PerShareScaleGate
                         EarlierRead,
                         Corrected,
                         Proof = Proof.ToString(),
+                        Product = Product.ToString(),
                         Against = Witness == null
                             ? []
                             : new[]

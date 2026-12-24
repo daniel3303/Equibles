@@ -106,3 +106,9 @@ Recorded 2026-12-22 UTC from `https://www.sec.gov/Archives/edgar/data/1989788/00
 | File | Source | SHA-256 |
 |---|---|---|
 | `submission-guru-app-factory-10q-0001683168-26-009701-wrapped-inline.txt` | Guru App Factory 10-Q, CIK 1989788, cut to the primary document's root, title and one hidden fact with its context and unit, and to the schema's root | `f8b3b7fd811f335b7a737905b494dc8f0eca5390b415d3c8b1ab93ccf918f1a2` |
+
+Recorded 2026-12-24 UTC from 4,371 stored inline reports (European annual reports and EDGAR filings), 386 of which hold such a text: each distinct number whose separators do not fit its declared format. `reading` is what the digits mean (`declared`, `decimal`, or `none` for a text with no single reading), `value` the figure at its scale and `declared` what dropping the grouping separator makes of it.
+
+| File | Source | SHA-256 |
+|---|---|---|
+| `inline-separator-shapes.csv` | The printed text, format, scale and unit of each tagged number; readings checked against the same figure in other filings of the company or on the page around it | `64b5a66ec4b1d165b42f489e672dbd064aa85ae7ab2db37d8439ee11a5fb9242` |

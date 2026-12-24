@@ -319,16 +319,241 @@ public class PerShareScaleTests
         verdict.Single().Proof.Should().Be(expected);
     }
 
-    // Weighted shares filed in thousands without a scale make the product agree with the wrong figure.
-    [Fact]
-    public void Judge_OtherFilingAgainstTheOwnProduct_TakesTheOtherFiling()
+    // One proof says the figure is wrong and another that it is right: neither is acted on.
+    [Theory]
+    [InlineData(PerShareScaleFault.FiledScale, PerShareScaleProof.None)]
+    [InlineData(PerShareScaleFault.GroupAfterDigits, PerShareScaleProof.LeftAsFiled)]
+    [InlineData(PerShareScaleFault.GroupAfterZero, PerShareScaleProof.LeftAsFiled)]
+    public void Judge_OtherFilingAgainstTheOwnProduct_CorrectsNothing(
+        PerShareScaleFault fault,
+        PerShareScaleProof expected
+    )
     {
-        var candidate = Candidate(1470m, 2024, witnesses: Witness(1.47m)) with
+        var conflicted = Candidate(1470m, 2024, witnesses: Witness(1.47m)) with
         {
+            Fault = fault,
             Product = PerShareScaleProduct.ConfirmsFigure,
         };
+        var sibling = Candidate(2290m, 2025);
 
-        PerShareScale.Judge([candidate], []).Single().IsCorrected.Should().BeTrue();
+        var verdicts = PerShareScale.Judge([conflicted, sibling], []);
+
+        verdicts[0].Proof.Should().Be(expected);
+        verdicts[1].Proof.Should().Be(PerShareScaleProof.None);
+    }
+
+    // INPRO's FY2021 report files an EPS of 1.0148 with a scale of 3 and a precision of 1. The places agree by chance:
+    // printed in thousands, it would be an EPS of 1,014.8.
+    [Fact]
+    public void Fault_PlacesThatAgreeOnAFigurePrintedInFull_IsTheScale()
+    {
+        var fact = Parse(
+                new EsefPerShareReport().PerShare(
+                    EsefPerShareReport.DilutedEps,
+                    2021,
+                    "1,0148",
+                    scale: 3,
+                    decimals: 1
+                )
+            )
+            .Single();
+
+        PerShareScale.Fault(fact).Should().Be(PerShareScaleFault.FiledScale);
+    }
+
+    // Maurel et Prom's FY2024 and GVS's FY2021 reports print their EPS in thousands, five places for a precision of two.
+    [Theory]
+    [InlineData("0,00106", 3, 2, "1.06")]
+    [InlineData("0,00057", 3, 2, "0.57")]
+    public void Fault_FigurePrintedInTheScaleItIsFiledWith_IsNone(
+        string text,
+        int scale,
+        int decimals,
+        string value
+    )
+    {
+        var fact = Parse(
+                new EsefPerShareReport().PerShare(
+                    EsefPerShareReport.BasicEps,
+                    2024,
+                    text,
+                    scale,
+                    decimals
+                )
+            )
+            .Single();
+
+        fact.Value.Should().Be(decimal.Parse(value, CultureInfo.InvariantCulture));
+        PerShareScale.Fault(fact).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("1.17", PerShareScaleCopy.OtherReport, true)]
+    // Neither the same report again nor digits software wrote out say how the figure was printed.
+    [InlineData("1.17", PerShareScaleCopy.SameReport, false)]
+    [InlineData("1.17", PerShareScaleCopy.Json, false)]
+    // Digits that end in three zeros can be another scaled figure, and a whole number a lost separator.
+    [InlineData("1.17000", PerShareScaleCopy.OtherReport, false)]
+    [InlineData("1", PerShareScaleCopy.OtherReport, false)]
+    public void Judge_OtherReportStatesTheFiledValueInDigits_LeavesItAsFiled(
+        string other,
+        PerShareScaleCopy copy,
+        bool confirmed
+    )
+    {
+        var witness = Witness(decimal.Parse(other, CultureInfo.InvariantCulture)) with
+        {
+            Copy = copy,
+        };
+
+        PerShareScale
+            .Judge([Candidate(1.17000m, 2024, witnesses: witness)], [])
+            .Single()
+            .Proof.Should()
+            .Be(confirmed ? PerShareScaleProof.LeftAsFiled : PerShareScaleProof.None);
+    }
+
+    // The unit decides, not a list of names.
+    [Theory]
+    [InlineData("BasicEarningsLossPerShareFromDiscontinuedOperations")]
+    [InlineData(
+        "DividendsProposedOrDeclaredBeforeFinancialStatementsAuthorisedForIssueButNotRecognisedAsDistributionToOwnersPerShare"
+    )]
+    [InlineData("DividendsPaidOrdinarySharesPerShare")]
+    [InlineData("ParValuePerShare")]
+    public void Fault_AnyLineInMoneyPerShare_IsInDoubtWithAScale(string tag)
+    {
+        var fact = Parse(new EsefPerShareReport().PerShare(tag, 2025, "0,85", scale: 6)).Single();
+
+        PerShareScale.Fault(fact).Should().Be(PerShareScaleFault.FiledScale);
+        PerShareScale.OwnProduct(fact, [fact]).Should().Be(PerShareScaleProduct.Silent);
+    }
+
+    // Boreo's FY2021 report tags an EPS of 1,99 in plain euros at a scale of 6. A dividend so tagged can be the whole
+    // amount paid: Globe Trade Centre's 132.1 million zloty.
+    [Theory]
+    [InlineData(EsefPerShareReport.BasicEps, true)]
+    [InlineData("DividendsRecognisedAsDistributionsToOwnersPerShare", false)]
+    public void Fault_LineTaggedInPlainMoney_IsInDoubtOnlyForEarnings(string tag, bool expected)
+    {
+        var fact = new ParsedXbrlFact
+        {
+            Taxonomy = "ifrs-full",
+            Tag = tag,
+            Unit = "EUR",
+            Value = 1_990_000m,
+            FiledScale = 6,
+            Decimals = 2,
+        };
+
+        PerShareScale.Fault(fact).Should().Be(expected ? PerShareScaleFault.FiledScale : null);
+    }
+
+    [Theory]
+    [InlineData("EUR/shares", true)]
+    [InlineData("EUR", false)]
+    [InlineData("shares", false)]
+    [InlineData("pure/shares", false)]
+    [InlineData("eur/shares", false)]
+    [InlineData(null, false)]
+    public void IsMoneyPerShare_OnlyACurrencyOverShares(string unit, bool expected) =>
+        PerShareScale.IsMoneyPerShare(unit).Should().Be(expected);
+
+    [Theory]
+    [InlineData("6560000", "6.56", 6)]
+    [InlineData("7143.0", "7.14", 3)]
+    [InlineData("7143.0", "7.18", null)]
+    [InlineData("6.56", "6.56", null)]
+    // One digit against another is too good a chance match at a thousand, not at a million.
+    [InlineData("300", "0.3", null)]
+    [InlineData("4000", "4.0", null)]
+    [InlineData("1000000", "1", 6)]
+    // The other report prints thousands and leaves its scale out: the JSON figure is the right one.
+    [InlineData("1.17", "0.00117", null)]
+    public void ScaleOverOtherFilings_JsonFigure(string value, string other, int? expected) =>
+        PerShareScale
+            .ScaleOverOtherFilings(
+                decimal.Parse(value, CultureInfo.InvariantCulture),
+                [Witness(decimal.Parse(other, CultureInfo.InvariantCulture))]
+            )
+            .Should()
+            .Be(expected);
+
+    [Theory]
+    [InlineData(6, null, null, PerShareScaleProof.OtherFiling)]
+    [InlineData(3, 200_000_000L, 201_000_000L, PerShareScaleProof.OtherFiling)]
+    [InlineData(3, 200_000_000L, null, PerShareScaleProof.None)]
+    [InlineData(3, null, null, PerShareScaleProof.None)]
+    // A consolidation of a thousand to one, which the counts show.
+    [InlineData(3, 200_000L, 200_000_000L, PerShareScaleProof.None)]
+    public void Judge_JsonFigureAgainstAnotherFiling(
+        int scale,
+        long? shares,
+        long? otherShares,
+        PerShareScaleProof expected
+    )
+    {
+        var value = scale == 6 ? 6_560_000m : 6560m;
+        var candidate = Candidate(
+            value,
+            2024,
+            scale: scale,
+            witnesses: Witness(6.56m) with
+            {
+                WeightedShares = otherShares,
+            }
+        ) with
+        {
+            Fault = PerShareScaleFault.UnscaledCopy,
+            WeightedShares = shares,
+        };
+
+        PerShareScale.Judge([candidate], []).Single().Proof.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("6560.5", PerShareScaleCopy.OtherReport, PerShareScaleProof.LeftAsFiled)]
+    // The inline copy of the same report states the very value, so it is as filed there too.
+    [InlineData("6560", PerShareScaleCopy.SameReport, PerShareScaleProof.LeftAsFiled)]
+    [InlineData("6560", PerShareScaleCopy.OtherReport, PerShareScaleProof.None)]
+    [InlineData("6560.5", PerShareScaleCopy.Json, PerShareScaleProof.None)]
+    public void Judge_JsonFigureAnotherReportAlsoStates_LeavesItAsFiled(
+        string other,
+        PerShareScaleCopy copy,
+        PerShareScaleProof expected
+    )
+    {
+        var value = decimal.Parse(other, CultureInfo.InvariantCulture);
+        var candidate = Candidate(
+            value,
+            2024,
+            witnesses: [Witness(6.56m), Witness(value) with { Copy = copy }]
+        ) with
+        {
+            Fault = PerShareScaleFault.UnscaledCopy,
+        };
+
+        PerShareScale.Judge([candidate], []).Single().Proof.Should().Be(expected);
+    }
+
+    [Fact]
+    public void Judge_JsonFigureTheOwnProductOrASplitExplains_LeavesItAsFiled()
+    {
+        var candidate = Candidate(6560m, 2024, witnesses: Witness(6.56m)) with
+        {
+            Fault = PerShareScaleFault.UnscaledCopy,
+        };
+
+        PerShareScale
+            .Judge([candidate with { Product = PerShareScaleProduct.ConfirmsFigure }], [])
+            .Single()
+            .Proof.Should()
+            .Be(PerShareScaleProof.LeftAsFiled);
+        PerShareScale
+            .Judge([candidate], [new DateOnly(2025, 2, 5)])
+            .Single()
+            .Proof.Should()
+            .Be(PerShareScaleProof.LeftAsFiled);
     }
 
     // 18.55 a share over 24.1 million of profit is 1.3 million shares; the report files 1.3 billion.
