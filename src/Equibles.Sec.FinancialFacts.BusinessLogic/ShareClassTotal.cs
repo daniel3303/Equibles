@@ -18,31 +18,47 @@ internal static class ShareClassTotal
     ];
 
     /// <summary>
-    /// The sum of the classes, each member once (its first count), or null when none is a class.
+    /// The sum of the common classes, each member once (its first count), or null when none is one.
+    /// <paramref name="notCommon"/> holds the members the report proves to be another security.
     /// </summary>
-    public static decimal? Of(IEnumerable<(string Member, decimal Value)> counts)
+    public static decimal? Of(
+        IEnumerable<(string Member, decimal Value)> counts,
+        IReadOnlySet<string> notCommon = null
+    )
     {
         var classes = counts
             .Where(count => !ExcludedMembers.Contains(count.Member, StringComparer.Ordinal))
             .GroupBy(count => count.Member, StringComparer.Ordinal)
             .Select(member => (Member: member.Key, member.First().Value))
             .ToList();
-        if (classes.Count == 0)
+        var common = classes.Where(member => notCommon?.Contains(member.Member) != true).ToList();
+        if (common.Count == 0)
             return null;
 
-        var total = classes.Sum(member => member.Value);
+        // A filer's total may include the securities left out, so it is looked for among all of them first.
+        var total = common.Sum(member => member.Value);
+        var rollUp =
+            common.Count > 1 ? RollUp(classes, notCommon) ?? RollUp(common, notCommon) : null;
+        return total - (rollUp ?? 0);
+    }
 
-        // A member equal to the sum of the others is their roll-up, and counting it doubles the
-        // total. Filers use the common-stock member for it, or for their main class beside the
-        // others; any other member needs two beside it, since two equal classes prove nothing.
-        var rollUp = classes
+    // A member equal to the sum of the others is their roll-up, and counting it doubles the
+    // total. Filers use the common-stock member for it, or for their main class beside the
+    // others; any other member needs two beside it, since two equal classes prove nothing.
+    private static decimal? RollUp(
+        List<(string Member, decimal Value)> classes,
+        IReadOnlySet<string> notCommon
+    )
+    {
+        var total = classes.Sum(member => member.Value);
+        return classes
             .Where(member =>
-                member.Value * 2 == total
+                notCommon?.Contains(member.Member) != true
+                && member.Value * 2 == total
                 && (member.Member == CommonStockMember ? classes.Count >= 2 : classes.Count >= 3)
             )
             .Select(member => (decimal?)member.Value)
             .FirstOrDefault();
-        return rollUp ?? total;
     }
 
     /// <summary>

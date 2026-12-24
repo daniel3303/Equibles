@@ -79,6 +79,62 @@ public class SharesOutstandingAsOfReaderTests(ParadeDbFixture fixture)
             .Be(new SharesOutstandingAsOf(2_520, AsOf, IsClassSum: true, IsForeignForm: false));
     }
 
+    // Ares and Stifel: the preferred stock and the notes each cover page counts are what its own
+    // report calls them, on another axis or under no class at all.
+    [Fact]
+    public async Task Read_ClassesTheReportProvesAreNotCommon_AreLeftOut()
+    {
+        const string preferred = "ares:SeriesBMandatoryConvertiblePreferredStockMember";
+        const string notes = "sf:SeniorNotes520Due2047Member";
+        var ares = EquityIssuerSeed.Create(Id: Guid.NewGuid(), Ticker: "ARES");
+        var stifel = EquityIssuerSeed.Create(Id: Guid.NewGuid(), Ticker: "SF");
+        var cover = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        var preferredCount = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = "PreferredStockSharesOutstanding",
+        };
+        var debt = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = "DebtInstrumentCarryingAmount",
+        };
+        DbContext.AddRange(ares, stifel, cover, preferredCount, debt);
+        await DbContext.SaveChangesAsync();
+        DbContext.AddRange(
+            CoverCount(ares, cover, 224_138_030m, (ClassAxis, "us-gaap:CommonClassAMember")),
+            CoverCount(ares, cover, 102_689_992m, (ClassAxis, "us-gaap:CommonClassCMember")),
+            CoverCount(ares, cover, 30_000_000m, (ClassAxis, preferred)),
+            CoverCount(ares, preferredCount, 30_000_000m),
+            CoverCount(stifel, cover, 149_236_808m, (ClassAxis, "us-gaap:CommonStockMember")),
+            CoverCount(stifel, cover, 225_000_000m, (ClassAxis, notes)),
+            CoverCount(stifel, debt, 225_000_000m, ("us-gaap:LongtermDebtTypeAxis", notes))
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var counts = await new SharesOutstandingAsOfReader(
+            new FinancialFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext)
+        ).Read(AsOf.AddDays(30));
+
+        counts[ares.Id].Shares.Should().Be(326_828_022);
+        counts[stifel.Id].Shares.Should().Be(149_236_808);
+        (
+            await new SharesOutstandingProvider(
+                new FinancialFactRepository(DbContext),
+                new FinancialConceptRepository(DbContext),
+                new StockSplitRepository(DbContext)
+            ).GetCurrentSharesOutstanding(stifel)
+        )
+            .Should()
+            .Be(149_236_808);
+    }
+
     [Fact]
     public async Task OwnershipShareVersionTracksTheCountAndItsClassEvidenceForOneStock()
     {

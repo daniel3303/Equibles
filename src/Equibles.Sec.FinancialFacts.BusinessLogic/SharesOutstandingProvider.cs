@@ -150,7 +150,15 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         CancellationToken cancellationToken
     )
     {
-        var (version, covers) = await ReadShareCountInputsVersion(stock, cancellationToken);
+        var (version, covers, notCommon) = await ReadShareCountInputsVersion(
+            stock,
+            cancellationToken
+        );
+        // A class leaves the count by figures outside the share concepts the version covers.
+        if (notCommon.Fingerprint() is { Count: > 0 } leftOut)
+            version = Convert.ToHexString(
+                SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { version, leftOut }))
+            );
         // The weighted averages decide the count only where a cover page is doubted, so the probe
         // stays at one statement on the facts everywhere else.
         var scale = await new CoverPageShareScaleReader(
@@ -184,7 +192,8 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
 
     private async Task<(
         string Version,
-        List<FiledShareStatement> Covers
+        List<FiledShareStatement> Covers,
+        NonCommonShareClasses NotCommon
     )> ReadShareCountInputsVersion(EquityIssuer stock, CancellationToken cancellationToken)
     {
         var concepts = ShareConcepts();
@@ -230,36 +239,40 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                     .ToList(),
             })
             .ToListAsync(cancellationToken);
-        var covers = CoverPageShareScaleReader.OnePerFiling(
-            facts
-                .Where(fact =>
-                    fact.Taxonomy == FactTaxonomy.Dei
-                    && fact.Value > 0
-                    && CurrentShareEvidenceDates.IsEligible(
-                        new FinancialFact
-                        {
-                            PeriodEnd = fact.PeriodEnd,
-                            FiledDate = fact.FiledDate,
-                            Document =
-                                fact.FilingForm == null
-                                    ? null
-                                    : new Document
-                                    {
-                                        DocumentType = fact.FilingForm,
-                                        ReportingForDate = fact.ReportingFor.Value,
-                                    },
-                        }
-                    )
+        var coverPages = facts
+            .Where(fact =>
+                fact.Taxonomy == FactTaxonomy.Dei
+                && fact.Value > 0
+                && CurrentShareEvidenceDates.IsEligible(
+                    new FinancialFact
+                    {
+                        PeriodEnd = fact.PeriodEnd,
+                        FiledDate = fact.FiledDate,
+                        Document =
+                            fact.FilingForm == null
+                                ? null
+                                : new Document
+                                {
+                                    DocumentType = fact.FilingForm,
+                                    ReportingForDate = fact.ReportingFor.Value,
+                                },
+                    }
                 )
-                .Select(fact => new CoverPageShareScaleReader.CoverPageCount(
-                    fact.AccessionNumber,
-                    fact.PeriodEnd,
-                    fact.FiledDate,
-                    fact.Value,
-                    fact.DimensionsKey,
-                    fact.Members.Select(member => (member.Axis, member.Member)).ToList()
-                ))
-        );
+            )
+            .Select(fact => new CoverPageShareScaleReader.CoverPageCount(
+                fact.AccessionNumber,
+                fact.PeriodEnd,
+                new ShareReport(stock.Id, fact.FiledDate, fact.Form),
+                fact.Value,
+                fact.DimensionsKey,
+                fact.Members.Select(member => (member.Axis, member.Member)).ToList()
+            ))
+            .ToList();
+        var notCommon = await new CoverPageShareScaleReader(
+            _financialFactRepository,
+            _financialConceptRepository
+        ).ReadNotCommon(coverPages, cancellationToken);
+        var covers = CoverPageShareScaleReader.OnePerFiling(coverPages, notCommon);
 
         if (_beneficialOwnershipFilingRepository != null && _documentRepository != null)
         {
@@ -315,7 +328,8 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                                 )
                             )
                         ),
-                        covers
+                        covers,
+                        notCommon
                     );
                 }
             }
@@ -323,7 +337,8 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
 
         return (
             Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(facts))),
-            covers
+            covers,
+            notCommon
         );
     }
 
@@ -1396,31 +1411,63 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         // axis. A fact dimensioned otherwise (segment/geography), on several axes, or with none is
         // excluded so only genuine per-class counts are summed.
         var members = _financialFactRepository.GetDimensionMembers();
-        var perClassFacts = await _financialFactRepository
+        var rows = await _financialFactRepository
             .GetByIssuerId(stock.Id)
+            .Include(f => f.Document)
             .Where(f =>
                 conceptIds.Contains(f.FinancialConceptId)
                 && f.Unit == SharesUnit
                 && members.Count(d => d.DimensionSetKey == f.DimensionsKey) == 1
-                && members.Any(d =>
-                    d.DimensionSetKey == f.DimensionsKey
-                    && ClassOfStockAxes.Contains(d.Axis)
-                    && !ShareClassTotal.ExcludedMembers.Contains(d.Member)
-                )
             )
-            .Include(f => f.Document)
+            .Join(
+                members.Where(d =>
+                    ClassOfStockAxes.Contains(d.Axis)
+                    && !ShareClassTotal.ExcludedMembers.Contains(d.Member)
+                ),
+                f => f.DimensionsKey,
+                d => d.DimensionSetKey,
+                (f, d) =>
+                    new
+                    {
+                        Fact = f,
+                        d.Axis,
+                        d.Member,
+                    }
+            )
             // Ties between same-day filings and repeated class rows resolve to the lowest fact id.
-            .OrderBy(f => f.Id)
+            .OrderBy(row => row.Fact.Id)
             .ToListAsync(cancellationToken);
-        if (perClassFacts.Count == 0)
+        if (rows.Count == 0)
             return null;
-        var classOf = await ClassMembers(perClassFacts, cancellationToken);
+        var perClassFacts = rows.Select(row => row.Fact).ToList();
+        var classOf = rows.DistinctBy(row => row.Fact.DimensionsKey)
+            .ToDictionary(
+                row => row.Fact.DimensionsKey,
+                row => (row.Axis, row.Member),
+                StringComparer.Ordinal
+            );
+        var notCommon = await new NonCommonShareClassReader(
+            _financialFactRepository,
+            _financialConceptRepository
+        ).Read(
+            rows.Select(row => new NonCommonShareClassReader.ClassCount(
+                ReportOf(row.Fact),
+                row.Member,
+                row.Fact.Value
+            )),
+            cancellationToken
+        );
 
-        // Sum across share classes from the latest filing only — pinned to that one accession,
+        // Sum across the common classes from the latest filing only — pinned to that one accession,
         // as-of date and axis (a filer double-tagging the same classes on two axes must not be
         // double-counted), and grouped by class member so a restated row never double-counts a
         // class.
-        var latest = LatestDatedClassFact(perClassFacts, classOf);
+        var latest = LatestDatedClassFact(
+            perClassFacts.Where(f =>
+                !notCommon.In(ReportOf(f)).Contains(classOf[f.DimensionsKey].Member)
+            ),
+            classOf
+        );
         if (latest == null)
             return null;
 
@@ -1431,7 +1478,8 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                     && f.PeriodEnd == latest.PeriodEnd
                     && classOf[f.DimensionsKey].Axis == classOf[latest.DimensionsKey].Axis
                 )
-                .Select(f => (classOf[f.DimensionsKey].Member, f.Value))
+                .Select(f => (classOf[f.DimensionsKey].Member, f.Value)),
+            notCommon.In(ReportOf(latest))
         );
 
         // Same range-check: a corrupt per-class count can push the sum past Int64; degrade to null
@@ -1446,6 +1494,9 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
             )
             : null;
     }
+
+    private static ShareReport ReportOf(FinancialFact fact) =>
+        new(fact.EquityIssuerId, fact.FiledDate, fact.Form);
 
     // Comparative classes may repeat, but a class stated only at another date cannot
     // silently disappear from the purported entity total.

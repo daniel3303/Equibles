@@ -123,10 +123,23 @@ public class SharesOutstandingAsOfReader
         foreach (var fact in facts.Where(f => !f.Consolidated))
             if (classByKey.TryGetValue(fact.DimensionsKey, out var classMember))
                 classMembers[fact.Id] = classMember;
+        var notCommon = await new NonCommonShareClassReader(
+            _financialFactRepository,
+            _financialConceptRepository
+        ).Read(
+            facts
+                .Where(fact => classMembers.ContainsKey(fact.Id))
+                .Select(fact => new NonCommonShareClassReader.ClassCount(
+                    fact.Report,
+                    classMembers[fact.Id].Member,
+                    fact.Value
+                )),
+            cancellationToken
+        );
 
         var counts = new Dictionary<Guid, SharesOutstandingAsOf>();
         foreach (var issuer in facts.GroupBy(fact => fact.IssuerId))
-            if (Pick(issuer.ToList(), classMembers) is { } count)
+            if (Pick(issuer.ToList(), classMembers, notCommon) is { } count)
                 counts[issuer.Key] = count;
         return counts;
     }
@@ -138,9 +151,13 @@ public class SharesOutstandingAsOfReader
     /// </summary>
     internal static SharesOutstandingAsOf Pick(
         IReadOnlyList<FactRow> facts,
-        IReadOnlyDictionary<Guid, (string Axis, string Member)> classMembers
+        IReadOnlyDictionary<Guid, (string Axis, string Member)> classMembers,
+        NonCommonShareClasses notCommon = null
     )
     {
+        notCommon ??= NonCommonShareClasses.None;
+        bool IsCommon(FactRow fact) =>
+            !notCommon.In(fact.Report).Contains(classMembers[fact.Id].Member);
         var consolidated = facts
             .Where(fact => fact.Consolidated && fact.Value > 0)
             .OrderByDescending(fact => fact.PeriodEnd)
@@ -149,6 +166,7 @@ public class SharesOutstandingAsOfReader
             .FirstOrDefault();
         var classFacts = facts.Where(fact => classMembers.ContainsKey(fact.Id)).ToList();
         var latestClass = classFacts
+            .Where(IsCommon)
             .OrderByDescending(fact => fact.PeriodEnd)
             .ThenByDescending(fact => fact.FiledDate)
             .ThenByDescending(fact => fact.AccessionNumber, StringComparer.Ordinal)
@@ -166,13 +184,16 @@ public class SharesOutstandingAsOfReader
                 )
                 .ToList();
             var total = ShareClassTotal.StatesEveryClassAt(
-                axisFacts.Select(fact => (classMembers[fact.Id].Member, fact.PeriodEnd)),
+                axisFacts
+                    .Where(IsCommon)
+                    .Select(fact => (classMembers[fact.Id].Member, fact.PeriodEnd)),
                 latestClass.PeriodEnd
             )
                 ? ShareClassTotal.Of(
                     axisFacts
                         .Where(fact => fact.PeriodEnd == latestClass.PeriodEnd)
-                        .Select(fact => (classMembers[fact.Id].Member, fact.Value))
+                        .Select(fact => (classMembers[fact.Id].Member, fact.Value)),
+                    notCommon.In(latestClass.Report)
                 )
                 : null;
             if (total > 0 && total <= long.MaxValue)
@@ -204,6 +225,8 @@ public class SharesOutstandingAsOfReader
         public string AccessionNumber { get; init; }
         public bool Consolidated { get; init; }
         public string DimensionsKey { get; init; }
+
+        public ShareReport Report => new(IssuerId, FiledDate, Form);
     }
 }
 
