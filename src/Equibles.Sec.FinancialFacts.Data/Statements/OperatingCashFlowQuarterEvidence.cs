@@ -13,14 +13,18 @@ public sealed class OperatingCashFlowQuarterEvidence
     private readonly List<FinancialFact> _echoes = [];
     private readonly List<FinancialFact> _replacements = [];
 
-    private OperatingCashFlowQuarterEvidence(IReadOnlySet<Guid> conceptIds) => _conceptIds = conceptIds;
+    private OperatingCashFlowQuarterEvidence(IReadOnlySet<Guid> conceptIds) =>
+        _conceptIds = conceptIds;
 
     public IReadOnlyList<FinancialFact> Replacements => _replacements;
 
     public static HashSet<Guid> ConceptIds(
         IEnumerable<KeyValuePair<(FactTaxonomy Taxonomy, string Tag), Guid>> concepts
-    ) => concepts.Where(pair => IsConcept(pair.Key.Taxonomy, pair.Key.Tag))
-        .Select(pair => pair.Value).ToHashSet();
+    ) =>
+        concepts
+            .Where(pair => IsConcept(pair.Key.Taxonomy, pair.Key.Tag))
+            .Select(pair => pair.Value)
+            .ToHashSet();
 
     public static bool IsConcept(FactTaxonomy taxonomy, string tag) =>
         Concepts.Any(concept => concept.Taxonomy == taxonomy && concept.Tag == tag);
@@ -34,18 +38,30 @@ public sealed class OperatingCashFlowQuarterEvidence
         if (conceptIds == null || conceptIds.Count == 0)
             return evidence;
 
-        foreach (var group in facts.Where(f => conceptIds.Contains(f.FinancialConceptId) && IsTaggedFlow(f))
-            .GroupBy(Scope))
+        foreach (
+            var group in facts
+                .Where(f => conceptIds.Contains(f.FinancialConceptId) && IsTaggedFlow(f))
+                .GroupBy(Scope)
+        )
         {
             var halfYears = group.Where(IsHalfYear).ToLookup(f => f.PeriodEnd);
-            var firstQuarters = group.Where(f => f.FiscalPeriod == SecFiscalPeriod.Q1 && IsQuarter(f))
+            var firstQuarters = group
+                .Where(f => f.FiscalPeriod == SecFiscalPeriod.Q1 && IsQuarter(f))
                 .ToLookup(f => (f.PeriodStart, f.PeriodEnd));
-            foreach (var throughQuarter in group.Where(f => f.FiscalPeriod == SecFiscalPeriod.Q2 && IsQuarter(f))
-                .GroupBy(f => f.PeriodEnd))
+            foreach (
+                var throughQuarter in group
+                    .Where(f => f.FiscalPeriod == SecFiscalPeriod.Q2 && IsQuarter(f))
+                    .GroupBy(f => f.PeriodEnd)
+            )
             {
                 var halfYearVersions = halfYears[throughQuarter.Key];
                 foreach (var quarterVersions in throughQuarter.GroupBy(f => f.PeriodStart))
-                    evidence.Judge(quarterVersions, throughQuarter, halfYearVersions, firstQuarters);
+                    evidence.Judge(
+                        quarterVersions,
+                        throughQuarter,
+                        halfYearVersions,
+                        firstQuarters
+                    );
             }
         }
         return evidence;
@@ -62,14 +78,22 @@ public sealed class OperatingCashFlowQuarterEvidence
         {
             // A generic remainder under another tag can be another cash-flow scope.
             return StatementQuarterDerivation.IsDerived(candidate)
-                || (Scope(candidate) == Scope(echo) && (!IsTaggedFlow(candidate)
-                    || candidate.FiledDate < echo.FiledDate || SameFiling(candidate, echo)));
+                || (
+                    Scope(candidate) == Scope(echo)
+                    && (
+                        !IsTaggedFlow(candidate)
+                        || candidate.FiledDate < echo.FiledDate
+                        || SameFiling(candidate, echo)
+                    )
+                );
         }
 
         // A filing can stamp its comparative with the current quarter's label. When the current
         // quarter is withheld, the older value may still stand under its own label.
-        return candidate.FiscalYear == echo.FiscalYear && candidate.FiscalPeriod == echo.FiscalPeriod
-            && candidate.PeriodEnd < echo.PeriodStart && IsQuarter(candidate);
+        return candidate.FiscalYear == echo.FiscalYear
+            && candidate.FiscalPeriod == echo.FiscalPeriod
+            && candidate.PeriodEnd < echo.PeriodStart
+            && IsQuarter(candidate);
     }
 
     private bool SameAliasScope(FinancialFact candidate, FinancialFact echo) =>
@@ -89,8 +113,13 @@ public sealed class OperatingCashFlowQuarterEvidence
     )
     {
         var ordered = NewestFirst(quarters).ToList();
-        var echoes = new List<(FinancialFact Quarter, FinancialFact HalfYear, FinancialFact Prior)>();
-        foreach (var quarter in ordered.Where(q => FinancialFactSourcePriority.IsInterimPeriodicForm(q.Form)))
+        var echoes =
+            new List<(FinancialFact Quarter, FinancialFact HalfYear, FinancialFact Prior)>();
+        foreach (
+            var quarter in ordered.Where(q =>
+                FinancialFactSourcePriority.IsInterimPeriodicForm(q.Form)
+            )
+        )
         {
             var sameFiling = halfYears.Where(h => SameFiling(h, quarter)).ToList();
             if (sameFiling.Count != 1 || sameFiling[0].Value != quarter.Value)
@@ -98,10 +127,14 @@ public sealed class OperatingCashFlowQuarterEvidence
 
             var halfYear = sameFiling[0];
             var available = firstQuarters[(halfYear.PeriodStart, quarter.PeriodStart.AddDays(-1))]
-                .Where(f => f.FiledDate < quarter.FiledDate || SameFiling(f, quarter)).ToList();
+                .Where(f => f.FiledDate < quarter.FiledDate || SameFiling(f, quarter))
+                .ToList();
             var prior = NewestFirst(available).FirstOrDefault();
-            if (prior == null || available.Any(f => f.FiledDate == prior.FiledDate && f.Value != prior.Value)
-                || !Contradicts(quarter, halfYear, prior))
+            if (
+                prior == null
+                || available.Any(f => f.FiledDate == prior.FiledDate && f.Value != prior.Value)
+                || !Contradicts(quarter, halfYear, prior)
+            )
                 continue;
             echoes.Add((quarter, halfYear, prior));
         }
@@ -112,22 +145,40 @@ public sealed class OperatingCashFlowQuarterEvidence
         // cannot silently take over after a filing calls that context's meaning into question.
         _echoes.AddRange(echoes.Select(echo => echo.Quarter));
         var last = echoes[0];
-        if (ordered.Any(q => q.FiledDate >= last.Quarter.FiledDate
-            && !echoes.Any(echo => SameFiling(echo.Quarter, q))))
+        if (
+            ordered.Any(q =>
+                q.FiledDate >= last.Quarter.FiledDate
+                && !echoes.Any(echo => SameFiling(echo.Quarter, q))
+            )
+        )
             return;
 
         var priorVersions = firstQuarters[(last.HalfYear.PeriodStart, last.Prior.PeriodEnd)];
         var halves = halfYears.ToList();
-        var witness = NewestFirst(halves.Where(h => h.PeriodStart == last.HalfYear.PeriodStart
-            && !sameEndQuarters.Any(q => SameFiling(h, q)))).FirstOrDefault();
-        var firstQuarter = NewestFirst(priorVersions.Where(q => q.Value == last.Prior.Value
-            && !SameFiling(q, last.Quarter) && q.FiledDate <= last.Quarter.FiledDate)).FirstOrDefault();
+        var witness = NewestFirst(
+                halves.Where(h =>
+                    h.PeriodStart == last.HalfYear.PeriodStart
+                    && !sameEndQuarters.Any(q => SameFiling(h, q))
+                )
+            )
+            .FirstOrDefault();
+        var firstQuarter = NewestFirst(
+                priorVersions.Where(q =>
+                    q.Value == last.Prior.Value
+                    && !SameFiling(q, last.Quarter)
+                    && q.FiledDate <= last.Quarter.FiledDate
+                )
+            )
+            .FirstOrDefault();
         // A repeated H1 in an independent filing vindicates the cumulative reading. A changed H1 or
         // Q1 may be a recast, so a remainder across those bases would invent a standalone quarter.
-        if (witness == null || firstQuarter == null
+        if (
+            witness == null
+            || firstQuarter == null
             || halves.Any(h => h.PeriodStart != witness.PeriodStart || h.Value != witness.Value)
             || priorVersions.Any(q => q.Value != last.Prior.Value)
-            || !Contradicts(last.Quarter, witness, firstQuarter))
+            || !Contradicts(last.Quarter, witness, firstQuarter)
+        )
             return;
 
         decimal remainder;
@@ -139,31 +190,44 @@ public sealed class OperatingCashFlowQuarterEvidence
         {
             return;
         }
-        _replacements.Add(new FinancialFact
-        {
-            EquityIssuerId = last.Quarter.EquityIssuerId,
-            FinancialConceptId = last.Quarter.FinancialConceptId,
-            Unit = last.Quarter.Unit,
-            DimensionsKey = last.Quarter.DimensionsKey,
-            Source = last.Quarter.Source,
-            PeriodType = FactPeriodType.Duration,
-            PeriodStart = last.Quarter.PeriodStart,
-            PeriodEnd = last.Quarter.PeriodEnd,
-            FiscalYear = halves.Min(h => h.FiscalYear),
-            FiscalPeriod = SecFiscalPeriod.Q2,
-            FiledDate = witness.FiledDate > firstQuarter.FiledDate ? witness.FiledDate : firstQuarter.FiledDate,
-            Value = remainder,
-            WorkedOutFrom = [witness, firstQuarter],
-        });
+        _replacements.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = last.Quarter.EquityIssuerId,
+                FinancialConceptId = last.Quarter.FinancialConceptId,
+                Unit = last.Quarter.Unit,
+                DimensionsKey = last.Quarter.DimensionsKey,
+                Source = last.Quarter.Source,
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = last.Quarter.PeriodStart,
+                PeriodEnd = last.Quarter.PeriodEnd,
+                FiscalYear = halves.Min(h => h.FiscalYear),
+                FiscalPeriod = SecFiscalPeriod.Q2,
+                FiledDate =
+                    witness.FiledDate > firstQuarter.FiledDate
+                        ? witness.FiledDate
+                        : firstQuarter.FiledDate,
+                Value = remainder,
+                WorkedOutFrom = [witness, firstQuarter],
+            }
+        );
     }
 
-    private static bool Contradicts(FinancialFact quarter, FinancialFact halfYear, FinancialFact prior)
+    private static bool Contradicts(
+        FinancialFact quarter,
+        FinancialFact halfYear,
+        FinancialFact prior
+    )
     {
-        if (HalfUnit(prior) is not { } priorRounding || HalfUnit(quarter) is not { } quarterRounding
-            || HalfUnit(halfYear) is not { } halfYearRounding)
+        if (
+            HalfUnit(prior) is not { } priorRounding
+            || HalfUnit(quarter) is not { } quarterRounding
+            || HalfUnit(halfYear) is not { } halfYearRounding
+        )
             return false;
         var priorOutsideRounding = Math.Abs(prior.Value) - priorRounding;
-        return priorOutsideRounding > quarterRounding && priorOutsideRounding - quarterRounding > halfYearRounding;
+        return priorOutsideRounding > quarterRounding
+            && priorOutsideRounding - quarterRounding > halfYearRounding;
     }
 
     private static decimal? HalfUnit(FinancialFact fact)
@@ -190,9 +254,13 @@ public sealed class OperatingCashFlowQuarterEvidence
         return quantum / 2m;
     }
 
-    private static IOrderedEnumerable<FinancialFact> NewestFirst(IEnumerable<FinancialFact> facts) =>
-        facts.OrderBy(f => FinancialFactSourcePriority.Rank(f.Form))
-            .ThenByDescending(f => f.FiledDate).ThenByDescending(f => f.AccessionNumber, StringComparer.Ordinal);
+    private static IOrderedEnumerable<FinancialFact> NewestFirst(
+        IEnumerable<FinancialFact> facts
+    ) =>
+        facts
+            .OrderBy(f => FinancialFactSourcePriority.Rank(f.Form))
+            .ThenByDescending(f => f.FiledDate)
+            .ThenByDescending(f => f.AccessionNumber, StringComparer.Ordinal);
 
     private static bool IsTaggedFlow(FinancialFact fact) =>
         fact.PeriodType == FactPeriodType.Duration
@@ -207,16 +275,29 @@ public sealed class OperatingCashFlowQuarterEvidence
 
     private static bool IsHalfYear(FinancialFact fact) =>
         fact.FiscalPeriod == SecFiscalPeriod.Q2
-        && Span(fact) is >= 2 * FiscalPeriodSpanDays.MinQuarter and <= 2 * FiscalPeriodSpanDays.MaxQuarter;
+        && Span(fact)
+            is >= 2 * FiscalPeriodSpanDays.MinQuarter
+                and <= 2 * FiscalPeriodSpanDays.MaxQuarter;
 
-    private static int Span(FinancialFact fact) => fact.PeriodEnd.DayNumber - fact.PeriodStart.DayNumber;
+    private static int Span(FinancialFact fact) =>
+        fact.PeriodEnd.DayNumber - fact.PeriodStart.DayNumber;
 
     private static bool SameFiling(FinancialFact left, FinancialFact right) =>
-        left.AccessionNumber == right.AccessionNumber && left.FiledDate == right.FiledDate
+        left.AccessionNumber == right.AccessionNumber
+        && left.FiledDate == right.FiledDate
         && left.Form == right.Form
-        && (left.DocumentId == null || right.DocumentId == null || left.DocumentId == right.DocumentId);
+        && (
+            left.DocumentId == null
+            || right.DocumentId == null
+            || left.DocumentId == right.DocumentId
+        );
 
-    private static (Guid Issuer, Guid Concept, string Unit, string Dimensions, FinancialFactSource Source) Scope(
-        FinancialFact fact
-    ) => (fact.EquityIssuerId, fact.FinancialConceptId, fact.Unit, fact.DimensionsKey, fact.Source);
+    private static (
+        Guid Issuer,
+        Guid Concept,
+        string Unit,
+        string Dimensions,
+        FinancialFactSource Source
+    ) Scope(FinancialFact fact) =>
+        (fact.EquityIssuerId, fact.FinancialConceptId, fact.Unit, fact.DimensionsKey, fact.Source);
 }

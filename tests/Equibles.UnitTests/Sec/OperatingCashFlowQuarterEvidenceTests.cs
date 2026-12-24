@@ -30,9 +30,180 @@ public class OperatingCashFlowQuarterEvidenceTests
         var current = Normalize(q1, h1, q2, comparative);
         current.Take(3).Should().Equal(q1, h1, comparative);
         var derived = current.Single(f => f.PeriodStart == April);
-        (derived.Value, derived.FiscalYear, derived.FiledDate).Should().Be((59_000m, 2022, ComparativeFiling));
+        (derived.Value, derived.FiscalYear, derived.FiledDate)
+            .Should()
+            .Be((59_000m, 2022, ComparativeFiling));
         derived.WorkedOutFrom.Should().Equal(comparative, q1);
         q2.Value.Should().Be(44_000m);
+    }
+
+    /// <summary>
+    /// Filed operating cash flows: the first quarter, the half-year and the quarter tagged with it.
+    /// The half-year's other filing date is one that states no second quarter beside it.
+    /// </summary>
+    public static TheoryData<
+        string,
+        long,
+        long,
+        long,
+        string,
+        string,
+        string,
+        long?
+    > FiledCashFlows =>
+        new()
+        {
+            // The quarter repeats the half-year, and an earlier or later filing states that half-year alone.
+            {
+                "2012-01-01 2012-03-31 2012-06-30",
+                20_648_000,
+                48_683_000,
+                48_683_000,
+                "2012-04-26",
+                "2012-07-26",
+                "2013-07-24",
+                28_035_000
+            },
+            {
+                "2012-01-01 2012-03-31 2012-06-30",
+                -2_356_000,
+                -3_250_000,
+                -3_250_000,
+                "2012-05-11",
+                "2013-08-14",
+                "2012-08-10",
+                -894_000
+            },
+            {
+                "2014-01-01 2014-03-31 2014-06-30",
+                17_991_000,
+                43_055_000,
+                43_055_000,
+                "2014-04-24",
+                "2015-07-29",
+                "2014-07-24",
+                25_064_000
+            },
+            {
+                "2015-01-01 2015-03-31 2015-06-30",
+                -6_967_000,
+                7_842_000,
+                7_842_000,
+                "2015-04-30",
+                "2015-07-29",
+                "2016-08-04",
+                14_809_000
+            },
+            {
+                "2015-01-01 2015-04-02 2015-07-02",
+                423_700_000,
+                729_000_000,
+                729_000_000,
+                "2015-05-01",
+                "2016-08-05",
+                "2015-07-31",
+                305_300_000
+            },
+            {
+                "2017-01-01 2017-03-30 2017-06-29",
+                111_700_000,
+                334_000_000,
+                334_000_000,
+                "2017-05-05",
+                "2017-08-04",
+                "2018-08-01",
+                222_300_000
+            },
+            // No other filing of the same line states the half-year, or it repeats the quarter too.
+            {
+                "2016-01-01 2016-03-31 2016-06-30",
+                93_800_000,
+                308_800_000,
+                308_800_000,
+                "2016-04-29",
+                "2016-08-05",
+                null,
+                null
+            },
+            {
+                "2018-01-01 2018-03-31 2018-06-30",
+                -35_506_000,
+                29_036_000,
+                29_036_000,
+                "2018-04-30",
+                "2018-08-01",
+                null,
+                null
+            },
+            {
+                "2020-01-01 2020-03-31 2020-06-30",
+                -10_411_000,
+                -3_600_000,
+                -3_600_000,
+                "2020-05-07",
+                "2020-08-10",
+                null,
+                null
+            },
+            // The quarter is a figure of its own, also where the half-year beside it does not add up.
+            {
+                "2016-01-01 2016-03-31 2016-06-30",
+                -8_912_000,
+                -13_786_000,
+                -4_874_000,
+                "2016-05-05",
+                "2016-08-09",
+                null,
+                -4_874_000
+            },
+            {
+                "2017-01-01 2017-03-31 2017-06-30",
+                -6_194_204,
+                -489_499,
+                -125_600,
+                "2017-05-10",
+                "2017-08-14",
+                null,
+                -125_600
+            },
+        };
+
+    [Theory]
+    [MemberData(nameof(FiledCashFlows))]
+    public void AppendDerived_FiledCashFlow_ShowsOnlyASecondQuarterTheFilingsSupport(
+        string dates,
+        long firstQuarter,
+        long halfYear,
+        long secondQuarter,
+        string firstFiled,
+        string secondFiled,
+        string halfYearAloneFiled,
+        long? expected
+    )
+    {
+        var days = dates.Split(' ').Select(day => DateOnly.Parse(day)).ToArray();
+        var (start, firstEnd, secondEnd) = (days[0], days[1], days[2]);
+        FinancialFact Filed(DateOnly from, DateOnly to, decimal value, string filed)
+        {
+            var fact = Row(from, to, value, DateOnly.Parse(filed));
+            fact.FiscalYear = start.Year;
+            fact.FiscalPeriod = to == firstEnd ? SecFiscalPeriod.Q1 : SecFiscalPeriod.Q2;
+            fact.Decimals = null;
+            return fact;
+        }
+        var facts = new List<FinancialFact>
+        {
+            Filed(start, firstEnd, firstQuarter, firstFiled),
+            Filed(start, secondEnd, halfYear, secondFiled),
+            Filed(firstEnd.AddDays(1), secondEnd, secondQuarter, secondFiled),
+        };
+        if (halfYearAloneFiled != null)
+            facts.Add(Filed(start, secondEnd, halfYear, halfYearAloneFiled));
+
+        var quarters = Normalize([.. facts]).Where(f => f.PeriodStart > start);
+
+        decimal[] shown = expected is { } value ? [value] : [];
+        quarters.Select(f => f.Value).Should().Equal(shown);
     }
 
     [Theory]
@@ -54,17 +225,40 @@ public class OperatingCashFlowQuarterEvidenceTests
         var q2 = Row(April, June, 44_000m, AugustFiling);
         switch (difference)
         {
-            case "zero": q1.Value = 0m; break;
-            case "rounded": q1.Value = 2m; h1.Decimals = q2.Decimals = -3; break;
-            case "unit": h1.Unit = "EUR"; break;
-            case "dimensions": h1.DimensionsKey = "segment"; break;
-            case "basis": h1.Source = FinancialFactSource.ReportedStatement; break;
-            case "filing": h1.AccessionNumber = "another-report"; break;
-            case "concept": h1.FinancialConceptId = Guid.NewGuid(); break;
-            case "issuer": h1.EquityIssuerId = Guid.NewGuid(); break;
-            case "seam": q1.PeriodEnd = March.AddDays(-1); break;
-            case "per share": q1.Unit = h1.Unit = q2.Unit = "USD/shares"; break;
-            case "point": h1.PeriodType = q2.PeriodType = FactPeriodType.Instant; break;
+            case "zero":
+                q1.Value = 0m;
+                break;
+            case "rounded":
+                q1.Value = 2m;
+                h1.Decimals = q2.Decimals = -3;
+                break;
+            case "unit":
+                h1.Unit = "EUR";
+                break;
+            case "dimensions":
+                h1.DimensionsKey = "segment";
+                break;
+            case "basis":
+                h1.Source = FinancialFactSource.ReportedStatement;
+                break;
+            case "filing":
+                h1.AccessionNumber = "another-report";
+                break;
+            case "concept":
+                h1.FinancialConceptId = Guid.NewGuid();
+                break;
+            case "issuer":
+                h1.EquityIssuerId = Guid.NewGuid();
+                break;
+            case "seam":
+                q1.PeriodEnd = March.AddDays(-1);
+                break;
+            case "per share":
+                q1.Unit = h1.Unit = q2.Unit = "USD/shares";
+                break;
+            case "point":
+                h1.PeriodType = q2.PeriodType = FactPeriodType.Instant;
+                break;
         }
 
         Normalize(q1, h1, q2).Should().Contain(q2);
@@ -83,7 +277,9 @@ public class OperatingCashFlowQuarterEvidenceTests
         proxy.Form = DocumentType.Def14A;
 
         Normalize(q1, h1, echo, older, recast, proxy).Should().Equal(q1, h1, recast);
-        Normalize(q1, h1, echo, older, recast, supported, proxy).Should().Equal(q1, h1, recast, supported);
+        Normalize(q1, h1, echo, older, recast, supported, proxy)
+            .Should()
+            .Equal(q1, h1, recast, supported);
     }
 
     [Fact]
@@ -101,7 +297,9 @@ public class OperatingCashFlowQuarterEvidenceTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void AppendDerived_OtherCashFlowScope_CanFillHeldPeriodOnlyWithItsOwnEvidence(bool standalone)
+    public void AppendDerived_OtherCashFlowScope_CanFillHeldPeriodOnlyWithItsOwnEvidence(
+        bool standalone
+    )
     {
         var q1 = Row(YearStart, March, 6_000m, MayFiling);
         var h1 = Row(YearStart, June, 44_000m, AugustFiling);
@@ -118,7 +316,11 @@ public class OperatingCashFlowQuarterEvidenceTests
             facts.Add(otherQ2);
         }
 
-        var normalized = StatementQuarterDerivation.AppendDerived(facts, null, new HashSet<Guid> { _concept, otherConcept });
+        var normalized = StatementQuarterDerivation.AppendDerived(
+            facts,
+            null,
+            new HashSet<Guid> { _concept, otherConcept }
+        );
         decimal[] expected = standalone ? [38_000m] : [];
         normalized.Where(f => f.PeriodStart == April).Select(f => f.Value).Should().Equal(expected);
     }
@@ -129,7 +331,12 @@ public class OperatingCashFlowQuarterEvidenceTests
         var q1 = Row(YearStart, March, 6_000m, MayFiling);
         var h1 = Row(YearStart, June, 44_000m, AugustFiling);
         var echo = Row(April, June, 44_000m, AugustFiling);
-        var earlier = Row(April.AddYears(-1), June.AddYears(-1), 18_000m, AugustFiling.AddYears(-1));
+        var earlier = Row(
+            April.AddYears(-1),
+            June.AddYears(-1),
+            18_000m,
+            AugustFiling.AddYears(-1)
+        );
         earlier.FiscalYear--;
         var comparative = Row(earlier.PeriodStart, earlier.PeriodEnd, earlier.Value, AugustFiling);
 
@@ -139,20 +346,24 @@ public class OperatingCashFlowQuarterEvidenceTests
     private IReadOnlyList<FinancialFact> Normalize(params FinancialFact[] facts) =>
         StatementQuarterDerivation.AppendDerived(facts, null, new HashSet<Guid> { _concept });
 
-    private FinancialFact Row(DateOnly start, DateOnly end, decimal value, DateOnly filed) => new()
-    {
-        EquityIssuerId = _issuer,
-        FinancialConceptId = _concept,
-        FiscalYear = 2022,
-        FiscalPeriod = end == March ? SecFiscalPeriod.Q1 : SecFiscalPeriod.Q2,
-        PeriodStart = start,
-        PeriodEnd = end,
-        PeriodType = FactPeriodType.Duration,
-        Unit = "USD",
-        Value = value,
-        Decimals = 0,
-        FiledDate = filed,
-        Form = DocumentType.TenQ,
-        AccessionNumber = filed.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture),
-    };
+    private FinancialFact Row(DateOnly start, DateOnly end, decimal value, DateOnly filed) =>
+        new()
+        {
+            EquityIssuerId = _issuer,
+            FinancialConceptId = _concept,
+            FiscalYear = 2022,
+            FiscalPeriod = end == March ? SecFiscalPeriod.Q1 : SecFiscalPeriod.Q2,
+            PeriodStart = start,
+            PeriodEnd = end,
+            PeriodType = FactPeriodType.Duration,
+            Unit = "USD",
+            Value = value,
+            Decimals = 0,
+            FiledDate = filed,
+            Form = DocumentType.TenQ,
+            AccessionNumber = filed.ToString(
+                "yyyyMMdd",
+                System.Globalization.CultureInfo.InvariantCulture
+            ),
+        };
 }

@@ -892,7 +892,10 @@ public class FinancialFactsTools
             .ToList();
         if (operatingCashFlow)
         {
-            var cashFlow = OperatingCashFlowQuarterEvidence.Read(facts, conceptPriority.Keys.ToHashSet());
+            var cashFlow = OperatingCashFlowQuarterEvidence.Read(
+                facts,
+                conceptPriority.Keys.ToHashSet()
+            );
             withQuarters = [.. cashFlow.WithoutRefused(withQuarters), .. cashFlow.Replacements];
         }
         derived.UnionWith(withQuarters.Where(f => !filed.Contains(f)));

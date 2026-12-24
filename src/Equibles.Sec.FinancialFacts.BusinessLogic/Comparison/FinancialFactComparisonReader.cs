@@ -287,6 +287,15 @@ public class FinancialFactComparisonReader
                         conceptPriority.Keys.ToHashSet()
                     )
                 ).Facts;
+            // A second quarter that repeats its filing's half-year is withheld, as in GetFinancialFact
+            // (OperatingCashFlowQuarterEvidence). Only filed figures compare, so none is worked out for it.
+            facts = await OperatingCashFlowQuarterFacts.WithoutRefused(
+                _financialFactRepository,
+                stockIds,
+                conceptRefs,
+                period,
+                facts
+            );
             if (hostNetIncome.Count > 0)
                 facts =
                 [
