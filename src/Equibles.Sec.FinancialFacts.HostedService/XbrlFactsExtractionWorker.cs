@@ -343,6 +343,32 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     && r.Title.ToLower().Contains("right")
                 )
             )
+            // The filing behind a stored 12(b) row whose title stops at a split boundary, stands as bare
+            // "Depositary Shares", or leaves an unclosed parenthesis re-reads once to recover the full title.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.SplitTitleReplayVersion
+                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && d.AccessionNumber != null
+                && registrations.Any(r =>
+                    r.AccessionNumber != null
+                    && r.AccessionNumber == d.AccessionNumber
+                    && r.EquityIssuerId == d.EquityIssuerId
+                    && (
+                        r.Title.EndsWith(" of")
+                        || r.Title.EndsWith(" Of")
+                        || r.Title.EndsWith(" due")
+                        || r.Title.EndsWith(" Due")
+                        || r.Title.EndsWith(",")
+                        || r.Title.EndsWith(" per")
+                        || r.Title.EndsWith(" per sha")
+                        || r.Title.EndsWith(" Rate")
+                        || r.Title.EndsWith(" rate")
+                        || r.Title.ToLower() == "depositary shares"
+                        || r.Title.ToLower() == "depositary share"
+                        || (r.Title.Contains("(") && !r.Title.Contains(")"))
+                    )
+                )
+            )
             || checkpoints.Any(s =>
                 s.EquityIssuerId == d.EquityIssuerId
                 && s.CalendarEvidenceFingerprint != null

@@ -107,7 +107,13 @@ public class XbrlFactExtractionService
     // Version 19: a consolidated fact a report states at several precisions is stored at the most precise one
     // instead of being dropped (XbrlDuplicateFacts). The replay is every captured periodic financial report
     // again: which of them Company Facts leaves to this lane is not known without a probe per document.
-    public const int CurrentVersion = 19;
+    // Version 20: a cover's 12(b) title split across ix:continuation, trailing block text or untagged
+    // continuation rows is read in full. The replay is every filing behind a stored 12(b) row whose title
+    // stops at a split boundary (SplitTitleReplayVersion).
+    public const int CurrentVersion = 20;
+
+    /// <summary>The version the filings behind stored 12(b) rows with a split-truncated title were last re-read at.</summary>
+    public const int SplitTitleReplayVersion = 20;
 
     /// <summary>The version the filings behind stored 12(b) rows naming a right were last re-read at.</summary>
     public const int RightTitleReplayVersion = 18;

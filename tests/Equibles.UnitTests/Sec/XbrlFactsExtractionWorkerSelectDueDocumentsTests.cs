@@ -402,6 +402,126 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             .HaveCount(due ? 1 : 0);
     }
 
+    // A filing behind a stored 12(b) row whose title stopped at a split boundary, stands as bare
+    // "Depositary Shares", or leaves an unclosed parenthesis re-reads once below SplitTitleReplayVersion.
+    [Theory]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Depositary Shares, Each Representing a 1/125th Interest in a Share of",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Depositary Shares, Each Representing a 1/125th Interest in a Share Of",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "5.250% Senior Notes due",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "5.250% Senior Notes Due",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Depositary Shares,",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Common Stock, par value $0.01 per",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Common Stock, par value $1.00 per sha",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "2.676% Fixed/Floating Rate",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Depositary Shares",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "depositary share",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "6.75% Senior Notes due 2024 (",
+        true,
+        true
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Common Stock, par value $1.00 per share",
+        true,
+        false
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Depositary Shares (each representing 1/1,000th of Series A Preferred Stock)",
+        true,
+        false
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion - 1,
+        "Depositary Shares, Each Representing a 1/125th Interest in a Share of",
+        false,
+        false
+    )]
+    [InlineData(
+        XbrlFactExtractionService.SplitTitleReplayVersion,
+        "Depositary Shares, Each Representing a 1/125th Interest in a Share of",
+        true,
+        false
+    )]
+    public void SelectDueDocuments_FilingBehindAStoredSplitTitle_IsReplayed(
+        int version,
+        string title,
+        bool ofTheSameIssuer,
+        bool due
+    )
+    {
+        var document = Filing(version, "EightK", "2019-03-01");
+        document.AccessionNumber = "0001193125-19-000002";
+        var registration = new IssuerSecurityRegistration
+        {
+            EquityIssuerId = ofTheSameIssuer ? IssuerId : Guid.NewGuid(),
+            TradingSymbol = "WTFCN",
+            Title = title,
+            AccessionNumber = document.AccessionNumber,
+        };
+
+        XbrlFactsExtractionWorker
+            .SelectDueDocuments(
+                new[] { document }.AsQueryable(),
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+                new[] { registration }.AsQueryable()
+            )
+            .Should()
+            .HaveCount(due ? 1 : 0);
+    }
+
     private static Document Filing(int version, string form, string filed) =>
         new()
         {
