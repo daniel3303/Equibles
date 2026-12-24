@@ -120,12 +120,17 @@ public static class FilingVintage
     /// <summary>
     /// Whether the year changed its own figure or a filing in the current run recast the year before it.
     /// </summary>
-    public static bool ChangesBasis(IReadOnlyCollection<IFiledPeriod> versions, IFiledPeriod year) =>
-        ProofSince(versions, year).HasValue;
+    public static bool ChangesBasis(
+        IReadOnlyCollection<IFiledPeriod> versions,
+        IFiledPeriod year
+    ) => ProofSince(versions, year).HasValue;
 
     // Walk the annual value's current run back to its start. The newest actual recast of the prior year within
     // that run supersedes its start date, regardless of how many filings later repeat the same annual value.
-    private static DateOnly? ProofSince(IReadOnlyCollection<IFiledPeriod> versions, IFiledPeriod year)
+    private static DateOnly? ProofSince(
+        IReadOnlyCollection<IFiledPeriod> versions,
+        IFiledPeriod year
+    )
     {
         if (RecastsPriorYear(versions, year))
             return year.FiledDate;
