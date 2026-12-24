@@ -132,18 +132,21 @@ public class CusipHandoverVerdictServiceTests : IAsyncLifetime
         (await Verdicts()).Should().BeEmpty();
     }
 
-    // A stored "Common" says what a number was only once its own filing was read in full.
+    // A listing gets a verdict even when its class is unread. Aliases only get one on a conflict.
     [Theory]
-    [InlineData(BareCommonTitle.ReadInFullVersion, true)]
-    [InlineData(BareCommonTitle.ReadInFullVersion - 1, false)]
-    public async Task Refresh_CommonTitle_NamesTheClassOnlyWhenReadInFull(int version, bool named)
+    [InlineData(BareCommonTitle.ReadInFullVersion, "common (12b)")]
+    [InlineData(BareCommonTitle.ReadInFullVersion - 1, null)]
+    public async Task Refresh_CommonTitle_NamesTheClassOnlyWhenReadInFull(
+        int version,
+        string expectedClass
+    )
     {
         await Seed(archiveRead: true);
         await using (var context = _fixture.CreateDbContext())
         {
             var row = await context
                 .Set<IssuerSecurityRegistration>()
-                .SingleAsync(row => row.TradingSymbol == "RTS");
+                .SingleAsync(row => row.TradingSymbol == "OLDW");
             row.Title = "Common";
             context.Add(CoverFilingSeed.Create(_issuerId, row.AccessionNumber, version));
             await context.SaveChangesAsync();
@@ -151,8 +154,8 @@ public class CusipHandoverVerdictServiceTests : IAsyncLifetime
 
         await Refresh();
 
-        var oldClass = (await Verdicts()).Single(row => row.Cusip == RetiredCusip).OldClass ?? "";
-        oldClass.StartsWith("common").Should().Be(named);
+        var verdict = (await Verdicts()).Single(row => row.Cusip == WarrantCusip);
+        verdict.OldClass.Should().Be(expectedClass);
     }
 
     [Fact]
