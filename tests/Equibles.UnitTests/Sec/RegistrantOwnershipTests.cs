@@ -154,7 +154,7 @@ public class RegistrantOwnershipTests
         const string Cik = "<identifier scheme=\"http://www.sec.gov/CIK\">0001301236</identifier>";
         const string Period =
             "<period><startDate>2019-01-01</startDate><endDate>2019-12-31</endDate></period>";
-        const string Instance =
+        var instance =
             "<xbrl xmlns=\"http://www.xbrl.org/2003/instance\" xmlns:xbrldi=\"http://xbrl.org/2006/xbrldi\" "
             + "xmlns:dei=\"http://xbrl.sec.gov/dei/2019-01-31\">"
             + $"<context id=\"d\"><entity>{Cik}</entity>{Period}</context>"
@@ -166,7 +166,7 @@ public class RegistrantOwnershipTests
             + "<dei:EntityFileNumber contextRef=\"lp\">001-36091</dei:EntityFileNumber>"
             + "</xbrl>";
 
-        var registrants = new StandaloneXbrlParser().ParseRegistrants(Instance);
+        var registrants = new StandaloneXbrlParser().ParseRegistrants(instance);
 
         registrants.FilerCik.Should().Be("1301236");
         RegistrantOwnership
