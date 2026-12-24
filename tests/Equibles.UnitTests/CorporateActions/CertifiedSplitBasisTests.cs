@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 
@@ -5,6 +6,7 @@ namespace Equibles.UnitTests.CorporateActions;
 
 public class CertifiedSplitBasisTests
 {
+    private const string Ticker = "TEST";
     private static readonly Guid ListingId = Guid.NewGuid();
     private static readonly DateOnly Start = new(2021, 12, 23);
     private static readonly DateOnly End = new(2026, 12, 23);
@@ -129,6 +131,103 @@ public class CertifiedSplitBasisTests
         window.IsSplitLimited.Should().BeFalse();
     }
 
+    [Fact]
+    public void ChartWindow_EvidenceCoversPartOfTheWay_StartsAtTheSplit()
+    {
+        var window = CertifiedSplitBasis.ChartWindow(
+            Start,
+            End,
+            [Listed(Split(Newer, from: Newer.AddMonths(-6)))],
+            Ticker
+        );
+
+        window.Start.Should().Be(Newer);
+        window.SplitBoundaryDate.Should().Be(Newer);
+    }
+
+    [Fact]
+    public void ChartWindow_OlderSplitUnproven_CrossesOnlyTheNewerOne()
+    {
+        var older = Listed(Split(Older, from: Start));
+        older.PriceHistoryEvidence = StockSplitPriceHistoryEvidence.Unproven;
+
+        var window = CertifiedSplitBasis.ChartWindow(
+            Start,
+            End,
+            [older, Listed(Split(Newer, from: Older))],
+            Ticker
+        );
+
+        window.Start.Should().Be(Older);
+        window.SplitBoundaryDate.Should().Be(Older);
+    }
+
+    // The stamp of a small ratio says nothing about the closes, which a chart shows and a single figure hides.
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(StockSplitPriceHistoryEvidence.Continuous, false)]
+    public void RangeWindow_SmallRatioStampedRestated_NeedsEvidenceWhereAChartDoesNot(
+        StockSplitPriceHistoryEvidence? evidence,
+        bool splitLimited
+    )
+    {
+        var split = Listed(Split(Newer, from: Start));
+        split.Numerator = 3m;
+        split.Denominator = 2m;
+        split.PriceAdjustmentAppliedTime = Newer.AddDays(2).ToDateTime(TimeOnly.MinValue);
+        split.PriceHistoryEvidence = evidence;
+
+        var range = CertifiedSplitBasis.RangeWindow(Start, End, [split], Ticker);
+        var chart = CertifiedSplitBasis.ChartWindow(Start, End, [split], Ticker);
+
+        range.IsSplitLimited.Should().Be(splitLimited);
+        chart.IsSplitLimited.Should().BeFalse();
+    }
+
+    // Two listings under one symbol leave open whose closes the figure reads.
+    [Fact]
+    public void ChartWindow_SplitsOfTwoListingsOfTheSymbol_StartsAtTheNewestSplit()
+    {
+        var other = Listed(Split(Newer, from: Older));
+        other.EquityListingId = Guid.NewGuid();
+
+        var window = CertifiedSplitBasis.ChartWindow(
+            Start,
+            End,
+            [Listed(Split(Older, from: Start)), other],
+            Ticker
+        );
+
+        window.Start.Should().Be(Newer);
+    }
+
+    [Fact]
+    public void UnconfirmedRestatements_NamesEachSplitWithoutAProvenYearBeforeIt()
+    {
+        var proven = Listed(Split(Older, from: Start));
+        var halfAYear = Listed(Split(Newer, from: Newer.AddMonths(-6)));
+        var unjudged = Listed(Split(Newer.AddYears(1), from: Newer));
+        unjudged.PriceHistoryEvidence = null;
+
+        CertifiedSplitBasis
+            .UnconfirmedRestatements([proven, halfAYear, unjudged], Ticker)
+            .Should()
+            .Equal(halfAYear, unjudged);
+    }
+
+    [Fact]
+    public void UnconfirmedRestatements_ProvenSplitSoonAfterAnUnprovenOne_NamesOnlyTheUnproven()
+    {
+        var earlier = Newer.AddMonths(-3);
+        var unproven = Listed(Split(earlier, from: Start));
+        unproven.PriceHistoryEvidence = StockSplitPriceHistoryEvidence.Unproven;
+
+        CertifiedSplitBasis
+            .UnconfirmedRestatements([unproven, Listed(Split(Newer, from: earlier))], Ticker)
+            .Should()
+            .Equal(unproven);
+    }
+
     private static ComparablePriceWindow Window(params StockSplit[] splits) =>
         CertifiedSplitBasis.WindowOnEvidence(Start, End, splits, splits, ListingId);
 
@@ -144,4 +243,10 @@ public class CertifiedSplitBasisTests
             PriceHistoryEvidenceTo = End.AddDays(-7),
             PriceHistoryEvidenceTime = DateTime.UtcNow,
         };
+
+    private static StockSplit Listed(StockSplit split)
+    {
+        split.Listing = new EquityListing { Ticker = Ticker, MarketCountryCode = "US" };
+        return split;
+    }
 }

@@ -869,13 +869,15 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
 
     // SOXX read at its 52-week high after a split although its restated bars put it 27% below:
     // a split the split history confirms restated no longer shortens the range. A 3-for-2 is
-    // stamped without the boundary check, so it still does.
+    // stamped without the boundary check, so it still does until its closes are judged.
     [Theory]
-    [InlineData(1, 5, "| 30.00 | 20.00 |", false)]
-    [InlineData(3, 2, "| 25.00\\* | 20.00\\* |", true)]
-    public async Task GetLatestClosingPrices_SplitStampedRestatedForTheListing_CrossesOnlyAMaterialRatio(
+    [InlineData(1, 5, false, "| 30.00 | 20.00 |", false)]
+    [InlineData(3, 2, false, "| 25.00\\* | 20.00\\* |", true)]
+    [InlineData(3, 2, true, "| 30.00 | 20.00 |", false)]
+    public async Task GetLatestClosingPrices_SplitStampedRestatedForTheListing_CrossesAMaterialRatioOrJudgedCloses(
         int numerator,
         int denominator,
+        bool judgedContinuous,
         string rangeCells,
         bool splitLimited
     )
@@ -904,6 +906,14 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
                         0,
                         DateTimeKind.Utc
                     ),
+                    PriceHistoryEvidence = judgedContinuous
+                        ? StockSplitPriceHistoryEvidence.Continuous
+                        : null,
+                    PriceHistoryEvidenceFrom = judgedContinuous ? new DateOnly(2025, 8, 1) : null,
+                    PriceHistoryEvidenceTo = judgedContinuous ? new DateOnly(2026, 8, 7) : null,
+                    PriceHistoryEvidenceTime = judgedContinuous
+                        ? new DateTime(2026, 8, 8, 0, 0, 0, DateTimeKind.Utc)
+                        : null,
                 }
             );
         DbContext
