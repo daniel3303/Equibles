@@ -53,6 +53,7 @@ public class FinancialStatementTools
     private readonly IAnnualFinancialFactsReader _annualFactsReader;
     private readonly RevenueTotalsOptIn _revenueTotalsOptIn;
     private readonly InterimReportForms _interimReportForms;
+    private readonly AsFirstFiledRevenueQuarterOptIn _asFirstFiledRevenueOptIn;
     private readonly ILogger<FinancialStatementTools> _logger;
 
     public FinancialStatementTools(
@@ -70,9 +71,11 @@ public class FinancialStatementTools
         FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
         IAnnualFinancialFactsReader annualFactsReader = null,
         RevenueTotalsOptIn revenueTotalsOptIn = null,
-        InterimReportForms interimReportForms = null
+        InterimReportForms interimReportForms = null,
+        AsFirstFiledRevenueQuarterOptIn asFirstFiledRevenueOptIn = null
     )
     {
+        _asFirstFiledRevenueOptIn = asFirstFiledRevenueOptIn;
         _interimReportForms = interimReportForms ?? InterimReportForms.SixKOnly;
         _revenueTotalsOptIn = revenueTotalsOptIn;
         _annualFactsReader = annualFactsReader;
@@ -536,17 +539,37 @@ public class FinancialStatementTools
                 .Concat(halfYearFacts)
                 .ToList();
             if (deriveFourthQuarter)
+            {
+                HashSet<Guid> asFirstFiledConceptIds =
+                    _asFirstFiledRevenueOptIn == null
+                        ? []
+                        : statementLines
+                            .Where(line => BankTopLine.IsRevenue(line.Concepts))
+                            .SelectMany(line => line.Concepts)
+                            .Select(c => conceptIdByKey.GetValueOrDefault((c.Taxonomy, c.Tag)))
+                            .Where(id => id != Guid.Empty)
+                            .ToHashSet();
                 facts = StatementFourthQuarter.Append(
                     facts,
                     allEvidence,
                     revenueTotals.Read(
-                        await PriorYearVintages(knownFacts, stock, selectedYear, conceptIds)
+                        await FlowsStamped(knownFacts, stock, selectedYear - 1, conceptIds)
                     ),
                     statementLines,
                     conceptIdByKey,
                     rejectNegativeConceptIds,
-                    selectedYear
+                    selectedYear,
+                    asFirstFiledConceptIds,
+                    asFirstFiledConceptIds.Count == 0
+                        ? []
+                        : await FlowsStamped(
+                            knownFacts,
+                            stock,
+                            selectedYear + 1,
+                            asFirstFiledConceptIds
+                        )
                 );
+            }
         }
         // A derived operating-income quarter is only as precise as the spans it subtracts.
         var derivedOperatingIncomeRounding = StatementLineFacts.DerivedOperatingIncomeRounding(
@@ -806,16 +829,28 @@ public class FinancialStatementTools
         + "year less Q1 through Q3 for Q4. The filing date is the latest input date. Some lines may "
         + "be unavailable.";
 
+    // Starts as every worked-out quarter's basis does: readers tell one by that prefix.
+    private const string AsFirstFiledBasis = "Derived quarter (as first filed)";
+
+    private const string AsFirstFiledNote =
+        "As first filed: a later annual report restated the year but not its quarters. The figure is the "
+        + "year as its own annual report first stated it, less the first three quarters as they stood that "
+        + "day, so the four quarters need not add up to the restated year.";
+
+    private const string AsFirstFiledCardNote =
+        "Revenue as first filed comes from the year's own report and need not add up to a year restated later.";
+
     private const string DerivedHalfYearNote =
         "Derived half-year figures are the fiscal year less its first half. The filing date is the "
         + "latest input date. Some lines may be unavailable.";
 
-    // The same concepts' flows under the prior fiscal stamp: the prior year as first filed, which
-    // shows whether the annual report recast it (FilingVintage). A fact's fiscal stamp comes from the
+    // The same concepts' flows under one fiscal stamp. The prior year's as first filed show whether the
+    // annual report recast it (FilingVintage), the next year's whether a report that repeats this year
+    // is that year's own (FirstFiledFourthQuarter). A fact's fiscal stamp comes from the
     // period it measures, not the filing, so every later version of the year and of its quarters
     // (a next year's comparative) already sits in the year's own bucket. The consolidated accessor
     // applies the withheld-fact gates itself.
-    private static Task<List<FinancialFact>> PriorYearVintages(
+    private static Task<List<FinancialFact>> FlowsStamped(
         StatementFactRepository knownFacts,
         EquityIssuer stock,
         int fiscalYear,
@@ -824,7 +859,7 @@ public class FinancialStatementTools
         knownFacts
             .GetConsolidatedByIssuerId(stock.Id)
             .Where(f =>
-                f.FiscalYear == fiscalYear - 1
+                f.FiscalYear == fiscalYear
                 && conceptIds.Contains(f.FinancialConceptId)
                 && f.PeriodType == FactPeriodType.Duration
                 && f.PeriodEnd >= f.PeriodStart
@@ -979,6 +1014,7 @@ public class FinancialStatementTools
                 : anchoredStandIn != null ? anchoredStandIn.Basis
                 : derivedQuarter
                     ? fact.FiscalPeriod == SecFiscalPeriod.H2 ? "Derived half-year"
+                        : fact.AsFirstFiled ? AsFirstFiledBasis
                         : "Derived quarter"
                 : statedWithoutFiling ? ""
                 : "Reported";
@@ -1011,7 +1047,8 @@ public class FinancialStatementTools
                         filed,
                         WithImpairment: withImpairment,
                         StandInMarker: anchoredStandIn?.Marker,
-                        DocumentId: documentId
+                        DocumentId: documentId,
+                        AsFirstFiled: fact.AsFirstFiled
                     )
                 )
             );
@@ -1112,6 +1149,9 @@ public class FinancialStatementTools
                 "All flow rows span one discrete quarter. " + DerivedQuarterNote,
                 DerivedQuarterNote
             );
+
+        if (lines.Any(line => line.Fact.AsFirstFiled))
+            Note(AsFirstFiledNote, AsFirstFiledCardNote);
 
         // Each line independently takes its latest restatement, so one
         // statement can mix filing vintages — flag it so a partially restated

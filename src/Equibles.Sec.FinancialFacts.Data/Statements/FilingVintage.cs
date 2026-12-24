@@ -236,12 +236,15 @@ public static class FilingVintage
     // A figure restated within rounding is the same figure: two tenths of a percent, or half a cent
     // a share, that of both figures where a split between their filings leaves them rounded apart.
     private static bool Agree(IFiledPeriod left, IFiledPeriod right) =>
-        Math.Abs(left.Value - right.Value)
-        <= Math.Max(
-            0.002m * Math.Max(Math.Abs(left.Value), Math.Abs(right.Value)),
-            1.02m
-                * (left.Rounding == right.Rounding ? left.Rounding : left.Rounding + right.Rounding)
+        Agree(
+            left.Value,
+            right.Value,
+            left.Rounding == right.Rounding ? left.Rounding : left.Rounding + right.Rounding
         );
+
+    internal static bool Agree(decimal left, decimal right, decimal rounding = 0.005m) =>
+        Math.Abs(left - right)
+        <= Math.Max(0.002m * Math.Max(Math.Abs(left), Math.Abs(right)), 1.02m * rounding);
 
     private static bool SamePeriod(IFiledPeriod left, IFiledPeriod right) =>
         left.PeriodStart == right.PeriodStart && left.PeriodEnd == right.PeriodEnd;

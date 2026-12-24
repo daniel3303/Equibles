@@ -1,0 +1,295 @@
+using Equibles.CommonStocks.Data;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.CorporateActions.Data;
+using Equibles.CorporateActions.Repositories;
+using Equibles.Data;
+using Equibles.Mcp;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.Mcp.Captures;
+using Equibles.Sec.FinancialFacts.Mcp.Tools;
+using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.TestSupport;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Equibles.UnitTests.Sec;
+
+/// <summary>
+/// The two readers over a company whose 2024 report restates fiscal 2023 from 100M to 90M, revenue and
+/// cost alike, and leaves its quarters of 20M, 25M and 25M as filed.
+/// </summary>
+public sealed class AsFirstFiledRevenueReadersTests : IDisposable
+{
+    private const string Marked = "$30,000,000 (derived, as first filed)";
+
+    private readonly EquiblesFinancialDbContext _db = NewDb();
+    private readonly FinancialConcept _revenue = Concept("Revenues");
+    private readonly FinancialConcept _cost = Concept("CostOfRevenue");
+
+    public void Dispose() => _db.Dispose();
+
+    [Fact]
+    public async Task Series_ARestatedYear_ShowsTheQuarterFirstFiledOnlyWhenOptedIn()
+    {
+        await SeedRestatedYear();
+
+        var today = await Facts(optedIn: false).GetFinancialFact("MOVE", "revenue");
+        using var captured = McpResultCapture.Begin();
+        var asked = await Facts(optedIn: true).GetFinancialFact("MOVE", "revenue");
+
+        today.Should().NotContain("as first filed").And.NotContain("| 2023 | Q4 |");
+        asked.Should().Contain($"| 2023-10-01 | 2023-12-31 | 2023 | Q4 | {Marked} | USD |");
+        asked.Should().Contain("| 2023-01-01 | 2023-12-31 | 2023 | FY | $90,000,000 |");
+        asked.Should().Contain("need not add up to a restated year");
+        // 2024's quarter comes from 110M, and the report that states it puts 2023 at 90M, not 100M.
+        captured
+            .Get<FinancialFactHistoryCapture>()
+            .Rows.Where(row => row.Period == SecFiscalPeriod.Q4)
+            .Select(row => (row.FiscalYear, row.AsFirstFiled, row.YearChangeRefusal))
+            .Should()
+            .Equal(
+                (2024, false, ChangeRefusal.FourthQuarterAsFirstFiled),
+                (2023, true, (ChangeRefusal?)null)
+            );
+    }
+
+    // Filed figures only, and every other line, read as they did.
+    [Theory]
+    [InlineData("revenue", true, null)]
+    [InlineData("revenue", false, "10-K")]
+    [InlineData("cost-of-revenue", false, null)]
+    public async Task Series_AnotherReadingOrLine_IsTheSameEitherWay(
+        string concept,
+        bool original,
+        string form
+    )
+    {
+        await SeedRestatedYear();
+
+        var asked = await Facts(optedIn: true)
+            .GetFinancialFact("MOVE", concept, form: form, asOriginallyReported: original);
+
+        asked.Should().Contain("| 2023-01-01 | 2023-12-31 | 2023 | FY |");
+        asked
+            .Should()
+            .Be(
+                await Facts(optedIn: false)
+                    .GetFinancialFact("MOVE", concept, form: form, asOriginallyReported: original)
+            );
+    }
+
+    // A company with half-years only: its second half stays the shown year less the first.
+    [Fact]
+    public async Task Series_AHalfYearlyCompany_KeepsItsSecondHalf()
+    {
+        var issuer = Issuer("HALF");
+        foreach (var year in new[] { 2023, 2024 })
+            Fact(
+                issuer,
+                _revenue,
+                45m,
+                $"{year}-01-01",
+                $"{year}-06-30",
+                SecFiscalPeriod.Q2,
+                $"{year}-08-10",
+                DocumentType.SixK
+            );
+        Year(issuer, _revenue, 100m, 2023, "2024-03-20", DocumentType.TwentyF);
+        Year(issuer, _revenue, 90m, 2023, "2025-03-20", DocumentType.TwentyF);
+        Year(issuer, _revenue, 110m, 2024, "2025-03-20", DocumentType.TwentyF);
+        await _db.SaveChangesAsync();
+
+        var asked = await Facts(optedIn: true).GetFinancialFact("HALF", "revenue");
+
+        asked.Should().Contain("| 2024 | H2 | $65,000,000 (derived) |");
+        asked.Should().Be(await Facts(optedIn: false).GetFinancialFact("HALF", "revenue"));
+    }
+
+    [Fact]
+    public async Task Statement_ARestatedYear_SaysTheBasisOfTheRevenueLineAlone()
+    {
+        await SeedRestatedYear();
+
+        var today = await Statements(optedIn: false)
+            .GetFinancialStatement("MOVE", "income", 2023, "Q4");
+        using var captured = McpResultCapture.Begin();
+        var asked = await Statements(optedIn: true)
+            .GetFinancialStatement("MOVE", "income", 2023, "Q4");
+
+        today.Should().NotContain("$30,000,000");
+        asked.Should().Contain("$30,000,000").And.Contain("Derived quarter (as first filed)");
+        asked.Should().Contain("need not add up to the restated year");
+        captured
+            .Get<FinancialStatementCapture>()
+            .Lines.Should()
+            .ContainSingle()
+            .Which.Basis.Should()
+            .Be("Derived quarter (as first filed)");
+    }
+
+    // The next year's figure alone, under the next stamp, shows the only report to be a later one's.
+    [Fact]
+    public async Task Statement_TheYearsOwnReportIsNotOnRecord_WithholdsTheLine()
+    {
+        var issuer = Issuer("LATE");
+        SeedQuarters(issuer, _revenue, 2023);
+        Year(issuer, _revenue, 100m, 2023, "2025-02-14");
+        Year(issuer, _revenue, 110m, 2024, "2025-02-14");
+        Year(issuer, _revenue, 90m, 2023, "2026-02-14");
+        await _db.SaveChangesAsync();
+
+        (await Statements(optedIn: true).GetFinancialStatement("LATE", "income", 2023, "Q4"))
+            .Should()
+            .NotContain("as first filed");
+    }
+
+    private async Task SeedRestatedYear()
+    {
+        var issuer = Issuer("MOVE");
+        foreach (var concept in new[] { _revenue, _cost })
+        {
+            foreach (var year in new[] { 2023, 2024 })
+                SeedQuarters(issuer, concept, year);
+            Year(issuer, concept, 100m, 2023, "2024-02-14");
+            Year(issuer, concept, 90m, 2023, "2025-02-14");
+            Year(issuer, concept, 110m, 2024, "2025-02-14");
+        }
+        await _db.SaveChangesAsync();
+    }
+
+    private void SeedQuarters(EquityIssuer issuer, FinancialConcept concept, int year)
+    {
+        foreach (
+            var (value, start, end, period, filed) in new[]
+            {
+                (20m, "01-01", "03-31", SecFiscalPeriod.Q1, "05-08"),
+                (25m, "04-01", "06-30", SecFiscalPeriod.Q2, "08-08"),
+                (25m, "07-01", "09-30", SecFiscalPeriod.Q3, "11-07"),
+            }
+        )
+        {
+            Fact(
+                issuer,
+                concept,
+                value,
+                $"{year}-{start}",
+                $"{year}-{end}",
+                period,
+                $"{year}-{filed}",
+                DocumentType.TenQ
+            );
+        }
+    }
+
+    private void Year(
+        EquityIssuer issuer,
+        FinancialConcept concept,
+        decimal millions,
+        int year,
+        string filed,
+        DocumentType form = null
+    ) =>
+        Fact(
+            issuer,
+            concept,
+            millions,
+            $"{year}-01-01",
+            $"{year}-12-31",
+            SecFiscalPeriod.FullYear,
+            filed,
+            form ?? DocumentType.TenK
+        );
+
+    private void Fact(
+        EquityIssuer issuer,
+        FinancialConcept concept,
+        decimal millions,
+        string start,
+        string end,
+        SecFiscalPeriod period,
+        string filed,
+        DocumentType form
+    ) =>
+        _db.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = issuer.Id,
+                FinancialConcept = concept,
+                Unit = "USD",
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = DateOnly.Parse(start),
+                PeriodEnd = DateOnly.Parse(end),
+                Value = millions * 1_000_000m,
+                FiscalYear = DateOnly.Parse(end).Year,
+                FiscalPeriod = period,
+                Form = form,
+                FiledDate = DateOnly.Parse(filed),
+                AccessionNumber = $"{issuer.Cik}-{filed}",
+                DimensionsKey = "",
+            }
+        );
+
+    private FinancialFactsTools Facts(bool optedIn) =>
+        new(
+            new StatementFactRepository(_db),
+            new FinancialConceptRepository(_db),
+            new EquityIssuerRepository(_db),
+            new StockSplitRepository(_db),
+            null,
+            NullLogger<FinancialFactsTools>.Instance,
+            asFirstFiledRevenueOptIn: optedIn ? new AsFirstFiledRevenueQuarterOptIn() : null
+        );
+
+    private FinancialStatementTools Statements(bool optedIn) =>
+        new(
+            new StatementFactRepository(_db),
+            new FinancialConceptRepository(_db),
+            new EquityIssuerRepository(_db),
+            new StockSplitRepository(_db),
+            null,
+            NullLogger<FinancialStatementTools>.Instance,
+            asFirstFiledRevenueOptIn: optedIn ? new AsFirstFiledRevenueQuarterOptIn() : null
+        );
+
+    private EquityIssuer Issuer(string ticker)
+    {
+        var issuer = EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: ticker,
+            Name: ticker + " Company",
+            Cik: ticker
+        );
+        _db.Add(issuer);
+        return issuer;
+    }
+
+    private static FinancialConcept Concept(string tag) =>
+        new()
+        {
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = tag,
+            Label = tag,
+        };
+
+    private static EquiblesFinancialDbContext NewDb()
+    {
+        var db = new EquiblesFinancialDbContext(
+            new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
+                .UseInMemoryDatabase(Guid.NewGuid().ToString())
+                .Options,
+            new IModuleConfiguration[]
+            {
+                new CommonStocksModuleConfiguration(),
+                new CorporateActionsModuleConfiguration(),
+                new FinancialFactsTestModuleConfiguration(),
+            }
+        );
+        db.Database.EnsureCreated();
+        return db;
+    }
+}
