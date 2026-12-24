@@ -677,6 +677,40 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
     }
 
     [Fact]
+    public async Task ACandidateOfTheRetiredIssuerIsDroppedAndTheSurvivorKeepsItsOwn()
+    {
+        var retired = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "OLD", Name: "Old");
+        var survivor = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "NEW", Name: "New");
+        CusipHandoverCandidate Candidate(EquityIssuer issuer, string cusip) =>
+            new()
+            {
+                EquityIssuerId = issuer.Id,
+                Cusip = cusip,
+                Symbol = "OLD",
+            };
+        var kept = Candidate(survivor, "000001100");
+        DbContext.AddRange(
+            retired,
+            survivor,
+            kept,
+            Candidate(retired, "000001100"),
+            Candidate(retired, "000002100")
+        );
+        await DbContext.SaveChangesAsync();
+        var evidence = await Evidence();
+
+        var report = await Manager().Merge(Request(retired.Id, survivor.Id, evidence.Id));
+
+        report.Refusals.Should().BeEmpty();
+        // The next pass offers the survivor whatever its merged evidence leads to.
+        (await DbContext.Set<CusipHandoverCandidate>().AsNoTracking().ToListAsync())
+            .Should()
+            .ContainSingle()
+            .Which.Id.Should()
+            .Be(kept.Id);
+    }
+
+    [Fact]
     public async Task ARetiredQuarterBookIsDroppedAndTheSurvivorsIsBuiltFromTheMovedPositions()
     {
         var quarter = new DateOnly(2026, 6, 30);
