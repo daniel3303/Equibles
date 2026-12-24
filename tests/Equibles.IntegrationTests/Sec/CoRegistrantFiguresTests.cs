@@ -194,7 +194,8 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
         var (parent, subsidiary) = await SeedCompanies(ListedSecurityType.CommonShares);
         await Extract(await SeedCopy(parent));
         var response = ParentFigures();
-        response.Facts["us-gaap"]["Assets"].Units["USD"].Add(
+        var assets = response.Facts["us-gaap"]["Assets"];
+        assets.Units["USD"].Add(
             new CompanyFactValue
             {
                 End = ReportDate.AddMonths(-3),

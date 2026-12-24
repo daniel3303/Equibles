@@ -23,12 +23,12 @@ internal sealed class CompanyFactsOwnership(IServiceScopeFactory scopeFactory)
         .. XbrlFactExtractionService.DomesticPeriodicForms.Select(form => form.DisplayName),
     ];
 
+    internal sealed record DatedAccession(DateOnly Filed, string Accession);
+
     /// <summary>
     /// The accessions whose Company Facts rows this import may not store: <paramref name="Refused"/> ones are another
     /// company's figures, <paramref name="Waiting"/> ones are shared filings whose cover does not settle it yet.
     /// </summary>
-    internal sealed record DatedAccession(DateOnly Filed, string Accession);
-
     internal sealed record Verdict(
         HashSet<string> Refused,
         HashSet<string> Waiting,
