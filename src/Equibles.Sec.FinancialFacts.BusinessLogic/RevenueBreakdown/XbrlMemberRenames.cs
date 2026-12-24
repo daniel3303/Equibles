@@ -151,8 +151,11 @@ public static class XbrlMemberRenames
             {
                 continue;
             }
+            // Not a Join: it skips null keys, and an unknown basis compares with an unknown one.
             var sameBasis = stated
-                .Join(others, x => x.Basis, y => y.Basis, (x, y) => (x.Value, Other: y.Value))
+                .SelectMany(x =>
+                    others.Where(y => y.Basis == x.Basis).Select(y => (x.Value, Other: y.Value))
+                )
                 .ToList();
             if (sameBasis.Exists(pair => pair.Value != pair.Other))
             {
