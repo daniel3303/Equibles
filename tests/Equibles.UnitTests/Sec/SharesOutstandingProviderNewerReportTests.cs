@@ -18,6 +18,7 @@ namespace Equibles.UnitTests.Sec;
 // same shares.
 public class SharesOutstandingProviderNewerReportTests
 {
+    private const string CommonStock = "us-gaap:CommonStockMember";
     private const string ClassA = "us-gaap:CommonClassAMember";
     private const string ClassB = "us-gaap:CommonClassBMember";
     private static readonly DateOnly June = new(2026, 6, 30);
@@ -53,6 +54,183 @@ public class SharesOutstandingProviderNewerReportTests
         filer.Report(September, filed: new(2026, 10, 30), cover: null, sheet: 374_888_000);
 
         (await filer.Evidence()).Shares.Should().Be(374_888_000);
+    }
+
+    // Company Facts brings a report's sheet before the report itself is read, and a report the reader never saw, or
+    // passed over for its size, may state a cover count nobody stored.
+    [Theory]
+    [InlineData(XbrlFilingRead.CoverCountVersion - 1, 5_000_000L)]
+    [InlineData(XbrlFilingRead.CoverCountVersion, XbrlFilingRead.MaxParseableEnvelopeBytes + 1)]
+    [InlineData(null, null)]
+    public async Task AReportWhoseCoverWasNotRead_ReplacesNothing(int? version, long? size)
+    {
+        await using var filer = new Filer();
+        filer.Report(June, filed: new(2026, 8, 13), cover: 570_552_341, sheet: 529_838_610);
+        filer.ReadAs(version, size);
+        filer.Report(September, filed: new(2026, 11, 12), cover: null, sheet: 590_159_870);
+
+        (await filer.Evidence()).Shares.Should().Be(570_552_341);
+    }
+
+    // BlackRock and Expedia state their covers by class and leave one class out of the sheet's single number.
+    [Theory]
+    [InlineData(154_996_807, 154_869_259, 7_606_927, 154_606_029, 154_423_421, 7_606_927)]
+    [InlineData(114_473_000, 114_495_891, 5_523_452, 113_122_000, 113_050_852, 5_523_452)]
+    public async Task ACoverByClass_IsNeverReplacedByASheetThatLeavesAClassOut(
+        long juneSheet,
+        long juneCommon,
+        long juneOther,
+        long sheet,
+        long common,
+        long other
+    )
+    {
+        var filed = new DateOnly(2026, 11, 5);
+        (string, long)[] cover = [(CommonStock, common), (ClassB, other)];
+
+        // The import first: the sheet alone, then the cover once the filing is read.
+        await using var imported = FilerWithJuneByClass();
+        imported.ReadAs(version: 0);
+        imported.Report(September, filed, cover: null, sheet);
+        (await imported.Evidence()).Shares.Should().Be(juneCommon + juneOther);
+        imported.ReadAs(XbrlFilingRead.CoverCountVersion);
+        imported.ClassReport(September, filed, coverAsOf: new(2026, 10, 31), cover, sheet: []);
+        (await imported.Evidence()).Shares.Should().Be(common + other);
+
+        // The filing first: the cover, then the sheet the import adds.
+        await using var read = FilerWithJuneByClass();
+        read.ClassReport(September, filed, coverAsOf: new(2026, 10, 31), cover, sheet: []);
+        (await read.Evidence()).Shares.Should().Be(common + other);
+        read.Report(September, filed, cover: null, sheet);
+        (await read.Evidence()).Shares.Should().Be(common + other);
+
+        // Read, and its cover states nothing usable: the sheet still counts one class fewer.
+        await using var silent = FilerWithJuneByClass();
+        silent.Report(September, filed, cover: null, sheet);
+        (await silent.Evidence()).Shares.Should().Be(juneCommon + juneOther);
+
+        Filer FilerWithJuneByClass()
+        {
+            var filer = new Filer();
+            var juneFiled = new DateOnly(2026, 8, 6);
+            filer.ClassReport(
+                June,
+                juneFiled,
+                coverAsOf: new(2026, 7, 31),
+                cover: [(CommonStock, juneCommon), (ClassB, juneOther)],
+                sheet: []
+            );
+            filer.Report(June, juneFiled, cover: null, juneSheet);
+            return filer;
+        }
+    }
+
+    // A cover whose classes stand at different days gives no total, but it was stated: the sheet does not stand in for it.
+    [Fact]
+    public async Task AReportWhoseCoverCountCannotBeSummed_ReplacesNothing()
+    {
+        await using var filer = new Filer();
+        filer.Report(June, filed: new(2026, 8, 6), cover: 334_651_000, sheet: 335_291_000);
+        var filed = new DateOnly(2026, 11, 4);
+        filer.ClassReport(September, filed, new(2026, 10, 30), [(ClassA, 301_258_000)], sheet: []);
+        filer.ClassReport(September, filed, new(2026, 10, 15), [(ClassB, 30_064_000)], sheet: []);
+        filer.Report(September, filed, cover: null, sheet: 331_322_000);
+
+        (await filer.Evidence()).Shares.Should().Be(334_651_000);
+    }
+
+    // AppLovin's single sheet number holds both classes of its cover.
+    [Fact]
+    public async Task ASheetThatAgreesWithTheClassesOfItsCover_ReplacesTheirSum()
+    {
+        await using var filer = new Filer();
+        filer.ClassReport(
+            June,
+            filed: new(2026, 8, 5),
+            coverAsOf: new(2026, 7, 30),
+            cover: [(ClassA, 304_443_000), (ClassB, 30_208_000)],
+            sheet: []
+        );
+        filer.Report(June, filed: new(2026, 8, 5), cover: null, sheet: 335_291_000);
+        filer.Report(September, filed: new(2026, 11, 4), cover: null, sheet: 331_322_000);
+
+        (await filer.Evidence()).Shares.Should().Be(331_322_000);
+    }
+
+    // Shares issued between a sheet and its cover part them by more than a missing class could, yet none is missing.
+    [Fact]
+    public async Task ASheetOfTheVeryClassesOfTheCover_ReplacesTheirSum()
+    {
+        await using var filer = new Filer();
+        filer.ClassReport(
+            June,
+            filed: new(2026, 8, 5),
+            coverAsOf: new(2026, 7, 29),
+            cover: [(ClassA, 227_375_179), (ClassB, 23_638_426)],
+            sheet: [(ClassA, 221_182_306), (ClassB, 23_638_426)]
+        );
+        filer.ClassReport(
+            September,
+            filed: new(2026, 11, 9),
+            coverAsOf: default,
+            cover: [],
+            sheet: [(ClassA, 228_238_382), (ClassB, 23_638_426)]
+        );
+
+        (await filer.Evidence()).Shares.Should().Be(228_238_382 + 23_638_426);
+    }
+
+    // The covers of Zeta, Kiniksa and GigaCloud list their classes and the total of them; only the cover's day is made
+    // impossible here.
+    [Theory]
+    [InlineData(
+        "us-gaap:CommonClassAMember 231820551, us-gaap:CommonClassBMember 23638426, "
+            + "zeta:CommonClassAAndCommonClassBMember 255458977",
+        "us-gaap:CommonClassAMember 228238382, us-gaap:CommonClassBMember 23638426",
+        251_876_808
+    )]
+    [InlineData(
+        "us-gaap:CommonClassAMember 48836965, us-gaap:CommonClassBMember 895158, knsa:CommonClassA1Member 12781964, "
+            + "knsa:CommonClassB1Member 16057618, us-gaap:CommonStockMember 78571705",
+        "us-gaap:CommonClassAMember 48748820, us-gaap:CommonClassBMember 895158, knsa:CommonClassA1Member 12781964, "
+            + "knsa:CommonClassB1Member 16057618",
+        78_483_560
+    )]
+    [InlineData(
+        "us-gaap:CommonClassAMember 29167292, us-gaap:CommonClassBMember 6456732, us-gaap:CommonStockMember 35624024",
+        "us-gaap:CommonClassAMember 29255152, us-gaap:CommonClassBMember 6456732",
+        35_711_884
+    )]
+    // The same cover beside a sheet that tags Class A alone.
+    [InlineData(
+        "us-gaap:CommonClassAMember 29167292, us-gaap:CommonClassBMember 6456732, us-gaap:CommonStockMember 35624024",
+        "us-gaap:CommonClassAMember 29255152",
+        35_711_884
+    )]
+    public async Task ACoverThatListsItsTotalBesideItsClasses_CountsThemOnce(
+        string cover,
+        string sheet,
+        long expected
+    )
+    {
+        await using var filer = new Filer();
+        filer.Report(June, filed: new(2026, 8, 6), cover: expected * 98 / 100, sheet: null);
+        filer.ClassReport(
+            September,
+            filed: new(2026, 11, 9),
+            coverAsOf: new(2026, 9, 2),
+            Counts(cover),
+            Counts(sheet)
+        );
+
+        (await filer.Evidence()).Shares.Should().Be(expected);
+
+        static (string, long)[] Counts(string counts) =>
+            counts
+                .Split(", ")
+                .Select(count => count.Split(' '))
+                .Select(count => (count[0], long.Parse(count[1])))
+                .ToArray();
     }
 
     [Fact]
@@ -269,6 +447,15 @@ public class SharesOutstandingProviderNewerReportTests
                 Name: "A filer"
             );
 
+        private int? _version = XbrlFilingRead.CoverCountVersion;
+        private long? _size = 5_000_000;
+
+        private readonly Dictionary<DateOnly, Document> _documents = [];
+
+        // How far the reader got with the reports added from here on; without a version no document is stored.
+        public void ReadAs(int? version, long? size = 5_000_000) =>
+            (_version, _size) = (version, size);
+
         public void Report(
             DateOnly period,
             DateOnly filed,
@@ -347,13 +534,7 @@ public class SharesOutstandingProviderNewerReportTests
                 {
                     EquityIssuerId = Issuer.Id,
                     FinancialConceptId = concept.Id,
-                    Document = new Document
-                    {
-                        EquityIssuerId = Issuer.Id,
-                        DocumentType = form ?? DocumentType.TenQ,
-                        ReportingForDate = period,
-                        ReportingDate = filed,
-                    },
+                    Document = _version == null ? null : Filing(period, filed, form),
                     Unit = "shares",
                     PeriodType = FactPeriodType.Instant,
                     PeriodStart = asOf,
@@ -368,5 +549,20 @@ public class SharesOutstandingProviderNewerReportTests
                     Value = value,
                 }
             );
+
+        private Document Filing(DateOnly period, DateOnly filed, DocumentType form)
+        {
+            if (!_documents.TryGetValue(filed, out var document))
+                _documents[filed] = document = new Document
+                {
+                    EquityIssuerId = Issuer.Id,
+                    DocumentType = form ?? DocumentType.TenQ,
+                    ReportingForDate = period,
+                    ReportingDate = filed,
+                };
+            document.XbrlFactsVersion = _version.Value;
+            document.XbrlUncompressedSize = _size;
+            return document;
+        }
     }
 }

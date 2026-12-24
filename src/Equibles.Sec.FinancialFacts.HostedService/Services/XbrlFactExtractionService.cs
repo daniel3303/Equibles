@@ -120,7 +120,7 @@ public class XbrlFactExtractionService
     public const int CurrentVersion = 21;
 
     /// <summary>The version the 10-Q/10-K filings without a stored cover-page share count were last re-read at.</summary>
-    public const int CoverCountReplayVersion = 21;
+    public const int CoverCountReplayVersion = XbrlFilingRead.CoverCountVersion;
 
     /// <summary>The version the filings behind stored 12(b) rows with a split-truncated title were last re-read at.</summary>
     public const int SplitTitleReplayVersion = 20;
@@ -226,7 +226,7 @@ public class XbrlFactExtractionService
     /// so it is only revisited on a version bump, where the guard re-skips it
     /// before any content is loaded.
     /// </summary>
-    internal const long MaxParseableEnvelopeBytes = 50 * 1024 * 1024;
+    internal const long MaxParseableEnvelopeBytes = XbrlFilingRead.MaxParseableEnvelopeBytes;
 
     // Column limits the parsed values must fit (FinancialFact.Unit,
     // FinancialDimensionSetMember.Axis/Member). Facts that exceed them are skipped
