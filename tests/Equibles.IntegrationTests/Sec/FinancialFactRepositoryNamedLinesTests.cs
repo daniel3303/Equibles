@@ -144,7 +144,7 @@ public class FinancialFactRepositoryNamedLinesTests(ParadeDbFixture fixture)
         }
         await DbContext.SaveChangesAsync();
         var lines = await new FinancialConceptRepository(DbContext).Resolve(
-            [FactTaxonomy.UsGaap, FactTaxonomy.IfrsFull],
+            concepts.Select(concept => concept.Taxonomy).Distinct().ToList(),
             concepts.Select(concept => concept.Tag).Distinct().ToList()
         );
         return (issuer.Id, lines);
