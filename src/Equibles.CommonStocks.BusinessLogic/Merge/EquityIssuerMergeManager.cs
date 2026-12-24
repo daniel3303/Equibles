@@ -225,6 +225,12 @@ public class EquityIssuerMergeManager
             .ToList();
         foreach (var reference in references)
             await rekeyer.Rekey(reference, retiredId, survivorId, cancellationToken);
+        await rekeyer.ReplaceInList(
+            new EquityColumnReference("HoldingsCusipRescan", "AffectedIssuerIds"),
+            retiredId,
+            survivorId,
+            cancellationToken
+        );
         if (!report.IsClean)
             return;
         await rekeyer.Reattach(survivorId, cancellationToken);
@@ -291,7 +297,8 @@ public class EquityIssuerMergeManager
     // listing takes the live directory designation and the retired listing's current identity (venue,
     // verification), and a retired security emptied by the folds passes its identity (ISIN, CUSIP,
     // registration, source identifiers) to the security that absorbed its listings, the predecessor's
-    // CUSIP staying resolvable as an alias.
+    // CUSIP staying resolvable as an alias. Second lines decide nothing here: they follow their security
+    // with their own rows and prices.
     private async Task FoldListings(
         EquityIssuer retired,
         EquityIssuer survivor,
@@ -344,8 +351,10 @@ public class EquityIssuerMergeManager
         var absorbed = new List<(EquitySecurity From, EquitySecurity To)>();
         foreach (
             var security in retired.Securities.Where(security =>
-                security.Listings.Count > 0
-                && security.Listings.All(listing => folds.Any(fold => fold.From.Id == listing.Id))
+                security.Listings.Any(listing => !listing.IsSecondLine)
+                && security
+                    .Listings.Where(listing => !listing.IsSecondLine)
+                    .All(listing => folds.Any(fold => fold.From.Id == listing.Id))
             )
         )
         {
@@ -434,21 +443,43 @@ public class EquityIssuerMergeManager
                 $"UPDATE \"EquitySecuritySourceIdentifier\" SET \"EquitySecurityId\" = {to.Id} WHERE \"EquitySecurityId\" = {from.Id}",
                 cancellationToken
             );
+            // The retired security's aliases follow it, or the delete would clear which share they named.
+            await _context.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE \"EquityIssuerCusipAlias\" SET \"EquitySecurityId\" = {to.Id} WHERE \"EquitySecurityId\" = {from.Id}",
+                cancellationToken
+            );
+            var secondLines = from
+                .Listings.Where(listing => listing.IsSecondLine)
+                .Select(listing => listing.Id)
+                .ToList();
+            if (secondLines.Count > 0)
+                await new EquityListingRepository(_context).MoveToSecurity(
+                    secondLines,
+                    to.Id,
+                    cancellationToken
+                );
             // Deleted first, so the unique ISIN is free for the security that continues.
             await _context.Database.ExecuteSqlInterpolatedAsync(
                 $"DELETE FROM \"EquitySecurity\" WHERE \"Id\" = {from.Id}",
                 cancellationToken
             );
             if (from.Cusip != null && to.Cusip != null && from.Cusip != to.Cusip)
+            {
                 // Filings cite the retired CUSIP for quarters after a change, so it stays resolvable.
+                var settled = (
+                    await _issuers.GetCusipSettlementDates([to.Cusip], cancellationToken)
+                ).GetValueOrDefault(to.Cusip);
                 await _context.Database.ExecuteSqlInterpolatedAsync(
                     $"""
-                    INSERT INTO "EquityIssuerCusipAlias" ("Id", "EquityIssuerId", "Cusip", "CreationTime")
-                    VALUES ({Guid.NewGuid()}, {survivor.Id}, {to.Cusip}, {DateTime.UtcNow})
+                    INSERT INTO "EquityIssuerCusipAlias"
+                        ("Id", "EquityIssuerId", "Cusip", "CreationTime", "EquitySecurityId", "FirstSettledOn", "LastSettledOn")
+                    VALUES ({Guid.NewGuid()}, {survivor.Id}, {to.Cusip}, {DateTime.UtcNow}, {to.Id},
+                        {settled?.FirstSettledOn}, {settled?.LastSettledOn})
                     ON CONFLICT ("Cusip") DO NOTHING
                     """,
                     cancellationToken
                 );
+            }
             if (from.Cusip != null)
                 await _context.Database.ExecuteSqlInterpolatedAsync(
                     $"DELETE FROM \"EquityIssuerCusipAlias\" WHERE \"EquityIssuerId\" = {survivor.Id} AND \"Cusip\" = {from.Cusip}",

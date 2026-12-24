@@ -19,6 +19,7 @@ using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.Prices.Data.Models;
 using Equibles.Prices.Repositories;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
@@ -58,6 +59,7 @@ public class StockTabService
     private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
     private readonly FinancialConceptCalculationRepository _financialConceptCalculationRepository;
     private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
+    private readonly RevenueTotalsOptIn _revenueTotalsOptIn;
     private readonly IReadOnlyList<IStandInFactSource> _standInSources;
 
     // Data before the configured sync floor is partial — the scrapers only
@@ -106,9 +108,11 @@ public class StockTabService
         FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
         IEnumerable<IStandInFactSource> standInSources = null,
         ReportedFinancialStatementRepository reportedStatementRepository = null,
-        FinancialConceptCalculationRepository financialConceptCalculationRepository = null
+        FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
+        RevenueTotalsOptIn revenueTotalsOptIn = null
     )
     {
+        _revenueTotalsOptIn = revenueTotalsOptIn;
         _reportedStatementRepository = reportedStatementRepository;
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
         _financialConceptCalculationRepository = financialConceptCalculationRepository;
@@ -891,6 +895,17 @@ public class StockTabService
                 fiscalYear,
                 conceptIdByKey
             );
+        // Revenue reads the total its filing proves where a part is tagged above it, the figure the MCP
+        // statement tool shows (RevenueTotalProof).
+        if (statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts)))
+            facts = (
+                await RevenueTotalFacts.Load(
+                    _revenueTotalsOptIn,
+                    _financialFactRepository,
+                    _financialConceptRepository,
+                    [stock.Id]
+                )
+            ).Read(facts);
         // A foreign filer's owners' profit tagged with the opposite sign reads the sign its filing
         // proves, as the MCP statement tool reads it (OwnersProfitSign).
         if (
@@ -1105,14 +1120,14 @@ public class StockTabService
             {
                 // A filing states per-share figures on its filing date's share basis; the close is
                 // on today's.
-                var eps = SplitAdjustment.AdjustPerShareValue(
-                    epsFact.Value,
-                    epsFact.FiledDate,
-                    ShareCountSplitScope.ForListing(
+                var eps = FactSplitBasis
+                    .Restate(
+                        epsFact,
+                        FactSplitKind.PerShare,
                         await LoadEffectiveSplits(stock),
                         stock.Presentation.Listing.Id
                     )
-                );
+                    .Value;
                 vm.EpsDiluted = eps;
                 // A loss has no multiple, and a 20-F or 40-F states earnings per ordinary share
                 // while the listing may be a receipt for several.

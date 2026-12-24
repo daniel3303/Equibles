@@ -2,7 +2,8 @@ using System.Text.Json.Serialization;
 
 namespace Equibles.EquityMarkets.BusinessLogic.Directory;
 
-// One stated listing in a venue's own directory: the only place a ticker may come from.
+// A venue's own directory or notice has first claim to the ticker. A register-led source may state one
+// after two independent statements agree for the same home share.
 public sealed class EquityMarketDirectoryRow
 {
     public string Isin { get; set; }
@@ -25,4 +26,10 @@ public sealed class EquityMarketDirectoryRow
     // ReportedCurrency must resolve. Null keeps the one-line-per-ISIN-and-venue identity.
     public string SourceSecurityIdentifier { get; set; }
     public string SourceListingIdentifier { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RequiresExactIssuerMatch { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TakeSuspendedRegisterTicker { get; set; }
 }

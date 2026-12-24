@@ -4,6 +4,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Data;
+using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
@@ -625,6 +626,48 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
     }
 
     // The retired book's revision is above the survivor's, so a moved one could never be overwritten.
+    // A CUSIP rescan names the owner of a number beside its own issuer, in a list.
+    [Fact]
+    public async Task ARescanNamingTheRetiredIssuer_ShowsItsNoticeOnTheSurvivor()
+    {
+        var evidence = await Evidence();
+        var retired = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "OLD", Name: "Retired");
+        var survivor = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "NEW", Name: "Kept");
+        var requester = Guid.NewGuid();
+        DbContext.AddRange(
+            retired,
+            survivor,
+            new HoldingsCusipRescan
+            {
+                EquityIssuerId = requester,
+                AffectedIssuerIds = [requester, retired.Id],
+            },
+            new RealtimeSweepState
+            {
+                WorkerName = HoldingsImportCoverage.SweepWorkerName,
+                SweptThrough = DateOnly.FromDateTime(DateTime.UtcNow),
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        var coverage = new HoldingsImportCoverage(
+            new HoldingsImportFailureRepository(DbContext),
+            new ProcessedDataSetRepository(DbContext),
+            new RealtimeSweepStateRepository(DbContext),
+            new HoldingsCusipRescanRepository(DbContext)
+        );
+        (await coverage.GetIncompleteReason(default, survivor.Id)).Should().BeNull();
+
+        var report = await Manager().Merge(Request(retired.Id, survivor.Id, evidence.Id));
+
+        report.Executed.Should().BeTrue(string.Join("; ", report.Refusals));
+        (await coverage.GetIncompleteReason(default, survivor.Id))
+            .Should()
+            .Contain("being reconciled");
+        (await DbContext.Set<HoldingsCusipRescan>().AsNoTracking().SingleAsync())
+            .AffectedIssuerIds.Should()
+            .Equal(requester, survivor.Id);
+    }
+
     [Fact]
     public async Task ARetiredQuarterBookIsDroppedAndTheSurvivorsIsBuiltFromTheMovedPositions()
     {
@@ -656,14 +699,14 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             await DbContext.SaveChangesAsync();
         }
         var books = new Stock13FQuarterSummaryRepository(DbContext);
-        (await books.RefreshBatch(CancellationToken.None)).Published.Should().Be(1);
+        (await books.RefreshBatch(4, CancellationToken.None)).Published.Should().Be(1);
         var evidence = await Evidence();
 
         var report = await Manager().Merge(Request(retired.Id, survivor.Id, evidence.Id));
 
         report.Refusals.Should().BeEmpty();
         (await DbContext.Set<Stock13FQuarterSummary>().CountAsync()).Should().Be(0);
-        (await books.RefreshBatch(CancellationToken.None)).Published.Should().Be(1);
+        (await books.RefreshBatch(4, CancellationToken.None)).Published.Should().Be(1);
         (await books.ReadCurrent(survivor.Id, [quarter], CancellationToken.None))
             .Should()
             .ContainSingle()

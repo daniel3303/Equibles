@@ -14,6 +14,15 @@ public class CommonStocksModuleConfiguration : Equibles.Data.IFinancialModule
             .WithMany()
             .HasForeignKey(row => row.EquityIssuerId)
             .OnDelete(DeleteBehavior.Restrict);
+        builder.Entity<EquityIssuerCusipAlias>(alias =>
+        {
+            alias.Property(row => row.ProofKind).HasConversion<string>().HasMaxLength(32);
+            alias
+                .HasOne(row => row.Security)
+                .WithMany()
+                .HasForeignKey(row => row.EquitySecurityId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
         builder
             .Entity<EquityListingRetirementEvidence>()
             .HasOne(row => row.Issuer)

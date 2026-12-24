@@ -150,6 +150,71 @@ public class ShortVolumeImportServicePipelineTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task Import_OneFilerListedTwiceUnderItsTicker_CostsOnlyItsOwnRowsUntilItIsListedOnce()
+    {
+        await SeedStockAndLatestRow();
+        var twice = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0000000778",
+            Ticker: "TWICE",
+            Name: "Listed Twice Inc."
+        );
+        twice.Presentation.Listing.Security.Listings.Add(
+            new EquityListing
+            {
+                Ticker = "TWICE",
+                MarketCountryCode = "US",
+                MarketIdentifierCode = "XNAS",
+                Active = false,
+            }
+        );
+        DbContext.Add(twice);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var finraClient = Substitute.For<IFinraClient>();
+        finraClient
+            .GetDailyShortVolume(Arg.Any<DateOnly>())
+            .Returns(
+                new List<ShortVolumeRecord>
+                {
+                    new()
+                    {
+                        Symbol = "TESTV",
+                        ShortVolume = 150,
+                        TotalVolume = 260,
+                    },
+                    new()
+                    {
+                        Symbol = "TWICE",
+                        ShortVolume = 150,
+                        TotalVolume = 260,
+                    },
+                }
+            );
+
+        await BuildService(finraClient).Import(CancellationToken.None);
+
+        (await ImportedIssuers()).Should().Equal(_stock.Id);
+
+        await DbContext.Set<EquityListing>().Where(row => !row.Active).ExecuteDeleteAsync();
+        DbContext.ChangeTracker.Clear();
+        await BuildService(finraClient).Import(CancellationToken.None);
+
+        (await ImportedIssuers()).Should().BeEquivalentTo([_stock.Id, twice.Id]);
+    }
+
+    private async Task<List<Guid>> ImportedIssuers()
+    {
+        await using var verify = Fixture.CreateDbContext();
+        return await verify
+            .Set<DailyShortVolume>()
+            .AsNoTracking()
+            .Where(v => v.ShortVolume == 150)
+            .Select(v => v.Listing.Security.EquityIssuerId)
+            .Distinct()
+            .ToListAsync();
+    }
+
+    [Fact]
     public async Task Import_DatesBeforeTheListingsSymbolStart_FileNothingUnderTheListing()
     {
         // The symbol named an earlier security before the recorded start, so the files of those

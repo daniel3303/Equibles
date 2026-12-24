@@ -355,11 +355,12 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             .OrderBy(id => id);
     }
 
-    // Active, directory-listed, verified and on a regular session; the security's kind is the caller's check.
+    // Active, directory-listed, verified, no second line and on a regular session; the security's kind is the caller's check.
     private static Expression<Func<EquityListing, bool>> CanPresent(string[] codes) =>
         listing =>
             listing.Active
             && listing.IsDirectoryListed
+            && !listing.IsSecondLine
             && listing.IdentityState == EquityIdentityState.Verified
             && !codes.Contains(listing.MarketIdentifierCode);
 
@@ -406,6 +407,71 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
 
     public IQueryable<EquitySecurity> GetSecurities() =>
         GetAll().SelectMany(issuer => issuer.Securities);
+
+    /// <summary>
+    /// US-listed securities that hold their ISIN by their CUSIP: the ISIN embeds the security's own CUSIP or, when it has
+    /// none, the CUSIP claimed on one of its active US tickers. No US listing is ever verified against a venue directory,
+    /// so this is what states that a US security is the instrument its ISIN names.
+    /// </summary>
+    public IQueryable<EquitySecurity> GetSecuritiesHoldingIsinByCusip()
+    {
+        var claims = GetListedCusips();
+        return GetSecurities()
+            .Where(row =>
+                row.Isin != null
+                && row.Isin.Length == 12
+                && row.Listings.Any(listing => listing.Active && listing.MarketCountryCode == "US")
+                && (
+                    row.Cusip != null && row.Isin.Substring(2, 9) == row.Cusip
+                    || row.Cusip == null
+                        && claims.Any(claim =>
+                            claim.EquityIssuerId == row.EquityIssuerId
+                            && claim.Cusip == row.Isin.Substring(2, 9)
+                            && row.Listings.Any(listing =>
+                                listing.Active
+                                && listing.MarketCountryCode == "US"
+                                && listing.Ticker == claim.ListedTicker
+                            )
+                        )
+                )
+            );
+    }
+
+    /// <summary>
+    /// The securities a second line may join on a market with these venue codes: company shares held elsewhere by a line
+    /// their directory still lists that is no second line itself. Outside the US that line is verified; in the US the
+    /// security holds its ISIN by its CUSIP (<see cref="GetSecuritiesHoldingIsinByCusip"/>).
+    /// </summary>
+    public IQueryable<EquitySecurity> GetSecondLineAnchors(
+        IReadOnlyCollection<string> marketIdentifierCodes
+    )
+    {
+        var codes = marketIdentifierCodes.ToArray();
+        var kinds = EquitySecondLineAnchorKinds.All.ToArray();
+        // Asked per security, not as a set of ids, so a read of one ISIN never builds the whole US universe.
+        var heldByCusip = GetSecuritiesHoldingIsinByCusip();
+        return GetSecurities()
+            .Where(security =>
+                security.Isin != null
+                && kinds.Contains(security.SecurityType)
+                && (
+                    security.Listings.Any(listing =>
+                        listing.Active
+                        && listing.IsDirectoryListed
+                        && !listing.IsSecondLine
+                        && listing.IdentityState == EquityIdentityState.Verified
+                        && listing.MarketCountryCode != "US"
+                        && !codes.Contains(listing.MarketIdentifierCode)
+                    )
+                    || security.Listings.Any(listing =>
+                        listing.Active
+                        && listing.IsDirectoryListed
+                        && !listing.IsSecondLine
+                        && listing.MarketCountryCode == "US"
+                    ) && heldByCusip.Any(held => held.Id == security.Id)
+                )
+            );
+    }
 
     /// <summary>Every listing row, active or withdrawn, read straight from its table.</summary>
     public IQueryable<EquityListing> GetListings() => DbContext.Set<EquityListing>();
@@ -976,6 +1042,40 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     public void DeleteCusipAlias(EquityIssuerCusipAlias alias)
     {
         DbContext.Set<EquityIssuerCusipAlias>().Remove(alias);
+    }
+
+    /// <summary>
+    /// The first and last settlement days on which the SEC fails archive states each CUSIP, under any
+    /// symbol. A CUSIP it never states has no entry.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<string, CusipSettlementDates>> GetCusipSettlementDates(
+        IReadOnlyCollection<string> cusips,
+        CancellationToken cancellationToken = default
+    )
+    {
+        // Another module owns the archive's table, so it is read by name where the context maps it.
+        if (
+            cusips.Count == 0
+            || DbContext == null
+            || !DbContext.Database.IsRelational()
+            || !DbContext
+                .Model.GetEntityTypes()
+                .Any(entity => entity.GetTableName() == "FailToDeliverCusipSpan")
+        )
+            return new Dictionary<string, CusipSettlementDates>();
+        var numbers = cusips.Select(cusip => cusip.ToUpperInvariant()).Distinct().ToArray();
+        return await DbContext
+            .Database.SqlQuery<CusipSettlementDates>(
+                $"""
+                SELECT "Cusip", min("FirstSettledOn") AS "FirstSettledOn", max("LastSettledOn") AS "LastSettledOn"
+                FROM "FailToDeliverCusipSpan" WHERE "Cusip" = ANY({numbers}) GROUP BY "Cusip"
+                """
+            )
+            .ToDictionaryAsync(
+                row => row.Cusip,
+                StringComparer.OrdinalIgnoreCase,
+                cancellationToken
+            );
     }
 
     public IQueryable<EquityIssuerSuccession> GetSuccessions() =>

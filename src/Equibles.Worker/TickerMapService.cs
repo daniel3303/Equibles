@@ -4,17 +4,26 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Equibles.Worker;
 
 [Service]
 public class TickerMapService
 {
-    private readonly IServiceScopeFactory _scopeFactory;
+    private const int LoggedTickers = 20;
 
-    public TickerMapService(IServiceScopeFactory scopeFactory)
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly ILogger<TickerMapService> _logger;
+
+    public TickerMapService(
+        IServiceScopeFactory scopeFactory,
+        ILogger<TickerMapService> logger = null
+    )
     {
         _scopeFactory = scopeFactory;
+        _logger = logger ?? NullLogger<TickerMapService>.Instance;
     }
 
     /// <summary>
@@ -149,6 +158,12 @@ public class TickerMapService
         );
     }
 
+    /// <summary>
+    /// <see cref="BuildListed"/> with each ticker resolved to its exact US listing. A ticker whose
+    /// issuer has no single US listing under it (the directory lists it twice, or not in the US)
+    /// is left out like any other ambiguous claim: throwing on one issuer halted every import that
+    /// maps.
+    /// </summary>
     public async Task<Dictionary<string, EquityListingReference>> BuildNativeListed(
         List<string> tickersToSync,
         CancellationToken cancellationToken,
@@ -175,16 +190,24 @@ public class TickerMapService
             .GroupBy(listing => new ListedSecurityKey(listing.EquityIssuerId, listing.ListedTicker))
             .Where(group => group.Count() == 1)
             .ToDictionary(group => group.Key, group => group.Single());
-        return source.ToDictionary(
-            row => row.Key,
-            row =>
-                mappings.TryGetValue(row.Value, out var listing)
-                    ? listing
-                    : throw new InvalidOperationException(
-                        $"No native identity for {row.Value.CommonStockId}/{row.Value.ListedTicker}."
-                    ),
-            comparer ?? StringComparer.OrdinalIgnoreCase
-        );
+        var leftOut = source
+            .Where(row => !mappings.ContainsKey(row.Value))
+            .Select(row => row.Key)
+            .Order(StringComparer.Ordinal)
+            .ToList();
+        if (leftOut.Count > 0)
+            _logger.LogWarning(
+                "Left {Count} ticker(s) with no single US listing out of the import map: {Tickers}",
+                leftOut.Count,
+                string.Join(", ", leftOut.Take(LoggedTickers))
+            );
+        return source
+            .Where(row => mappings.ContainsKey(row.Value))
+            .ToDictionary(
+                row => row.Key,
+                row => mappings[row.Value],
+                comparer ?? StringComparer.OrdinalIgnoreCase
+            );
     }
 
     /// <summary>

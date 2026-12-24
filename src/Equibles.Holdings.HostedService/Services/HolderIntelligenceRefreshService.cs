@@ -90,6 +90,8 @@ public class HolderIntelligenceRefreshService
     private readonly IEnumerable<IHolderBenchmarkProvider> _benchmarkProviders;
     private readonly decimal _minimumBenchmarkCoverage;
     private readonly SharesOutstandingAsOfReader _sharesReader;
+    private readonly FundScoreRepository _fundScoreRepository;
+    private readonly FundScoringStatus _scoringStatus;
     private readonly HolderCostBasisStore _costBasis;
     private readonly ILogger<HolderIntelligenceRefreshService> _logger;
 
@@ -99,6 +101,8 @@ public class HolderIntelligenceRefreshService
         IEnumerable<IHolderBenchmarkProvider> benchmarkProviders,
         IOptions<HolderBenchmarkOptions> benchmarkOptions,
         SharesOutstandingAsOfReader sharesReader,
+        FundScoreRepository fundScoreRepository,
+        FundScoringStatus scoringStatus,
         ILogger<HolderIntelligenceRefreshService> logger
     )
     {
@@ -107,6 +111,8 @@ public class HolderIntelligenceRefreshService
         _benchmarkProviders = benchmarkProviders;
         _minimumBenchmarkCoverage = Math.Clamp(benchmarkOptions.Value.MinimumCoverage, 0, 1);
         _sharesReader = sharesReader;
+        _fundScoreRepository = fundScoreRepository;
+        _scoringStatus = scoringStatus;
         _costBasis = new HolderCostBasisStore(dbContext);
         _logger = logger;
     }
@@ -205,14 +211,21 @@ public class HolderIntelligenceRefreshService
                 : [];
 
         var latest = LatestClosedQuarter(today);
-        var measuresTopScored = reportDate == latest;
+        // The top fifth of a part of the scores is another set of managers, so a rebuild while
+        // scoring stands still does not measure one.
+        var measuresTopScored =
+            reportDate == latest
+            && await _scoringStatus.IsAlive(cancellationToken: cancellationToken);
         var computesOverlap = reportDate >= FirstOverlapQuarter(today);
         var privateFundAdvisers = await StockHolderSignalsInputsLoader.PrivateFundAdvisers(
             _dbContext,
             cancellationToken
         );
         var topScored = measuresTopScored
-            ? await StockHolderSignalsInputsLoader.TopScored(_dbContext, cancellationToken)
+            ? await StockHolderSignalsInputsLoader.TopScored(
+                _fundScoreRepository,
+                cancellationToken
+            )
             : [];
         var signals = new StockHolderSignalsCalculator();
         var overlap = computesOverlap
@@ -296,6 +309,8 @@ public class HolderIntelligenceRefreshService
             cancellationToken
         );
         var signalRows = signals.Build(reportDate, inputs);
+        if (reportDate == latest && !measuresTopScored)
+            await KeepTopScoreFigures(signalRows, reportDate, cancellationToken);
         var overlapRows = overlap?.Build(reportDate) ?? [];
 
         await BeforePublish(reportDate);
@@ -831,6 +846,41 @@ public class HolderIntelligenceRefreshService
                 await transaction.CommitAsync(cancellationToken);
         }
         _dbContext.ChangeTracker.Clear();
+    }
+
+    // The newest quarter keeps what it last measured; a security without a stored figure stays
+    // unmeasured.
+    private async Task KeepTopScoreFigures(
+        List<StockQuarterlyHolderSignals> rows,
+        DateOnly reportDate,
+        CancellationToken cancellationToken
+    )
+    {
+        var measured = await _dbContext
+            .Set<StockQuarterlyHolderSignals>()
+            .AsNoTracking()
+            .Where(row => row.ReportDate == reportDate && row.TopScoreNetBuyValue != null)
+            .Select(row => new
+            {
+                row.EquityIssuerId,
+                row.ListedTicker,
+                row.TopScoreNetBuyValue,
+                row.TopScoreBuyers,
+                row.TopScoreSellers,
+            })
+            .ToDictionaryAsync(
+                row => new HolderSecurityKey(row.EquityIssuerId, row.ListedTicker),
+                cancellationToken
+            );
+        foreach (var row in rows)
+        {
+            var security = new HolderSecurityKey(row.EquityIssuerId, row.ListedTicker);
+            if (!measured.TryGetValue(security, out var stored))
+                continue;
+            row.TopScoreNetBuyValue = stored.TopScoreNetBuyValue;
+            row.TopScoreBuyers = stored.TopScoreBuyers;
+            row.TopScoreSellers = stored.TopScoreSellers;
+        }
     }
 
     private async Task AddInBatches<T>(List<T> rows, CancellationToken cancellationToken)

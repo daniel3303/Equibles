@@ -28,5 +28,11 @@ public class ShortInterest
     public long? AverageDailyVolume { get; set; }
     public decimal? DaysToCover { get; set; }
 
+    /// <summary>
+    /// Whether FINRA flags a split of the security in this settlement's cycle: its previous position
+    /// and change then compare two bases. Null on a row stored before the flag was read.
+    /// </summary>
+    public bool? SplitInCycle { get; set; }
+
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 }

@@ -28,12 +28,20 @@ public class EquityDirectoryListingInput
     // Names this source supplied as IssuerName before; an issuer still carrying one takes IssuerName.
     public List<string> ReplacedIssuerNames { get; set; } = [];
     public string LegalEntityIdentifier { get; set; }
+
+    // A home share admitted on conflicting legal entities is provisional until the exact authorities agree.
+    public bool ProvisionalIssuer { get; set; }
+    public bool ConfirmedIssuerByBothSources { get; set; }
+
     public List<string> RelatedIsins { get; set; } = [];
     public string Isin { get; set; }
 
     // The source proved Isin now numbers the security SourceSecurityIdentifier is bound to, as when a numbering agency
     // renumbers a share on its company's rename; the bound security takes it in place of the one it recorded.
     public bool IsinSupersedesRecorded { get; set; }
+
+    // Two dated register-directory readings corroborated this ticker for a new share after the old owner was suspended.
+    public bool TakeSuspendedRegisterTicker { get; set; }
     public EquitySecurityKind? SecurityType { get; set; }
     public DateOnly? ListedOn { get; set; }
 
@@ -61,6 +69,11 @@ public class EquityDirectoryListingInput
     // share's issuing country, it takes its company's presentation from a line of the same share in another country
     // (EquityPresentationRule.PresentHomeLine).
     public bool HomeListing { get; set; }
+
+    // A quotation the company never requested, joining the held share ProvenSecurityId names by its exact Isin. The write
+    // requires that share to be held on another market still, records only the listing, and changes nothing of the company
+    // or the security. Any other row that states the line clears its standing as a second line.
+    public bool SecondLine { get; set; }
 
     // Every extended-session venue code in the catalog; a line on one never keeps the presentation from a regular line of
     // its share, and never takes it from a broken line.

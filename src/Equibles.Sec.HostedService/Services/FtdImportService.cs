@@ -220,6 +220,7 @@ public class FtdImportService
             try
             {
                 var imported = await ImportRecords(
+                    fileName,
                     newRecords,
                     tickerMap,
                     exactOnlyTickers,
@@ -694,6 +695,7 @@ public class FtdImportService
     /// </summary>
     public async Task<bool> BackfillListedRecords(CancellationToken cancellationToken)
     {
+        await RewindToSkippedFiles(cancellationToken);
         var fileNames = await NextSweepFiles(ListedRecordSweepCursorName);
         if (fileNames == null || fileNames.Count == 0)
             return false;
@@ -709,7 +711,13 @@ public class FtdImportService
             try
             {
                 var records = await DownloadAndParse(fileName, cancellationToken);
-                await ImportRecords(records, tickerMap, exactOnlyTickers, cancellationToken);
+                await ImportRecords(
+                    fileName,
+                    records,
+                    tickerMap,
+                    exactOnlyTickers,
+                    cancellationToken
+                );
                 lastCompletedFile = fileName;
             }
             catch (HttpRequestException ex)
@@ -776,10 +784,7 @@ public class FtdImportService
 
     /// <summary>The symbol as <see cref="FailToDeliverCusipSpan.Symbol"/> keys it: upper case,
     /// A-Z and 0-9 only, matching the claim-side <c>regexp_replace</c> that dates claims.</summary>
-    internal static string SpanSymbol(string symbol) =>
-        string.Concat(
-            symbol.ToUpperInvariant().Where(c => c is (>= 'A' and <= 'Z') or (>= '0' and <= '9'))
-        );
+    internal static string SpanSymbol(string symbol) => TickerNormalizer.ArchiveSymbol(symbol);
 
     private async Task WidenSpans(
         IReadOnlyCollection<FailToDeliverCusipSpan> spans,
@@ -878,11 +883,29 @@ public class FtdImportService
                 stock,
                 candidates,
                 refuse: pairs =>
-                    RefuseReusedSymbolPairs(dbContext, stock.Id, pairs, cancellationToken)
+                    RefuseReusedSymbolPairs(dbContext, stock.Id, pairs, cancellationToken),
+                heldElsewhere: pairs => WarnHeldElsewhere(stock, pairs)
             );
         }
 
         return recorded;
+    }
+
+    // One number has one owner, so a pair another issuer holds is not stored, and the fund's page
+    // stays without those holders until the holdings transfer moves the number.
+    private void WarnHeldElsewhere(
+        EquityIssuer stock,
+        IReadOnlyCollection<(string ListedTicker, string Cusip, Guid HeldBy)> pairs
+    )
+    {
+        foreach (var pair in pairs.Where(pair => WarnedRefusals.TryAdd((stock.Id, pair.Cusip), 0)))
+            _logger.LogWarning(
+                "Listed-CUSIP sweep: did not record {ListedTicker} {Cusip} for {Issuer}, issuer {HeldBy} already holds it",
+                pair.ListedTicker,
+                pair.Cusip,
+                stock.Name,
+                pair.HeldBy
+            );
     }
 
     // The archive goes back years before a fund listed under its symbol, so a read of it offers the
@@ -1503,6 +1526,17 @@ public class FtdImportService
         return $"cnsfails{frontier:yyyyMM}{half}.zip";
     }
 
+    /// <summary>
+    /// Whether a sweep whose frontier is <paramref name="frontier"/> read the whole archive: only
+    /// files the SEC may not have published yet are left. A frontier no file name matches says nothing.
+    /// </summary>
+    internal static bool IsArchiveReadThrough(DateTime frontier)
+    {
+        var fileNames = GetFileNames(OldestAvailableDate);
+        var index = fileNames.IndexOf(FileNameOf(frontier));
+        return index >= 0 && fileNames.Skip(index + 1).All(IsRecentFtdFile);
+    }
+
     internal static bool SweepHasBacklog(IReadOnlyList<string> requested, string lastCompleted) =>
         requested.Count == AliasSweepFilesPerCycle
         && string.Equals(requested[^1], lastCompleted, StringComparison.Ordinal);
@@ -1517,7 +1551,9 @@ public class FtdImportService
 
     // V2 replays the archive once more for secondary directory lines (second share classes,
     // preferreds), which the listed map first admitted after V1 completed.
-    private const string ListedRecordSweepCursorName = "Ftd.ListedRecordSweepV2";
+    internal const string ListedRecordSweepCursorName = "Ftd.ListedRecordSweepV2";
+
+    private const string SkippedTickerPrefix = "Ftd.SkippedTicker:";
 
     // Twelve fortnightly files ≈ six months per bounded cycle. The worker requests a
     // short continuation while a full batch remains, yielding between bursts instead of
@@ -2133,7 +2169,8 @@ public class FtdImportService
         }
     }
 
-    // Each retired security holding a CUSIP its issuer's CUSIP-less, active US presentation lacks.
+    // Each retired security holding a CUSIP its issuer's CUSIP-less, active US presentation lacks. A second line abroad
+    // neither keeps a security alive nor makes one of it.
     internal static IQueryable<RenamedPredecessorCandidate> RenamedPredecessorCandidates(
         EquityIssuerRepository stockRepo
     ) =>
@@ -2147,8 +2184,10 @@ public class FtdImportService
                 && holder.Issuer.Presentation.Listing.MarketCountryCode == "US"
                 && holder.Issuer.Presentation.Listing.Active
                 && holder.Issuer.Presentation.Listing.DelistedOn == null
-                && holder.Listings.Any()
-                && holder.Listings.All(listing => !listing.Active || listing.DelistedOn != null)
+                && holder.Listings.Any(listing => !listing.IsSecondLine)
+                && holder.Listings.All(listing =>
+                    listing.IsSecondLine || !listing.Active || listing.DelistedOn != null
+                )
             )
             .Select(holder => new RenamedPredecessorCandidate(
                 holder.EquityIssuerId,
@@ -2865,6 +2904,7 @@ public class FtdImportService
     }
 
     private async Task<int> ImportRecords(
+        string fileName,
         List<FtdRecord> records,
         Dictionary<string, ListedSecurityKey> tickerMap,
         HashSet<string> exactOnlyTickers,
@@ -2873,8 +2913,68 @@ public class FtdImportService
     {
         // The source reports a cumulative balance; retain its last observation per listing/date.
         using var scope = _scopeFactory.CreateScope();
+        var mappings = await SingleUsListings(scope, tickerMap.Values, cancellationToken);
+        var grouped = new Dictionary<(Guid ListingId, DateOnly Date), FailToDeliver>();
+
+        var strippedAliases = BuildListedStrippedAliases(tickerMap.Keys, exactOnlyTickers);
+        // A ticker can map to an issuer that has no single native US listing - the directory lists it
+        // twice under the same ticker, or not in the US at all. One such record must not abort the
+        // file: nothing of it would be stored, so every cycle would read the same file again.
+        var skippedTickers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var skippedRecords = 0;
+        foreach (var record in records)
+        {
+            if (
+                string.IsNullOrEmpty(record.Symbol)
+                || !TryResolveSymbol(record.Symbol, tickerMap, strippedAliases, out var ticker)
+                || !tickerMap.TryGetValue(ticker, out var listing)
+            )
+            {
+                continue;
+            }
+
+            if (!mappings.TryGetValue(listing, out var listingId))
+            {
+                skippedTickers.Add(ticker);
+                skippedRecords++;
+                continue;
+            }
+
+            var key = (listingId, record.SettlementDate);
+            grouped[key] = new FailToDeliver
+            {
+                EquityListingId = listingId,
+                ListedTicker = listing.ListedTicker,
+                SettlementDate = record.SettlementDate,
+                Quantity = record.Quantity,
+                Price = record.Price,
+            };
+        }
+
+        if (skippedTickers.Count > 0)
+        {
+            _logger.LogWarning(
+                "FTD {File}: skipped {Records} records of {Count} ticker(s) with no single native US listing: {Tickers}",
+                fileName,
+                skippedRecords,
+                skippedTickers.Count,
+                string.Join(", ", skippedTickers.Order(StringComparer.Ordinal))
+            );
+            // Before the other rows: once they are stored, no import reads this file again.
+            await RememberSkippedTickers(scope, skippedTickers, fileName, cancellationToken);
+        }
+
+        return await BatchPersister.Persist(grouped.Values, InsertBatchSize, FlushBatch);
+    }
+
+    private static async Task<Dictionary<ListedSecurityKey, Guid>> SingleUsListings(
+        IServiceScope scope,
+        IEnumerable<ListedSecurityKey> tickers,
+        CancellationToken cancellationToken
+    )
+    {
         var listingRepository = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
-        var issuerIds = tickerMap.Values.Select(key => key.CommonStockId).Distinct().ToList();
+        var issuerIds = tickers.Select(key => key.CommonStockId).Distinct().ToList();
         var candidates = await listingRepository
             .GetAll()
             .Where(listing =>
@@ -2888,41 +2988,79 @@ public class FtdImportService
                 listing.Ticker,
             })
             .ToListAsync(cancellationToken);
-        var mappings = candidates
+        return candidates
             .GroupBy(listing => new ListedSecurityKey(listing.EquityIssuerId, listing.Ticker))
             .Where(group => group.Count() == 1)
             .ToDictionary(group => group.Key, group => group.Single().Id);
-        var grouped = new Dictionary<(Guid ListingId, DateOnly Date), FailToDeliver>();
+    }
 
-        var strippedAliases = BuildListedStrippedAliases(tickerMap.Keys, exactOnlyTickers);
-        foreach (var record in records)
+    // One row per skipped ticker, holding the oldest file that skipped it.
+    private static async Task RememberSkippedTickers(
+        IServiceScope scope,
+        IReadOnlyCollection<string> tickers,
+        string fileName,
+        CancellationToken cancellationToken
+    )
+    {
+        var stateRepo = scope.ServiceProvider.GetRequiredService<BackfillStateRepository>();
+        var names = tickers.Select(ticker => SkippedTickerPrefix + ticker).ToList();
+        var known = await stateRepo
+            .GetAll()
+            .Where(state => names.Contains(state.Name))
+            .ToDictionaryAsync(state => state.Name, cancellationToken);
+        var file = FrontierOf(fileName);
+        foreach (var name in names)
         {
-            if (
-                string.IsNullOrEmpty(record.Symbol)
-                || !TryResolveSymbol(record.Symbol, tickerMap, strippedAliases, out var ticker)
-                || !tickerMap.TryGetValue(ticker, out var listing)
-            )
-            {
-                continue;
-            }
-
-            if (!mappings.TryGetValue(listing, out var listingId))
-                throw new InvalidOperationException(
-                    $"No native listing identity for {listing.CommonStockId}/{listing.ListedTicker}."
-                );
-
-            var key = (listingId, record.SettlementDate);
-            grouped[key] = new FailToDeliver
-            {
-                EquityListingId = listingId,
-                ListedTicker = listing.ListedTicker,
-                SettlementDate = record.SettlementDate,
-                Quantity = record.Quantity,
-                Price = record.Price,
-            };
+            if (!known.TryGetValue(name, out var state))
+                stateRepo.Add(new BackfillState { Name = name, Floor = file });
+            else if (state.Floor > file)
+                state.Floor = file;
         }
+        await stateRepo.SaveChanges();
+    }
 
-        return await BatchPersister.Persist(grouped.Values, InsertBatchSize, FlushBatch);
+    /// <summary>
+    /// Sends the archive replay back to the oldest file that skipped a ticker the directory now lists
+    /// once. The live import starts after the newest stored date, so it never returns to that file.
+    /// </summary>
+    private async Task RewindToSkippedFiles(CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var stateRepo = scope.ServiceProvider.GetRequiredService<BackfillStateRepository>();
+        var skipped = await stateRepo
+            .GetAll()
+            .Where(state => state.Name.StartsWith(SkippedTickerPrefix))
+            .ToListAsync(cancellationToken);
+        if (skipped.Count == 0)
+            return;
+
+        var (tickerMap, _) = await BuildListedTickerMap(cancellationToken);
+        var listings = await SingleUsListings(scope, tickerMap.Values, cancellationToken);
+        var listedOnce = skipped
+            .Where(state =>
+                tickerMap.TryGetValue(state.Name[SkippedTickerPrefix.Length..], out var listing)
+                && listings.ContainsKey(listing)
+            )
+            .ToList();
+        if (listedOnce.Count == 0)
+            return;
+
+        var oldest = listedOnce.Min(state => state.Floor);
+        var replay = await stateRepo.GetByName(ListedRecordSweepCursorName);
+        if (oldest != null && replay?.Floor >= oldest)
+        {
+            var files = GetFileNames(OldestAvailableDate);
+            var index = files.IndexOf(FileNameOf(oldest.Value));
+            if (index >= 0)
+                replay.Floor = index == 0 ? null : FrontierOf(files[index - 1]);
+        }
+        stateRepo.Delete(listedOnce);
+        await stateRepo.SaveChanges();
+        _logger.LogInformation(
+            "Listed-record FTD sweep: {Count} skipped ticker(s) now have one US listing; reading the archive again from {File}",
+            listedOnce.Count,
+            oldest == null ? null : FileNameOf(oldest.Value)
+        );
     }
 
     private async Task FlushBatch(List<FailToDeliver> items)

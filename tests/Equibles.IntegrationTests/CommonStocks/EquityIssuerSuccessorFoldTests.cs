@@ -26,6 +26,7 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
     private const string SuccessorCik = "0002152623";
     private const string OldCusip = "63938C108";
     private const string NewCusip = "63938D106";
+    private const string ShellRetiredCusip = "63938C900";
     private const string NewIsin = "US63938D1063";
     private static readonly DateOnly Day1 = new(2026, 10, 27);
     private static readonly DateOnly Day2 = new(2026, 10, 28);
@@ -165,7 +166,21 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
                 SourceRecordId = evidence.Id,
             },
             // A filing already cited the new CUSIP, which import resolution aliased to the predecessor.
-            new EquityIssuerCusipAlias { EquityIssuerId = predecessor.Id, Cusip = NewCusip }
+            new EquityIssuerCusipAlias { EquityIssuerId = predecessor.Id, Cusip = NewCusip },
+            // An older number of the shell's own share.
+            new EquityIssuerCusipAlias
+            {
+                EquityIssuerId = shell.Id,
+                Cusip = ShellRetiredCusip,
+                EquitySecurityId = shellSecurity,
+            },
+            new FailToDeliverCusipSpan
+            {
+                Cusip = OldCusip,
+                Symbol = Ticker,
+                FirstSettledOn = Day1,
+                LastSettledOn = Day2,
+            }
         );
 
         var concept = new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = "Revenues" };
@@ -298,15 +313,23 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
         (await DbContext.Set<EquitySecuritySourceIdentifier>().SingleAsync())
             .EquitySecurityId.Should()
             .Be(pair.PredecessorSecurity);
-        (
-            await DbContext
-                .Set<EquityIssuerCusipAlias>()
-                .Where(row => row.EquityIssuerId == issuer.Id)
-                .Select(row => row.Cusip)
-                .ToListAsync()
-        )
+        var aliases = await DbContext
+            .Set<EquityIssuerCusipAlias>()
+            .Where(row => row.EquityIssuerId == issuer.Id)
+            .ToDictionaryAsync(row => row.Cusip);
+        aliases
+            .Keys.Should()
+            .BeEquivalentTo(
+                [OldCusip, ShellRetiredCusip],
+                "filings keep citing the old CUSIPs, and the new one is no alias"
+            );
+        aliases
+            .Values.Should()
+            .OnlyContain(row => row.EquitySecurityId == pair.PredecessorSecurity);
+        (aliases[OldCusip].FirstSettledOn, aliases[OldCusip].LastSettledOn)
             .Should()
-            .Equal([OldCusip], "filings keep citing the old CUSIP, and the new one is no alias");
+            .Be((Day1, Day2));
+        aliases[OldCusip].RuleVersion.Should().BeNull("the merge does not judge the number");
 
         var prices = await DbContext
             .Set<EquityDailyStockPrice>()
@@ -361,6 +384,73 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
                 && change.Moved == 1
                 && change.DroppedDuplicates == 2
             );
+    }
+
+    // Every US identity rule ignores second lines: the security continues as without one, and the line follows it.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASecondLineOfTheShellsShare_FollowsTheSecurityThatContinues(bool active)
+    {
+        var pair = await SeedSplitPair();
+        var second = new EquityListing
+        {
+            EquitySecurityId = pair.ShellSecurity,
+            Ticker = "S9X",
+            MarketIdentifierCode = "XETR",
+            MarketCountryCode = "DE",
+            TradingCurrency = "EUR",
+            QuoteUnitMultiplier = 1m,
+            IdentityState = EquityIdentityState.Verified,
+            IdentitySourceUrl = "https://example.org/venue/S9X",
+            Active = active,
+            IsDirectoryListed = active,
+            IsSecondLine = true,
+        };
+        DbContext.Add(second);
+        await DbContext.SaveChangesAsync();
+        DbContext.AddRange(
+            Price(second.Id, Day4, 35m),
+            Dividend(pair.Shell, second.Id, Day4, 0.15m, "EUR")
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var report = await Manager().Merge(Request(pair));
+
+        report.Refusals.Should().BeEmpty();
+        report.Executed.Should().BeTrue();
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<EquitySecurity>().AnyAsync(row => row.Id == pair.ShellSecurity))
+            .Should()
+            .BeFalse();
+        var security = await DbContext
+            .Set<EquitySecurity>()
+            .SingleAsync(row => row.Id == pair.PredecessorSecurity);
+        (security.Cusip, security.Isin).Should().Be((NewCusip, NewIsin));
+        (await DbContext.Set<EquitySecuritySourceIdentifier>().SingleAsync())
+            .EquitySecurityId.Should()
+            .Be(pair.PredecessorSecurity);
+        var aliases = await DbContext
+            .Set<EquityIssuerCusipAlias>()
+            .Where(row => row.EquityIssuerId == pair.Predecessor)
+            .ToListAsync();
+        aliases.Select(row => row.Cusip).Should().BeEquivalentTo([OldCusip, ShellRetiredCusip]);
+        aliases.Should().OnlyContain(row => row.EquitySecurityId == pair.PredecessorSecurity);
+        var line = await DbContext.Set<EquityListing>().SingleAsync(row => row.Id == second.Id);
+        (line.EquitySecurityId, line.Ticker, line.Active, line.IsSecondLine)
+            .Should()
+            .Be((pair.PredecessorSecurity, "S9X", active, true));
+        (
+            await DbContext
+                .Set<EquityDailyStockPrice>()
+                .SingleAsync(row => row.EquityListingId == second.Id)
+        )
+            .Close.Should()
+            .Be(35m);
+        (await DbContext.Set<CashDividend>().SingleAsync(row => row.EquityListingId == second.Id))
+            .EquityIssuerId.Should()
+            .Be(pair.Predecessor);
     }
 
     // A guard keeps the two listings apart: nothing moves, and the merge is held rather than refused for good.

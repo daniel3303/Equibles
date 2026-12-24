@@ -23,6 +23,9 @@ public sealed record PassageExcerpt(string Text, int LinesAbove, bool CutAbove, 
         RegexOptions.Compiled
     );
 
+    /// <summary>The passage text that stands above the excerpt, empty when it starts the passage.</summary>
+    public string TextAbove { get; init; } = string.Empty;
+
     /// <summary>
     /// Cuts <paramref name="passage"/> to <paramref name="maxChars"/> around the words that match
     /// <paramref name="query"/>, or from its start when no query is given or none of its words is
@@ -55,6 +58,9 @@ public sealed record PassageExcerpt(string Text, int LinesAbove, bool CutAbove, 
             linesAbove,
             CutAbove: window.Start > 0,
             CutBelow: window.End < text.Length
-        );
+        )
+        {
+            TextAbove = text[..window.Start],
+        };
     }
 }

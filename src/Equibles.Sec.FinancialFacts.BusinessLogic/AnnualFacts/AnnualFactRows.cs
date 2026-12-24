@@ -21,18 +21,21 @@ internal sealed class AnnualFactRows
         IReadOnlyList<FinancialFact>
     > _rows;
     private readonly Dictionary<FinancialFact, AnnualFact> _figures;
+    private readonly Dictionary<FinancialFact, FinancialFact> _ownReport;
 
     private AnnualFactRows(
         Dictionary<(Guid IssuerId, AnnualFactsMetric Metric), IReadOnlyList<FinancialFact>> rows,
-        Dictionary<FinancialFact, AnnualFact> figures
+        Dictionary<FinancialFact, AnnualFact> figures,
+        Dictionary<FinancialFact, FinancialFact> ownReport
     )
     {
         _rows = rows;
         _figures = figures;
+        _ownReport = ownReport;
     }
 
     public static AnnualFactRows Empty { get; } =
-        new([], new Dictionary<FinancialFact, AnnualFact>(ReferenceEqualityComparer.Instance));
+        new([], new Dictionary<FinancialFact, AnnualFact>(ReferenceEqualityComparer.Instance), []);
 
     public bool IsEmpty => _rows.Count == 0;
 
@@ -43,6 +46,9 @@ internal sealed class AnnualFactRows
     {
         var rows = new Dictionary<(Guid, AnnualFactsMetric), IReadOnlyList<FinancialFact>>();
         var figures = new Dictionary<FinancialFact, AnnualFact>(ReferenceEqualityComparer.Instance);
+        var ownReport = new Dictionary<FinancialFact, FinancialFact>(
+            ReferenceEqualityComparer.Instance
+        );
         foreach (var (issuerId, reading) in readings)
         {
             if (reading == null)
@@ -54,11 +60,19 @@ internal sealed class AnnualFactRows
                     .Select(figure => (Figure: figure, Row: Row(issuerId, figure)))
                     .ToList();
                 foreach (var (figure, row) in history)
+                {
                     figures.Add(row, figure);
+                    if (figure.InOwnReport is { } own)
+                    {
+                        var ownRow = Row(issuerId, own);
+                        figures.Add(ownRow, own);
+                        ownReport.Add(row, ownRow);
+                    }
+                }
                 rows[(issuerId, metric)] = history.Select(entry => entry.Row).ToList();
             }
         }
-        return rows.Count == 0 ? Empty : new AnnualFactRows(rows, figures);
+        return rows.Count == 0 ? Empty : new AnnualFactRows(rows, figures, ownReport);
     }
 
     /// <summary>
@@ -86,6 +100,16 @@ internal sealed class AnnualFactRows
     /// <summary>The issuer's annual rows of the metric; null where its reading does not state the metric.</summary>
     public IReadOnlyList<FinancialFact> Annual(Guid issuerId, AnnualFactsMetric metric) =>
         _rows.GetValueOrDefault((issuerId, metric));
+
+    /// <summary>
+    /// The row as the year's own report states it (<see cref="AnnualFact.InOwnReport"/>), for a reader that shows it
+    /// beside that report's other lines; the row itself where no later report restates it.
+    /// </summary>
+    public FinancialFact InOwnReport(FinancialFact row) =>
+        row == null ? null : _ownReport.GetValueOrDefault(row, row);
+
+    /// <summary>Whether the row is a later annual report's figure for the year.</summary>
+    public bool IsRestated(FinancialFact row) => row != null && _ownReport.ContainsKey(row);
 
     /// <summary>The figure a row was made from; null for any other fact.</summary>
     public AnnualFact FigureOf(FinancialFact fact) =>

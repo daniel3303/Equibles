@@ -53,7 +53,8 @@ public class ShortInterestImportServicePipelineTests : ParadeDbMcpTestBase
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(EquityIssuerRepository), new EquityIssuerRepository(DbContext)),
             (typeof(EquityListingRepository), new EquityListingRepository(DbContext)),
-            (typeof(ShortInterestRepository), new ShortInterestRepository(DbContext))
+            (typeof(ShortInterestRepository), new ShortInterestRepository(DbContext)),
+            OverTheCounterLineSeed.Registration(DbContext)
         );
         return new ShortInterestImportService(
             scopeFactory,
@@ -70,7 +71,8 @@ public class ShortInterestImportServicePipelineTests : ParadeDbMcpTestBase
                     TickersToSync = tickersToSync ?? [],
                     MinSyncDate = DateTime.UtcNow.AddDays(-syncDays),
                 }
-            )
+            ),
+            new OverTheCounterUnlistedLines()
         );
     }
 

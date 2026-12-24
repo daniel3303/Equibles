@@ -410,7 +410,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         async Task<Stock13FQuarterSummaryBatch> Batch(string phase)
         {
             var started = Stopwatch.GetTimestamp();
-            var result = await books.RefreshBatch(CancellationToken.None);
+            var result = await books.RefreshBatch(4, CancellationToken.None);
             observations.Add(
                 $"{phase} {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1} ms: "
                     + $"{result.BooksProbed} probes, {result.PositionLines} lines, {result.Published} published, {result.Oversized} oversized, {result.Retired} retired"
@@ -485,7 +485,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             );
         }
         await db.SaveChangesAsync();
-        await new Stock13FQuarterSummaryRepository(db).RefreshBatch(CancellationToken.None);
+        await new Stock13FQuarterSummaryRepository(db).RefreshBatch(4, CancellationToken.None);
     }
 
     [Theory]
@@ -548,8 +548,8 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         );
         await write.SaveChangesAsync();
         var snapshots = new Stock13FQuarterSummaryRepository(write);
-        (await snapshots.RefreshBatch(CancellationToken.None)).Published.Should().Be(3);
-        (await snapshots.RefreshBatch(CancellationToken.None)).Published.Should().Be(0);
+        (await snapshots.RefreshBatch(4, CancellationToken.None)).Published.Should().Be(3);
+        (await snapshots.RefreshBatch(4, CancellationToken.None)).Published.Should().Be(0);
 
         var today = openQuarter ? Q2.AddDays(15) : Today;
         var source = await Reader(today: today, withQuarterBooks: false)
@@ -598,14 +598,14 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         var fallback = await Reader(today: today, withQuarterBooks: true)
             .Read(_nvda, "NVDA", complete: true);
         fallback.Should().BeEquivalentTo(fresh, options => options.WithStrictOrdering());
-        (await snapshots.RefreshBatch(CancellationToken.None)).Published.Should().Be(0);
+        (await snapshots.RefreshBatch(4, CancellationToken.None)).Published.Should().Be(0);
         await write
             .Set<Stock13FQuarterSummary>()
             .Where(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == Q2)
             .ExecuteUpdateAsync(setters =>
                 setters.SetProperty(s => s.AttemptedAt, DateTime.UtcNow.AddMinutes(-3))
             );
-        (await snapshots.RefreshBatch(CancellationToken.None)).Published.Should().Be(1);
+        (await snapshots.RefreshBatch(4, CancellationToken.None)).Published.Should().Be(1);
         var rebuilt = await Reader(today: today, withQuarterBooks: true)
             .Read(_nvda, "NVDA", complete: true);
         rebuilt.Should().BeEquivalentTo(fresh, options => options.WithStrictOrdering());
