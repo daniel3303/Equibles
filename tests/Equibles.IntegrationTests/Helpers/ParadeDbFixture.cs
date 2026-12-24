@@ -267,19 +267,26 @@ public class ParadeDbFixture : IAsyncLifetime
         await using var connection = new NpgsqlConnection(ConnectionString);
         await connection.OpenAsync();
 
-        // Testcontainers starts Postgres with synchronous_commit=off; a checkpoint flushes every
-        // session's commit record (including any neighbour in the same 32-xid group) before VACUUM.
+        // Keep synchronous commits on this session and flush all earlier asynchronous commits across
+        // the cluster before VACUUM; run ANALYZE after VACUUM so pg_statistic updates never leave an
+        // unflushed XID between two vacuumed tables in the same call.
+        await using (var sync = new NpgsqlCommand("SET synchronous_commit = on;", connection))
+            await sync.ExecuteNonQueryAsync();
+
         await using (var checkpoint = new NpgsqlCommand("CHECKPOINT;", connection))
             await checkpoint.ExecuteNonQueryAsync();
 
         var quoted = string.Join(", ", tables.Select(table => $"\"{table}\""));
         await using (
             var vacuum = new NpgsqlCommand(
-                $"VACUUM (ANALYZE, FREEZE, DISABLE_PAGE_SKIPPING) {quoted};",
+                $"VACUUM (FREEZE, DISABLE_PAGE_SKIPPING) {quoted};",
                 connection
             )
         )
             await vacuum.ExecuteNonQueryAsync();
+
+        await using (var analyze = new NpgsqlCommand($"ANALYZE {quoted};", connection))
+            await analyze.ExecuteNonQueryAsync();
 
         var visibility = new Dictionary<string, (int Pages, int AllVisible)>(
             StringComparer.Ordinal

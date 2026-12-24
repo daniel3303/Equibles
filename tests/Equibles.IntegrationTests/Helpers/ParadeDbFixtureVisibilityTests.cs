@@ -45,6 +45,29 @@ public class ParadeDbFixtureVisibilityTests(ParadeDbFixture fixture) : IAsyncLif
     }
 
     [Fact]
+    public async Task SettleForIndexOnlyReadsAsync_MarksEveryTableAllVisible_WhenSettlingMultipleTables()
+    {
+        await SeedHoldings(includeFilings: true);
+
+        await fixture.SettleForIndexOnlyReadsAsync("InstitutionalHolding", "InstitutionalFiling");
+
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var check = new NpgsqlCommand(
+            """
+            SELECT count(*)
+            FROM pg_class
+            WHERE relnamespace = 'public'::regnamespace
+              AND relname IN ('InstitutionalHolding', 'InstitutionalFiling')
+              AND relpages > 0
+              AND relallvisible = relpages
+            """,
+            connection
+        );
+        (await check.ExecuteScalarAsync()).Should().Be(2L);
+    }
+
+    [Fact]
     public async Task SettleForIndexOnlyReadsAsync_ReportsHoldingSession_WhenAnOlderSnapshotBlocksVisibility()
     {
         await using var blocker = new NpgsqlConnection(fixture.ConnectionString);
@@ -87,7 +110,7 @@ public class ParadeDbFixtureVisibilityTests(ParadeDbFixture fixture) : IAsyncLif
         }
     }
 
-    private async Task SeedHoldings()
+    private async Task SeedHoldings(bool includeFilings = false)
     {
         await using var context = fixture.CreateDbContext();
         EquityIssuer issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
@@ -106,6 +129,24 @@ public class ParadeDbFixtureVisibilityTests(ParadeDbFixture fixture) : IAsyncLif
         context.Set<InstitutionalHolder>().Add(holder);
         for (var i = 0; i < 200; i++)
         {
+            var accession = $"0000000099-24-{i:D6}";
+            if (includeFilings)
+            {
+                context
+                    .Set<InstitutionalFiling>()
+                    .Add(
+                        new InstitutionalFiling
+                        {
+                            AccessionNumber = accession,
+                            InstitutionalHolderId = holder.Id,
+                            ReportDate = new DateOnly(2024, 6, 30),
+                            FilingDate = new DateOnly(2024, 8, 14),
+                            FilingType = FilingType.Form13F,
+                            PositionCount = 1,
+                            TotalValue = 50_000,
+                        }
+                    );
+            }
             context
                 .Set<InstitutionalHolding>()
                 .Add(
@@ -120,7 +161,7 @@ public class ParadeDbFixtureVisibilityTests(ParadeDbFixture fixture) : IAsyncLif
                         Value = 50_000,
                         ShareType = ShareType.Shares,
                         InvestmentDiscretion = InvestmentDiscretion.Sole,
-                        AccessionNumber = $"0000000099-24-{i:D6}",
+                        AccessionNumber = accession,
                     }
                 );
         }
