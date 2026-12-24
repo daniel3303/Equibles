@@ -94,6 +94,36 @@ public class BacktestPriceLoaderSplitComparabilityTests : IDisposable
         Assert.Equal(10m, result.PortfolioSummary.TotalReturnPercent);
     }
 
+    // ACME is 0.025 percent of what the clone buys.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HeldSplit_OfATinyHolding_IsLeftOutOnlyForACallerThatAsks(bool allowPartial)
+    {
+        var (stock, benchmark) = await SeedStocks();
+        var large = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "LARGE", Name: "Large");
+        _dbContext.Set<EquityIssuer>().Add(large);
+        await SeedSplit(stock, SplitDate, 4m, 1m);
+        await SeedPrices(stock, "ACME", (Start, 500m), (SplitDate, 125m), (End, 125m));
+        await SeedPrices(large, "LARGE", (Start, 100m), (End, 120m));
+        await SeedPrices(benchmark, "SPY", (Start, 100m), (End, 100m));
+        var portfolio = Snapshot(ReportDate);
+        portfolio.Positions.Add(new() { CommonStockId = large.Id, Value = 200_000_000 });
+
+        var result = await _loader.RunBacktest(
+            [portfolio],
+            benchmark,
+            "SPY",
+            Start,
+            End,
+            allowPartial
+        );
+
+        Assert.Equal(!allowPartial, result.HasUncertifiedSplitPrices);
+        Assert.Equal(allowPartial ? 120m : null, result.Points.LastOrDefault()?.PortfolioValue);
+        Assert.Equal(allowPartial ? 0.03m : null, result.LeftOut?.MaximumPercent);
+    }
+
     [Fact]
     public async Task BenchmarkSplit_RefusesReturn()
     {

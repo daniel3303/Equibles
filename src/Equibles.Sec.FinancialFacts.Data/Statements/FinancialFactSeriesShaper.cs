@@ -40,11 +40,14 @@ public static class FinancialFactSeriesShaper
         var preferredSpan = candidates
             .Where(f =>
                 f.PeriodType != FactPeriodType.Duration
-                || (
-                    fiscalPeriod == SecFiscalPeriod.FullYear
-                        ? Span(f) >= FiscalPeriodSpanDays.MinAnnual
-                        : Span(f) <= FiscalPeriodSpanDays.MaxQuarter
-                )
+                || fiscalPeriod switch
+                {
+                    SecFiscalPeriod.FullYear => Span(f) >= FiscalPeriodSpanDays.MinAnnual,
+                    SecFiscalPeriod.H1 or SecFiscalPeriod.H2 => Span(f)
+                        is >= FiscalPeriodSpanDays.MinHalfYear
+                            and <= FiscalPeriodSpanDays.MaxHalfYear,
+                    _ => Span(f) <= FiscalPeriodSpanDays.MaxQuarter,
+                }
             )
             .ToList();
         if (preferredSpan.Count > 0)
@@ -148,7 +151,7 @@ public static class FinancialFactSeriesShaper
             (
                 fact.PeriodEnd,
                 FinancialFactSourcePriority.Rank(fact.Form, fact.PeriodStart, fact.PeriodEnd),
-                conceptPriority.GetValueOrDefault(fact.FinancialConceptId, int.MaxValue),
+                conceptPriority.GetValueOrDefault(fact.AliasRankConceptId, int.MaxValue),
                 fact.FiledDate
             );
     }
@@ -214,7 +217,7 @@ public static class FinancialFactSeriesShaper
     {
         var ranked = facts
             .ThenBy(f => FinancialFactSourcePriority.Rank(f.Form, f.PeriodStart, f.PeriodEnd))
-            .ThenBy(f => conceptPriority.GetValueOrDefault(f.FinancialConceptId, int.MaxValue));
+            .ThenBy(f => conceptPriority.GetValueOrDefault(f.AliasRankConceptId, int.MaxValue));
         var byFiling = asOriginallyReported
             ? ranked.ThenBy(f => f.FiledDate).ThenBy(f => f.AccessionNumber)
             : ranked.ThenByDescending(f => f.FiledDate).ThenByDescending(f => f.AccessionNumber);

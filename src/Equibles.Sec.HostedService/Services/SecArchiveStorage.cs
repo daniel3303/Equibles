@@ -7,7 +7,7 @@ using Equibles.Sec.HostedService.Models;
 namespace Equibles.Sec.HostedService.Services;
 
 /// <summary>Explicit SEC archive storage and verification for a caller-owned checkpoint.</summary>
-public sealed class SecArchiveStorage(
+public sealed partial class SecArchiveStorage(
     ISecEdgarStorageAwareArchiveEnumerator enumerator,
     IServiceScopeFactory scopes,
     SecArchiveMessageSender sender
@@ -58,16 +58,7 @@ public sealed class SecArchiveStorage(
         ArgumentNullException.ThrowIfNull(checkpoint);
         token.ThrowIfCancellationRequested();
         var ciks = selection.Ciks.Select(RequireFilerCik).ToHashSet(StringComparer.Ordinal);
-        var forms = selection.Forms.ToHashSet(StringComparer.Ordinal);
-        if (
-            checkpoint.Selection is { } original
-            && (
-                original.FiledFrom != selection.FiledFrom
-                || original.FiledThrough != selection.FiledThrough
-                || !ciks.SetEquals(original.Ciks.Select(CikNormalizer.Canonicalize))
-                || !forms.SetEquals(original.Forms)
-            )
-        )
+        if (checkpoint.Selection is { } original && !original.SelectsSame(selection))
             throw new ArgumentException("Checkpoint selection mismatch", nameof(checkpoint));
 
         var entries = new Dictionary<string, SecArchiveListingEntry>(StringComparer.Ordinal);
@@ -77,10 +68,8 @@ public sealed class SecArchiveStorage(
         void Include(SecArchiveListingEntry entry)
         {
             if (
-                entry?.Filing is { FilingDate: { } date } filing
-                && date >= selection.FiledFrom
-                && date <= selection.FiledThrough
-                && forms.Contains(filing.Form)
+                entry?.Filing is { } filing
+                && selection.Matches(filing) == SecArchiveMatch.Selected
                 && IsSelected(entry.Cik)
                 && SecEdgarClient.CanonicalArchiveAccession(filing.AccessionNumber) is { } accession
             )
@@ -110,15 +99,40 @@ public sealed class SecArchiveStorage(
 
         await using var scope = scopes.CreateAsyncScope();
         var store = scope.ServiceProvider.GetRequiredService<SecArchiveDocumentStore>();
-        var verified = await store.FindStored(entries.Values, ciks, token);
+        var found = await store.FindHeld(entries.Values, ciks, selection, token);
+        var held = found.Where(row => row.Value.ItemsAgree).ToDictionary(StringComparer.Ordinal);
+        var disagreeing = found.Keys.Except(held.Keys, StringComparer.Ordinal).ToArray();
         missing.UnionWith(entries.Keys);
-        missing.ExceptWith(verified);
-
-        return new(
-            verified.Order(StringComparer.Ordinal).ToArray(),
-            missing.Order(StringComparer.Ordinal).ToArray()
+        missing.ExceptWith(held.Keys);
+        var associated = await store.FindAssociated(
+            entries
+                .Where(row => missing.Contains(row.Key) && !found.ContainsKey(row.Key))
+                .Select(row => row.Value),
+            ciks,
+            token
         );
+        var unresolved = checkpoint
+            .Gaps()
+            .Select(gap => gap.Accession)
+            .Concat(missing)
+            .Except(held.Keys, StringComparer.Ordinal)
+            .Except(associated, StringComparer.Ordinal)
+            .ToArray();
+
+        return new(Sort(held.Keys), Sort(missing))
+        {
+            SelectedAccessions = Sort(held.Keys.Concat(associated).Concat(unresolved)),
+            AssociationOnlyAccessions = Sort(associated),
+            ItemsDisagreeAccessions = Sort(disagreeing),
+            UnresolvedAccessions = Sort(unresolved),
+            AwaitingChunksAccessions = Sort(
+                held.Where(row => !row.Value.IsChunked).Select(row => row.Key)
+            ),
+        };
     }
+
+    private static string[] Sort(IEnumerable<string> accessions) =>
+        accessions.Order(StringComparer.Ordinal).ToArray();
 
     internal static string RequireFilerCik(string cik) =>
         CanonicalFilerCik(cik) ?? throw new ArgumentException("Invalid filer CIK", "selection");
@@ -133,13 +147,21 @@ public sealed class SecArchiveStorage(
         ReadOnlyMemory<byte> bytes,
         IReadOnlySet<string> ciks,
         CancellationToken token
+    ) => (await StoreAndNotify(entry, bytes, ciks, recordParties: false, token)).Stored;
+
+    private async Task<SecArchiveStoreResult> StoreAndNotify(
+        SecArchiveListingEntry entry,
+        ReadOnlyMemory<byte> bytes,
+        IReadOnlySet<string> ciks,
+        bool recordParties,
+        CancellationToken token
     )
     {
         await using var scope = scopes.CreateAsyncScope();
         var store = scope.ServiceProvider.GetRequiredService<SecArchiveDocumentStore>();
-        var (stored, documentId) = await store.Store(entry, bytes, ciks, token);
-        if (documentId is { } id)
+        var result = await store.Store(entry, bytes, ciks, token, recordParties);
+        if (result.NewDocumentId is { } id)
             await sender.TrySend(id, token);
-        return stored;
+        return result;
     }
 }

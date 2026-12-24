@@ -60,6 +60,9 @@ public class Holdings13FRealtimeWorker : BaseScraperWorker
     protected override ErrorSource ErrorSource => ErrorSource.HoldingsScraper;
     protected override bool PacedOnStartup => false;
 
+    /// <summary>How often a sleeping worker looks for filings that fell due in the queue.</summary>
+    protected virtual TimeSpan RecoveryRecheckInterval => TimeSpan.FromMinutes(5);
+
     public Holdings13FRealtimeWorker(
         ILogger<Holdings13FRealtimeWorker> logger,
         IServiceScopeFactory scopeFactory,
@@ -102,9 +105,39 @@ public class Holdings13FRealtimeWorker : BaseScraperWorker
         var requested = signal.WaitAsync(wait.Token);
         var recovery = signal.WaitForRecoveryAsync(wait.Token);
         var elapsed = Task.Delay(interval, wait.Token);
-        await Task.WhenAny(requested, recovery, elapsed);
+        // The signal is only the fast path: a writer that queues filings without it would
+        // otherwise leave them waiting for the whole interval.
+        while (true)
+        {
+            var recheck = Task.Delay(RecoveryRecheckInterval, wait.Token);
+            await Task.WhenAny(requested, recovery, elapsed, recheck);
+            if (requested.IsCompleted || recovery.IsCompleted || elapsed.IsCompleted)
+                break;
+            if (await HasDueRecovery(stoppingToken))
+                break;
+        }
         _sweepRequested = _sweepRequested || requested.IsCompletedSuccessfully;
         await wait.CancelAsync();
+    }
+
+    private async Task<bool> HasDueRecovery(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            var now = DateTime.UtcNow;
+            return await scope
+                .ServiceProvider.GetRequiredService<HoldingsImportFailureRepository>()
+                .GetAll()
+                .AnyAsync(row => row.ResolvedAt == null && row.NextAttemptAt <= now, stoppingToken);
+        }
+        catch (Exception exception)
+        {
+            // The wait runs outside the cycle's error handling, so a throw here would end the worker.
+            if (!stoppingToken.IsCancellationRequested)
+                Logger.LogWarning(exception, "13F recovery queue could not be read while waiting");
+            return false;
+        }
     }
 
     protected override bool ValidateConfiguration() =>

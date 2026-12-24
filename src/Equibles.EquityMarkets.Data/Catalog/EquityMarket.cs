@@ -26,15 +26,62 @@ public sealed record EquityMarket(
     bool HomeRequiresIssuerRequest = false
 )
 {
-    // Set on a market no FIRDS register covers whose directory states every share's ISIN, so a line the company requested
-    // on a registered market joins the same security as its home line. The registered markets then admit such a line as
-    // they do while this catalog does not hold the share's home, and both lines stand side by side. Unset, a market
-    // without a register keeps its country's shares off the registered markets (IssuingCountriesHomedOutsideFirds).
+    // Let a company-requested listing on another market join the same security as its home line by ISIN.
+    // A market without FIRDS and without this flag keeps its country's shares off the registered markets
+    // (IssuingCountriesHomedOutsideFirds).
     public bool AllowsRequestedLinesElsewhere { get; init; }
 
-    // Set while no price source is proven for the market. Its directory is stored, but the identity writer never verifies a
-    // line of it and no reader names, finds or lists one; the change that adds the source clears it.
+    // The market's venue codes on which a quotation its company never requested is admitted as a second line of a share
+    // held on another market (EquityMarketDirectoryGate.IsHeldSecondLine). A code taken off the list has its second lines
+    // withdrawn by the next directory pass.
+    public IReadOnlyList<string> SecondLineCodes { get; init; } = [];
+
+    // Keeps the market out of customer directories and price readers while its price source is being proven.
+    // The register-led pass stores confirmed lines and their claims as unverified listings.
+    // The first pass after opening verifies the lines.
     public bool AwaitsPrices { get; init; }
+
+    // The usual week can guide dated close reads outside calendar coverage. It never proves a market is open.
+    public bool UseRegularWeekOutsideCalendar { get; init; }
+
+    public EquityTradingWeek RegularTradingWeek { private get; init; }
+
+    public IReadOnlyList<EquityTradingWeekChange> RegularTradingWeekChanges { private get; init; } =
+    [];
+
+    public EquityTradingWeek WeekOn(DateOnly date)
+    {
+        var week = RegularTradingWeek;
+        var effective = DateOnly.MinValue;
+        foreach (var change in RegularTradingWeekChanges)
+        {
+            if (change.EffectiveFrom > date || change.EffectiveFrom < effective)
+                continue;
+            week = change.Week;
+            effective = change.EffectiveFrom;
+        }
+        return week;
+    }
+
+    // Dated closures and special sessions are applied by the calendar reader.
+    public bool IsRegularTradingDay(DateOnly date) => WeekOn(date).Includes(date.DayOfWeek);
+
+    // A staged market has no settlement window until its regular session has been established.
+    public bool HasSessionTimes => SessionOpen < SessionClose && SessionClose <= ClosingAuctionEnd;
+
+    // An assumed week without established hours can settle only a completed local day.
+    public bool CanSettleDailyPrices => HasSessionTimes || UseRegularWeekOutsideCalendar;
+
+    // The local time a dated close can be used. A market with no established hours must finish the entire local day.
+    // The caller can allow time for delivery after a stated close. It adds no wait after the end of an assumed day.
+    public DateTime? LocalDailySettlement(DateOnly date, TimeSpan deliveryDelay = default)
+    {
+        if (HasSessionTimes)
+            return date.ToDateTime(CloseOn(date).ClosingAuctionEnd).Add(deliveryDelay);
+        return UseRegularWeekOutsideCalendar && date < DateOnly.MaxValue
+            ? date.AddDays(1).ToDateTime(TimeOnly.MinValue)
+            : null;
+    }
 
     // Set where a line of the market is never a company's main one, whatever happens to its other lines: a receipt trades
     // a different unit from the share it stands for, so its price and counts never speak for the company.
