@@ -1,6 +1,7 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
@@ -87,6 +88,30 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         esef.XbrlType = XbrlType.JsonXbrl;
         read.DocumentType = DocumentType.TenQ;
         read.XbrlFactsVersion = XbrlFactExtractionService.PrecisionReplayVersion;
+        // Without a cover count stored the cover replay would read it once more.
+        var cover = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        DbContext.AddRange(
+            cover,
+            new FinancialFact
+            {
+                EquityIssuerId = read.EquityIssuerId,
+                FinancialConceptId = cover.Id,
+                DocumentId = read.Id,
+                Unit = "shares",
+                Value = 40_000_000m,
+                PeriodType = FactPeriodType.Instant,
+                PeriodStart = read.ReportingDate,
+                PeriodEnd = read.ReportingDate,
+                FiledDate = read.ReportingDate,
+                Form = DocumentType.TenQ,
+                AccessionNumber = read.AccessionNumber,
+                DimensionsKey = "",
+            }
+        );
         foreach (var document in new[] { annual, interim, esef, esefInterim, eightK })
         {
             document.XbrlFactsVersion = XbrlFactExtractionService.PrecisionReplayVersion - 1;
