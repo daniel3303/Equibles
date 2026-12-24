@@ -203,6 +203,16 @@ public sealed class FinraDailyListImportService(
                 )
             );
         }
+        aliases.UnionWith(
+            Aliases(
+                FinraDailyListRepository
+                    .Pending(baseline)
+                    .Where(observation => observation.Witness != null)
+                    .SelectMany(observation =>
+                        new[] { observation.Witness.OldSymbol, observation.Witness.NewSymbol }
+                    )
+            )
+        );
         (long Archive, long Scope)? position = await repository.Position(scope, cancellationToken);
         if ((baseline?.Generation ?? 0) != position.Value.Scope)
             return;
@@ -254,7 +264,8 @@ public sealed class FinraDailyListImportService(
                 closed ? capture.From : null,
                 closed ? capture.Through : null,
                 reconciled,
-                receipt.ReceivedAt
+                receipt.ReceivedAt,
+                retainForClosure: !closed || cancellationToken.IsCancellationRequested
             );
 
             if (!complete)
@@ -317,7 +328,7 @@ public sealed class FinraDailyListImportService(
         }
         catch (OperationCanceledException)
         {
-            await Recheck();
+            await Recheck(retainForClosure: scope != FinraDailyListScope.Archive);
             throw;
         }
 
@@ -326,7 +337,7 @@ public sealed class FinraDailyListImportService(
             "FINRA Daily List head changed while reconciling; the next cycle will recheck it."
         );
 
-        Task<(long, long)?> Recheck() =>
+        Task<(long, long)?> Recheck(bool retainForClosure = false) =>
             repository.Observe(
                 scope,
                 position,
@@ -335,7 +346,8 @@ public sealed class FinraDailyListImportService(
                 from,
                 through,
                 reconciled,
-                pages[^1].ReceivedAt
+                pages[^1].ReceivedAt,
+                retainForClosure
             );
 
         async Task<bool> Commit((long Archive, long Scope) expected)
@@ -349,6 +361,14 @@ public sealed class FinraDailyListImportService(
                 .OrderBy(item => item.SourceId, StringComparer.Ordinal)
                 .ThenBy(item => item.PayloadDigest, StringComparer.Ordinal)
                 .ToArray();
+            var archiveReconciliations = FinraDailyListScope
+                .ReadArchiveReconciliations(prior?.PageManifestJson)
+                .Concat(reconciliations)
+                .Select(observation => observation.Key())
+                .Distinct()
+                .OrderBy(observation => observation.SourceId, StringComparer.Ordinal)
+                .ThenBy(observation => observation.PayloadDigest, StringComparer.Ordinal)
+                .ToArray();
             var filter = new
             {
                 FinraDailyListScope.Dataset,
@@ -360,6 +380,7 @@ public sealed class FinraDailyListImportService(
                 SourceTotal = pages[0].Total,
                 Schema = pages[0].Schema,
                 Reconciliations = reconciliations,
+                ArchiveReconciliations = archiveReconciliations,
             };
             var snapshot = new FinraDailyListSnapshot
             {

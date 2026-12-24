@@ -33,6 +33,7 @@ public sealed class OtcDailyListResolver(FinraDailyListRepository repository, Ti
             cancellationToken.ThrowIfCancellationRequested();
             var head = heads.GetValueOrDefault(FinraDailyListScope.Connected(symbol));
             var snapshot = head?.Snapshot;
+            var verifiedThrough = head?.VerifiedThrough;
             var coverage = head switch
             {
                 null => archive?.Snapshot == null
@@ -43,7 +44,7 @@ public sealed class OtcDailyListResolver(FinraDailyListRepository repository, Ti
                     OtcDailyListCoverage.Unverified,
                 _ when snapshot.FromDate is not { } from
                         || from > requiredFrom
-                        || head?.VerifiedThrough is not { } through
+                        || verifiedThrough is not { } through
                         || through < previousTradingDay
                         || through < requiredThrough => OtcDailyListCoverage.Stale,
                 _ => OtcDailyListCoverage.CompleteCapture,
@@ -58,7 +59,7 @@ public sealed class OtcDailyListResolver(FinraDailyListRepository repository, Ti
                     coverage,
                     (head ?? archive)?.Generation,
                     (snapshot ?? archive?.Snapshot)?.Digest,
-                    coverage == OtcDailyListCoverage.CompleteCapture ? head?.VerifiedThrough : null,
+                    coverage == OtcDailyListCoverage.CompleteCapture ? verifiedThrough : null,
                     index.Find(symbol),
                     FinraDailyListRepository
                         .Pending(head)
@@ -112,11 +113,8 @@ public sealed class OtcDailyListResolver(FinraDailyListRepository repository, Ti
                         && seenMasters.Add(master)
                     )
                     {
-                        foreach (var related in _byMaster[master])
-                        {
-                            if (candidates.Add(related))
-                                AddRelated(related);
-                        }
+                        foreach (var related in _byMaster[master].Where(candidates.Add))
+                            AddRelated(related);
                     }
                 }
             }

@@ -70,7 +70,8 @@ public class FinraDailyListRepository(EquiblesFinancialDbContext dbContext)
         DateOnly? from,
         DateOnly? through,
         IReadOnlySet<FinraDailyListObservation> reconciled,
-        DateTimeOffset evidenceAt
+        DateTimeOffset evidenceAt,
+        bool retainForClosure = false
     )
     {
         await using var transaction = await Lock(CancellationToken.None);
@@ -184,16 +185,32 @@ public class FinraDailyListRepository(EquiblesFinancialDbContext dbContext)
             }
         }
 
+        if (retainForClosure && position == expected)
+        {
+            var prior = affected.Find(head => head.ScopeHash == scope);
+            var priorRows = prior?.Entries.ToDictionary(
+                row => row.SourceId,
+                StringComparer.Ordinal
+            );
+            foreach (
+                var witness in observed.Values.Where(row =>
+                    priorRows?.GetValueOrDefault(row.SourceId)?.PayloadDigest != row.PayloadDigest
+                )
+            )
+            {
+                AddDispute(scope, Presence(witness));
+            }
+        }
+
         var advanced = false;
         foreach (var (affectedScope, observations) in disputes)
         {
             var head = await GetAll()
                 .AsNoTracking()
                 .SingleOrDefaultAsync(row => row.ScopeHash == affectedScope);
-            var pending = Pending(head);
-            var count = pending.Count;
-            pending.UnionWith(observations);
-            if (pending.Count == count && head?.State == FinraDailyListState.Disputed)
+            var previous = Pending(head);
+            var pending = CombineWitnesses(previous.Concat(observations));
+            if (pending.SetEquals(previous) && head?.State == FinraDailyListState.Disputed)
                 continue;
 
             await EnsureHead(affectedScope, evidenceAt, CancellationToken.None);
@@ -282,24 +299,45 @@ public class FinraDailyListRepository(EquiblesFinancialDbContext dbContext)
             return false;
 
         var pending = Pending(head);
-        var included =
-            snapshot.State == FinraDailyListState.Complete
-                ? snapshot
-                    .Entries.Where(entry =>
-                        InRange(entry.CalendarDay, snapshot.FromDate, snapshot.ThroughDate)
-                    )
-                    .Select(entry => new FinraDailyListObservation(
-                        entry.OtcDailyListId,
-                        entry.PayloadDigest,
-                        MissingFromCapture: true
-                    ))
-                    .ToHashSet()
-                : [];
-        pending.RemoveWhere(observation =>
-            reconciled.Contains(observation with { MissingFromCapture = false })
-            || included.Contains(observation)
-        );
-        if (pending.Count > 0)
+        if (snapshot.State == FinraDailyListState.Complete)
+        {
+            var included = snapshot
+                .Entries.Where(entry =>
+                    InRange(entry.CalendarDay, snapshot.FromDate, snapshot.ThroughDate)
+                )
+                .Select(entry => new FinraDailyListObservation(
+                    entry.OtcDailyListId,
+                    entry.PayloadDigest
+                ))
+                .ToHashSet();
+            var acknowledged = FinraDailyListScope
+                .ReadArchiveReconciliations(head?.Snapshot?.PageManifestJson)
+                .Select(observation => observation.Key())
+                .ToHashSet();
+            acknowledged.UnionWith(reconciled);
+            var archived = await ArchiveWitnesses(snapshot, cancellationToken);
+            pending = CombineWitnesses(
+                pending.Concat(
+                    archived
+                        .Select(Presence)
+                        .Where(observation =>
+                            !included.Contains(observation.Key())
+                            && !acknowledged.Contains(observation.Key())
+                        )
+                )
+            );
+            pending.RemoveWhere(observation =>
+                reconciled.Contains(observation.Key())
+                || observation.MissingFromCapture && included.Contains(observation.Key())
+            );
+        }
+
+        if (
+            pending.Any(observation =>
+                observation.Witness is not { } witness
+                || InRange(witness.CalendarDay, snapshot.FromDate, snapshot.ThroughDate)
+            )
+        )
             snapshot.State = FinraDailyListState.Disputed;
         if (
             head is { Snapshot: { } current }
@@ -363,6 +401,55 @@ public class FinraDailyListRepository(EquiblesFinancialDbContext dbContext)
                 DbContext.Entry(snapshot).State = EntityState.Detached;
             }
         }
+    }
+
+    private static FinraDailyListObservation Presence(FinraDailyListObservedRow row) =>
+        new(row.SourceId, row.PayloadDigest, MissingFromCapture: true, Witness: row);
+
+    private static HashSet<FinraDailyListObservation> CombineWitnesses(
+        IEnumerable<FinraDailyListObservation> observations
+    ) =>
+        observations
+            .GroupBy(observation =>
+                (observation.SourceId, observation.PayloadDigest, observation.MissingFromCapture)
+            )
+            .Select(group =>
+                group.FirstOrDefault(observation => observation.Witness != null) ?? group.First()
+            )
+            .ToHashSet();
+
+    private Task<List<FinraDailyListObservedRow>> ArchiveWitnesses(
+        FinraDailyListSnapshot connected,
+        CancellationToken cancellationToken
+    )
+    {
+        var aliases = FinraDailyListScope.ReadConnectedAliases(connected.PageManifestJson);
+        var ids = connected.Entries.Select(entry => entry.OtcDailyListId).ToArray();
+        // Archived pages contribute only records actually seen. They supply no date
+        // attestation, and a later archive capture may omit a record from an earlier one.
+        return DbContext
+            .Set<FinraDailyListSnapshot>()
+            .AsNoTracking()
+            .Where(snapshot => snapshot.ScopeHash == FinraDailyListScope.Archive)
+            .SelectMany(snapshot => snapshot.Entries)
+            .Where(entry =>
+                entry.CalendarDay >= connected.FromDate
+                && entry.CalendarDay <= connected.ThroughDate
+                && (
+                    ids.Contains(entry.OtcDailyListId)
+                    || aliases.Contains(entry.OldSymbol)
+                    || aliases.Contains(entry.NewSymbol)
+                )
+            )
+            .Select(entry => new FinraDailyListObservedRow(
+                entry.OtcDailyListId,
+                entry.PayloadDigest,
+                entry.CalendarDay,
+                entry.OldSymbol,
+                entry.NewSymbol
+            ))
+            .Distinct()
+            .ToListAsync(cancellationToken);
     }
 
     private async Task AdvanceArchive(

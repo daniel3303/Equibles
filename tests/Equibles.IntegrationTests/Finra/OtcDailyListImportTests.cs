@@ -279,6 +279,230 @@ public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
+    public async Task Order_ArchiveFirstRequiresPositiveEvidenceOrReconciliation(
+        bool changed,
+        bool onNewSide
+    )
+    {
+        const string alias = "TESTB";
+        var positive = onNewSide ? Row(1, old: alias, next: Seed) : Row(1, next: alias);
+        var replacement = onNewSide
+            ? Row(1, digest: "changed", old: alias, next: Seed)
+            : Row(1, digest: "changed", next: alias);
+        var current = changed ? Capture(replacement) : Capture();
+        var client = Substitute.For<IFinraClient>();
+        Page(client, 0, 9, positive);
+        for (var i = 1; i < 4; i++)
+            Page(client, i, 9, Row(i + 1, old: "ELSE"));
+        await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
+        var source = new TestSource(
+            (aliases, _) => Task.FromResult(aliases.Contains(Other) ? Capture() : current)
+        );
+        var importer = new FinraDailyListImportService(
+            client,
+            repository,
+            Options.Create(
+                new FinraScraperOptions
+                {
+                    DailyListEnabled = true,
+                    DailyListConnectedSymbols = [Seed, Other],
+                }
+            ),
+            new FixedClock(new DateTimeOffset(2026, 3, 5, 23, 0, 0, TimeSpan.Zero)),
+            NullLogger<FinraDailyListImportService>.Instance,
+            source
+        );
+
+        await importer.Import();
+
+        var archive = await repository.Read(FinraDailyListScope.Archive, default);
+        archive.Snapshot.ReceivedTotal.Should().Be(4);
+        archive.State.Should().Be(FinraDailyListState.Unverified);
+        var first = await Resolve(repository, Seed);
+        first.Coverage.Should().Be(OtcDailyListCoverage.Disputed);
+        first
+            .PendingReconciliations.Should()
+            .ContainSingle()
+            .Which.PayloadDigest.Should()
+            .Be(positive.PayloadDigest);
+        (await Resolve(repository, Other))
+            .Coverage.Should()
+            .Be(OtcDailyListCoverage.CompleteCapture);
+
+        await importer.ImportConnected([Seed], From, Through);
+        (await Resolve(repository, Seed)).VerifiedThrough.Should().BeNull();
+
+        current = changed
+            ? current with
+            {
+                Reconciled = [new("1", positive.PayloadDigest)],
+            }
+            : Capture(positive);
+        await importer.ImportConnected([Seed], From, Through);
+        (await Resolve(repository, Seed))
+            .Coverage.Should()
+            .Be(OtcDailyListCoverage.CompleteCapture);
+        current = current with { Reconciled = [] };
+        await importer.ImportConnected([Seed], From, Through);
+        (await Resolve(repository, Seed))
+            .Coverage.Should()
+            .Be(OtcDailyListCoverage.CompleteCapture);
+    }
+
+    [Fact]
+    public async Task Order_ArchiveWitnessSurvivesAReplacementWithoutTheRow()
+    {
+        var client = Substitute.For<IFinraClient>();
+        Page(client, 0, 1, Row(1));
+        await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
+        var importer = Importer(
+            client,
+            repository,
+            new TestSource((_, _) => Task.FromResult(Capture()))
+        );
+        await importer.Import();
+        Page(client, 0, 0);
+        await importer.Import();
+
+        await importer.ImportConnected([Seed], From, Through);
+
+        (await Resolve(repository, Seed)).Coverage.Should().Be(OtcDailyListCoverage.Disputed);
+    }
+
+    [Fact]
+    public async Task Order_ArchivePositivesOutsideTheConnectedScopeDoNotBlockCoverage()
+    {
+        var client = Substitute.For<IFinraClient>();
+        Page(
+            client,
+            0,
+            3,
+            Row(1, calendarDay: From.AddDays(-1)),
+            Row(2, old: Other),
+            Row(3, calendarDay: Through.AddDays(1))
+        );
+        await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
+        var importer = Importer(
+            client,
+            repository,
+            new TestSource((_, _) => Task.FromResult(Capture()))
+        );
+        await importer.Import();
+
+        await importer.ImportConnected([Seed], From, Through);
+
+        var result = await Resolve(repository, Seed);
+        result.Coverage.Should().Be(OtcDailyListCoverage.CompleteCapture);
+        result.PendingReconciliations.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Order_CancelledFirstClosedResponseRetainsItsPositive()
+    {
+        using var cts = new CancellationTokenSource();
+        var witness = Row(1);
+        var first = true;
+        var source = new TestSource(
+            (_, _) =>
+            {
+                if (!first)
+                    return Task.FromResult(Capture());
+
+                first = false;
+                cts.Cancel();
+                return Task.FromResult(Capture(witness));
+            }
+        );
+        await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
+        var importer = Importer(Substitute.For<IFinraClient>(), repository, source);
+        await ((Func<Task>)(() => importer.ImportConnected([Seed], From, Through, cts.Token)))
+            .Should()
+            .ThrowAsync<OperationCanceledException>();
+
+        await importer.ImportConnected([Seed], From, Through);
+
+        var result = await Resolve(repository, Seed);
+        result.Coverage.Should().Be(OtcDailyListCoverage.Disputed);
+        result
+            .PendingReconciliations.Should()
+            .ContainSingle()
+            .Which.PayloadDigest.Should()
+            .Be(witness.PayloadDigest);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("changed")]
+    [InlineData("failed")]
+    [InlineData("cancelled")]
+    public async Task Order_FirstAliasDiscoveryCannotBeLostBeforeCertification(string outcome)
+    {
+        const string alias = "TESTB";
+        var witness = Row(1, next: alias);
+        var calls = new List<string[]>();
+        using var cts = new CancellationTokenSource();
+        var replacement =
+            outcome == "changed" ? Capture(Row(1, digest: "changed", next: alias)) : Capture();
+        var source = new TestSource(
+            (aliases, _) =>
+            {
+                calls.Add(aliases.ToArray());
+                if (calls.Count == 1)
+                {
+                    if (outcome == "cancelled")
+                        cts.Cancel();
+                    return Task.FromResult(Capture(witness));
+                }
+
+                return Task.FromResult(
+                    outcome == "failed" && calls.Count == 2 ? null : replacement
+                );
+            }
+        );
+        await using var db = fixture.CreateNativeDbContext();
+        var repository = new FinraDailyListRepository(db);
+        var importer = Importer(Substitute.For<IFinraClient>(), repository, source);
+        if (outcome == "cancelled")
+            await ((Func<Task>)(() => importer.ImportConnected([Seed], From, Through, cts.Token)))
+                .Should()
+                .ThrowAsync<OperationCanceledException>();
+        else
+            await importer.ImportConnected([Seed], From, Through);
+
+        if (outcome is "failed" or "cancelled")
+            await importer.ImportConnected([Seed], From, Through);
+
+        var failed = await Resolve(repository, Seed);
+        failed.Coverage.Should().Be(OtcDailyListCoverage.Disputed);
+        failed
+            .PendingReconciliations.Should()
+            .ContainSingle()
+            .Which.PayloadDigest.Should()
+            .Be(witness.PayloadDigest);
+        calls.Last().Should().Contain(alias);
+
+        replacement =
+            outcome == "changed"
+                ? replacement with
+                {
+                    Reconciled = [new("1", witness.PayloadDigest)],
+                }
+                : Capture(witness);
+        await importer.ImportConnected([Seed], From, Through);
+        var recovered = await Resolve(repository, Seed);
+        recovered.Coverage.Should().Be(OtcDailyListCoverage.CompleteCapture);
+        recovered.PendingReconciliations.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
     public async Task Archive_NewInRangeNoticeFencesConnectedCoverageBeforeCancellation(
         bool priorRows,
         bool onNewSide
@@ -421,7 +645,14 @@ public class OtcDailyListImportTests(ParadeDbFixture fixture) : IAsyncLifetime
             .PendingReconciliations.Should()
             .ContainSingle()
             .Which.Should()
-            .Be(new FinraDailyListObservation("1", "test-1", MissingFromCapture: true));
+            .Be(
+                new FinraDailyListObservation(
+                    "1",
+                    "test-1",
+                    MissingFromCapture: true,
+                    Witness: new("1", "test-1", Through, Seed, addedAlias)
+                )
+            );
 
         discovering = false;
         await importer.ImportConnected([Seed], From, Through);
