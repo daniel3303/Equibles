@@ -37,8 +37,8 @@ public sealed record FiledFigure(
 /// it moves the figure readers show for the year tenfold, across zero or to or from zero; it repeats
 /// what its own filing states for another period; or its filing restates the year's weighted share
 /// count, which puts every per-share figure and share count of that filing's year on another basis.
-/// An annual comparative that repeats the figure of the year's own report is held back too: it says
-/// nothing new, and in its own year it would only replace the report's filing date with a later one.
+/// An annual comparative that repeats the figure of the year's own report is held back too where its
+/// filing stamps it as a fourth quarter: it says nothing new, and that stamp belongs to the filing.
 /// Any other restatement takes its own year, where the latest filing wins. A quarter or another span
 /// shorter than a year is never moved, so there is nothing of it to hold.
 /// </para>
@@ -151,7 +151,10 @@ public static class HeldComparatives
         for (var index = 0; index < figures.Count; index++)
         {
             var figure = figures[index];
-            var repeats = IsYear(figure) && RepeatsOwnReport(figure);
+            var repeats =
+                figure.FilingPeriod == SecFiscalPeriod.Q4
+                && IsYear(figure)
+                && RepeatsOwnReport(figure);
             if (
                 !HadItsOwnYear(figure)
                 && (
@@ -159,7 +162,7 @@ public static class HeldComparatives
                         ? IsOffTheYearEnd(figure) || IsRetagged(figure) || IsSuspect(figure)
                         : IsYear(figure) && (repeats || IsRetagged(figure) || IsSuspect(figure))
                 )
-                // A repeated figure keeps the very label its filing gives it, a fourth quarter's too.
+                // A repeated figure keeps the very label its filing gives it.
                 && ((repeats ? LabelOfFiling(figure) : null) ?? LabelOf(figure)) is { } label
             )
                 held[index] = label;

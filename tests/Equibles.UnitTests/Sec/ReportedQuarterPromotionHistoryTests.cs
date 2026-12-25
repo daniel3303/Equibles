@@ -134,27 +134,45 @@ public class ReportedQuarterPromotionHistoryTests
             .Equal(laterReportJoins ? [912.4m, 946.2m] : [912.4m]);
     }
 
-    // A year whose figure comes from a report filed long after it, and a quarter that carries another
-    // year's label: the two may stand on different bases, so the year shows no fourth quarter. Either
-    // alone leaves it, and so does a company with a recorded year end.
+    // The year's fourth quarter carries another year's label, as a later report's comparative does. It
+    // stands where a filing reports on that very year, however late it is filed; a report on another
+    // year and a quarterly report that states the year are no report of it. The year's own label stands
+    // at any rate, and so does any quarter at a company with a recorded year end.
     [Theory]
-    [InlineData(600, 2019, true, false)]
-    [InlineData(600, 2018, true, true)]
-    [InlineData(400, 2019, true, true)]
-    [InlineData(600, 2019, false, true)]
-    public void WithPromotedFourthQuarters_LateYear_NeedsAQuarterUnderItsOwnLabel(
-        int yearFiledAfterDays,
+    [InlineData("TenK", 2018, 600, 2019, true, true)]
+    [InlineData("TenK", 2019, 30, 2019, true, false)]
+    [InlineData("TenQ", 2018, 30, 2019, true, false)]
+    [InlineData("TenQa", 2018, 30, 2019, true, false)]
+    [InlineData("TenK", 2019, 30, 2018, true, true)]
+    [InlineData("TenK", 2019, 30, 2019, false, true)]
+    public void WithPromotedFourthQuarters_QuarterUnderAnotherYearsLabel_NeedsTheYearsOwnReport(
+        string form,
+        int filingReportsOn,
+        int filedAfterDays,
         int quarterLabel,
         bool yearsFromReports,
         bool shown
     )
     {
         var yearEnd = new DateOnly(2018, 12, 31);
-        var year = MakeFullYearFlow(2018, 400m, new DateOnly(2018, 1, 1), yearEnd);
-        year.FiledDate = yearEnd.AddDays(yearFiledAfterDays);
+        FinancialFact FiledTogether(FinancialFact fact)
+        {
+            fact.Form = DocumentType.FromValue(form);
+            fact.FiledDate = new DateOnly(filingReportsOn, 12, 31).AddDays(filedAfterDays);
+            fact.AccessionNumber = "0000000000-20-000007";
+            return fact;
+        }
         List<FinancialFact> facts =
         [
-            year,
+            FiledTogether(MakeFullYearFlow(2018, 400m, new DateOnly(2018, 1, 1), yearEnd)),
+            FiledTogether(
+                MakeFullYearFlow(
+                    filingReportsOn,
+                    500m,
+                    new DateOnly(filingReportsOn, 1, 1),
+                    new DateOnly(filingReportsOn, 12, 31)
+                )
+            ),
             MakeFullYearFlow(quarterLabel, 100m, new DateOnly(2018, 10, 1), yearEnd),
         ];
 
@@ -164,16 +182,7 @@ public class ReportedQuarterPromotionHistoryTests
     private static List<decimal> FourthQuarters(List<FinancialFact> facts, bool yearsFromReports) =>
         [
             .. ReportedQuarterPromotion
-                .WithPromotedFourthQuarters(
-                    facts,
-                    yearsFromReports
-                        ? year =>
-                            FinancialFactSeriesShaper.PickBestFact(
-                                year,
-                                new Dictionary<Guid, int>()
-                            )
-                        : null
-                )
+                .WithPromotedFourthQuarters(facts, yearsFromReports)
                 .Where(fact => fact.FiscalPeriod == SecFiscalPeriod.Q4)
                 .Select(fact => fact.Value),
         ];

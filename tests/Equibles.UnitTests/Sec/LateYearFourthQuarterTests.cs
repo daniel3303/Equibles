@@ -7,31 +7,40 @@ namespace Equibles.UnitTests.Sec;
 
 public class LateYearFourthQuarterTests
 {
-    // A year first stated by a report filed long after it, less three quarters. One quarter under another
-    // year's label is enough to hold the fourth back; a year stated in time stands with any.
+    // Fiscal 2018 less three quarters, one of them under the next year's label. The fourth is held back
+    // where only the report on 2019 states 2018, or a quarterly report beside it. Any annual report on
+    // 2018 releases it, a late one and one the series does not show included, and so do three quarters
+    // under the year's own label.
     [Theory]
-    [InlineData(600, 2018, 0)]
-    [InlineData(600, 2019, 1)]
-    [InlineData(400, 2019, 0)]
-    public void Withheld_WorkedOutQuarter_OnlyOnALateYearLessAnotherYearsQuarter(
-        int yearFiledAfterDays,
+    [InlineData(null, 2019, 1)]
+    [InlineData("TenQ", 2019, 1)]
+    [InlineData("TenK", 2019, 0)]
+    [InlineData(null, 2018, 0)]
+    public void Withheld_WorkedOutQuarter_OnlyInAYearNoAnnualReportStatesAsItsOwn(
+        string formOfAnotherFiling,
         int thirdQuarterLabel,
         int withheld
     )
     {
+        const string reportOn2019 = "0000000000-20-000001";
         List<FinancialFact> shown =
         [
-            Fact(2018, SecFiscalPeriod.FullYear, 1, 12, 400m, yearFiledAfterDays),
+            Fact(2018, SecFiscalPeriod.FullYear, 1, 12, 400m, 420, accession: reportOn2019),
             Fact(2018, SecFiscalPeriod.Q1, 1, 3, 90m, 40),
             Fact(2018, SecFiscalPeriod.Q2, 4, 6, 95m, 40),
             Fact(2018, SecFiscalPeriod.Q3, 7, 9, 105m, 400, thirdQuarterLabel),
+            Fact(2019, SecFiscalPeriod.FullYear, 1, 12, 500m, 55, accession: reportOn2019),
         ];
+        List<FinancialFact> stated = [.. shown];
+        if (formOfAnotherFiling != null)
+        {
+            var other = Fact(2018, SecFiscalPeriod.FullYear, 1, 12, 400m, 410);
+            other.Form = DocumentType.FromValue(formOfAnotherFiling);
+            stated.Add(other);
+        }
         var line = DerivedFourthQuarter.Append(shown, rejectNegative: false);
 
-        var held = LateYearFourthQuarter.Withheld(
-            line,
-            year => FinancialFactSeriesShaper.PickBestFact(year, new Dictionary<Guid, int>())
-        );
+        var held = LateYearFourthQuarter.Withheld(line, stated);
 
         line[^1].Value.Should().Be(110m);
         held.Should().HaveCount(withheld);
@@ -47,7 +56,8 @@ public class LateYearFourthQuarterTests
         int lastMonth,
         decimal value,
         int filedAfterDays,
-        int? label = null
+        int? label = null,
+        string accession = null
     )
     {
         var end = new DateOnly(year, lastMonth, DateTime.DaysInMonth(year, lastMonth));
@@ -63,7 +73,7 @@ public class LateYearFourthQuarterTests
             FiscalPeriod = period,
             Form = period == SecFiscalPeriod.FullYear ? DocumentType.TenK : DocumentType.TenQ,
             FiledDate = end.AddDays(filedAfterDays),
-            AccessionNumber = $"0000000000-19-{firstMonth:000000}",
+            AccessionNumber = accession ?? $"0000000000-19-{firstMonth:000000}",
         };
     }
 }

@@ -60,7 +60,6 @@ public class HeldComparativesTests
             .Equal(
                 new Dictionary<int, (int, SecFiscalPeriod)>
                 {
-                    [1] = (2023, SecFiscalPeriod.FullYear),
                     [2] = (2023, SecFiscalPeriod.FullYear),
                 }
             );
@@ -398,13 +397,16 @@ public class HeldComparativesTests
 
     // National Security Group's 10-K for 2016, whose rows SEC labels as a fourth quarter, repeats 2015's
     // earnings per share. That says nothing new: in 2015 it would only give the year a later filing date.
-    // Two tenths of a percent apart is one figure in two roundings.
+    // Two tenths of a percent apart is one figure in two roundings. Under the usual full-year stamp a
+    // repeat takes its own year.
     [Theory]
-    [InlineData(1.87, true)]
-    [InlineData(1.8735, true)]
-    [InlineData(1.88, false)]
-    public void Find_LaterReportRepeatsTheOwnReportsYear_StaysWithThatReport(
+    [InlineData(1.87, SecFiscalPeriod.Q4, true)]
+    [InlineData(1.8735, SecFiscalPeriod.Q4, true)]
+    [InlineData(1.88, SecFiscalPeriod.Q4, false)]
+    [InlineData(1.87, SecFiscalPeriod.FullYear, false)]
+    public void Find_LaterReportRepeatsTheOwnReportsYear_StaysThereOnlyUnderAFourthQuarterStamp(
         double repeated,
+        SecFiscalPeriod stamp,
         bool held
     )
     {
@@ -415,11 +417,11 @@ public class HeldComparativesTests
             Year("0000865058-16-000073", "2016-03-18", perShare, 2015, 1.87m, 2015, "USD/shares"),
             Year(later, "2017-03-17", perShare, 2015, (decimal)repeated, 2016, "USD/shares") with
             {
-                FilingPeriod = SecFiscalPeriod.Q4,
+                FilingPeriod = stamp,
             },
             Year(later, "2017-03-17", perShare, 2016, 1.22m, 2016, "USD/shares") with
             {
-                FilingPeriod = SecFiscalPeriod.Q4,
+                FilingPeriod = stamp,
             },
         ];
 

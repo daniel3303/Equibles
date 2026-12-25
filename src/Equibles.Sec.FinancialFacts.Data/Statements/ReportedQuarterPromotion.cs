@@ -30,15 +30,14 @@ public static class ReportedQuarterPromotion
     /// the input is never mutated.
     /// </summary>
     /// <param name="facts">The line's facts.</param>
-    /// <param name="shownYear">
-    /// Set for a company whose fiscal years are placed by its own annual reports: the annual figure the
-    /// reader shows from one fiscal year's rows. A quarter filed under another year's label is then
-    /// promoted only into a year without a quarter filed as its fourth, and never into one read
-    /// from a late filing (<see cref="LateYearFourthQuarter"/>).
+    /// <param name="yearsFromReports">
+    /// Set for a company whose fiscal years are placed by its own annual reports. A quarter filed under
+    /// another year's label is then promoted only into a year without a quarter filed as its fourth, and
+    /// never into one whose own report does not state the line (<see cref="LateYearFourthQuarter"/>).
     /// </param>
     public static IReadOnlyCollection<FinancialFact> WithPromotedFourthQuarters(
         IReadOnlyCollection<FinancialFact> facts,
-        Func<IEnumerable<FinancialFact>, FinancialFact> shownYear = null
+        bool yearsFromReports = false
     )
     {
         var fiscalYearByYearEnd = facts
@@ -58,7 +57,7 @@ public static class ReportedQuarterPromotion
             .Where(f => fiscalYearByYearEnd.ContainsKey(f.PeriodEnd))
             .Select(f => (Filed: f, Year: fiscalYearByYearEnd[f.PeriodEnd]))
             .ToList();
-        if (shownYear != null && promoted.Exists(IsUnderAnotherLabel))
+        if (yearsFromReports && promoted.Exists(IsUnderAnotherLabel))
         {
             var labelled = facts
                 .Where(f =>
@@ -70,16 +69,14 @@ public static class ReportedQuarterPromotion
                 )
                 .Select(f => f.FiscalYear)
                 .ToHashSet();
-            var open = promoted
-                .Where(IsUnderAnotherLabel)
-                .Select(p => p.Year)
-                .Distinct()
-                .Where(year =>
-                    !labelled.Contains(year)
-                    && !LateYearFourthQuarter.IsLate(year, facts, shownYear)
+            var reported = LateYearFourthQuarter.ReportedYearEnds(facts);
+            promoted.RemoveAll(p =>
+                IsUnderAnotherLabel(p)
+                && (
+                    labelled.Contains(p.Year)
+                    || !LateYearFourthQuarter.HasOwnReport(p.Filed.PeriodEnd, reported)
                 )
-                .ToHashSet();
-            promoted.RemoveAll(p => IsUnderAnotherLabel(p) && !open.Contains(p.Year));
+            );
         }
         if (promoted.Count == 0)
             return facts;

@@ -861,8 +861,8 @@ public class FinancialFactsTools
     // A flow is one row per fiscal period. Reported discrete fourth quarters hide under fp=FY, so
     // they are promoted first; the alias's full history is the transition-stub corroboration context.
     // The picks are deduped by reporting span, since a bucket can hold only a comparative re-report.
-    // Where the company's own annual reports place its fiscal years, a late year takes no fourth quarter
-    // from another year's rows (LateYearFourthQuarter).
+    // Where the company's own annual reports place its fiscal years, a year known only from later reports
+    // takes no fourth quarter from another year's rows (LateYearFourthQuarter).
     private static List<FinancialFact> PickFlowRows(
         List<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
@@ -872,18 +872,7 @@ public class FinancialFactsTools
     ) =>
         FinancialFactSeriesShaper.DedupeByReportingSpan(
             ReportedQuarterPromotion
-                .WithPromotedFourthQuarters(
-                    facts,
-                    yearsFromReports
-                        ? year =>
-                            FinancialFactSeriesShaper.PickBestFact(
-                                year,
-                                conceptPriority,
-                                asOriginallyReported,
-                                facts
-                            )
-                        : null
-                )
+                .WithPromotedFourthQuarters(facts, yearsFromReports)
                 .Where(f => formFilter == null || StatementTableForms.Filed(f.Form) == formFilter)
                 .GroupBy(f => (f.FiscalYear, f.FiscalPeriod))
                 .Select(g =>
@@ -928,19 +917,7 @@ public class FinancialFactsTools
             revenueTotals
         );
         if (yearsFromReports)
-            withFourth.RemoveAll(
-                LateYearFourthQuarter
-                    .Withheld(
-                        withFourth,
-                        year =>
-                            FinancialFactSeriesShaper.PickBestFact(
-                                year,
-                                conceptPriority,
-                                corroborationContext: withQuarters
-                            )
-                    )
-                    .Contains
-            );
+            withFourth.RemoveAll(LateYearFourthQuarter.Withheld(withFourth, withQuarters).Contains);
         derived.UnionWith(withFourth.Where(f => !shown.Contains(f)));
         return withFourth;
     }
