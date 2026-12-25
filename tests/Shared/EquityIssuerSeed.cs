@@ -103,6 +103,43 @@ internal static class EquityIssuerSeed
         return issuer;
     }
 
+    // The company's home listing takes the presentation and stands in for its main US line.
+    public static EquityListing PresentAtHome(
+        EquityIssuer issuer,
+        string ticker,
+        bool sameSecurity = false,
+        string country = "CA",
+        string marketCode = "XTSE",
+        string currency = "CAD"
+    )
+    {
+        var us = issuer.Presentation.Listing;
+        var security = sameSecurity
+            ? us.Security
+            : new EquitySecurity { Issuer = issuer, EquityIssuerId = issuer.Id };
+        if (!sameSecurity)
+            issuer.Securities.Add(security);
+        var home = new EquityListing
+        {
+            Security = security,
+            EquitySecurityId = security.Id,
+            Ticker = ticker,
+            MarketCountryCode = country,
+            MarketIdentifierCode = marketCode,
+            TradingCurrency = currency,
+            QuoteUnitMultiplier = 1m,
+            IdentityState = EquityIdentityState.Verified,
+            IdentitySourceUrl = "https://example.test/directory",
+            IsDirectoryListed = true,
+        };
+        security.Listings.Add(home);
+        issuer.Presentation.PreviousListing = us;
+        issuer.Presentation.PreviousEquityListingId = us.Id;
+        issuer.Presentation.Listing = home;
+        issuer.Presentation.EquityListingId = home.Id;
+        return home;
+    }
+
     public static void SetSecondaryTickers(EquityIssuer issuer, IEnumerable<string> symbols)
     {
         var tickers = symbols.ToHashSet(StringComparer.Ordinal);

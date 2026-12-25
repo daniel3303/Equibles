@@ -175,6 +175,50 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             .BeEquivalentTo([year, fourth]);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetRevenueBreakdown_ProofUsesTheExactFilingAndSpanOfTheSelectedTotal(
+        bool sameFiling
+    )
+    {
+        var issuer = await Seed();
+        var filed = new DateOnly(2026, 3, 26);
+        Member(issuer, SecondAnnual, filed, "le:DomesticMember", 1_000_000);
+        Member(issuer, SecondAnnual, filed, "le:OverseasMember", 154_442);
+        await DbContext.SaveChangesAsync();
+
+        var breakdown = Breakdown();
+        (await breakdown.GetRevenueBreakdown("LE")).Should().Contain("1,362,935");
+
+        // The new fact wins the display pick but neither a different span nor a different
+        // accession can borrow the proven total for the original annual fact.
+        DbContext.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = issuer.Id,
+                FinancialConcept = Concept("Revenues"),
+                Unit = "USD",
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = sameFiling ? Start.AddDays(1) : Start,
+                PeriodEnd = YearEnd,
+                Value = 1_175_000_000m,
+                FiscalYear = 2024,
+                FiscalPeriod = SecFiscalPeriod.FullYear,
+                Form = DocumentType.TenK,
+                FiledDate = sameFiling ? filed : filed.AddDays(1),
+                AccessionNumber = sameFiling ? SecondAnnual : "0001193125-26-126211",
+                DimensionsKey = "",
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        (await breakdown.GetRevenueBreakdown("LE"))
+            .Should()
+            .Contain("1,175,000")
+            .And.NotContain("1,362,935");
+    }
+
     // A host that builds the comparison itself passes the opt-in too, so leaving it out keeps the part.
     [Theory]
     [InlineData(Host.Bare, 1_154_442)]

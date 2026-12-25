@@ -14,8 +14,8 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261224143614_AddEquityListingSuccession")]
-    partial class AddEquityListingSuccession
+    [Migration("20261223032500_AddXbrlFactsAttemptVersion")]
+    partial class AddXbrlFactsAttemptVersion
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -425,34 +425,12 @@ namespace Equibles.Migrations.Migrations
                     b.Property<Guid>("EquityIssuerId")
                         .HasColumnType("uuid");
 
-                    b.Property<Guid?>("EquitySecurityId")
-                        .HasColumnType("uuid");
-
-                    b.Property<DateOnly?>("FirstSettledOn")
-                        .HasColumnType("date");
-
-                    b.Property<DateOnly?>("LastSettledOn")
-                        .HasColumnType("date");
-
-                    b.Property<string>("ProofKind")
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.Property<string>("ProofSource")
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<int?>("RuleVersion")
-                        .HasColumnType("integer");
-
                     b.HasKey("Id");
 
                     b.HasIndex("Cusip")
                         .IsUnique();
 
                     b.HasIndex("EquityIssuerId");
-
-                    b.HasIndex("EquitySecurityId");
 
                     b.ToTable("EquityIssuerCusipAlias");
                 });
@@ -710,9 +688,6 @@ namespace Equibles.Migrations.Migrations
                     b.Property<bool>("IsReferenceListed")
                         .HasColumnType("boolean");
 
-                    b.Property<bool>("IsSecondLine")
-                        .HasColumnType("boolean");
-
                     b.Property<DateOnly?>("ListedOn")
                         .HasColumnType("date");
 
@@ -730,10 +705,6 @@ namespace Equibles.Migrations.Migrations
                     b.Property<decimal?>("QuoteUnitMultiplier")
                         .HasPrecision(18, 8)
                         .HasColumnType("numeric(18,8)");
-
-                    b.Property<string>("SecondLineIsin")
-                        .HasMaxLength(12)
-                        .HasColumnType("character varying(12)");
 
                     b.Property<string>("Ticker")
                         .IsRequired()
@@ -927,55 +898,6 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("EquityListingSourceIdentifier");
                 });
 
-            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingSuccession", b =>
-                {
-                    b.Property<string>("MarketIdentifierCode")
-                        .HasMaxLength(4)
-                        .HasColumnType("character varying(4)");
-
-                    b.Property<string>("ReplacedIsin")
-                        .HasMaxLength(12)
-                        .HasColumnType("character varying(12)");
-
-                    b.Property<DateOnly>("EffectiveOn")
-                        .HasColumnType("date");
-
-                    b.Property<Guid>("EquityIssuerId")
-                        .HasColumnType("uuid");
-
-                    b.Property<Guid>("EquityListingId")
-                        .HasColumnType("uuid");
-
-                    b.Property<int>("Evidence")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("EvidenceSource")
-                        .IsRequired()
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)");
-
-                    b.Property<DateTime>("RecordedAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("SuccessorIsin")
-                        .IsRequired()
-                        .HasMaxLength(12)
-                        .HasColumnType("character varying(12)");
-
-                    b.Property<string>("Ticker")
-                        .IsRequired()
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.HasKey("MarketIdentifierCode", "ReplacedIsin");
-
-                    b.HasIndex("EquityListingId");
-
-                    b.HasIndex("Ticker", "MarketIdentifierCode");
-
-                    b.ToTable("EquityListingSuccession");
-                });
-
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingSymbolStart", b =>
                 {
                     b.Property<Guid>("EquityListingId")
@@ -1069,8 +991,6 @@ namespace Equibles.Migrations.Migrations
                         .HasColumnType("bigint");
 
                     b.HasKey("Id");
-
-                    b.HasIndex("Cusip");
 
                     b.HasIndex("EquityIssuerId");
 
@@ -2110,31 +2030,8 @@ namespace Equibles.Migrations.Migrations
                     b.Property<decimal>("Numerator")
                         .HasColumnType("numeric");
 
-                    b.Property<string>("PerShareEvidence")
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.Property<DateOnly?>("PerShareEvidenceAsOf")
-                        .HasColumnType("date");
-
-                    b.Property<DateTime?>("PerShareEvidenceTime")
-                        .HasColumnType("timestamp with time zone");
-
                     b.Property<DateTime?>("PriceAdjustmentAppliedTime")
                         .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("PriceHistoryEvidence")
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.Property<DateOnly?>("PriceHistoryEvidenceFrom")
-                        .HasColumnType("date");
-
-                    b.Property<DateTime?>("PriceHistoryEvidenceTime")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateOnly?>("PriceHistoryEvidenceTo")
-                        .HasColumnType("date");
 
                     b.Property<string>("PriceSeriesTicker")
                         .HasMaxLength(32)
@@ -3027,9 +2924,6 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<DateOnly>("SettlementDate")
                         .HasColumnType("date");
-
-                    b.Property<bool?>("SplitInCycle")
-                        .HasColumnType("boolean");
 
                     b.HasKey("Id");
 
@@ -4782,9 +4676,6 @@ namespace Equibles.Migrations.Migrations
                     b.Property<Guid>("Id")
                         .HasColumnType("uuid");
 
-                    b.PrimitiveCollection<List<Guid>>("AffectedIssuerIds")
-                        .HasColumnType("uuid[]");
-
                     b.PrimitiveCollection<List<string>>("ChangedCusips")
                         .HasColumnType("text[]");
 
@@ -4901,22 +4792,6 @@ namespace Equibles.Migrations.Migrations
                     b.HasIndex("InstitutionalHolderId");
 
                     b.ToTable("HoldingsReconciliationLog");
-                });
-
-            modelBuilder.Entity("Equibles.Holdings.Data.Models.HoldingsRescanFiling", b =>
-                {
-                    b.Property<Guid>("RescanId")
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("AccessionNumber")
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.HasKey("RescanId", "AccessionNumber");
-
-                    b.HasIndex("AccessionNumber");
-
-                    b.ToTable("HoldingsRescanFiling");
                 });
 
             modelBuilder.Entity("Equibles.Holdings.Data.Models.InstitutionalFiling", b =>
@@ -6891,91 +6766,6 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("CrowdfundingOffering");
                 });
 
-            modelBuilder.Entity("Equibles.Sec.Data.Models.CusipHandoverVerdict", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .HasColumnType("uuid");
-
-                    b.Property<DateOnly?>("BankruptcyCheckedThrough")
-                        .HasColumnType("date");
-
-                    b.Property<DateOnly?>("BankruptcyOn")
-                        .HasColumnType("date");
-
-                    b.Property<string>("Cusip")
-                        .IsRequired()
-                        .HasMaxLength(9)
-                        .HasColumnType("character varying(9)");
-
-                    b.Property<Guid>("EquityIssuerId")
-                        .HasColumnType("uuid");
-
-                    b.Property<DateTime?>("EvaluatedAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateOnly?>("FirstSettledOn")
-                        .HasColumnType("date");
-
-                    b.Property<string>("FollowerCusip")
-                        .HasMaxLength(9)
-                        .HasColumnType("character varying(9)");
-
-                    b.Property<string>("HandoverPath")
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<DateOnly?>("LastSettledOn")
-                        .HasColumnType("date");
-
-                    b.Property<string>("ListedTicker")
-                        .IsRequired()
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.Property<string>("MainClass")
-                        .HasMaxLength(48)
-                        .HasColumnType("character varying(48)");
-
-                    b.Property<string>("NextCusip")
-                        .HasMaxLength(9)
-                        .HasColumnType("character varying(9)");
-
-                    b.Property<DateOnly?>("NextStartsOn")
-                        .HasColumnType("date");
-
-                    b.Property<string>("OldClass")
-                        .HasMaxLength(48)
-                        .HasColumnType("character varying(48)");
-
-                    b.Property<string>("ProofKind")
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.Property<string>("Reason")
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.Property<int?>("RuleVersion")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("Verdict")
-                        .HasMaxLength(16)
-                        .HasColumnType("character varying(16)");
-
-                    b.Property<string>("WithdrawalProof")
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("EvaluatedAt");
-
-                    b.HasIndex("EquityIssuerId", "ListedTicker", "Cusip")
-                        .IsUnique();
-
-                    b.ToTable("CusipHandoverVerdict");
-                });
-
             modelBuilder.Entity("Equibles.Sec.Data.Models.Document", b =>
                 {
                     b.Property<Guid>("Id")
@@ -7081,6 +6871,9 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<Guid?>("XbrlContentId")
                         .HasColumnType("uuid");
+
+                    b.Property<int>("XbrlFactsAttemptVersion")
+                        .HasColumnType("integer");
 
                     b.Property<int>("XbrlFactsAttempts")
                         .HasColumnType("integer");
@@ -8721,92 +8514,6 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("SecArchiveDocument");
                 });
 
-            modelBuilder.Entity("Equibles.Sec.Data.Models.SecArchiveProgress", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<int>("AssociationOnlyCount")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("AwaitingChunksCount")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("CallerScope")
-                        .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<string>("Checkpoint")
-                        .HasColumnType("text");
-
-                    b.Property<string>("Cik")
-                        .IsRequired()
-                        .HasMaxLength(10)
-                        .HasColumnType("character varying(10)");
-
-                    b.Property<int>("ConsecutiveFailures")
-                        .HasColumnType("integer");
-
-                    b.Property<DateOnly>("FiledFrom")
-                        .HasColumnType("date");
-
-                    b.Property<DateOnly>("FiledThrough")
-                        .HasColumnType("date");
-
-                    b.Property<DateTime?>("LastProgressAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateTime?>("LastVerifiedAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateTime?>("LeaseExpiresAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<Guid?>("LeaseToken")
-                        .HasColumnType("uuid");
-
-                    b.Property<DateTime?>("NextAttemptAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("Phase")
-                        .IsRequired()
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.Property<int>("SelectedCount")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("SelectionDigest")
-                        .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<string>("SelectionKey")
-                        .IsRequired()
-                        .HasMaxLength(128)
-                        .HasColumnType("character varying(128)");
-
-                    b.Property<int>("SelectionVersion")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("UnresolvedCount")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("VerifiedCount")
-                        .HasColumnType("integer");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("CallerScope", "SelectionKey")
-                        .IsUnique();
-
-                    b.HasIndex("CallerScope", "NextAttemptAt", "LeaseExpiresAt");
-
-                    b.ToTable("SecArchiveProgress");
-                });
-
             modelBuilder.Entity("Equibles.Sec.Data.Models.SecFilerProfile", b =>
                 {
                     b.Property<Guid>("Id")
@@ -8925,66 +8632,6 @@ namespace Equibles.Migrations.Migrations
                         .IsUnique();
 
                     b.ToTable("SecFilingArtifact");
-                });
-
-            modelBuilder.Entity("Equibles.Sec.Data.Models.SecSubmissionParty", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("AccessionNumber")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<int>("BlockOrdinal")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("Cik")
-                        .IsRequired()
-                        .HasMaxLength(10)
-                        .HasColumnType("character varying(10)");
-
-                    b.Property<string>("ConformedName")
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)");
-
-                    b.Property<string>("EvidenceDigest")
-                        .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<string>("FileNumber")
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.Property<DateOnly>("FilingDate")
-                        .HasColumnType("date");
-
-                    b.Property<string>("Form")
-                        .IsRequired()
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.Property<string>("HeaderSource")
-                        .IsRequired()
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)");
-
-                    b.Property<string>("Role")
-                        .IsRequired()
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("Cik", "FilingDate");
-
-                    b.HasIndex("AccessionNumber", "Role", "Cik", "BlockOrdinal")
-                        .IsUnique();
-
-                    b.ToTable("SecSubmissionParty");
                 });
 
             modelBuilder.Entity("Equibles.Sec.Data.Models.TranscriptCheckStatus", b =>
@@ -9675,9 +9322,6 @@ namespace Equibles.Migrations.Migrations
                     b.Property<int>("MatcherVersion")
                         .HasColumnType("integer");
 
-                    b.Property<int>("StatedQuarterVersion")
-                        .HasColumnType("integer");
-
                     b.HasKey("Id");
 
                     b.HasIndex("DocumentId")
@@ -9820,14 +9464,7 @@ namespace Equibles.Migrations.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
-                    b.HasOne("Equibles.CommonStocks.Data.Models.EquitySecurity", "Security")
-                        .WithMany()
-                        .HasForeignKey("EquitySecurityId")
-                        .OnDelete(DeleteBehavior.SetNull);
-
                     b.Navigation("Issuer");
-
-                    b.Navigation("Security");
                 });
 
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityIssuerMerge", b =>
@@ -9980,17 +9617,6 @@ namespace Equibles.Migrations.Migrations
                     b.Navigation("Listing");
 
                     b.Navigation("SourceRecord");
-                });
-
-            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingSuccession", b =>
-                {
-                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "Listing")
-                        .WithMany()
-                        .HasForeignKey("EquityListingId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
-                    b.Navigation("Listing");
                 });
 
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingSymbolStart", b =>
@@ -10725,17 +10351,6 @@ namespace Equibles.Migrations.Migrations
                         .WithMany()
                         .HasForeignKey("EquityIssuerId")
                         .OnDelete(DeleteBehavior.Restrict);
-
-                    b.Navigation("Issuer");
-                });
-
-            modelBuilder.Entity("Equibles.Sec.Data.Models.CusipHandoverVerdict", b =>
-                {
-                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", "Issuer")
-                        .WithMany()
-                        .HasForeignKey("EquityIssuerId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
 
                     b.Navigation("Issuer");
                 });

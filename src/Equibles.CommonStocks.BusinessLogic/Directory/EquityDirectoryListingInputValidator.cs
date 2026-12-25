@@ -69,7 +69,7 @@ internal static class EquityDirectoryListingInputValidator
             )
         )
             return false;
-        if ((input.ReplacesIsin == null) != (input.ReplacedOn == null))
+        if (input.ReplacedOn != null && input.ReplacesIsin == null)
             return false;
         if ((input.SourceSecurityIdentifier == null) != (input.SourceListingIdentifier == null))
             return false;

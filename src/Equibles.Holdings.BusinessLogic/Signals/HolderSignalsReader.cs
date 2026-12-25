@@ -176,7 +176,11 @@ public class HolderSignalsReader
         var listed = SecondaryTickerPolicy.ResolveListedTicker(stock, requestedTicker);
         return
             listed == null
-            || string.Equals(listed, stock.Presentation?.Listing?.Ticker, StringComparison.Ordinal)
+            || string.Equals(
+                listed,
+                UsEquityDirectory.MainLine(stock)?.Ticker,
+                StringComparison.Ordinal
+            )
             ? null
             : listed;
     }
@@ -366,7 +370,7 @@ public class HolderSignalsReader
                 {
                     issuer.Id,
                     issuer.Name,
-                    issuer.Presentation.Listing.Ticker,
+                    UsEquityDirectory.MainLine(issuer).Ticker,
                     issuer.Industry.SectorId,
                 })
                 .ToListAsync(cancellationToken);

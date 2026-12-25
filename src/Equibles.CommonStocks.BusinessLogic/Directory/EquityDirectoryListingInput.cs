@@ -62,7 +62,9 @@ public class EquityDirectoryListingInput
     // refused unless that leaves the company a verified line, so a renumbered share never loses its place.
     public string ReplacesIsin { get; set; }
 
-    // The first day the venue trades the share under Isin in place of ReplacesIsin; stated with it.
+    // The first day the venue trades the share under Isin in place of ReplacesIsin, stated only by an exchange's notice
+    // of the change. It records the succession that lets the old symbol name the new line; without it the lines are
+    // swapped and nothing is recorded.
     public DateOnly? ReplacedOn { get; set; }
 
     // The source's market homes the share: in the pass that makes the line presentable, and when the market is in the
