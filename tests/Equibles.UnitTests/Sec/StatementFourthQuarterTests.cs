@@ -161,7 +161,9 @@ public class StatementFourthQuarterTests
     private List<FinancialFact> Read(
         List<FinancialFact> facts,
         FinancialStatementType statement = FinancialStatementType.IncomeStatement,
-        List<FinancialFact> vintages = null
+        List<FinancialFact> vintages = null,
+        IReadOnlySet<Guid> asFirstFiled = null,
+        List<FinancialFact> laterReports = null
     )
     {
         var lines = FinancialStatementConcepts.For(statement);
@@ -171,7 +173,17 @@ public class StatementFourthQuarterTests
         );
         var withQuarters = StatementQuarterDerivation.AppendDerived(facts, nonNegative).ToList();
         return StatementFourthQuarter
-            .Append(withQuarters, facts, vintages ?? [], lines, _conceptIdByKey, nonNegative, Year)
+            .Append(
+                withQuarters,
+                facts,
+                vintages ?? [],
+                lines,
+                _conceptIdByKey,
+                nonNegative,
+                Year,
+                asFirstFiled,
+                laterReports
+            )
             .Where(f => f.FiscalPeriod == SecFiscalPeriod.Q4)
             .ToList();
     }
@@ -466,6 +478,92 @@ public class StatementFourthQuarterTests
         var revenue = Read(facts).Where(StatementQuarterDerivation.IsDerived);
 
         revenue.Select(f => (double)f.Value).Should().Equal(expected);
+    }
+
+    // Revenue and cost of revenue are both restated by the next report without their quarters. Only the
+    // line asked for is read as first filed; where the earliest report on record states the next year too,
+    // it is a later one, and the line stays withheld.
+    [Theory]
+    [InlineData(true, false, new[] { 300d })]
+    [InlineData(true, true, new double[0])]
+    [InlineData(false, false, new double[0])]
+    public void ExplicitQ4_ARestatedYearReadAsFirstFiled_AddsOnlyTheLineAskedFor(
+        bool asked,
+        bool earliestIsALaterReport,
+        double[] expected
+    )
+    {
+        const string original = "2026-07-22";
+        var cost = Id("CostOfRevenue");
+        var facts = new[] { ContractRevenue, cost }
+            .SelectMany(concept =>
+                new[]
+                {
+                    Fact(
+                        concept,
+                        "2025-06-01",
+                        "2025-08-30",
+                        200m,
+                        SecFiscalPeriod.Q1,
+                        "2025-10-01"
+                    ),
+                    Fact(
+                        concept,
+                        "2025-08-31",
+                        "2025-11-29",
+                        250m,
+                        SecFiscalPeriod.Q2,
+                        "2026-01-07"
+                    ),
+                    Fact(
+                        concept,
+                        "2025-11-30",
+                        "2026-02-28",
+                        250m,
+                        SecFiscalPeriod.Q3,
+                        "2026-04-01"
+                    ),
+                    Fact(
+                        concept,
+                        "2025-06-01",
+                        "2026-05-30",
+                        1_000m,
+                        SecFiscalPeriod.FullYear,
+                        original
+                    ),
+                    Fact(
+                        concept,
+                        "2025-06-01",
+                        "2026-05-30",
+                        900m,
+                        SecFiscalPeriod.FullYear,
+                        "2027-07-21"
+                    ),
+                }
+            )
+            .ToList();
+        var next = Fact(
+            ContractRevenue,
+            "2026-05-31",
+            "2027-05-29",
+            1_100m,
+            SecFiscalPeriod.FullYear,
+            earliestIsALaterReport ? original : "2027-07-21",
+            fiscalYear: Year + 1
+        );
+
+        var derived = Read(
+                facts,
+                asFirstFiled: asked ? new HashSet<Guid> { ContractRevenue } : null,
+                laterReports: [next]
+            )
+            .Where(StatementQuarterDerivation.IsDerived)
+            .ToList();
+
+        derived.Select(f => (double)f.Value).Should().Equal(expected);
+        derived
+            .Should()
+            .OnlyContain(f => f.AsFirstFiled && f.FinancialConceptId == ContractRevenue);
     }
 
     private FinancialFact Fact(

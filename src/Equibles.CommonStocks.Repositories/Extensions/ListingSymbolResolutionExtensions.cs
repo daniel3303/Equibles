@@ -28,6 +28,23 @@ public static class ListingSymbolResolutionExtensions
     ) => repository.ResolveListing(symbol, crossExchangeHint: true, includeRetired: false);
 
     /// <summary>
+    /// What <see cref="ResolveListing(EquityIssuerRepository, string)"/> names, for a caller that shows no reply on a
+    /// miss: it never searches the other exchanges for the spellings that reply would offer.
+    /// </summary>
+    public static async Task<(EquityIssuer Stock, EquityListing Venue)> FindListing(
+        this EquityIssuerRepository repository,
+        string symbol
+    )
+    {
+        var (stock, venue, _) = await repository.ResolveListing(
+            symbol,
+            crossExchangeHint: false,
+            includeRetired: false
+        );
+        return (stock, venue);
+    }
+
+    /// <summary>
     /// <see cref="ResolveListing(EquityIssuerRepository, string)"/>, and only when a <c>MIC:TICKER</c> is claimed by no
     /// active line under the same caller spellings and sibling codes, the one readable withdrawn venue line
     /// (<see cref="GetReadableRetiredVenueListings"/>) it names. For readers of stored history alone: a refused or
@@ -124,8 +141,8 @@ public static class ListingSymbolResolutionExtensions
         );
     }
 
-    // crossExchangeHint is off only while FindVenuesForBareTicker verifies its own spellings, which would
-    // otherwise look the same bare ticker up again from inside its own lookup.
+    // crossExchangeHint is off where nobody reads the reply, and while FindVenuesForBareTicker verifies its own
+    // spellings, which would otherwise look the same bare ticker up again from inside its own lookup.
     private static async Task<(
         EquityIssuer Stock,
         EquityListing Venue,

@@ -42,13 +42,18 @@ public class CashDividendCaptureManager
         CancellationToken cancellationToken = default
     ) => CaptureListing(commonStockId, null, listedTicker, dividends, cancellationToken);
 
+    /// <param name="admission">
+    /// Called once, under the issuer lock and before any payment is written, to choose the payments captured; not called
+    /// when the listing cannot take the capture. A capture it admits nothing to leaves the listing unchanged.
+    /// </param>
     public Task<int> CaptureForListing(
         Guid equityIssuerId,
         Guid equityListingId,
         string sourceTicker,
         IReadOnlyCollection<CapturedDividend> dividends,
         CancellationToken cancellationToken = default,
-        EquityListingSourceBinding expectedSourceBinding = null
+        EquityListingSourceBinding expectedSourceBinding = null,
+        CashDividendAdmission admission = null
     ) =>
         CaptureListing(
             equityIssuerId,
@@ -56,7 +61,8 @@ public class CashDividendCaptureManager
             sourceTicker,
             dividends,
             cancellationToken,
-            expectedSourceBinding: expectedSourceBinding
+            expectedSourceBinding: expectedSourceBinding,
+            admission: admission
         );
 
     public Task<int> CaptureForHistoricalListing(
@@ -102,7 +108,8 @@ public class CashDividendCaptureManager
         CancellationToken cancellationToken,
         DateOnly? expectedDelistedOn = null,
         EquityListingSourceBinding expectedSourceBinding = null,
-        bool retired = false
+        bool retired = false,
+        CashDividendAdmission admission = null
     )
     {
         if (dividends == null || dividends.Count == 0)
@@ -196,7 +203,23 @@ public class CashDividendCaptureManager
                 && (!expectedDelistedOn.HasValue || dividend.ExDate <= expectedDelistedOn.Value)
             )
             .ToList();
-        var replacedConversions = ConvertedRowsStatedNearby(existing, accepted);
+        // A payment the admission refuses is still stated on its ex-date, so no neighbour takes over a converted row there.
+        var statedDates = accepted
+            .Where(dividend => dividend.Conversion == null)
+            .Select(dividend => dividend.ExDate)
+            .ToHashSet();
+        if (admission != null)
+        {
+            var admitted = await admission(existing, accepted, cancellationToken);
+            accepted = accepted.Where(admitted.Contains).ToList();
+            if (accepted.Count == 0)
+            {
+                // Undoes the denomination adopted above: no payment captured here states it.
+                await transaction.RollbackAsync(cancellationToken);
+                return 0;
+            }
+        }
+        var replacedConversions = ConvertedRowsStatedNearby(existing, accepted, statedDates);
         var changes = 0;
 
         foreach (var dividend in accepted)
@@ -296,13 +319,10 @@ public class CashDividendCaptureManager
     // neighbouring payments never move a row a closer one owns.
     private static Dictionary<CapturedDividend, CashDividend> ConvertedRowsStatedNearby(
         IReadOnlyCollection<CashDividend> existing,
-        IReadOnlyCollection<CapturedDividend> dividends
+        IReadOnlyCollection<CapturedDividend> dividends,
+        IReadOnlySet<DateOnly> statedDates
     )
     {
-        var capturedDates = dividends
-            .Where(dividend => dividend.Conversion == null)
-            .Select(dividend => dividend.ExDate)
-            .ToHashSet();
         var storedDates = existing.Select(row => row.ExDate).ToHashSet();
         var pairs =
             from dividend in dividends
@@ -314,7 +334,7 @@ public class CashDividendCaptureManager
             where
                 row.ConvertedFromCurrency != null
                 && row.Currency == dividend.Currency
-                && !capturedDates.Contains(row.ExDate)
+                && !statedDates.Contains(row.ExDate)
             let distance = Math.Abs(row.ExDate.DayNumber - dividend.ExDate.DayNumber)
             where distance <= ConvertedPaymentWindowDays
             orderby distance, row.ExDate, dividend.ExDate
