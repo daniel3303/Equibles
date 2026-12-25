@@ -374,9 +374,25 @@ public class StockPriceTools
                 var retiredVenues = new List<string>();
                 var hold = await GetHold();
 
+                string AsTyped(string ticker) => dottedSpelling.GetValueOrDefault(ticker) ?? ticker;
+                // One read names a list's plain US tickers. The others, and a ticker asked alone, take the single
+                // lookup, which knows the former tickers and the listings abroad.
+                var plainListings = await _commonStockRepository.ResolveByTickers(
+                    tickerList.Count > 1 ? tickerList.Select(AsTyped).ToList() : []
+                );
+                var listingByTicker = new Dictionary<string, PricedListing>();
                 foreach (var ticker in tickerList)
                 {
-                    var lookup = dottedSpelling.GetValueOrDefault(ticker) ?? ticker;
+                    var lookup = AsTyped(ticker);
+                    if (plainListings.TryGetValue(lookup, out var plain))
+                    {
+                        listingByTicker[ticker] = new PricedListing(
+                            plain.Stock,
+                            plain.Line.Ticker,
+                            null
+                        );
+                        continue;
+                    }
                     var (listing, usError, usMiss) = await ResolveTickerOrUsMiss(lookup);
                     var renamed = usMiss
                         ? await _retiredTickers.AfterMiss(lookup, RetiredTickerRead.LatestPrice)
@@ -429,13 +445,19 @@ public class StockPriceTools
                             );
                         continue;
                     }
+                    listingByTicker[ticker] = listing;
+                }
 
-                    // Newest two bars in one query: the latest row plus the prior close
-                    // needed for the day-over-day change columns.
-                    var latestTwo = await Released(Traded(listing), hold)
-                        .OrderByDescending(p => p.Date)
-                        .Take(2)
-                        .ToListAsync();
+                // Newest two bars of every row in one read: the latest row plus the prior close
+                // needed for the day-over-day change columns.
+                var newestTwo = await NewestTwo(listingByTicker.Values, hold);
+                foreach (var ticker in tickerList)
+                {
+                    if (!listingByTicker.TryGetValue(ticker, out var listing))
+                        continue;
+                    var latestTwo = listing.SeriesId is { } seriesId
+                        ? newestTwo[seriesId].ToList()
+                        : [];
                     if (latestTwo.Count == 0)
                     {
                         if (listing.Venue != null)
@@ -453,8 +475,7 @@ public class StockPriceTools
                     );
                 }
 
-                // One split query for the whole batch. The price/range reads remain scoped to
-                // exact listings, while split attribution is resolved in memory per listing.
+                // One split query for the whole batch; attribution is resolved in memory per listing.
                 var batchSplits = new List<StockSplit>();
                 if (latestByTicker.Count > 0)
                 {
@@ -479,6 +500,13 @@ public class StockPriceTools
                 var missingSessions = await MissingSessions(latestByTicker, hold);
                 var reportedGaps = new List<string>();
                 var splitsByIssuer = new IssuerSplitIndex(batchSplits);
+                var yearByTicker = latestByTicker.ToDictionary(
+                    row => row.Key,
+                    row => YearEndingOn(row.Value, splitsByIssuer)
+                );
+                var yearOfCloses = await YearOfCloses(
+                    latestByTicker.Select(row => (row.Value.Price, yearByTicker[row.Key].Range))
+                );
                 // Two spellings of one venue listing (SAP.DE and XETR:SAP) answer one row.
                 var answeredVenueListings = new HashSet<Guid>();
                 var venueRows = new List<(string Symbol, Guid ListingId, DateOnly? Date)>();
@@ -503,42 +531,11 @@ public class StockPriceTools
                         continue;
                     EquityDailyStockPrice price = selection.Price;
                     EquityDailyStockPrice previous = selection.Previous;
-
-                    // Trailing 52-week close range, anchored on the row's own session so a
-                    // stock that stopped trading doesn't fabricate a fresh range. A completed
-                    // provider refresh cannot certify the basis of raw rows, so a captured split
-                    // inside the requested year moves the comparison start to that split date,
-                    // unless the split history confirms this exact US series restated across it.
-                    // The day change keeps the strict window either way.
-                    var cutoff = price.Date.AddDays(-365);
-                    var applicableSplits =
-                        listing.Venue == null
-                            ? PriceSeriesSplitScope.ForPriceComparison(
-                                splitsByIssuer.For(listing.Stock.Id),
-                                listing.PriceTicker
-                            )
-                            : PriceSeriesSplitScope.ForPriceComparison(
-                                splitsByIssuer.For(listing.Stock.Id),
-                                listing.Venue.Id
-                            );
+                    var (cutoff, comparableWindow, rangeWindow) = yearByTicker[ticker];
                     var rowSymbol =
                         listing.Venue == null && listing.Retired == null ? ticker : listing.Symbol;
                     if (listing.Venue != null)
                         venueUnits[rowSymbol] = QuoteUnit(listing.Venue);
-                    var comparableWindow = ComparablePriceWindow.Resolve(
-                        cutoff,
-                        price.Date,
-                        applicableSplits
-                    );
-                    var rangeWindow =
-                        listing.Venue == null
-                            ? CertifiedSplitBasis.RangeWindow(
-                                cutoff,
-                                price.Date,
-                                applicableSplits,
-                                listing.PriceTicker
-                            )
-                            : comparableWindow;
                     var venueSessionSkipped =
                         listing.Venue != null
                         && previous != null
@@ -596,29 +593,7 @@ public class StockPriceTools
                         // saying "no row for the session before" about either would be wrong.
                         gapped = true;
                     }
-                    var range = await Traded(listing)
-                        .Where(p =>
-                            p.Date >= rangeWindow.Start && p.Date <= price.Date && p.Close > 0
-                        )
-                        .GroupBy(p => 1)
-                        .Select(g => new
-                        {
-                            High = g.Max(p => p.Close),
-                            Low = g.Min(p => p.Close),
-                            Oldest = g.Min(p => p.Date),
-                            // The latest session attaining each extreme, compared on the stored
-                            // close, so a tie two decimals cannot tell apart is not a tie.
-                            HighDate = g.OrderByDescending(p => p.Close)
-                                .ThenByDescending(p => p.Date)
-                                .Select(p => p.Date)
-                                .First(),
-                            LowDate = g.OrderBy(p => p.Close)
-                                .ThenByDescending(p => p.Date)
-                                .Select(p => p.Date)
-                                .First(),
-                        })
-                        .FirstOrDefaultAsync();
-
+                    var range = ClosingRange.Of(yearOfCloses[price.EquityListingId]);
                     var cells =
                         range == null
                             ? FiftyTwoWeekCells.Empty
@@ -817,6 +792,72 @@ public class StockPriceTools
             "GetLatestClosingPrices",
             $"tickers: {string.Join(",", tickers ?? [])}"
         );
+    }
+
+    // The newest two released bars of each listing, newest first, under the listing that holds them.
+    private async Task<ILookup<Guid, EquityDailyStockPrice>> NewestTwo(
+        IEnumerable<PricedListing> listings,
+        DailyBarHold hold
+    )
+    {
+        var seriesIds = listings
+            .Select(listing => listing.SeriesId)
+            .OfType<Guid>()
+            .Distinct()
+            .ToList();
+        var bars =
+            seriesIds.Count == 0
+                ? []
+                : await _priceRepository.GetNewestTraded(seriesIds, 2, hold?.Session).ToListAsync();
+        return bars.OrderByDescending(bar => bar.Date).ToLookup(bar => bar.EquityListingId);
+    }
+
+    // The trailing year of a row, anchored on the row's own session so a stock that stopped trading doesn't
+    // fabricate a fresh range. A completed provider refresh cannot certify the basis of raw rows, so a captured split
+    // inside the requested year moves the comparison start to that split date, unless the split history confirms this
+    // exact US series restated across it. The day change keeps the strict window either way.
+    private static PriceYear YearEndingOn(LatestPriceSelection selection, IssuerSplitIndex splits)
+    {
+        var (listing, price, _) = selection;
+        var cutoff = price.Date.AddDays(-365);
+        var issuerSplits = splits.For(listing.Stock.Id);
+        if (listing.Venue != null)
+        {
+            var window = ComparablePriceWindow.Resolve(
+                cutoff,
+                price.Date,
+                PriceSeriesSplitScope.ForPriceComparison(issuerSplits, listing.Venue.Id)
+            );
+            return new PriceYear(cutoff, window, window);
+        }
+        var applicableSplits = PriceSeriesSplitScope.ForPriceComparison(
+            issuerSplits,
+            listing.PriceTicker
+        );
+        return new PriceYear(
+            cutoff,
+            ComparablePriceWindow.Resolve(cutoff, price.Date, applicableSplits),
+            CertifiedSplitBasis.RangeWindow(
+                cutoff,
+                price.Date,
+                applicableSplits,
+                listing.PriceTicker
+            )
+        );
+    }
+
+    // The closes behind each row's 52-week range, under the listing that holds them. Two rows of one listing share
+    // their newest session, and with it the window.
+    private async Task<ILookup<Guid, ListingClose>> YearOfCloses(
+        IEnumerable<(EquityDailyStockPrice Newest, ComparablePriceWindow Range)> rows
+    )
+    {
+        var windows = rows.DistinctBy(row => row.Newest.EquityListingId)
+            .Select(row => (row.Newest.EquityListingId, row.Range.Start, row.Newest.Date))
+            .ToList();
+        var closes =
+            windows.Count == 0 ? [] : await _priceRepository.GetTradedCloses(windows).ToListAsync();
+        return closes.ToLookup(close => close.EquityListingId);
     }
 
     // Kept apart from the rows above: their volume and 52-week range belong to the full bar's session.
@@ -2203,6 +2244,41 @@ public class StockPriceTools
         EquityDailyStockPrice Previous
     );
 
+    // Comparable stops at any recorded split, for the day change; Range crosses the ones confirmed restated.
+    private sealed record PriceYear(
+        DateOnly Cutoff,
+        ComparablePriceWindow Comparable,
+        ComparablePriceWindow Range
+    );
+
+    private sealed record ClosingRange(
+        decimal High,
+        decimal Low,
+        DateOnly Oldest,
+        DateOnly HighDate,
+        DateOnly LowDate
+    )
+    {
+        // Each extreme is dated by the latest session attaining it, compared on the stored close, so a tie two
+        // decimals cannot tell apart is not a tie. Null without a close.
+        public static ClosingRange Of(IEnumerable<ListingClose> closes)
+        {
+            var newestFirst = closes.OrderByDescending(close => close.Date).ToList();
+            if (newestFirst.Count == 0)
+                return null;
+            // MaxBy and MinBy keep the first of equals.
+            var high = newestFirst.MaxBy(close => close.Close);
+            var low = newestFirst.MinBy(close => close.Close);
+            return new ClosingRange(
+                high.Close,
+                low.Close,
+                newestFirst[^1].Date,
+                high.Date,
+                low.Date
+            );
+        }
+    }
+
     // The exact series a price tool reads: a US filer's listed symbol, or one venue listing. AutoResolvedFrom
     // is the bare ticker a caller typed when it read the venue listing because no US listing carries it.
     private sealed record PricedListing(
@@ -2214,6 +2290,12 @@ public class StockPriceTools
     )
     {
         public string Symbol => Venue == null ? PriceTicker : EquityListingSymbol.Display(Venue);
+
+        // The listing whose bars answer, or null when the ticker names no series.
+        public Guid? SeriesId =>
+            Venue?.Id
+            ?? Retired?.Listing.Id
+            ?? EquityDailyStockPriceRepository.FindSeriesListingId(Stock, PriceTicker);
     }
 
     // Listing is set when a bare ticker read its sole listing abroad; otherwise Error is the reply, RetiredNote

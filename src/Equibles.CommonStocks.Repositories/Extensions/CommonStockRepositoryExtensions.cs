@@ -203,6 +203,92 @@ public static class CommonStockRepositoryExtensions
     }
 
     /// <summary>
+    /// <see cref="ResolveByTicker"/> and <see cref="SecondaryTickerPolicy.ResolveListedTicker"/> for a list, in one read:
+    /// the exact US line of each ticker that one company alone claims and that names one active line of it. A ticker
+    /// left out is not unknown, only not settled here (two claimants, a retired line, a dotted ticker claimed in both
+    /// spellings, a symbol outside the US), so its caller asks ResolveByTicker.
+    /// </summary>
+    public static async Task<
+        IReadOnlyDictionary<string, (EquityIssuer Stock, EquityListing Line)>
+    > ResolveByTickers(this EquityIssuerRepository repository, IReadOnlyCollection<string> tickers)
+    {
+        var resolved = new Dictionary<string, (EquityIssuer Stock, EquityListing Line)>(
+            StringComparer.Ordinal
+        );
+        var asked = tickers
+            .Select(ticker =>
+                (
+                    Ticker: ticker,
+                    Typed: TickerNormalizer.Normalize(ticker),
+                    Dashed: TickerNormalizer.NormalizeDashListed(ticker)
+                )
+            )
+            .Where(ticker => ticker.Typed != null)
+            .ToList();
+        if (asked.Count == 0)
+            return resolved;
+
+        var spellings = asked
+            .SelectMany(ticker => new[] { ticker.Typed, ticker.Dashed })
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var holderIds = repository
+            .GetListings()
+            .Where(listing =>
+                listing.MarketCountryCode == "US" && spellings.Contains(listing.Ticker)
+            )
+            .Select(listing => listing.Security.EquityIssuerId);
+        // Every holder of a spelling, whatever its line's flags and state: the claims are counted below, because the
+        // same conditions in SQL make PostgreSQL read whole tables.
+        var holders = await repository
+            .GetCurrentUsListedCompanies()
+            .Where(issuer => holderIds.Contains(issuer.Id))
+            .AsSingleQuery()
+            .ToListAsync();
+        var claims = holders
+            .SelectMany(stock =>
+                ClaimedUsTickers(stock).Select(ticker => (Ticker: ticker, Stock: stock))
+            )
+            .ToLookup(claim => claim.Ticker, claim => claim.Stock, StringComparer.Ordinal);
+
+        foreach (var (ticker, typed, dashed) in asked)
+        {
+            var claimants = claims[typed].ToList();
+            if (dashed != typed)
+            {
+                // Which spelling wins depends on the kind of each claim, so a ticker claimed in both is not settled.
+                var dashClaimants = claims[dashed].ToList();
+                if (claimants.Count > 0 && dashClaimants.Count > 0)
+                    continue;
+                claimants.AddRange(dashClaimants);
+            }
+            if (claimants.Count != 1)
+                continue;
+
+            var stock = claimants[0];
+            var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+            var lines = UsLines(stock).Where(line => line.Ticker == listedTicker).Take(2).ToList();
+            if (lines is [{ Active: true } line])
+                resolved[ticker] = (stock, line);
+        }
+        return resolved;
+    }
+
+    // The tickers ResolveByTicker finds a company under: its main US line, its US reference lines in any state and its
+    // active US directory lines.
+    private static IEnumerable<string> ClaimedUsTickers(EquityIssuer stock) =>
+        UsLines(stock)
+            .Where(line => line.IsReferenceListed || line.Active && line.IsDirectoryListed)
+            .Append(UsEquityDirectory.MainLine(stock))
+            .Select(line => line.Ticker)
+            .Distinct(StringComparer.Ordinal);
+
+    private static IEnumerable<EquityListing> UsLines(EquityIssuer stock) =>
+        stock
+            .Securities.SelectMany(security => security.Listings)
+            .Where(listing => listing.MarketCountryCode == "US");
+
+    /// <summary>
     /// ResolveByTicker for historical reads: when no current issuer trades the ticker, the one
     /// issuer whose retired US listing carried it answers (a delisted company, or a listed one
     /// that changed ticker). Two former claimants fail closed, and a current owner always wins.
