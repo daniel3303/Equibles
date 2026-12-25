@@ -231,7 +231,7 @@ public partial class HybridChunkSearcher
                 excludeTickers,
                 documentTypes,
                 maxResultsPerCompany,
-                await StandingReports(ranked, ticker, documentId, cancellationToken)
+                await StandingDays(ranked, ticker, documentId, cancellationToken)
             );
             return newestFilingSlot
                 ? NewestFilingSlot.Fill(pool.ToList(), query, documentTypes, maxResults)
@@ -518,7 +518,7 @@ public partial class HybridChunkSearcher
                 excludeTickers,
                 documentTypes,
                 maxResultsPerCompany,
-                await StandingReports(chunks, ticker, documentId, cancellationToken)
+                await StandingDays(chunks, ticker, documentId, cancellationToken)
             )
             .Take(maxResults)
             .ToList();
@@ -539,7 +539,7 @@ public partial class HybridChunkSearcher
         IReadOnlyCollection<string> excludeTickers,
         IReadOnlyCollection<DocumentType> documentTypes,
         int maxResultsPerCompany,
-        IReadOnlyDictionary<Guid, Guid> standingReports = null
+        IReadOnlyDictionary<Guid, DateTime> standingDays = null
     )
     {
         if (excludeTickers is { Count: > 0 })
@@ -561,7 +561,7 @@ public partial class HybridChunkSearcher
         var perTicker = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         return chunks.Where(chunk =>
         {
-            var passage = PassageOf(chunk, standingReports);
+            var passage = PassageOf(chunk, standingDays);
             if (passages.Contains(passage))
                 return false;
             if (maxResultsPerCompany > 0 && chunk.Ticker != null)
@@ -577,12 +577,11 @@ public partial class HybridChunkSearcher
     }
 
     // What makes two chunks the same passage of one filing: its date, form, start line and text. A
-    // European report has several copies under different dates, so the copy that stands for them takes
-    // the date's place. A chunk without text is only ever itself.
+    // European report has several copies under different dates, so the date of the copy that stands
+    // for them takes their place. A chunk without text is only ever itself.
     private readonly record struct Passage(
         Guid ChunkId,
         DateTime ReportingDate,
-        Guid ReportId,
         DocumentType DocumentType,
         int StartLineNumber,
         string Content
@@ -590,26 +589,21 @@ public partial class HybridChunkSearcher
 
     private static Passage PassageOf(
         Chunk chunk,
-        IReadOnlyDictionary<Guid, Guid> standingReports = null
-    )
-    {
-        if (string.IsNullOrEmpty(chunk.Content))
-            return new Passage(chunk.Id, default, Guid.Empty, null, 0, null);
-        var byReport = standingReports != null && chunk.DocumentType?.IsEsef() == true;
-        return new Passage(
-            Guid.Empty,
-            byReport ? default : chunk.ReportingDate,
-            byReport
-                ? standingReports.GetValueOrDefault(chunk.DocumentId, chunk.DocumentId)
-                : Guid.Empty,
-            chunk.DocumentType,
-            chunk.StartLineNumber,
-            chunk.Content
-        );
-    }
+        IReadOnlyDictionary<Guid, DateTime> standingDays = null
+    ) =>
+        string.IsNullOrEmpty(chunk.Content)
+            ? new Passage(chunk.Id, default, null, 0, null)
+            : new Passage(
+                Guid.Empty,
+                standingDays?.GetValueOrDefault(chunk.DocumentId, chunk.ReportingDate)
+                    ?? chunk.ReportingDate,
+                chunk.DocumentType,
+                chunk.StartLineNumber,
+                chunk.Content
+            );
 
     // Only a market-wide search meets repeated reports: one in a single company leaves them out itself.
-    private async Task<IReadOnlyDictionary<Guid, Guid>> StandingReports(
+    private async Task<IReadOnlyDictionary<Guid, DateTime>> StandingDays(
         IReadOnlyCollection<Chunk> chunks,
         string ticker,
         Guid? documentId,
@@ -633,7 +627,7 @@ public partial class HybridChunkSearcher
         CancellationToken cancellationToken
     )
     {
-        var standing = await StandingReports(chunks, ticker, documentId, cancellationToken);
+        var standing = await StandingDays(chunks, ticker, documentId, cancellationToken);
         return chunks.Select(chunk => PassageOf(chunk, standing)).Distinct().Count();
     }
 

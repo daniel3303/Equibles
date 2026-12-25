@@ -53,7 +53,7 @@ public class RepeatedReportMarker
         var copies = await _repeatedReports.GetCopies(report).ToListAsync(cancellationToken);
         var marks = await _repeatedReports.GetByReport(report).ToListAsync(cancellationToken);
         if (copies.Count < 2 && marks.Count == 0)
-            return new RepeatedReportResult(0, 0, []);
+            return new RepeatedReportResult(0, 0, 0);
 
         var digests = new Dictionary<Guid, string>();
         async Task<string> Digest(ReportCopy copy)
@@ -76,21 +76,23 @@ public class RepeatedReportMarker
                     reports[id] = kept;
         }
 
-        // Our own readers rewrite one copy at a time, so a difference alone never undoes a mark.
+        // Our own readers rewrite one copy at a time, and two converter versions can write one report
+        // differently, so only texts of one version, newer than the mark's, can undo a mark.
         foreach (var mark in marks)
         {
             if (!byId.TryGetValue(mark.StandingDocumentId, out var standing))
                 continue;
             var copy = byId[mark.DocumentId];
             if (
-                Math.Min(copy.ContentVersion, standing.ContentVersion) > mark.ContentVersion
+                copy.ContentVersion == standing.ContentVersion
+                && copy.ContentVersion > mark.ContentVersion
                 && await Digest(copy) is { } text
                 && await Digest(standing) is { } standingText
             )
             {
                 if (text != standingText)
                     continue;
-                mark.ContentVersion = Math.Max(copy.ContentVersion, standing.ContentVersion);
+                mark.ContentVersion = copy.ContentVersion;
             }
             Join(standing.DocumentId, copy.DocumentId);
         }
@@ -129,10 +131,7 @@ public class RepeatedReportMarker
         return new RepeatedReportResult(
             repeated,
             outdated.Count,
-            apart
-                .SelectMany(lines => lines.GroupBy(copy => reports[copy.DocumentId]))
-                .Select(copy => Standing(copy).DocumentId)
-                .ToList()
+            apart.Sum(lines => lines.Select(copy => reports[copy.DocumentId]).Distinct().Count())
         );
     }
 
@@ -146,11 +145,12 @@ public class RepeatedReportMarker
         var repeated = 0;
         foreach (var report in copies.GroupBy(copy => reports[copy.DocumentId]))
         {
-            var standing = Standing(report).DocumentId;
-            var version = report.Max(copy => copy.ContentVersion);
+            var first = Standing(report);
+            var standing = first.DocumentId;
             foreach (var copy in report.Where(copy => copy.DocumentId != standing))
             {
                 repeated++;
+                var version = Math.Min(copy.ContentVersion, first.ContentVersion);
                 if (!known.Remove(copy.DocumentId, out var mark))
                     _repeatedReports.Add(
                         new RepeatedReport
@@ -208,7 +208,7 @@ public class RepeatedReportMarker
             await using var text = await _fileManager.OpenRead(file);
             return Convert.ToHexString(await SHA256.HashDataAsync(text, cancellationToken));
         }
-        catch (IOException exception)
+        catch (Exception exception) when (exception is IOException or InvalidDataException)
         {
             _logger.LogWarning(
                 exception,

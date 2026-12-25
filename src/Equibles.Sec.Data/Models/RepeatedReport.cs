@@ -17,9 +17,9 @@ public class RepeatedReport
     public virtual Document StandingDocument { get; set; }
 
     /// <summary>
-    /// The newest <see cref="Models.Document.NormalizedContentVersion"/> among the copies when their texts
-    /// were found equal. The row outlives a rewrite of one copy; it goes only once both texts were written
-    /// by a version after this one and differ.
+    /// The older <see cref="Models.Document.NormalizedContentVersion"/> of the two copies when they were
+    /// found to be one report. The row outlives a rewrite of one copy; the texts are compared again only
+    /// once one version, newer than this, wrote both, and the row goes if they then differ.
     /// </summary>
     public int ContentVersion { get; set; }
 }

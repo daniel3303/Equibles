@@ -17,6 +17,9 @@ namespace Equibles.Sec.HostedService;
 /// </summary>
 public class RepeatedReportWorker : BaseScraperWorker
 {
+    // This many reports in a row failing is the database or the file store, not the reports.
+    private const int MaxFailuresInARow = 5;
+
     private readonly IOptionsMonitor<RepeatedReportOptions> _options;
 
     protected override string WorkerName => "Repeated reports";
@@ -53,8 +56,7 @@ public class RepeatedReportWorker : BaseScraperWorker
                 .GetReportsWithCopies()
                 .ToListAsync(stoppingToken);
 
-        var (repeated, rebuilt, failed) = (0, 0, 0);
-        var apart = new List<Guid>();
+        var (repeated, rebuilt, apart, failed, failedInARow) = (0, 0, 0, 0, 0);
         foreach (var report in reports)
         {
             try
@@ -72,7 +74,8 @@ public class RepeatedReportWorker : BaseScraperWorker
                 await transaction.CommitAsync(stoppingToken);
                 repeated += result.Repeated;
                 rebuilt += result.SentToRebuild;
-                apart.AddRange(result.LeftApart);
+                apart += result.LeftApart;
+                failedInARow = 0;
             }
             catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
             {
@@ -84,19 +87,18 @@ public class RepeatedReportWorker : BaseScraperWorker
                     report.DocumentType.Value,
                     report.ReportingForDate
                 );
+                if (++failedInARow == MaxFailuresInARow)
+                    throw;
             }
         }
 
-        // The ids are what someone reads before lists switch to the marks: each is a report whose line count
-        // another one shares.
         Logger.LogInformation(
-            "Repeated reports compared. Reports: {Reports}, Repeated: {Repeated}, SentToRebuild: {SentToRebuild}, Failed: {Failed}, LeftApart: {LeftApart} ({LeftApartIds})",
+            "Repeated reports compared. Reports: {Reports}, Repeated: {Repeated}, SentToRebuild: {SentToRebuild}, Failed: {Failed}, LeftApart: {LeftApart}",
             reports.Count,
             repeated,
             rebuilt,
             failed,
-            apart.Count,
-            string.Join(", ", apart)
+            apart
         );
     }
 }

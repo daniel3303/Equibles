@@ -316,11 +316,11 @@ public class ChunkRepository : BaseRepository<Chunk>
             .ForListingSymbol(ticker, DbContext);
 
     /// <summary>
-    /// The standing copy of each of these documents that is a repeated report; null while every copy is
-    /// still shown.
+    /// For each of these documents that is a repeated report, the filing day of the copy that stands for
+    /// it, as that copy's passages carry it; null while every copy is still shown.
     /// </summary>
     // virtual: unit tests stub the search seam by subclassing.
-    public virtual async Task<Dictionary<Guid, Guid>> GetStandingReports(
+    public virtual async Task<Dictionary<Guid, DateTime>> GetStandingReports(
         IReadOnlyCollection<Guid> documentIds,
         CancellationToken cancellationToken
     ) =>
@@ -329,9 +329,14 @@ public class ChunkRepository : BaseRepository<Chunk>
         : await DbContext
             .Set<RepeatedReport>()
             .Where(repeated => documentIds.Contains(repeated.DocumentId))
+            .Select(repeated => new
+            {
+                repeated.DocumentId,
+                repeated.StandingDocument.ReportingDate,
+            })
             .ToDictionaryAsync(
                 repeated => repeated.DocumentId,
-                repeated => repeated.StandingDocumentId,
+                repeated => repeated.ReportingDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
                 cancellationToken
             );
 

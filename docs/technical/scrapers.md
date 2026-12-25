@@ -28,7 +28,7 @@
 - Historical ingestion is recurring reconciliation: subsequent cycles discover missing periods, and a fully captured issuer makes no report requests.
 - Copies of one report are one row in lists and searches: `RepeatedReportMarker` compares the uncompressed texts of a company's reports of one form and period, inside the transaction that stores or replaces a text, and `RepeatedReport` names the copy that stands for the others (its original can be shown, then the earliest filing date, then the smallest id).
 - `File.ContentHash` cannot decide it, because it covers the compressed bytes. Only the text does: a corrected figure can keep the line count and the length.
-- A mark outlives a rewrite of one copy; it goes only when a newer converter wrote both texts and they differ. `RepeatedReports:MarkStored` runs the daily pass over stored reports, and `RepeatedReports:ListOnce` turns the readers on once a pass has finished.
+- A mark outlives a rewrite of one copy; it goes only when one newer converter version wrote both texts and they differ. `RepeatedReports:MarkStored` runs the daily pass over stored reports, and `RepeatedReports:ListOnce` turns the readers on once a pass has finished.
 - Capturing an XBRL envelope queues existing financial-fact extraction; capture counts alone do not prove published financial coverage.
 
 How the `*.HostedService` workers ingest data, how the `Equibles.Integrations.*` HTTP clients talk to upstream APIs, and how the deduplication ledgers keep re-runs idempotent.

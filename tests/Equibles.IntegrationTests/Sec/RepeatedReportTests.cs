@@ -131,12 +131,41 @@ public class RepeatedReportTests : ParadeDbMcpTestBase
         (await Marks()).Should().BeEmpty();
     }
 
+    // Two converter changes close together: the texts differ because their versions do.
+    [Fact]
+    public async Task ReplaceContent_TextsOfTwoNewerConvertersDiffer_KeepsTheMark()
+    {
+        await SeedCompany();
+        var first = await Save(Text, First);
+        var later = await Save(Text, Later);
+        await SetDocument(
+            first,
+            set =>
+                set.SetProperty(
+                    d => d.NormalizedContentVersion,
+                    d => d.NormalizedContentVersion + 1
+                )
+        );
+        await SetDocument(
+            later,
+            set =>
+                set.SetProperty(
+                    d => d.NormalizedContentVersion,
+                    d => d.NormalizedContentVersion + 2
+                )
+        );
+
+        await Replace(later, Corrected);
+
+        (await Marks()).Should().BeEquivalentTo([(later, first)]);
+    }
+
     [Fact]
     public async Task Mark_SameLinesWrittenByAnEarlierConverter_SendsOnlyTheOlderTextToTheRebuild()
     {
         await SeedCompany();
         var older = await Save("Annual  report\nRevenue 1,250\nEquity 830\n", First);
-        var newer = await Save(Text, Later);
+        await Save(Text, Later);
         var envelope = await DbContext
             .Set<Document>()
             .Where(d => d.Id == older)
@@ -154,7 +183,7 @@ public class RepeatedReportTests : ParadeDbMcpTestBase
         var result = await Mark();
 
         result.SentToRebuild.Should().Be(1);
-        result.LeftApart.Should().BeEquivalentTo([older, newer]);
+        result.LeftApart.Should().Be(2);
         (await new DocumentRepository(DbContext).GetPendingNormalizedContent().ToListAsync())
             .Select(d => d.Id)
             .Should()
