@@ -58,6 +58,10 @@ public class FinancialFactsTools
     private readonly IAnnualFinancialFactsReader _annualFactsReader;
     private readonly RevenueTotalsOptIn _revenueTotalsOptIn;
     private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
+    private readonly InterimReportForms _interimReportForms;
+    private readonly AsFirstFiledRevenueQuarterOptIn _asFirstFiledRevenueOptIn;
+    private readonly ReleaseStatedRevenueRepository _statedRevenueRepository;
+    private readonly ILogger<FinancialFactsTools> _logger;
 
     // The document repository is optional: a host without the filings module has no stored
     // earnings release to point at. Without an annual facts reader, annual rows are the facts',
@@ -77,9 +81,15 @@ public class FinancialFactsTools
         FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
         IAnnualFinancialFactsReader annualFactsReader = null,
         ReportedFinancialStatementRepository reportedStatementRepository = null,
-        RevenueTotalsOptIn revenueTotalsOptIn = null
+        RevenueTotalsOptIn revenueTotalsOptIn = null,
+        InterimReportForms interimReportForms = null,
+        AsFirstFiledRevenueQuarterOptIn asFirstFiledRevenueOptIn = null,
+        ReleaseStatedRevenueRepository statedRevenueRepository = null
     )
     {
+        _statedRevenueRepository = statedRevenueRepository;
+        _asFirstFiledRevenueOptIn = asFirstFiledRevenueOptIn;
+        _interimReportForms = interimReportForms ?? InterimReportForms.SixKOnly;
         _revenueTotalsOptIn = revenueTotalsOptIn;
         _reportedStatementRepository = reportedStatementRepository;
         _annualFactsReader = annualFactsReader;
@@ -93,6 +103,7 @@ public class FinancialFactsTools
         _financialConceptRepository = financialConceptRepository;
         _commonStockRepository = commonStockRepository;
         _stockSplitRepository = stockSplitRepository;
+        _logger = logger;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
         _conceptResolver = new FinancialConceptResolver(
             financialFactRepository,
@@ -133,7 +144,7 @@ public class FinancialFactsTools
         )]
             bool asOriginallyReported = false,
         [Description(
-            "'FY' or 'Q1' to 'Q4'. For additive income and cash-flow lines, a missing fourth quarter is shown as (derived) when one compatible set of figures supports the year and its first three quarters; form-filtered and originally reported reads show filed figures only"
+            "'FY', 'Q1' to 'Q4', or 'H1'/'H2' where the company reported half-years. For additive income and cash-flow lines, a missing fourth quarter or second half is shown as (derived) when one compatible set of figures supports the year and its earlier quarters or first half; form-filtered and originally reported reads show filed figures only"
         )]
             string fiscalPeriod = null
     )
@@ -171,11 +182,17 @@ public class FinancialFactsTools
                 SecFiscalPeriod? periodFilter = null;
                 if (!string.IsNullOrWhiteSpace(fiscalPeriod))
                 {
-                    if (!FactArgs.TryParsePeriod(fiscalPeriod, out var parsedPeriod))
+                    if (
+                        !FactArgs.TryParsePeriod(
+                            fiscalPeriod,
+                            out var parsedPeriod,
+                            halfYears: true
+                        )
+                    )
                         return McpOutput.InvalidArgument(
                             "fiscalPeriod",
                             fiscalPeriod,
-                            "'FY' or 'Q1'..'Q4'"
+                            "'FY', 'Q1'..'Q4', 'H1' or 'H2'"
                         );
                     periodFilter = parsedPeriod;
                 }
@@ -288,15 +305,12 @@ public class FinancialFactsTools
                     );
                     if (asOriginallyReported)
                         revenueTotals = revenueTotals.AsOriginallyReported();
-                    var bankComponents = await LoadBankTopLineComponents(issuerFacts);
-                    (facts, conceptPriority) = BankTopLine.Fold(
-                        facts,
-                        bankComponents.NetInterestIncome,
-                        bankComponents.NoninterestIncome,
-                        conceptPriority,
-                        bankComponents.InterestExpense,
-                        revenueTotals
+                    var bank = await BankTopLineFacts.Load(
+                        _financialFactRepository,
+                        _financialConceptRepository,
+                        stock.Id
                     );
+                    (facts, conceptPriority) = bank.Fold(facts, conceptPriority, revenueTotals);
                 }
                 // The operating-expenses and total-costs lines continue through a filer's
                 // operating costs where its history proves them one line (OperatingCostsContinuation).
@@ -326,8 +340,17 @@ public class FinancialFactsTools
                     OwnersProfitSign.IsNetIncome(conceptRefs) && !asOriginallyReported
                         ? await ReadHostNetIncome(stock)
                         : null;
+                // The figures half-years are read from. A host states net income by quarter and year only, so
+                // beside it they are the filings' own figures of the profit it states, the owners'.
+                var (halfYearFacts, halfYearPriority) = (facts, conceptPriority);
                 if (hostNetIncome != null)
                 {
+                    halfYearFacts = facts
+                        .Where(f =>
+                            conceptsById.TryGetValue(f.FinancialConceptId, out var reference)
+                            && OwnersProfitSign.IsOwnersProfit(reference.Taxonomy, reference.Tag)
+                        )
+                        .ToList();
                     facts = [.. hostNetIncome.Facts];
                     conceptPriority = hostNetIncome.Concepts.Keys.ToDictionary(id => id, _ => 0);
                     foreach (var (conceptId, conceptRef) in hostNetIncome.Concepts)
@@ -343,6 +366,34 @@ public class FinancialFactsTools
                         conceptPriority.Keys.ToHashSet()
                     );
                     (facts, ownersProfitNegated) = (ownersReading.Facts, ownersReading.Negated);
+                    halfYearFacts = facts;
+                }
+                var halfYearReporting = HalfYearReporting.None;
+                if (
+                    !FinancialConceptAliases.IsInstant(concept)
+                    && HalfYearReporting.MayHold(halfYearFacts, _interimReportForms)
+                )
+                {
+                    halfYearReporting = await HalfYearFacts.Load(
+                        _financialFactRepository,
+                        _financialConceptRepository,
+                        stock.Id,
+                        _interimReportForms
+                    );
+                    if (hostNetIncome != null)
+                    {
+                        var ownersReading = await OwnersProfitSignFacts.Read(
+                            _financialFactRepository,
+                            _financialConceptRepository,
+                            [stock.Id],
+                            halfYearFacts,
+                            halfYearPriority.Keys.ToHashSet()
+                        );
+                        (halfYearFacts, ownersProfitNegated) = (
+                            ownersReading.Facts,
+                            ownersReading.Negated
+                        );
+                    }
                 }
                 var companyLatestPeriodEnd = await _financialFactRepository
                     .GetConsolidatedByIssuerId(stock.Id)
@@ -352,15 +403,25 @@ public class FinancialFactsTools
                 // the year) is worked out from that fiscal year's own figures and marked; a form filter
                 // or the as-originally-reported reading asks for filed figures only.
                 var derived = new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
+                var firstFiled = BankTopLine.IsRevenue(conceptRefs)
+                    ? await FirstFiledReleaseCheckReader.Load(
+                        _asFirstFiledRevenueOptIn,
+                        _statedRevenueRepository,
+                        _releaseFigureRepository,
+                        stock.Id
+                    )
+                    : null;
                 var picked = PickRows(
                     concept,
                     facts,
                     conceptPriority,
                     hostNetIncome,
                     revenueTotals,
+                    filedFacts,
                     asOriginallyReported,
                     formFilter,
-                    derived
+                    derived,
+                    firstFiled
                 );
                 // A year a later annual report restates under another tag shows that report's figure
                 // (LaterReportRevenue), read after the quarters are worked out so they keep the year as
@@ -398,10 +459,43 @@ public class FinancialFactsTools
                     foreach (var year in picked.Where(annual.IsRestated))
                         restatedYears.Add(year, annual.InOwnReport(year).Value);
                 }
+                if (firstFiled != null && restatedYears.Count > 0)
+                {
+                    picked = LaterReportRevenue.MarkFirstFiledQuarters(
+                        picked,
+                        restatedYears.Keys,
+                        facts
+                    );
+                    derived.UnionWith(picked.Where(f => f.AsFirstFiled));
+                }
+                // A second half is worked out from the year shown, so the half-years follow every replacement of it.
+                List<FinancialFact> HalfYearRows(
+                    IReadOnlyCollection<FinancialFact> beside,
+                    bool original,
+                    DocumentType onForm
+                ) =>
+                    HalfYearSelection.ForSeries(
+                        concept,
+                        halfYearReporting,
+                        halfYearFacts,
+                        halfYearPriority,
+                        beside,
+                        revenueTotals,
+                        original,
+                        onForm
+                    );
+                var halfYears = HalfYearRows(picked, asOriginallyReported, formFilter);
+                derived.UnionWith(halfYears.Where(f => f.WorkedOutFrom != null));
+                picked =
+                    periodFilter is SecFiscalPeriod.H1 or SecFiscalPeriod.H2
+                    && FinancialConceptAliases.IsInstant(concept)
+                        ? BalancesAtEndOf(periodFilter.Value, picked)
+                        : [.. picked, .. halfYears];
                 var changeRefusals = new ChangeRefusals(
                     picked,
                     revenueTotals,
-                    RestatedYearBreaks.Find(picked, restatedYears, filedFacts)
+                    RestatedYearBreaks.Find(picked, restatedYears, filedFacts),
+                    facts
                 );
                 var aliasLatestPeriodEnd =
                     statedAnnual != null
@@ -426,6 +520,16 @@ public class FinancialFactsTools
                     .ToList();
 
                 var shown = perPeriod.Take(Math.Clamp(maxResults, 1, MaxResultsCap)).ToList();
+                // Counts how often half-years are asked for: the tool's own log line names no company.
+                var halfYearsShown = shown.Count(f =>
+                    f.FiscalPeriod is SecFiscalPeriod.H1 or SecFiscalPeriod.H2
+                );
+                if (halfYearsShown > 0)
+                    _logger.LogInformation(
+                        "Answered {Count} half-years of {Ticker}",
+                        halfYearsShown,
+                        EquityListingSymbol.Display(stock)
+                    );
 
                 // A request bounded to history is not asking for the period the release covers.
                 var newerRelease = await NewerEarningsRelease.Find(
@@ -478,19 +582,23 @@ public class FinancialFactsTools
                             EquityListingSymbol.Display(stock)
                         );
                     // The rows the alias holds under the default reading, which the filters cut.
-                    var onRecord =
-                        formFilter == null && !asOriginallyReported
-                            ? picked
-                            : PickRows(
-                                concept,
-                                facts,
-                                conceptPriority,
-                                hostNetIncome,
-                                revenueTotals,
-                                false,
-                                null,
-                                new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance)
-                            );
+                    var onRecord = picked;
+                    if (formFilter != null || asOriginallyReported)
+                    {
+                        onRecord = PickRows(
+                            concept,
+                            facts,
+                            conceptPriority,
+                            hostNetIncome,
+                            revenueTotals,
+                            filedFacts,
+                            false,
+                            null,
+                            new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
+                            firstFiled
+                        );
+                        onRecord = [.. onRecord, .. HalfYearRows(onRecord, false, null)];
+                    }
                     return $"No '{concept}' data found for {EquityListingSymbol.Display(stock)} with the given filters."
                         + await EmptyAnswerReason(
                             stock,
@@ -538,7 +646,7 @@ public class FinancialFactsTools
                 // A quarter derived from a negated cumulative figure carries the proven sign too.
                 if (
                     shown.Any(f =>
-                        ownersProfitNegated.Contains(f)
+                        OwnersProfitSign.ShowsNegated(ownersProfitNegated, f)
                         || annual.IsSignCorrected(f)
                         || derived.Contains(f)
                             && ownersProfitNegated.Any(n =>
@@ -553,13 +661,16 @@ public class FinancialFactsTools
                 // A host stating or withholding the year, or a later report restating it, shows another annual
                 // figure than the filed one the fourth quarter is worked out from, so the quarters need not add up
                 // to the year shown.
-                if (shown.Any(derived.Contains))
+                var derivedQuarters = shown
+                    .Where(f => derived.Contains(f) && f.FiscalPeriod != SecFiscalPeriod.H2)
+                    .ToList();
+                if (derivedQuarters.Count > 0)
                 {
                     var yearOverridden =
                         statedAnnual != null
-                        || shown.Any(f =>
-                            derived.Contains(f)
-                            && restatedYears.Keys.Any(year =>
+                        || derivedQuarters.Any(f =>
+                            f.AsFirstFiled
+                            || restatedYears.Keys.Any(year =>
                                 year.PeriodStart <= f.PeriodStart && year.PeriodEnd >= f.PeriodEnd
                             )
                         );
@@ -569,6 +680,16 @@ public class FinancialFactsTools
                             ? DerivedFromFiledYearFootnoteCardText
                             : DerivedFootnoteCardText
                     );
+                }
+                if (shown.Any(f => f.AsFirstFiled))
+                {
+                    table += AsFirstFiledFootnote;
+                    notes.Add(AsFirstFiledFootnoteCardText);
+                }
+                if (shown.Any(f => derived.Contains(f) && f.FiscalPeriod == SecFiscalPeriod.H2))
+                {
+                    table += DerivedHalfYearFootnote;
+                    notes.Add(DerivedHalfYearFootnoteCardText);
                 }
                 var shownRestated = shown.Where(restatedYears.ContainsKey).ToList();
                 if (shownRestated.Count > 0)
@@ -628,9 +749,11 @@ public class FinancialFactsTools
         IReadOnlyDictionary<Guid, int> conceptPriority,
         NetIncomeReading hostNetIncome,
         ComparableRevenueTotals revenueTotals,
+        List<FinancialFact> filedFacts,
         bool asOriginallyReported,
         DocumentType formFilter,
-        HashSet<FinancialFact> derived
+        HashSet<FinancialFact> derived,
+        FirstFiledReleaseChecks firstFiled
     )
     {
         if (FinancialConceptAliases.IsInstant(concept))
@@ -639,7 +762,7 @@ public class FinancialFactsTools
         {
             // The host's own worked-out quarters stand for the ones this tool would work
             // out, so a quarter the host holds back stays absent; a form filter drops them.
-            var picked = PickFlowRows(facts, conceptPriority, false, formFilter);
+            var picked = FlowFactRows.Pick(facts, conceptPriority, false, formFilter);
             derived.UnionWith(picked.Where(hostNetIncome.Derived.Contains));
             return picked;
         }
@@ -648,16 +771,18 @@ public class FinancialFactsTools
             && !asOriginallyReported
             && FinancialConceptAliases.IsAdditiveFlow(concept)
         )
-            return PickFlowRowsWithDerivedQuarters(
+            return FlowFactRows.PickWithDerivedQuarters(
                 facts,
                 conceptPriority,
                 StatementQuarterDerivation.IsNonNegative(
                     FinancialConceptAliases.Canonical(concept)
                 ),
                 revenueTotals,
-                derived
+                filedFacts,
+                derived,
+                firstFiled
             );
-        return PickFlowRows(facts, conceptPriority, asOriginallyReported, formFilter);
+        return FlowFactRows.Pick(facts, conceptPriority, asOriginallyReported, formFilter);
     }
 
     // Why an alias answered no rows, read only then: the filters cut every row it holds, the
@@ -753,63 +878,20 @@ public class FinancialFactsTools
                 + $"{string.Join(", ", tagged)}.";
     }
 
-    // A flow is one row per fiscal period. Reported discrete fourth quarters hide under fp=FY, so
-    // they are promoted first; the alias's full history is the transition-stub corroboration context.
-    // The picks are deduped by reporting span, since a bucket can hold only a comparative re-report.
-    private static List<FinancialFact> PickFlowRows(
-        List<FinancialFact> facts,
-        IReadOnlyDictionary<Guid, int> conceptPriority,
-        bool asOriginallyReported,
-        DocumentType formFilter
+    // A balance is stamped by its date alone, whether the company reports quarters or half-years: a first half
+    // ends where a second quarter does, a second half with the fiscal year.
+    private static List<FinancialFact> BalancesAtEndOf(
+        SecFiscalPeriod halfYear,
+        IEnumerable<FinancialFact> balances
     ) =>
-        FinancialFactSeriesShaper.DedupeByReportingSpan(
-            ReportedQuarterPromotion
-                .WithPromotedFourthQuarters(facts)
-                .Where(f => formFilter == null || StatementTableForms.Filed(f.Form) == formFilter)
-                .GroupBy(f => (f.FiscalYear, f.FiscalPeriod))
-                .Select(g =>
-                    FinancialFactSeriesShaper.PickBestFact(
-                        g,
-                        conceptPriority,
-                        asOriginallyReported,
-                        facts
-                    )
-                )
-                .Where(f => f != null)
-        );
-
-    // The flow rows plus the quarters they leave out: a second or third quarter as the cumulative
-    // figure less the one before it, then a fourth as the shown year less its shown three quarters.
-    // Each added row lands in derived. A fiscal year derives from its own filings only, as the
-    // statement does: a later year's restated comparative would not match the quarter shown.
-    private static List<FinancialFact> PickFlowRowsWithDerivedQuarters(
-        List<FinancialFact> facts,
-        IReadOnlyDictionary<Guid, int> conceptPriority,
-        bool nonNegative,
-        ComparableRevenueTotals revenueTotals,
-        HashSet<FinancialFact> derived
-    )
-    {
-        var filed = new HashSet<FinancialFact>(facts, ReferenceEqualityComparer.Instance);
-        var rejectNegative = nonNegative ? conceptPriority.Keys.ToHashSet() : null;
-        var withQuarters = facts
-            .GroupBy(f => f.FiscalYear)
-            .SelectMany(year =>
-                StatementQuarterDerivation.AppendDerived(year.ToList(), rejectNegative)
+        balances
+            .Where(f =>
+                halfYear == SecFiscalPeriod.H1
+                    ? f.FiscalPeriod == SecFiscalPeriod.Q2
+                    : f.FiscalPeriod is SecFiscalPeriod.FullYear or SecFiscalPeriod.Q4
             )
+            .Select(f => f.Restamped(f.FiscalYear, halfYear))
             .ToList();
-        derived.UnionWith(withQuarters.Where(f => !filed.Contains(f)));
-        var picked = PickFlowRows(withQuarters, conceptPriority, false, null);
-        var shown = new HashSet<FinancialFact>(picked, ReferenceEqualityComparer.Instance);
-        var withFourth = DerivedFourthQuarter.Append(
-            picked,
-            nonNegative,
-            withQuarters,
-            revenueTotals
-        );
-        derived.UnionWith(withFourth.Where(f => !shown.Contains(f)));
-        return withFourth;
-    }
 
     // A balance or share count is one row per as-of date, so a cover-page count and the quarter-end
     // balance-sheet count both publish. The date and fiscal-period filters then apply to the rows.
@@ -949,7 +1031,7 @@ public class FinancialFactsTools
                     splitsByStock,
                     stocks.ToDictionary(
                         stock => stock.Id,
-                        stock => stock.Presentation.EquityListingId
+                        stock => UsEquityDirectory.MainLine(stock).Id
                     ),
                     conceptsById,
                     stocks.ToDictionary(stock => stock.Id, EquityListingSymbol.Display),
@@ -1125,6 +1207,9 @@ public class FinancialFactsTools
 
     private const string DerivedMarker = "(derived)";
 
+    // Beside the table's own (as filed), which speaks of splits.
+    private const string AsFirstFiledMarker = "(derived, as first filed)";
+
     private const string DerivedFootnote =
         "\n_"
         + DerivedMarker
@@ -1147,6 +1232,25 @@ public class FinancialFactsTools
 
     private const string DerivedFromFiledYearFootnoteCardText =
         "A quarter with no form is worked out from its fiscal year's filed figures and may not add up to the year shown.";
+
+    private const string AsFirstFiledFootnote =
+        "\n_"
+        + AsFirstFiledMarker
+        + ": a later annual report restated the year but not its quarters. This fourth quarter is the year "
+        + "as its own annual report first stated it, less the first three quarters as first filed, so "
+        + "the four quarters need not add up to a restated year._\n";
+
+    private const string AsFirstFiledFootnoteCardText =
+        "A fourth quarter as first filed comes from its year's own report and need not add up to a year restated later.";
+
+    private const string DerivedHalfYearFootnote =
+        "\n_"
+        + DerivedMarker
+        + ": a second half no filing on record states, worked out as the year row less the first half. "
+        + "It has no filing of its own; Filed is the latest filing among the figures it comes from._\n";
+
+    private const string DerivedHalfYearFootnoteCardText =
+        "A half-year with no form is its fiscal year less the first half.";
 
     private static string RenderFactHistoryTable(
         string concept,
@@ -1208,7 +1312,7 @@ public class FinancialFactsTools
                     f,
                     SplitKind(f, conceptsById, annual),
                     splits,
-                    stock.Presentation.EquityListingId
+                    UsEquityDirectory.MainLine(stock).Id
                 );
                 var value = restated.Value;
                 var unresolved = restated.Unresolved;
@@ -1233,7 +1337,7 @@ public class FinancialFactsTools
                 );
                 return $"| {f.PeriodStart:yyyy-MM-dd} | {f.PeriodEnd:yyyy-MM-dd} | {FiscalYearLabel.For(f.FiscalYear, stock)} | "
                     + $"{f.FiscalPeriod.NameForHumans()} | "
-                    + $"{FactMarkdown.Value(value, f.Unit)}{(unresolved ? " (as filed)" : "")}{SumMark(f)}{(isDerived ? " " + DerivedMarker : "")} | "
+                    + $"{FactMarkdown.Value(value, f.Unit)}{(unresolved ? " (as filed)" : "")}{SumMark(f)}{(isDerived ? " " + (f.AsFirstFiled ? AsFirstFiledMarker : DerivedMarker) : "")} | "
                     + $"{FactMarkdown.Cell(f.Unit)} | "
                     + $"{FactMarkdown.Cell(f.Form?.DisplayName)} | "
                     + $"{annual.FiledDateOf(f):yyyy-MM-dd} | "
@@ -1322,7 +1426,8 @@ public class FinancialFactsTools
             derived,
             DepreciationTotal.IsImpairmentInclusive(fact),
             AnchoredStandIns.MarkerFor(fact),
-            documentId
+            documentId,
+            AsFirstFiled: fact.AsFirstFiled
         );
 
     internal static string BuildCoverageNote(
@@ -1453,23 +1558,9 @@ public class FinancialFactsTools
         string ticker
     ) =>
         stocks
-            .Where(stock =>
-                stock.Presentation.Listing.Ticker == ticker
-                || stock
-                    .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
-                    .Where(nativeListing =>
-                        nativeListing.MarketCountryCode == "US"
-                        && (
-                            nativeListing.IsDirectoryListed
-                            && nativeListing.Id != stock.Presentation.EquityListingId
-                        )
-                    )
-                    .Select(nativeListing => nativeListing.Ticker)
-                    .ToList()
-                    .Contains(ticker)
-            )
-            .OrderBy(stock => stock.Presentation.Listing.Ticker == ticker ? 0 : 1)
-            .ThenBy(stock => stock.Presentation.Listing.Ticker, StringComparer.Ordinal)
+            .Where(stock => SecondaryTickerPolicy.ResolveListedTicker(stock, ticker) == ticker)
+            .OrderBy(stock => UsEquityDirectory.MainLine(stock).Ticker == ticker ? 0 : 1)
+            .ThenBy(stock => UsEquityDirectory.MainLine(stock).Ticker, StringComparer.Ordinal)
             .FirstOrDefault();
 
     // Peer period ends further apart than one calendar quarter mean the rows
@@ -1737,7 +1828,7 @@ public class FinancialFactsTools
         var facts = await issuerFacts.Where(f => ids.Contains(f.FinancialConceptId)).ToListAsync();
         var rows = components
             .Select(c =>
-                PickFlowRows(
+                FlowFactRows.Pick(
                     facts.Where(f => c.Ids.Contains(f.FinancialConceptId)).ToList(),
                     c.Priority,
                     asOriginallyReported,
@@ -1753,33 +1844,6 @@ public class FinancialFactsTools
             ? Task.FromResult<NetIncomeReading>(null)
             : _netIncomeFactsReader.Read(stock);
 
-    // A bank's net interest and noninterest income facts, which the revenue alias folds in where
-    // its revenue line is missing or partial (BankTopLine).
-    private async Task<(
-        List<FinancialFact> NetInterestIncome,
-        List<FinancialFact> NoninterestIncome,
-        List<FinancialFact> InterestExpense
-    )> LoadBankTopLineComponents(IQueryable<FinancialFact> issuerFacts)
-    {
-        var (netInterestIds, noninterestIds, interestExpenseIds) =
-            await ResolveBankTopLineComponentIds();
-        var componentIds = netInterestIds
-            .Concat(noninterestIds)
-            .Concat(interestExpenseIds)
-            .ToList();
-        var facts =
-            componentIds.Count == 0
-                ? []
-                : await issuerFacts
-                    .Where(f => componentIds.Contains(f.FinancialConceptId))
-                    .ToListAsync();
-        return (
-            facts.Where(f => netInterestIds.Contains(f.FinancialConceptId)).ToList(),
-            facts.Where(f => noninterestIds.Contains(f.FinancialConceptId)).ToList(),
-            facts.Where(f => interestExpenseIds.Contains(f.FinancialConceptId)).ToList()
-        );
-    }
-
     private Task<(
         Dictionary<Guid, int> Priority,
         Dictionary<Guid, FinancialConceptAliases.ConceptRef> ConceptsById
@@ -1790,12 +1854,6 @@ public class FinancialFactsTools
         HashSet<Guid> Ids,
         Dictionary<Guid, FinancialConceptAliases.ConceptRef> ConceptsById
     )> ResolveAliasConcepts(string alias) => _conceptResolver.ResolveAliasConcepts(alias);
-
-    private Task<(
-        HashSet<Guid> NetInterestIncome,
-        HashSet<Guid> NoninterestIncome,
-        HashSet<Guid> InterestExpense
-    )> ResolveBankTopLineComponentIds() => _conceptResolver.ResolveBankTopLineComponentIds();
 
     private Task<
         List<(HashSet<Guid> Ids, Dictionary<Guid, int> Priority)>

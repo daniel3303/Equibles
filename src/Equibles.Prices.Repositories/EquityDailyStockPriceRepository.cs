@@ -13,15 +13,28 @@ public class EquityDailyStockPriceRepository : BaseRepository<EquityDailyStockPr
         : base(dbContext) { }
 
     /// <summary>
-    /// The US current-primary series only: rows of a US presentation listing. Every issuer-level
+    /// The US current-primary series only: rows of each company's main US line. Every issuer-level
     /// consumer is a US aggregate, and venue listings are read by listing id, so a verified venue
     /// presentation never leaks its series into a US figure. Legacy rows are never guessed into
     /// the current primary because their source listing is ambiguous.
     /// </summary>
     public virtual IQueryable<EquityDailyStockPrice> GetPrimarySeries()
     {
+        // UsEquityDirectory.IsMainUsLine over a whole market of bars: the few stood-in lines are read once as a set, since
+        // reaching each bar's issuer made a session's read two thirds slower.
+        var stoodIn = DbContext
+            .Set<EquityIssuerPresentation>()
+            .Where(row =>
+                row.PreviousEquityListingId != null
+                && row.Listing.MarketCountryCode != null
+                && row.Listing.MarketCountryCode != "US"
+            )
+            .Select(row => row.PreviousEquityListingId.Value);
         return GetAllSeries()
-            .Where(p => p.Listing.Presentation != null && p.Listing.MarketCountryCode == "US");
+            .Where(p =>
+                p.Listing.MarketCountryCode == "US"
+                && (p.Listing.Presentation != null || stoodIn.Contains(p.EquityListingId))
+            );
     }
 
     /// <summary>
@@ -69,27 +82,35 @@ public class EquityDailyStockPriceRepository : BaseRepository<EquityDailyStockPr
             );
 
     /// <summary>
-    /// The issuer's US presentation series, filtered by the listing id the loaded graph names so
+    /// The series of the issuer's main US line, filtered by the listing id the loaded graph names so
     /// a newest-bars read walks the (listing, date) index.
     /// </summary>
     public IQueryable<EquityDailyStockPrice> GetByStock(EquityIssuer stock)
     {
-        var listing = stock.Presentation?.Listing;
+        var listing = UsEquityDirectory.MainLine(stock);
         if (listing == null)
             return GetPrimarySeries().Where(p => p.Listing.Security.EquityIssuerId == stock.Id);
         var listingId = listing.Id;
-        return GetPrimarySeries().Where(p => p.Listing.Id == listingId);
+        return GetUsSeries().Where(p => p.Listing.Id == listingId);
     }
 
     /// <summary>
     /// Prices for the exact listed ticker requested on a filer's row, read from the one US listing
     /// the loaded graph names; a ticker two of the filer's US listings share has no series.
     /// </summary>
-    public IQueryable<EquityDailyStockPrice> GetByStock(EquityIssuer stock, string ticker)
+    public IQueryable<EquityDailyStockPrice> GetByStock(EquityIssuer stock, string ticker) =>
+        FindSeriesListingId(stock, ticker) is { } listingId
+            ? GetUsSeries().Where(p => p.Listing.Id == listingId)
+            : GetAllSeries().Where(_ => false);
+
+    /// <summary>
+    /// The listing whose bars <see cref="GetByStock(EquityIssuer, string)"/> reads, or null when the ticker has no series.
+    /// </summary>
+    public static Guid? FindSeriesListingId(EquityIssuer stock, string ticker)
     {
         var resolvedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
         if (resolvedTicker == null)
-            return GetAllSeries().Where(_ => false);
+            return null;
 
         var listings = stock.Securities.SelectMany(security => security.Listings);
         if (stock.Presentation?.Listing is { } primary)
@@ -100,10 +121,7 @@ public class EquityDailyStockPriceRepository : BaseRepository<EquityDailyStockPr
             .Distinct()
             .Take(2)
             .ToList();
-        if (listingIds.Count != 1)
-            return GetAllSeries().Where(_ => false);
-        var listingId = listingIds[0];
-        return GetUsSeries().Where(p => p.Listing.Id == listingId);
+        return listingIds.Count == 1 ? listingIds[0] : null;
     }
 
     public IQueryable<EquityDailyStockPrice> GetByStock(
@@ -138,6 +156,67 @@ public class EquityDailyStockPriceRepository : BaseRepository<EquityDailyStockPr
     /// <summary>One listing's traded rows, the venue counterpart of the ticker-keyed reads above.</summary>
     public IQueryable<EquityDailyStockPrice> GetTradedByListing(Guid listingId) =>
         GetByListing(listingId).Where(p => p.Volume > 0);
+
+    /// <summary>
+    /// The newest traded bars of each listing, at most <paramref name="count"/> and dated before
+    /// <paramref name="before"/> when it is given, as one indexed lookup per listing.
+    /// </summary>
+    public IQueryable<EquityDailyStockPrice> GetNewestTraded(
+        IReadOnlyCollection<Guid> listingIds,
+        int count,
+        DateOnly? before = null
+    )
+    {
+        var traded = GetAllSeries().Where(price => price.Volume > 0);
+        if (before is { } end)
+            traded = traded.Where(price => price.Date < end);
+        // The listing's id is projected inside the probe: without a column of the listing there, EF numbers every stored
+        // bar of each listing instead of probing the index for the newest ones.
+        return DbContext
+            .Set<EquityListing>()
+            .Where(listing => listingIds.Contains(listing.Id))
+            .SelectMany(listing =>
+                traded
+                    .Where(price => price.EquityListingId == listing.Id)
+                    .OrderByDescending(price => price.Date)
+                    .Select(price => new { ListingId = listing.Id, Price = price })
+                    .Take(count)
+            )
+            .Select(row => row.Price);
+    }
+
+    /// <summary>
+    /// The traded closes above zero of several listings, each inside its own window, both ends included. A listing is named
+    /// once; the rows come in no order.
+    /// </summary>
+    public IQueryable<ListingClose> GetTradedCloses(
+        IReadOnlyCollection<(Guid ListingId, DateOnly Start, DateOnly End)> windows
+    )
+    {
+        var listingIds = windows.Select(window => window.ListingId).ToList();
+        var starts = windows.Select(window => window.Start).ToList();
+        var ends = windows.Select(window => window.End).ToList();
+        var series = GetAllSeries();
+        return DbContext
+            .Set<EquityListing>()
+            .Where(listing => listingIds.Contains(listing.Id))
+            .SelectMany(listing =>
+                series
+                    .Where(price =>
+                        price.EquityListingId == listing.Id
+                        && price.Date >= starts[listingIds.IndexOf(listing.Id)]
+                        && price.Date <= ends[listingIds.IndexOf(listing.Id)]
+                        && price.Volume > 0
+                        && price.Close > 0
+                    )
+                    .Select(price => new ListingClose
+                    {
+                        EquityListingId = listing.Id,
+                        Date = price.Date,
+                        Close = price.Close,
+                    })
+            );
+    }
 
     public IQueryable<EquityDailyStockPrice> GetTradedByStock(EquityIssuer stock)
     {

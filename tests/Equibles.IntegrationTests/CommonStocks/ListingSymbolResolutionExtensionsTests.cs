@@ -677,4 +677,131 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
         bare.Venue.Should().BeNull();
         (await _repository.ResolveListingIncludingRetired("ABCD.L")).Stock.Should().BeNull();
     }
+
+    // A line a new ISIN replaced under another symbol, with the line of the same company that trades on.
+    private EquityListing Replaced(
+        string ticker,
+        string successor,
+        string mic,
+        string country,
+        string name
+    )
+    {
+        var issuer = Venue(successor, mic, country, name);
+        var now = issuer.Presentation.Listing;
+        now.Security.Isin = Guid.NewGuid().ToString("N")[..12];
+        var security = new EquitySecurity { Issuer = issuer, EquityIssuerId = issuer.Id };
+        security.Listings.Add(
+            new EquityListing
+            {
+                Security = security,
+                EquitySecurityId = security.Id,
+                Ticker = ticker,
+                MarketCountryCode = country,
+                MarketIdentifierCode = mic,
+                IdentityState = EquityIdentityState.Verified,
+                Active = false,
+            }
+        );
+        issuer.Securities.Add(security);
+        _dbContext.Add(
+            new EquityListingSuccession
+            {
+                MarketIdentifierCode = mic,
+                ReplacedIsin = Guid.NewGuid().ToString("N")[..12],
+                Ticker = ticker,
+                Listing = now,
+                EquityListingId = now.Id,
+                SuccessorIsin = now.Security.Isin,
+                EquityIssuerId = issuer.Id,
+                Evidence = EquityListingSuccessionEvidence.ExchangeNotice,
+                EvidenceSource = "test",
+                EffectiveOn = new DateOnly(2026, 9, 17),
+            }
+        );
+        return now;
+    }
+
+    private async Task<string> Successor(string symbol) =>
+        (await _repository.FindReplacedListing(symbol))?.Successor;
+
+    // Only a caller that asks for the replacement by name learns of it; every resolver keeps answering "not found".
+    [Fact]
+    public async Task ReplacedSymbol_NamesTheLineThatTradesOnToACallerThatAsksForIt()
+    {
+        Replaced("OLDS", "NEWS", "XETR", "DE", "Renumbered AG");
+        Replaced("OLDM", "NEWM", "MTAA", "IT", "Renumbered SpA");
+        await _dbContext.SaveChangesAsync();
+
+        foreach (var symbol in new[] { "XETR:OLDS", "XETRA:olds", "OLDS.DE" })
+        {
+            (await _repository.FindReplacedListing(symbol))
+                .Should()
+                .Be(
+                    new ReplacedListing(
+                        symbol.ToUpperInvariant(),
+                        "XETR:NEWS",
+                        new DateOnly(2026, 9, 17)
+                    )
+                );
+            (await _repository.ResolveListing(symbol)).Stock.Should().BeNull(symbol);
+            (await _repository.ResolveListingIncludingRetired(symbol)).Stock.Should().BeNull();
+        }
+        (await Successor("XMIL:OLDM")).Should().Be("MTAA:NEWM");
+        (await _repository.FindVenuesForBareTicker("OLDS")).Venues.Should().BeEmpty();
+        foreach (var symbol in new[] { "OLDS", "XPAR:OLDS", "XETR:NEWS", "NEWS.DE", "", null })
+            (await Successor(symbol)).Should().BeNull(symbol);
+    }
+
+    [Fact]
+    public async Task ReplacedSymbolSomethingElseHasOrHad_NamesNothing()
+    {
+        Replaced("LIVE", "NEW1", "XETR", "DE", "Renumbered one");
+        Venue("LIVE", "XETR", "DE", "Current holder");
+        Replaced("HELD", "NEW2", "XETR", "DE", "Renumbered two");
+        Venue("HELD", "XETR", "DE", "Unverified holder", EquityIdentityState.Legacy);
+        Replaced("NAMED", "NEW3", "XETR", "DE", "Renumbered three");
+        var renamed = Venue("NOW", "XETR", "DE", "Renamed holder").Presentation.Listing;
+        renamed.TickerAliases.Add(
+            new EquityListingTickerAlias
+            {
+                Ticker = "NAMED",
+                Listing = renamed,
+                EvidenceSource = "test",
+            }
+        );
+        Replaced("SEG", "NEW4", "MTAA", "IT", "Renumbered four");
+        Venue("SEG", "BGEM", "IT", "Holder on a sibling board");
+        Replaced("GONE", "NEW5", "XETR", "DE", "Renumbered five");
+        Venue("GONE", "XETR", "DE", "Withdrawn holder").Presentation.Listing.Active = false;
+        Replaced("TWICE", "NEW6", "XETR", "DE", "Renumbered six");
+        Replaced("TWICE", "NEW7", "XETR", "DE", "Renumbered seven");
+        Replaced("US", "NEW8", "XETR", "DE", "Renumbered eight");
+        Us("US.DE", "Holder of the dotted US ticker");
+        await _dbContext.SaveChangesAsync();
+
+        foreach (var ticker in new[] { "LIVE", "HELD", "NAMED", "GONE", "TWICE" })
+        {
+            (await Successor($"XETR:{ticker}")).Should().BeNull(ticker);
+            (await Successor($"{ticker}.DE")).Should().BeNull(ticker);
+        }
+        (await Successor("MTAA:SEG")).Should().BeNull();
+        (await Successor("US.DE")).Should().BeNull();
+        (await Successor("XETR:US")).Should().Be("XETR:NEW8");
+        (await _repository.ResolveListing("XETR:LIVE")).Stock.Name.Should().Be("Current holder");
+    }
+
+    [Fact]
+    public async Task ASuccessorThatNoLongerTradesOrIsUnverifiedOrASecondLine_NamesNothing()
+    {
+        Replaced("OLD1", "NEW1", "XETR", "DE", "Ended since").Active = false;
+        Replaced("OLD2", "NEW2", "XETR", "DE", "Unverified since").IdentityState =
+            EquityIdentityState.Legacy;
+        Replaced("OLD3", "NEW3", "XETR", "DE", "A second line since").IsSecondLine = true;
+        await _dbContext.SaveChangesAsync();
+
+        (await Successor("XETR:OLD1")).Should().BeNull();
+        (await Successor("XETR:OLD2")).Should().BeNull();
+        (await Successor("XETR:OLD3")).Should().BeNull();
+    }
 }

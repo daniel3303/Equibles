@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Equibles.CommonStocks.BusinessLogic;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
@@ -733,7 +734,7 @@ public partial class ListedCusipTransferService
                 await dbContext
                     .Set<EquityIssuer>()
                     .Where(issuer => issuer.Id == issuerId)
-                    .Select(issuer => issuer.Presentation.Listing.Ticker)
+                    .Select(issuer => UsEquityDirectory.MainLine(issuer).Ticker)
                     .SingleAsync(cancellationToken)
             );
         var staying = new List<StoredPosition>();

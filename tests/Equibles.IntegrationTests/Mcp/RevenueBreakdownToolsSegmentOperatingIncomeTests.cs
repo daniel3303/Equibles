@@ -85,7 +85,7 @@ public class RevenueBreakdownToolsSegmentOperatingIncomeTests : ParadeDbMcpTestB
         result.Should().Contain("**Segment operating income**");
         result.Should().Contain("**Segment operating margin** (%)");
         result.Should().Contain("| Americas Segment | 34.0 |");
-        result.Should().Contain("same folded raw member QName and exact period match");
+        result.Should().Contain("only where the member and exact period match");
         result.Should().Contain("Total operating income (consolidated)");
         // The profit total must never be presented as revenue.
         result.Should().NotContain("| **Total revenue (consolidated)** | $123,000,000,000");
@@ -97,6 +97,62 @@ public class RevenueBreakdownToolsSegmentOperatingIncomeTests : ParadeDbMcpTestB
         operatingIncomeSection.Should().Contain("need not add up to consolidated operating income");
 
         DumpForDocs(result);
+    }
+
+    [Fact]
+    public async Task GetRevenueBreakdown_ConflictingRevenueWithholdsOnlyTheMargin()
+    {
+        var stock = AddStock("BWAMARGIN");
+        var revenue = AddConcept("Revenues");
+        var income = AddConcept("OperatingIncomeLoss");
+        const decimal million = 1_000_000m;
+        var qualifier = ("srt:ConsolidationItemsAxis", "us-gaap:OperatingSegmentsMember");
+        var drivetrain = (SegmentAxis, "bwa:DrivetrainMorseSystemsMember");
+        var battery = (SegmentAxis, "bwa:BatteryChargingSystemsMember");
+        AddFact(stock, revenue, 2025, 5635m * million, drivetrain);
+        AddFact(stock, revenue, 2025, 5654m * million, drivetrain, qualifier);
+        AddFact(stock, income, 2025, 1041m * million, drivetrain, qualifier);
+        AddFact(stock, revenue, 2025, 590m * million, battery);
+        AddFact(stock, revenue, 2025, 590m * million, battery, qualifier);
+        AddFact(stock, income, 2025, -39m * million, battery, qualifier);
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetRevenueBreakdown("BWAMARGIN");
+
+        result.Should().Contain("| Drivetrain Morse Systems | $5,635,000,000 |");
+        result.Should().Contain("| Drivetrain Morse Systems | $1,041,000,000 |");
+        var margins = result[
+            result.IndexOf("**Segment operating margin**", StringComparison.Ordinal)..
+        ];
+        margins.Should().Contain("| Battery Charging Systems | -6.6 |");
+        margins.Should().NotContain("Drivetrain Morse Systems");
+    }
+
+    [Fact]
+    public async Task GetRevenueBreakdown_ASegmentRenamedInRevenueKeepsItsOlderMargins()
+    {
+        // AMC Networks renamed its international segment in the 2025 report.
+        var stock = AddStock("AMCXMARGIN");
+        var revenue = AddConcept("Revenues");
+        var income = AddConcept("OperatingIncomeLoss");
+        (string, string)[] former = [(SegmentAxis, "amcx:InternationalAndOtherMember")];
+        (string, string)[] renamed = [(SegmentAxis, "amcx:InternationalMember")];
+        AddFact(stock, revenue, 2021, 511_317_000m, 3, former);
+        AddFact(stock, revenue, 2022, 442_525_000m, 2, former);
+        AddFact(stock, revenue, 2023, 404_476_000m, 1, former);
+        AddFact(stock, revenue, 2022, 442_525_000m, 3, renamed);
+        AddFact(stock, revenue, 2023, 404_476_000m, 2, renamed);
+        AddFact(stock, income, 2021, 37_167_000m, 3, former);
+        AddFact(stock, income, 2022, 3_031_000m, 2, former);
+        AddFact(stock, income, 2023, -9_624_000m, 1, former);
+        AddFact(stock, income, 2022, 3_031_000m, 3, renamed);
+        AddFact(stock, income, 2023, -9_624_000m, 2, renamed);
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetRevenueBreakdown("AMCXMARGIN");
+
+        result.Should().NotContain("International And Other");
+        result.Should().Contain("| International | 7.3 | 0.7 | -2.4 |");
     }
 
     [Fact]
@@ -235,7 +291,8 @@ public class RevenueBreakdownToolsSegmentOperatingIncomeTests : ParadeDbMcpTestB
             [(SegmentAxis, "nvda:SingaporeMember")]
         );
         // Amendment restates Compute alone. Its $11B cannot reconcile to the $30B consolidated
-        // figure, proving that this is not a complete re-disaggregation.
+        // figure, proving that this is not a complete re-disaggregation. Its margin stays blank: the
+        // original filing's own $10B over the same revenue is 28.6%, not 31.4%.
         AddFact(
             stock,
             operatingIncome,
