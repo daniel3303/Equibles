@@ -411,6 +411,7 @@ public class FinancialFactsTools
                     conceptPriority,
                     hostNetIncome,
                     revenueTotals,
+                    filedFacts,
                     asOriginallyReported,
                     formFilter,
                     derived,
@@ -585,6 +586,7 @@ public class FinancialFactsTools
                             conceptPriority,
                             hostNetIncome,
                             revenueTotals,
+                            filedFacts,
                             false,
                             null,
                             new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
@@ -748,6 +750,7 @@ public class FinancialFactsTools
         IReadOnlyDictionary<Guid, int> conceptPriority,
         NetIncomeReading hostNetIncome,
         ComparableRevenueTotals revenueTotals,
+        List<FinancialFact> filedFacts,
         bool asOriginallyReported,
         DocumentType formFilter,
         HashSet<FinancialFact> derived,
@@ -777,6 +780,7 @@ public class FinancialFactsTools
                     FinancialConceptAliases.Canonical(concept)
                 ),
                 revenueTotals,
+                filedFacts,
                 derived,
                 yearsFromReports,
                 asFirstFiled
@@ -920,6 +924,7 @@ public class FinancialFactsTools
         IReadOnlyDictionary<Guid, int> conceptPriority,
         bool nonNegative,
         ComparableRevenueTotals revenueTotals,
+        List<FinancialFact> filedFacts,
         HashSet<FinancialFact> derived,
         bool yearsFromReports,
         bool asFirstFiled
@@ -941,7 +946,9 @@ public class FinancialFactsTools
             nonNegative,
             withQuarters,
             revenueTotals,
-            asFirstFiled
+            asFirstFiled,
+            // The figures another one stands for still show that a year was restated.
+            removed: revenueTotals.RemovedFrom(filedFacts)
         );
         if (yearsFromReports)
             withFourth.RemoveAll(LateYearFourthQuarter.Withheld(withFourth, withQuarters).Contains);
