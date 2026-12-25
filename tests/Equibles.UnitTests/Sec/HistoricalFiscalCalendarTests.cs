@@ -187,10 +187,7 @@ public class HistoricalFiscalCalendarTests
         var start = new DateOnly(2015, 7, 1);
         DateOnly[] interimEnds = [new(2015, 9, 30), new(2015, 12, 31), new(2016, 3, 31)];
 
-        fromReports
-            .Resolve(start, new(2016, 6, 30))
-            .Should()
-            .Be((2016, SecFiscalPeriod.FullYear));
+        fromReports.Resolve(start, new(2016, 6, 30)).Should().Be((2016, SecFiscalPeriod.FullYear));
         fromReports
             .Resolve(new(2015, 9, 30), new(2015, 9, 30))
             .Should()
@@ -215,10 +212,7 @@ public class HistoricalFiscalCalendarTests
             yearEndFromReports: true
         );
 
-        calendar
-            .Resolve(new(2015, 7, 1), new(2015, 9, 30))
-            .Should()
-            .Be((2016, SecFiscalPeriod.Q1));
+        calendar.Resolve(new(2015, 7, 1), new(2015, 9, 30)).Should().Be((2016, SecFiscalPeriod.Q1));
         calendar.Resolve(new(2016, 7, 1), new(2016, 9, 30)).Should().BeNull();
     }
 }

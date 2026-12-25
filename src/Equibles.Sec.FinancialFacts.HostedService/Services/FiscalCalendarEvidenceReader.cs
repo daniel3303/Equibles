@@ -103,8 +103,8 @@ public class FiscalCalendarEvidenceReader(
         // while the company had none.
         var annualPeriods =
             calendarChanged && !stock.FiscalYearEndFromReports
-            ? reportedAnnualPeriods
-            : reportedAnnualPeriods.Where(p => companyAnnualDates.Contains(p.End)).ToArray();
+                ? reportedAnnualPeriods
+                : reportedAnnualPeriods.Where(p => companyAnnualDates.Contains(p.End)).ToArray();
         if (calendarChanged)
         {
             // Retain metadata for gaps between ordinary annual spans, including transition

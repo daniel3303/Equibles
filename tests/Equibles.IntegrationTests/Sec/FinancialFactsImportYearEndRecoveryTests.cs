@@ -350,7 +350,7 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
             await context
                 .Set<FinancialFactsSyncStatus>()
                 .ExecuteUpdateAsync(set => set.SetProperty(status => status.ImporterVersion, 0));
-        await Import(await StoredIssuer(stock), response);
+        await Import(stock, response);
         var second = await Facts(stock);
 
         (await StoredIssuer(stock)).FiscalYearEndMonth.Should().Be(12);
@@ -362,7 +362,9 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
                 .HaveCount(6)
                 .And.OnlyContain(fact => fact.FiscalYear == fact.PeriodEnd.Year);
             facts
-                .Where(fact => fact.FiscalPeriod == SecFiscalPeriod.Q1 && fact.Value != 376_809_000m)
+                .Where(fact =>
+                    fact.FiscalPeriod == SecFiscalPeriod.Q1 && fact.Value != 376_809_000m
+                )
                 .Select(fact => (fact.AccessionNumber, fact.PeriodEnd.Year, fact.FiscalYear))
                 .Should()
                 .BeEquivalentTo([
