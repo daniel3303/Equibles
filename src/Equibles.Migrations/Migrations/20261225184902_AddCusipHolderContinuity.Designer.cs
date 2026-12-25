@@ -14,7 +14,7 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261225183014_AddCusipHolderContinuity")]
+    [Migration("20261225184902_AddCusipHolderContinuity")]
     partial class AddCusipHolderContinuity
     {
         /// <inheritdoc />
@@ -10134,6 +10134,57 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("ReleaseStatedQuarter");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatedRevenue", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreationTime")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("PeriodEnd")
+                        .HasColumnType("date");
+
+                    b.Property<decimal?>("Quarter")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("QuarterRounding")
+                        .HasColumnType("numeric");
+
+                    b.Property<int>("SourceLine")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SourceRow")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("TextsFingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal?>("Year")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("YearRounding")
+                        .HasColumnType("numeric");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EquityIssuerId", "PeriodEnd");
+
+                    b.ToTable("ReleaseStatedRevenue");
+                });
+
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatementFigure", b =>
                 {
                     b.Property<Guid>("Id")
@@ -10314,6 +10365,19 @@ namespace Equibles.Migrations.Migrations
                     b.HasIndex("EquityIssuerId", "Kind", "FiscalYear", "FiscalPeriod");
 
                     b.ToTable("ReportedFinancialStatement");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.RestatedRevenueCheck", b =>
+                {
+                    b.Property<Guid>("EquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CheckedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("EquityIssuerId");
+
+                    b.ToTable("RestatedRevenueCheck");
                 });
 
             modelBuilder.Entity("Equibles.Media.Data.Models.Image", b =>
@@ -11796,6 +11860,15 @@ namespace Equibles.Migrations.Migrations
                     b.Navigation("Read");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatedRevenue", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", null)
+                        .WithMany()
+                        .HasForeignKey("EquityIssuerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatementFigure", b =>
                 {
                     b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", null)
@@ -11857,6 +11930,15 @@ namespace Equibles.Migrations.Migrations
                     b.Navigation("Document");
 
                     b.Navigation("Issuer");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.RestatedRevenueCheck", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", null)
+                        .WithOne()
+                        .HasForeignKey("Equibles.Sec.FinancialFacts.Data.Models.RestatedRevenueCheck", "EquityIssuerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Equibles.Cftc.Data.Models.CftcContract", b =>
