@@ -4,6 +4,215 @@ namespace Equibles.UnitTests.Sec;
 
 public class RevenueBreakdownToolsBuildSegmentMarginSeriesTests
 {
+    private static readonly DateOnly BwaEnd = new(2025, 12, 31);
+    private static readonly DateOnly BwaStart = new(2025, 1, 1);
+    private static readonly DateOnly BwaFiled = new(2026, 2, 11);
+    private const string Drivetrain = "bwa:DrivetrainMorseSystemsMember";
+    private const string Battery = "bwa:BatteryChargingSystemsMember";
+
+    // Recorded BWA FY2025 amounts in millions. Older alternatives exercise filing age.
+    [Theory]
+    [InlineData(0, 5654, -1, 1041, false)]
+    [InlineData(0, 5654, null, null, false)]
+    [InlineData(-1, 5654, null, null, true)]
+    [InlineData(0, 5635, null, null, true)]
+    [InlineData(null, null, null, null, true)]
+    [InlineData(0, 5654, -1, 1042, false)]
+    public void BuildSegmentMarginSeries_UsesLatestAmountsAndFilingDates(
+        int? alternateRevenueDays,
+        int? alternateRevenue,
+        int? alternateIncomeDays,
+        int? alternateIncome,
+        bool marginShown
+    )
+    {
+        var reportedRevenue = new List<DimensionalRevenueRow> { Bwa(Drivetrain, 5635m, false) };
+        var reportedIncome = new List<DimensionalRevenueRow> { Bwa(Drivetrain, 1041m, true) };
+        if (alternateRevenueDays is int revenueDays && alternateRevenue is int revenue)
+        {
+            // An older equal filing must never stand in for the latest amount on this tag.
+            reportedRevenue.Add(Bwa(Drivetrain, 5635m, true, revenueDays - 1));
+            reportedRevenue.Add(Bwa(Drivetrain, revenue, true, revenueDays));
+        }
+        if (alternateIncomeDays is int incomeDays && alternateIncome is int income)
+        {
+            reportedIncome.Add(Bwa(Drivetrain, income, false, incomeDays));
+        }
+
+        AssertMarginInBothOrders(
+            reportedRevenue,
+            reportedIncome,
+            Drivetrain,
+            5635m,
+            1041m,
+            marginShown
+        );
+    }
+
+    [Fact]
+    public void BuildSegmentMarginSeries_CurrentEqualRevenueOverridesDifferingIncome()
+    {
+        // A better-ranked qualified revenue concept selects the same reported battery amount.
+        // Equal bare revenue supports the displayed bare income despite its differing alternative.
+        List<DimensionalRevenueRow> reportedRevenue =
+        [
+            Bwa(Drivetrain, 5635m, false) with
+            {
+                ConceptRank = 1,
+            },
+            Bwa(Drivetrain, 5654m, true),
+            Bwa(Battery, 590m, false) with
+            {
+                ConceptRank = 1,
+            },
+            Bwa(Battery, 590m, true),
+        ];
+        List<DimensionalRevenueRow> reportedIncome =
+        [
+            Bwa(Battery, -45m, false),
+            Bwa(Battery, -39m, true),
+        ];
+        AssertMarginInBothOrders(reportedRevenue, reportedIncome, Battery, 590m, -45m, true);
+    }
+
+    [Theory]
+    [InlineData(1041, true)]
+    [InlineData(1042, false)]
+    public void BuildSegmentMarginSeries_CurrentIncomeAlternativeCanSupportTheDisplayedPair(
+        int qualifiedIncome,
+        bool marginShown
+    )
+    {
+        List<DimensionalRevenueRow> reportedRevenue =
+        [
+            Bwa(Drivetrain, 5635m, false) with
+            {
+                ConceptRank = 1,
+            },
+            Bwa(Drivetrain, 5654m, true),
+        ];
+        List<DimensionalRevenueRow> reportedIncome =
+        [
+            Bwa(Drivetrain, 1041m, false),
+            Bwa(Drivetrain, qualifiedIncome, true),
+        ];
+        AssertMarginInBothOrders(
+            reportedRevenue,
+            reportedIncome,
+            Drivetrain,
+            5654m,
+            1041m,
+            marginShown
+        );
+    }
+
+    [Fact]
+    public void BuildSegmentMarginSeries_AlternativeMustMatchExactSpanAndUnit()
+    {
+        List<DimensionalRevenueRow> reportedRevenue =
+        [
+            Bwa(Drivetrain, 5635m, false),
+            Bwa(Drivetrain, 5654m, true) with
+            {
+                PeriodStart = BwaStart.AddDays(-1),
+            },
+            Bwa(Drivetrain, 5654m, true, -1) with
+            {
+                Unit = "CAD",
+            },
+        ];
+        List<DimensionalRevenueRow> reportedIncome = [Bwa(Drivetrain, 1041m, true)];
+
+        AssertMarginInBothOrders(reportedRevenue, reportedIncome, Drivetrain, 5635m, 1041m, true);
+    }
+
+    private static DimensionalRevenueRow Bwa(
+        string member,
+        decimal amount,
+        bool qualified,
+        int filingDayOffset = 0
+    ) =>
+        new(
+            RevenueBreakdownCore.SegmentAxes[0],
+            member,
+            BwaEnd,
+            amount,
+            "USD",
+            BwaFiled.AddDays(filingDayOffset),
+            BwaStart
+        )
+        {
+            IsOperatingSegmentsQualified = qualified,
+            DocumentIds = [Guid.NewGuid()],
+        };
+
+    private static void AssertMarginInBothOrders(
+        List<DimensionalRevenueRow> reportedRevenue,
+        List<DimensionalRevenueRow> reportedIncome,
+        string member,
+        decimal revenueAmount,
+        decimal incomeAmount,
+        bool marginShown
+    )
+    {
+        foreach (var reverse in new[] { false, true })
+        {
+            var revenueFacts = reverse
+                ? reportedRevenue.AsEnumerable().Reverse().ToList()
+                : reportedRevenue;
+            var incomeFacts = reverse
+                ? reportedIncome.AsEnumerable().Reverse().ToList()
+                : reportedIncome;
+            var segments = RevenueBreakdownCore.SegmentAxes;
+            var revenue = RevenueBreakdownCore.BuildAxisSeries(
+                revenueFacts,
+                segments,
+                1,
+                null,
+                null
+            );
+            var income = RevenueBreakdownCore.BuildAxisSeries(
+                incomeFacts,
+                segments,
+                1,
+                null,
+                null,
+                selectBasis: false
+            );
+            var revenueMember = revenue.Members.Single(row => row.Member == member);
+            var incomeMember = income.Members.Single();
+            revenueMember.Values.Should().Equal(revenueAmount);
+            incomeMember.Values.Should().Equal(incomeAmount);
+            revenueMember
+                .QualifiedByPeriod.Single()
+                .Should()
+                .NotBe(incomeMember.QualifiedByPeriod.Single());
+
+            var margin = RevenueBreakdownCore.BuildSegmentMarginSeries(
+                revenue,
+                income,
+                revenueFacts,
+                incomeFacts
+            );
+            if (marginShown)
+            {
+                var cell = margin.Members.Should().ContainSingle().Which;
+                cell.Values.Should().Equal(incomeAmount / revenueAmount * 100m);
+                cell.DocumentIdsByPeriod.Single()
+                    .Should()
+                    .BeEquivalentTo(
+                        revenueMember
+                            .DocumentIdsByPeriod.Single()
+                            .Concat(incomeMember.DocumentIdsByPeriod.Single())
+                    );
+            }
+            else
+            {
+                margin.Members.Should().BeEmpty();
+            }
+        }
+    }
+
     [Fact]
     public void BuildSegmentMarginSeries_MatchesFoldedQNameAndPeriod_WithPositiveRevenueOnly()
     {

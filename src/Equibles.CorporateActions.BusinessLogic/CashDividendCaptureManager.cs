@@ -42,13 +42,18 @@ public class CashDividendCaptureManager
         CancellationToken cancellationToken = default
     ) => CaptureListing(commonStockId, null, listedTicker, dividends, cancellationToken);
 
+    /// <param name="admission">
+    /// Called once, under the issuer lock and before any payment is written, to choose the payments captured; not called
+    /// when the listing cannot take the capture. A capture it admits nothing to leaves the listing unchanged.
+    /// </param>
     public Task<int> CaptureForListing(
         Guid equityIssuerId,
         Guid equityListingId,
         string sourceTicker,
         IReadOnlyCollection<CapturedDividend> dividends,
         CancellationToken cancellationToken = default,
-        EquityListingSourceBinding expectedSourceBinding = null
+        EquityListingSourceBinding expectedSourceBinding = null,
+        CashDividendAdmission admission = null
     ) =>
         CaptureListing(
             equityIssuerId,
@@ -56,7 +61,8 @@ public class CashDividendCaptureManager
             sourceTicker,
             dividends,
             cancellationToken,
-            expectedSourceBinding: expectedSourceBinding
+            expectedSourceBinding: expectedSourceBinding,
+            admission: admission
         );
 
     public Task<int> CaptureForHistoricalListing(
@@ -125,6 +131,7 @@ public class CashDividendCaptureManager
         DateOnly? expectedDelistedOn = null,
         EquityListingSourceBinding expectedSourceBinding = null,
         bool retired = false,
+        CashDividendAdmission admission = null,
         CashDividendSource? refusedSource = null
     )
     {
@@ -164,7 +171,7 @@ public class CashDividendCaptureManager
         var listing = candidates.Count == 1 ? candidates[0] : null;
         if (
             listing == null
-            || (!listingId.HasValue && listing.Id != stock.Presentation?.EquityListingId)
+            || (!listingId.HasValue && listing.Id != UsEquityDirectory.MainLine(stock)?.Id)
         )
         {
             await transaction.RollbackAsync(cancellationToken);
@@ -232,11 +239,28 @@ public class CashDividendCaptureManager
                 && (!expectedDelistedOn.HasValue || dividend.ExDate <= expectedDelistedOn.Value)
             )
             .ToList();
+        // A payment the admission refuses is still stated on its ex-date, so no neighbour takes over a converted row there.
+        var statedDates = accepted
+            .Where(dividend => dividend.Conversion == null)
+            .Select(dividend => dividend.ExDate)
+            .ToHashSet();
+        if (admission != null)
+        {
+            var admitted = await admission(existing, accepted, cancellationToken);
+            accepted = accepted.Where(admitted.Contains).ToList();
+            if (accepted.Count == 0)
+            {
+                // Undoes the denomination adopted above: no payment captured here states it.
+                await transaction.RollbackAsync(cancellationToken);
+                return 0;
+            }
+        }
         // Asked before a confirming refusal can lend a copy its dates, which would pass it for a payment of its own.
         var copies = accepted
             .Where(dividend => IsUndatedCopyOfDeclared(existing, dividend))
             .ToHashSet();
         var contradictedRows = new HashSet<CashDividend>();
+        var provenSecondAmounts = new Dictionary<CapturedDividend, decimal>();
         var evidenceChanged = await RefuseContradicted(
             listing,
             stock.Id,
@@ -244,9 +268,15 @@ public class CashDividendCaptureManager
             accepted,
             refusals,
             contradictedRows,
+            provenSecondAmounts,
             cancellationToken
         );
-        var replacedConversions = ConvertedRowsStatedNearby(existing, accepted, copies);
+        var replacedConversions = ConvertedRowsStatedNearby(
+            existing,
+            accepted,
+            statedDates,
+            copies
+        );
         var changes = 0;
 
         foreach (var dividend in accepted)
@@ -265,7 +295,9 @@ public class CashDividendCaptureManager
                 continue;
             if (match == null && copies.Contains(dividend))
                 continue;
-            var otherAmount = AmountRefusedFromAnotherSource(refusals, dividend);
+            var otherAmount = provenSecondAmounts.TryGetValue(dividend, out var secondStated)
+                ? secondStated
+                : AmountRefusedFromAnotherSource(refusals, dividend);
             if (match == null && replacedConversions.TryGetValue(dividend, out var converted))
             {
                 ReplaceConverted(converted, dividend);
@@ -389,6 +421,7 @@ public class CashDividendCaptureManager
         List<CapturedDividend> accepted,
         List<CashDividendRefusal> refusals,
         HashSet<CashDividend> contradictedRows,
+        Dictionary<CapturedDividend, decimal> provenSecondAmounts,
         CancellationToken cancellationToken
     )
     {
@@ -400,7 +433,17 @@ public class CashDividendCaptureManager
                 && !(
                     held.TryGetValue(dividend.ExDate, out var row)
                     && row.ConvertedFromCurrency == null
-                    && DividendEvents.IsSameAmount(dividend.AmountPerShare, row.AmountPerShare)
+                    && !refusals.Any(refusal =>
+                        refusal.ExDate == row.ExDate && refusal.Source == row.Source
+                    )
+                    && (
+                        dividend.Source == row.Source
+                            ? dividend.AmountPerShare == row.AmountPerShare
+                            : DividendEvents.IsSameAmount(
+                                dividend.AmountPerShare,
+                                row.AmountPerShare
+                            )
+                    )
                 )
             )
             .ToList();
@@ -432,27 +475,24 @@ public class CashDividendCaptureManager
                     changed |= NoteSecondAmount(row, dividend);
                 continue;
             }
-            if (
-                corroboration != null
-                && row != null
-                && row.Source == corroboration.Source
-                && row.Currency == dividend.Currency
-                && !CanSupersede(row, dividend)
-            )
+            if (corroboration != null && !CanSupersede(corroboration.Source, dividend.Source))
             {
-                // This source may not restate the row, but it proves the later amount of the source that owns it, so
-                // that refused statement is the one to store.
                 var proven = CashDividendRefusals.AsCaptured(corroboration);
-                CompleteFrom(proven, dividend);
-                accepted[accepted.IndexOf(dividend)] = proven;
-                NoteSecondAmount(row, dividend);
-                DropRefusals(
-                    refusals,
-                    dividend.ExDate,
-                    refusal => refusal.Source == dividend.Source
-                );
-                changed = true;
-                continue;
+                if (row == null || (row.Currency == dividend.Currency && CanSupersede(row, proven)))
+                {
+                    // A lower source proves the refused statement of the source that outranks it, so the higher
+                    // source's amount and ownership are stored whichever arrived first.
+                    CompleteFrom(proven, dividend);
+                    accepted[accepted.IndexOf(dividend)] = proven;
+                    provenSecondAmounts[proven] = dividend.AmountPerShare;
+                    DropRefusals(
+                        refusals,
+                        dividend.ExDate,
+                        refusal => refusal.Source == dividend.Source
+                    );
+                    changed = true;
+                    continue;
+                }
             }
             if (corroboration != null)
                 CompleteFrom(dividend, CashDividendRefusals.AsCaptured(corroboration));
@@ -541,13 +581,10 @@ public class CashDividendCaptureManager
     private static Dictionary<CapturedDividend, CashDividend> ConvertedRowsStatedNearby(
         IReadOnlyCollection<CashDividend> existing,
         IReadOnlyCollection<CapturedDividend> dividends,
+        IReadOnlySet<DateOnly> statedDates,
         IReadOnlySet<CapturedDividend> copies
     )
     {
-        var capturedDates = dividends
-            .Where(dividend => dividend.Conversion == null)
-            .Select(dividend => dividend.ExDate)
-            .ToHashSet();
         var storedDates = existing.Select(row => row.ExDate).ToHashSet();
         var pairs =
             from dividend in dividends
@@ -559,7 +596,7 @@ public class CashDividendCaptureManager
             where
                 row.ConvertedFromCurrency != null
                 && row.Currency == dividend.Currency
-                && !capturedDates.Contains(row.ExDate)
+                && !statedDates.Contains(row.ExDate)
             let distance = Math.Abs(row.ExDate.DayNumber - dividend.ExDate.DayNumber)
             where distance <= ConvertedPaymentWindowDays
             orderby distance, row.ExDate, dividend.ExDate

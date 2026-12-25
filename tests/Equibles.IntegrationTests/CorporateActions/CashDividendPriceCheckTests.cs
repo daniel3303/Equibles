@@ -714,4 +714,88 @@ public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpT
         (row.AmountPerShare, row.SecondSourceAmountPerShare).Should().Be((1m, 45m));
         (await Refused()).Should().ContainSingle().Which.AmountPerShare.Should().Be(45m);
     }
+
+    // The chart was refused first; once the reference confirms it, the chart's own amount and ownership are stored, so
+    // a later reference correction puts the chart's payment back into the refusals until the closes restate.
+    [Fact]
+    public async Task Capture_ReferenceConfirmsRefusedChartPaymentAndThenLeaves_PreservesChartForRestoration()
+    {
+        await Seed("LINE", "USD", 1m, ("2026-11-05", 8.42m, 2900), ("2026-11-06", 8.75m, 19600));
+        (await Capture("2026-11-06", 10.427464m, CashDividendSource.ChartFeed)).Should().Be(0);
+
+        (await Capture("2026-11-06", 10.43m, CashDividendSource.External, "2026-11-09", 10.43m))
+            .Should()
+            .Be(1);
+
+        var row = (await Stored()).Should().ContainSingle().Subject;
+        (row.Source, row.AmountPerShare, row.SecondSourceAmountPerShare)
+            .Should()
+            .Be((CashDividendSource.ChartFeed, 10.427464m, 10.43m));
+        (row.RecordDate, row.Kinds, row.IncomePerShare)
+            .Should()
+            .Be((new DateOnly(2026, 11, 9), CashDividendKinds.CapitalReduction, 0m));
+
+        (await Capture("2026-11-06", 0.104275m, CashDividendSource.External)).Should().Be(1);
+
+        row = (await Stored()).Should().ContainSingle().Subject;
+        (row.Source, row.AmountPerShare, row.SecondSourceAmountPerShare)
+            .Should()
+            .Be((CashDividendSource.External, 0.104275m, 10.427464m));
+        (await Refused()).Should().ContainSingle().Which.AmountPerShare.Should().Be(10.427464m);
+
+        await RestateCloses(10m);
+        (await Review().RestoreAllowed()).Should().Be(1);
+
+        row = (await Stored()).Should().ContainSingle().Subject;
+        (row.Source, row.AmountPerShare, row.SecondSourceAmountPerShare)
+            .Should()
+            .Be((CashDividendSource.ChartFeed, 10.427464m, 0.104275m));
+        (await Refused()).Should().BeEmpty();
+    }
+
+    // Precision refinement within the second source's rounding tolerance keeps corroboration; drifting past it does not.
+    [Fact]
+    public async Task Capture_CorroboratedRowRefinedWithinRounding_StandsUntilItDriftsPastTheSecondSource()
+    {
+        await SeedTenDollarLine();
+        await Capture("2026-11-06", 15m, CashDividendSource.External);
+        (await Capture("2026-11-06", 15.004m, CashDividendSource.ChartFeed)).Should().Be(1);
+
+        (await Capture("2026-11-06", 15.003m, CashDividendSource.ChartFeed)).Should().Be(1);
+        (await RefuseStoredOfTheYear()).Should().Be(0);
+        (await Stored()).Should().ContainSingle().Which.AmountPerShare.Should().Be(15.003m);
+
+        (await Capture("2026-11-06", 15.008m, CashDividendSource.ChartFeed)).Should().Be(0);
+        (await RefuseStoredOfTheYear()).Should().Be(1);
+        (await Stored()).Should().BeEmpty();
+        (await Refused())
+            .Select(refusal => (refusal.Source, refusal.AmountPerShare))
+            .Should()
+            .BeEquivalentTo([
+                (CashDividendSource.ChartFeed, 15.008m),
+                (CashDividendSource.External, 15m),
+            ]);
+    }
+
+    // A row stored before the closes arrived does not confirm the other source once its own source has moved on.
+    [Fact]
+    public async Task Capture_StoredRowWhoseSourceWasRefusedForAnotherAmount_DoesNotConfirmTheSecondSource()
+    {
+        await Seed("LINE", "USD", 1m);
+        await Capture("2026-11-06", 15m, CashDividendSource.External);
+        await AddCloses(("2026-11-05", 10m, 2900), ("2026-11-06", 10.1m, 19600));
+        (await Capture("2026-11-06", 45m, CashDividendSource.External)).Should().Be(0);
+
+        (await Capture("2026-11-06", 15m, CashDividendSource.ChartFeed)).Should().Be(0);
+
+        (await RefuseStoredOfTheYear()).Should().Be(1);
+        (await Stored()).Should().BeEmpty();
+        (await Refused())
+            .Select(refusal => (refusal.Source, refusal.AmountPerShare))
+            .Should()
+            .BeEquivalentTo([
+                (CashDividendSource.External, 45m),
+                (CashDividendSource.ChartFeed, 15m),
+            ]);
+    }
 }

@@ -182,6 +182,9 @@ public class CashDividendPriceReview
         IReadOnlyCollection<CashDividendRefusal> refusals
     )
     {
+        var ofTheDay = refusals.Where(refusal => refusal.ExDate == row.ExDate).ToList();
+        if (ofTheDay.Any(refusal => refusal.Source == row.Source))
+            return false;
         // A chart states no dates, so on a row stored before second amounts were kept a date shows that another source
         // declared a payment that day, of an amount nobody recorded. That row waits until a source states its amount
         // again.
@@ -191,14 +194,10 @@ public class CashDividendPriceReview
             && (row.RecordDate != null || row.PaymentDate != null)
         )
             return true;
-        var ofTheDay = refusals.Where(refusal => refusal.ExDate == row.ExDate).ToList();
-        return !ofTheDay.Any(refusal => refusal.Source == row.Source)
-            && (
-                row.SecondSourceAmountPerShare is { } second
-                    && DividendEvents.IsSameAmount(second, row.AmountPerShare)
-                || ofTheDay.Any(refusal =>
-                    DividendEvents.IsSameAmount(refusal.AmountPerShare, row.AmountPerShare)
-                )
+        return row.SecondSourceAmountPerShare is { } second
+                && DividendEvents.IsSameAmount(second, row.AmountPerShare)
+            || ofTheDay.Any(refusal =>
+                DividendEvents.IsSameAmount(refusal.AmountPerShare, row.AmountPerShare)
             );
     }
 }

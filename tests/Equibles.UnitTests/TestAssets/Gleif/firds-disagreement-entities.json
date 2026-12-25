@@ -1,0 +1,106 @@
+{
+  "2138003PFXHA22YPN676": {
+    "type": "lei-records",
+    "id": "2138003PFXHA22YPN676",
+    "attributes": {
+      "lei": "2138003PFXHA22YPN676",
+      "entity": {
+        "legalName": {
+          "name": "HVIVO HOLDINGS LIMITED",
+          "language": "en"
+        },
+        "jurisdiction": "GB",
+        "category": "GENERAL",
+        "status": "ACTIVE",
+        "legalForm": {
+          "id": "H0PO",
+          "other": null
+        },
+        "legalAddress": {
+          "country": "GB"
+        }
+      },
+      "registration": {
+        "status": "LAPSED"
+      }
+    }
+  },
+  "213800VT5KBM7JLIV118": {
+    "type": "lei-records",
+    "id": "213800VT5KBM7JLIV118",
+    "attributes": {
+      "lei": "213800VT5KBM7JLIV118",
+      "entity": {
+        "legalName": {
+          "name": "HVIVO PLC",
+          "language": "en"
+        },
+        "jurisdiction": "GB",
+        "category": "GENERAL",
+        "status": "ACTIVE",
+        "legalForm": {
+          "id": "B6ES",
+          "other": null
+        },
+        "legalAddress": {
+          "country": "GB"
+        }
+      },
+      "registration": {
+        "status": "ISSUED"
+      }
+    }
+  },
+  "54930049CEWDI46Y3U28": {
+    "type": "lei-records",
+    "id": "54930049CEWDI46Y3U28",
+    "attributes": {
+      "lei": "54930049CEWDI46Y3U28",
+      "entity": {
+        "legalName": {
+          "name": "JPMORGAN EUROPEAN DISCOVERY TRUST PLC",
+          "language": "en"
+        },
+        "jurisdiction": "GB",
+        "category": "GENERAL",
+        "status": "ACTIVE",
+        "legalForm": {
+          "id": "B6ES",
+          "other": null
+        },
+        "legalAddress": {
+          "country": "GB"
+        }
+      },
+      "registration": {
+        "status": "ISSUED"
+      }
+    }
+  },
+  "8I5DZWZKVSZI1NUHU748": {
+    "type": "lei-records",
+    "id": "8I5DZWZKVSZI1NUHU748",
+    "attributes": {
+      "lei": "8I5DZWZKVSZI1NUHU748",
+      "entity": {
+        "legalName": {
+          "name": "JPMORGAN CHASE & CO.",
+          "language": "en"
+        },
+        "jurisdiction": "US-DE",
+        "category": "GENERAL",
+        "status": "ACTIVE",
+        "legalForm": {
+          "id": "XTIQ",
+          "other": null
+        },
+        "legalAddress": {
+          "country": "US"
+        }
+      },
+      "registration": {
+        "status": "ISSUED"
+      }
+    }
+  }
+}

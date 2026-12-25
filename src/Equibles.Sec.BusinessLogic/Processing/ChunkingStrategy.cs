@@ -31,34 +31,30 @@ public class ChunkingStrategy
         // tokens before each boundary instead made a filing's cost grow with the square of its
         // length, and copied the text read so far for every chunk.
         var tokens = _tokenizer.EncodeToTokens(text, out _);
+        var tables = new TableCutPoints(text);
         var chunks = new List<ChunkInfo>();
-        var tokenOffset = 0;
+        var startPosition = 0;
         var startLineNumber = 1;
         var linesCountedTo = 0;
 
-        while (tokenOffset < tokens.Count)
+        while (startPosition < text.Length)
         {
-            var windowEnd = Math.Min(tokenOffset + ChunkTokenSize, tokens.Count);
-            var startPosition = FindCharPosition(text, tokens, tokenOffset);
+            var firstToken = TableCutPoints.FirstAtOrAfter(
+                tokens.Count,
+                index => tokens[index].Offset.Start.Value,
+                startPosition
+            );
+            var windowEnd = Math.Min(firstToken + ChunkTokenSize, tokens.Count);
             var endPosition = FindCharPosition(text, tokens, windowEnd);
-            var chunkText = text.Substring(startPosition, endPosition - startPosition);
+            var overlapPosition = FindCharPosition(
+                text,
+                tokens,
+                firstToken + ChunkTokenSize - OverlapTokenSize
+            );
 
-            // Try to break at a sentence boundary within the overlap zone
             if (windowEnd < tokens.Count)
             {
-                var overlapStart = Math.Max(0, windowEnd - OverlapTokenSize);
-                var overlapStartChar = FindCharPosition(text, tokens, overlapStart);
-                var bestBreak = FindLastSentenceEnd(
-                    chunkText,
-                    overlapStartChar - startPosition,
-                    chunkText.Length
-                );
-
-                if (bestBreak > 0 && bestBreak < chunkText.Length)
-                {
-                    chunkText = chunkText.Substring(0, bestBreak);
-                    endPosition = startPosition + bestBreak;
-                }
+                endPosition = FindBreak(text, tables, startPosition, overlapPosition, endPosition);
             }
 
             startLineNumber += text.AsSpan(linesCountedTo, startPosition - linesCountedTo)
@@ -66,17 +62,87 @@ public class ChunkingStrategy
             linesCountedTo = startPosition;
 
             chunks.Add(
-                new ChunkInfo(startPosition, endPosition, startLineNumber, CleanText(chunkText))
+                new ChunkInfo(
+                    startPosition,
+                    endPosition,
+                    startLineNumber,
+                    CleanText(
+                        ReopenTables(tables.DepthAt(startPosition))
+                            + text[startPosition..endPosition]
+                    )
+                )
             );
 
-            // Advance by chunk size minus overlap
-            var advance = ChunkTokenSize - OverlapTokenSize;
-            if (tokenOffset + advance <= tokenOffset)
-                advance = 1;
-            tokenOffset += advance;
+            startPosition = FindNextStart(text, tables, overlapPosition, endPosition);
         }
 
         return chunks;
+    }
+
+    // A piece that starts inside an HTML table lacks the tags that make its cells cells: parsed
+    // without them, "<td>a</td><td>b</td>" reads as "ab".
+    private static string ReopenTables(int depth) =>
+        string.Concat(Enumerable.Repeat("<table><tr><td>", depth));
+
+    // Prose ends at a sentence within the overlap. A table ends before the row the window cuts, or
+    // before the cell when that row alone is longer than a window.
+    private int FindBreak(
+        string text,
+        TableCutPoints tables,
+        int start,
+        int overlapPosition,
+        int end
+    )
+    {
+        if (tables.TableAt(end) != null)
+            return tables.Last(start, end) ?? FindBreakInCell(text, start, overlapPosition, end);
+
+        var sentenceEnd = FindLastSentenceEnd(text, overlapPosition, end);
+        // A full stop inside a table is a decimal point as often as not.
+        if (tables.TableAt(sentenceEnd) is { } table)
+            return table.End;
+        return sentenceEnd > start ? sentenceEnd : end;
+    }
+
+    // The next piece repeats the overlap, except the part of a table that would start inside a row.
+    private static int FindNextStart(
+        string text,
+        TableCutPoints tables,
+        int overlapPosition,
+        int end
+    )
+    {
+        if (overlapPosition >= end)
+            return end;
+        if (tables.TableAt(overlapPosition) == null)
+            return overlapPosition;
+        return tables.First(overlapPosition, end)
+            ?? Math.Min(end, SkipTag(text, overlapPosition, end));
+    }
+
+    // A cell too long for one window is cut at a space, which no figure holds, and never inside one
+    // of its tags.
+    private static int FindBreakInCell(string text, int start, int overlapPosition, int end)
+    {
+        var space = text.LastIndexOf(' ', end - 1, end - overlapPosition);
+        var position = space > start ? space : end;
+        var tagStart = OpenTagAt(text, start, position);
+        return tagStart > start ? tagStart : position;
+    }
+
+    private static int SkipTag(string text, int position, int end)
+    {
+        if (OpenTagAt(text, 0, position) < 0)
+            return position;
+        var tagEnd = text.IndexOf('>', position, end - position);
+        return tagEnd < 0 ? end : tagEnd + 1;
+    }
+
+    // Where the tag the position stands inside begins, or -1.
+    private static int OpenTagAt(string text, int from, int position)
+    {
+        var bracket = text.AsSpan(from, position - from).LastIndexOfAny('<', '>');
+        return bracket >= 0 && text[from + bracket] == '<' ? from + bracket : -1;
     }
 
     public string CleanText(string text)

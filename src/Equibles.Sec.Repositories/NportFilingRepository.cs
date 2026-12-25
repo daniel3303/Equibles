@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
 using Equibles.Sec.Data.Models;
@@ -153,7 +154,7 @@ public class NportFilingRepository : BaseRepository<NportFiling>
     public IQueryable<string> GetCusipIdentity(EquityIssuer stock, string listedTicker)
     {
         var isPrimary =
-            stock.Presentation?.Listing is { MarketCountryCode: "US" } primary
+            UsEquityDirectory.MainLine(stock) is { MarketCountryCode: "US" } primary
             && string.Equals(listedTicker, primary.Ticker, StringComparison.OrdinalIgnoreCase);
         var native = DbContext
             .Set<EquitySecurity>()

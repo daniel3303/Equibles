@@ -108,6 +108,8 @@ public partial class Program
 
         builder.Services.AutoWireServicesFrom<Equibles.Errors.BusinessLogic.ErrorManager>();
         builder.Services.AutoWireServicesFrom<Equibles.Sec.BusinessLogic.Search.RagManager>();
+        // A search inside one filing ranks that filing's own passages instead of asking the index.
+        builder.Services.AddSingleton(Equibles.Sec.BusinessLogic.Search.PassageWordCounts.Shipped);
         // Media file access: DocumentTextTools resolves IFileManager to read document
         // content regardless of storage backend.
         builder.Services.AutoWireServicesFrom<Equibles.Media.BusinessLogic.FileManager>();
