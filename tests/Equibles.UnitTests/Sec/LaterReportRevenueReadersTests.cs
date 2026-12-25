@@ -101,25 +101,52 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
         result.Should().Contain("may not add up to it");
     }
 
-    // The same quarter under the opt-in: 120M is the 2023 report's own figure, so it is one first filed.
-    [Fact]
-    public async Task Series_AReplacedYearsDerivedQuarterReadAsFirstFiled_IsMarked()
+    // The same quarter under the opt-in: 120M is the 2023 report's own figure, so it is one first filed. It is
+    // marked where the release agrees, or states nothing and the host shows unchecked quarters; the figure stays
+    // either way.
+    [Theory]
+    [InlineData(true, 30, false, true)]
+    [InlineData(true, 34, false, false)]
+    [InlineData(true, 34, true, false)]
+    [InlineData(true, null, false, false)]
+    [InlineData(true, null, true, true)]
+    [InlineData(false, null, true, false)]
+    public async Task Series_AReplacedYearsDerivedQuarter_IsMarkedAsFirstFiledOnlyWhereTheReleasePassesIt(
+        bool lookedUp,
+        int? stated,
+        bool showsUnchecked,
+        bool marked
+    )
     {
         await SeedRestatedYear(withFourthQuarter: false);
+        if (lookedUp)
+            _db.Add(
+                new ReleaseStatedRevenue
+                {
+                    EquityIssuerId = (await _db.Set<EquityIssuer>().SingleAsync()).Id,
+                    PeriodEnd = new(2023, 12, 31),
+                    TextsFingerprint = "one",
+                    Unit = "USD",
+                    Quarter = stated,
+                    Year = stated == null ? null : 120m,
+                }
+            );
+        await _db.SaveChangesAsync();
 
         using var captured = McpResultCapture.Begin();
-        var result = await Sut(asFirstFiled: new AsFirstFiledRevenueQuarterOptIn())
+        await Sut(asFirstFiled: new AsFirstFiledRevenueQuarterOptIn(showsUnchecked))
             .GetFinancialFact("SOLD", "revenue");
 
-        result.Should().Contain("$30,000,000 (derived, as first filed)");
         captured
             .Get<FinancialFactHistoryCapture>()
-            .Rows.Where(row => row.AsFirstFiled)
-            .Should()
-            .ContainSingle()
+            .Rows.Should()
+            .ContainSingle(row => row.Period == SecFiscalPeriod.Q4)
             .Which.Should()
             .Match<FinancialFactCaptureRow>(row =>
-                row.Period == SecFiscalPeriod.Q4 && row.FiscalYear == 2023 && row.Derived
+                row.FiscalYear == 2023
+                && row.Value == 30_000_000m
+                && row.Derived
+                && row.AsFirstFiled == marked
             );
     }
 
@@ -306,7 +333,8 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
             NullLogger<FinancialFactsTools>.Instance,
             reportedStatementRepository: new ReportedFinancialStatementRepository(_db),
             annualFactsReader: host,
-            asFirstFiledRevenueOptIn: asFirstFiled
+            asFirstFiledRevenueOptIn: asFirstFiled,
+            statedRevenueRepository: new ReleaseStatedRevenueRepository(_db)
         );
 
     private sealed class HostReader(bool readsLaterReports, AnnualFactsReading reading = null)
@@ -371,6 +399,7 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
                 PeriodStart = DateOnly.Parse(start),
                 PeriodEnd = DateOnly.Parse(end),
                 Value = millions * 1_000_000m,
+                Decimals = -3,
                 FiscalYear = stamp,
                 FiscalPeriod = period,
                 Form = accession == null ? DocumentType.TenQ : DocumentType.TenK,

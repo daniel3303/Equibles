@@ -65,52 +65,99 @@ public class FirstFiledReleaseChecksTests
             .Of(judged)
             .Should()
             .Be(FirstFiledReleaseOutcome.Unchecked);
-        new FirstFiledReleaseChecks([stated]).Contradicts(Quarter(filedQuarter)).Should().BeFalse();
     }
 
-    // However the reader came to the quarter. The release's figures stand in thousands beside any filed scale.
+    // The same amounts in another currency, or in one the row does not name, say nothing of the filed figure.
     [Theory]
-    [InlineData("30420", "100437", 30_420_000, false)]
-    [InlineData("30420", "100437", 30_500_000, true)]
-    [InlineData("50809", "202595", 128_000, true)]
-    [InlineData("50.8", "202.6", 50_809_000, false)]
-    [InlineData("0", "0", 30_420_000, false)]
-    [InlineData(null, null, 30_420_000, false)]
-    public void Contradicts_AShownQuarter_OnlyWhereAReleaseStatesAnother(
+    [InlineData("USD", "30420", FirstFiledReleaseOutcome.Agrees)]
+    [InlineData("USD", "30500", FirstFiledReleaseOutcome.Disagrees)]
+    [InlineData("CAD", "30420", FirstFiledReleaseOutcome.Unchecked)]
+    [InlineData("CAD", "30500", FirstFiledReleaseOutcome.Unchecked)]
+    [InlineData(null, "30420", FirstFiledReleaseOutcome.Unchecked)]
+    public void Of_OnlyARowInTheFiledCurrency_IsCompared(
+        string unit,
         string quarter,
-        string year,
-        long shown,
+        FirstFiledReleaseOutcome expected
+    )
+    {
+        var row = Stated(quarter, "100437");
+        row.Unit = unit;
+
+        new FirstFiledReleaseChecks([row]).Of(Judged()).Should().Be(expected);
+    }
+
+    // Each of the four filed figures of a bank's sum is two rounded ones, so the quarter can miss the printed one
+    // by twice as much.
+    [Theory]
+    [InlineData(false, "30422", FirstFiledReleaseOutcome.Agrees)]
+    [InlineData(false, "30424", FirstFiledReleaseOutcome.Disagrees)]
+    [InlineData(true, "30424", FirstFiledReleaseOutcome.Agrees)]
+    [InlineData(true, "30425", FirstFiledReleaseOutcome.Disagrees)]
+    public void Of_ABanksSum_CountsTheRoundingOfBothItsParts(
+        bool bankSum,
+        string quarter,
+        FirstFiledReleaseOutcome expected
+    )
+    {
+        var judged = Judged();
+        if (bankSum)
+            foreach (var period in judged.Subtracted.Prepend(judged.Year))
+                period.Fact.FinancialConceptId = BankTopLine.ConceptId;
+
+        new FirstFiledReleaseChecks([Stated(quarter, "100437")]).Of(judged).Should().Be(expected);
+    }
+
+    // The unit the filer declares comes before the one the last digits suggest.
+    [Theory]
+    [InlineData(null, "30421", FirstFiledReleaseOutcome.Agrees)]
+    [InlineData(null, "30430", FirstFiledReleaseOutcome.Disagrees)]
+    [InlineData(-3, "30421", FirstFiledReleaseOutcome.Agrees)]
+    [InlineData(-4, "30430", FirstFiledReleaseOutcome.Agrees)]
+    [InlineData(-4, "30450", FirstFiledReleaseOutcome.Disagrees)]
+    [InlineData(0, "30421", FirstFiledReleaseOutcome.Disagrees)]
+    [InlineData(int.MaxValue, "30421", FirstFiledReleaseOutcome.Disagrees)]
+    public void Of_AFigureOfDeclaredPrecision_IsAsRoundAsItSays(
+        int? decimals,
+        string quarter,
+        FirstFiledReleaseOutcome expected
+    )
+    {
+        var judged = Judged();
+        foreach (var period in judged.Subtracted.Prepend(judged.Year))
+            period.Fact.Decimals = decimals;
+
+        new FirstFiledReleaseChecks([Stated(quarter, "100437")]).Of(judged).Should().Be(expected);
+    }
+
+    // Figures filed in tens of thousands, of no declared precision.
+    [Fact]
+    public void Of_FiguresRoundInTensOfThousands_AreAsRoundAsTheirDigitsShow()
+    {
+        var judged = new FirstFiledYear<FiledFactVersion>(
+            FirstFiledOutcome.AsFirstFiled,
+            Version("2023-01-01", "2023-12-31", 100_440_000m),
+            [Version("2023-01-01", "2023-09-30", 70_020_000m)]
+        );
+
+        new FirstFiledReleaseChecks([Stated("30428", "100440")])
+            .Of(judged)
+            .Should()
+            .Be(FirstFiledReleaseOutcome.Agrees);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(30_420_000, true)]
+    [InlineData(30_419_000, false)]
+    public void TakesOver_AQuarterShownWithoutTheChecks_OnlyWhereItIsTheSameFigure(
+        int? today,
         bool expected
     )
     {
-        new FirstFiledReleaseChecks([Stated(quarter, year)])
-            .Contradicts(Quarter(shown))
-            .Should()
-            .Be(expected);
-        FirstFiledReleaseChecks.NoStore.Contradicts(Quarter(shown)).Should().BeFalse();
-    }
+        var shown = today is { } value ? Quarter(value) : null;
 
-    // Today's year is not the one the release states; the quarter still is.
-    [Fact]
-    public void Contradicts_ARestatedYearWithTheSameQuarter_No()
-    {
-        var quarter = new FinancialFact
-        {
-            FiscalPeriod = SecFiscalPeriod.Q4,
-            PeriodStart = new(2023, 10, 1),
-            PeriodEnd = YearEnd,
-            Value = 30_420_000m,
-            WorkedOutFrom =
-            [
-                Version("2023-01-01", "2023-12-31", 99_000_000m).Fact,
-                Version("2023-01-01", "2023-09-30", 68_580_000m).Fact,
-            ],
-        };
-
-        new FirstFiledReleaseChecks([Stated("30420", "100437")])
-            .Contradicts(quarter)
-            .Should()
-            .BeFalse();
+        new FirstFiledReleaseChecks([]).TakesOver(Quarter(30_420_000), shown).Should().Be(expected);
+        FirstFiledReleaseChecks.ToLookUp.TakesOver(Quarter(30_420_000), shown).Should().BeTrue();
     }
 
     [Theory]
@@ -148,7 +195,7 @@ public class FirstFiledReleaseChecksTests
     [InlineData(null, null, 30_419_000, false)]
     [InlineData("30420", "100437", 30_419_000, true)]
     [InlineData("90200", "318700", 30_420_000, false)]
-    public void Shows_TheReaderShowsTheSameFigureAnyway_OnlyAContradictionTakesItAway(
+    public void Shows_TheReaderShowsTheSameFigureAnyway_LabelsItUnlessAReleaseContradictsIt(
         string quarter,
         string year,
         int shownAnyway,
@@ -202,7 +249,7 @@ public class FirstFiledReleaseChecksTests
 
     private static ReleaseStatedRevenue Stated(string quarter, string year)
     {
-        var row = new ReleaseStatedRevenue { PeriodEnd = YearEnd };
+        var row = new ReleaseStatedRevenue { PeriodEnd = YearEnd, Unit = "USD" };
         if (quarter == null)
             return row;
         row.Quarter = decimal.Parse(quarter, System.Globalization.CultureInfo.InvariantCulture);

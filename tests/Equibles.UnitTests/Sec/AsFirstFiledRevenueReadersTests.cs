@@ -164,21 +164,20 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             .NotContain("as first filed");
     }
 
-    // The total's own report is not on record, so its quarter is withheld. A tag stating the year at another
-    // figure is a part of it and must not take the line. One stating the same year may, but not where it
-    // states it only since the restatement: its old quarters are then no more on that basis than the total's.
+    // The total's own report is not on record, so it has no quarter as first filed. Without the option another tag
+    // takes the line, also one that covers a part of the year or states it only since the restatement: with it the
+    // line stays that tag's, and no quarter as first filed.
     [Theory]
-    [InlineData(40, "2026-02-14", false, 5, false)]
-    [InlineData(90, "2026-02-14", false, 20, false)]
-    [InlineData(90.1, "2026-02-14", false, 20.1, false)]
-    [InlineData(90, "2025-02-14", false, 20, true)]
-    [InlineData(90, "2026-02-14", true, 20, true)]
-    public async Task Statement_TheTotalIsWithheld_OnlyATagProvenOnTheSameYearStandsIn(
+    [InlineData(40, "2026-02-14", false, 5)]
+    [InlineData(90, "2026-02-14", false, 20)]
+    [InlineData(90.1, "2026-02-14", false, 20.1)]
+    [InlineData(90, "2025-02-14", false, 20)]
+    [InlineData(90, "2026-02-14", true, 20)]
+    public async Task Statement_TheTotalIsWithheld_KeepsTheTagShownWithoutTheOption(
         double otherYear,
         string otherFiled,
         bool quartersRepeated,
-        double today,
-        bool standsIn
+        double today
     )
     {
         var issuer = Issuer("PART");
@@ -196,15 +195,42 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
 
         (await RevenueLine("PART", optedIn: false)).Value.Should().Be((decimal)today * 1_000_000m);
         (await RevenueLine("PART", optedIn: true))
-            ?.Value.Should()
-            .Be(standsIn ? (decimal)today * 1_000_000m : null);
-        ((await RevenueLine("PART", optedIn: true)) != null).Should().Be(standsIn);
+            .Should()
+            .Match<FinancialFactCaptureRow>(row =>
+                row.Value == (decimal)today * 1_000_000m && !row.AsFirstFiled
+            );
+    }
+
+    // The line is empty without the option. The total's own report is not on record, and the second tag, whose year
+    // was restated too, covers a part of it: its quarter as first filed must not fill the line as the total's.
+    [Theory]
+    [InlineData(0.5, false)]
+    [InlineData(1, true)]
+    public async Task Statement_TheTotalIsWithheld_OnlyATagOfTheSameYearIsAddedAsFirstFiled(
+        double share,
+        bool added
+    )
+    {
+        var issuer = Issuer("ADDS");
+        SeedQuarters(issuer, _revenue, 2023);
+        Year(issuer, _revenue, 100m, 2023, "2025-02-14");
+        Year(issuer, _revenue, 110m, 2024, "2025-02-14");
+        Year(issuer, _revenue, 90m, 2023, "2026-02-14");
+        var other = Concept("RealEstateRevenueNet");
+        SeedQuarters(issuer, other, 2023, (decimal)share);
+        Year(issuer, other, 100m * (decimal)share, 2023, "2024-02-14");
+        Year(issuer, other, 90m * (decimal)share, 2023, "2026-02-14");
+        await _db.SaveChangesAsync();
+
+        (await RevenueLine("ADDS", optedIn: false)).Should().BeNull();
+        ((await RevenueLine("ADDS", optedIn: true))?.AsFirstFiled == true).Should().Be(added);
     }
 
     // The total's own report has the year ten times too large, so its quarter is refused. The second tag has
-    // the same quarters and states the year only in the report that corrects it: neither reader shows it.
+    // the same quarters and states the year only in the report that corrects it, which is what both readers show
+    // without the option, so they show it with the option too.
     [Fact]
-    public async Task BothReaders_ARefusedQuarter_DoesNotComeBackThroughASecondTag()
+    public async Task BothReaders_ARefusedQuarter_KeepsTheOneShownWithoutTheOption()
     {
         var issuer = Issuer("BACK");
         SeedQuarters(issuer, _revenue, 2023);
@@ -216,11 +242,12 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
         await _db.SaveChangesAsync();
 
         (await RevenueLine("BACK", optedIn: false)).Value.Should().Be(20_000_000m);
-        (await RevenueLine("BACK", optedIn: true)).Should().BeNull();
-        (await Facts(optedIn: true).GetFinancialFact("BACK", "revenue"))
+        (await RevenueLine("BACK", optedIn: true))
             .Should()
-            .Contain("| 2023 | FY |")
-            .And.NotContain("| 2023 | Q4 |");
+            .Match<FinancialFactCaptureRow>(row => row.Value == 20_000_000m && !row.AsFirstFiled);
+        var today = await Facts(optedIn: false).GetFinancialFact("BACK", "revenue");
+        today.Should().Contain("| 2023 | Q4 | $20,000,000 (derived) |");
+        (await Facts(optedIn: true).GetFinancialFact("BACK", "revenue")).Should().Be(today);
     }
 
     // The 2023 report puts 2022 at 70M under a tag new to it; the 2022 report had 80M under the old one.
@@ -396,9 +423,10 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             .Match<FinancialFactCaptureRow>(row => row.Value == 28_000_000m && !row.AsFirstFiled);
     }
 
-    // Parts that are worked out themselves state no quarter, so they do not displace the revenue line.
+    // Without the option the line is the sum of the two parts' worked-out quarters. The revenue tag's quarter as
+    // first filed is another figure, so it does not take the line.
     [Fact]
-    public async Task Statement_ThePartsAreWorkedOutToo_KeepsTheRevenueLine()
+    public async Task Statement_ThePartsAreWorkedOutToo_KeepsTheirSum()
     {
         await SeedRestatedYear();
         var issuer = await _db.Set<EquityIssuer>().SingleAsync();
@@ -410,9 +438,12 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
         }
         await _db.SaveChangesAsync();
 
-        (await RevenueLine("MOVE", optedIn: true))
-            .Should()
-            .Match<FinancialFactCaptureRow>(row => row.Value == 30_000_000m && row.AsFirstFiled);
+        foreach (var optedIn in new[] { false, true })
+            (await RevenueLine("MOVE", optedIn))
+                .Should()
+                .Match<FinancialFactCaptureRow>(row =>
+                    row.Value == 28_000_000m && !row.AsFirstFiled
+                );
     }
 
     private async Task<FinancialFactCaptureRow> RevenueLine(string ticker, bool optedIn)
