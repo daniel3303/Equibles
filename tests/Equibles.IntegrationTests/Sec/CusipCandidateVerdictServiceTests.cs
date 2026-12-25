@@ -225,6 +225,61 @@ public class CusipCandidateVerdictServiceTests(ParadeDbFixture fixture) : IAsync
         verdict.Unread.Should().Be(CusipUnreadEvidence.Holders);
     }
 
+    // Filers can report the old number long after the change; the next one is then read there as well.
+    [Fact]
+    public async Task Refresh_NextNumberIsReadAtALateQuarterEnd_KeepsTheVerdict()
+    {
+        await Refresh();
+        var first = await Verdict();
+        var late = new DateOnly(2024, 6, 30);
+
+        await using (var context = fixture.CreateDbContext())
+        {
+            context.AddRange(
+                LateFiling(Old, late),
+                LateFiling(Main, late),
+                new CusipArchiveRead
+                {
+                    Cusip = Main,
+                    ReportDate = late,
+                    ReadThrough = new(2024, 8, 31),
+                }
+            );
+            await context.SaveChangesAsync();
+        }
+        await JudgedAgain();
+
+        await Change<CusipArchiveRead>(row => row.ReadThrough = new(2026, 11, 30));
+        await JudgedAgain();
+
+        async Task JudgedAgain()
+        {
+            _clock.Now += TimeSpan.FromDays(1);
+            await Refresh();
+            await using (var context = fixture.CreateDbContext())
+                (
+                    await context
+                        .Set<BackfillState>()
+                        .SingleAsync(row => row.Name == CusipCandidateVerdictService.StateName)
+                )
+                    .Floor.Should()
+                    .Be(_clock.Now.UtcDateTime, "the pass ran");
+            (await Verdict()).Should().BeEquivalentTo(first);
+        }
+    }
+
+    private static CusipArchiveFiling LateFiling(string cusip, DateOnly quarter) =>
+        new()
+        {
+            Cusip = cusip,
+            AccessionNumber = "0000000071-24-000001",
+            FilerCik = "71",
+            ReportDate = quarter,
+            FilingDate = quarter.AddDays(40),
+            PositionsRead = true,
+            Shares = 100,
+        };
+
     [Fact]
     public async Task Refresh_PairWasWithdrawn_IsNeverProven()
     {
