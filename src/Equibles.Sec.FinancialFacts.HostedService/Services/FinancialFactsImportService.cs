@@ -434,37 +434,12 @@ public class FinancialFactsImportService
         tracked.Presentation.Listing.Security.SharesOutstanding = shares.Value;
         tracked.Presentation.Listing.Security.MarketCapitalization = 0;
         await stockRepository.SaveChanges();
-        LogNewCorrection(
+        await sharesProvider.LogNewCorrection(
+            _logger,
             stock,
             stored,
-            await sharesProvider.GetNewlyCorrectedShares(stock, stored, cancellationToken)
-        );
-    }
-
-    // A corrected count moves the market cap without a change the company filed, so the first one under each reason
-    // leaves the figures that prove it.
-    private void LogNewCorrection(
-        EquityIssuer stock,
-        long sharesBefore,
-        CurrentSharesOutstanding count
-    )
-    {
-        if (count?.Correction is not { } correction)
-            return;
-        _logger.LogWarning(
-            "Share count of {Ticker} (CIK {Cik}) corrected for {Reason} by filing {Accession}: {SharesBefore} before, "
-                + "{SharesAfter} after; cover page {CoverShares}, moved {MovedShares}, issued {IssuedShares}, basic "
-                + "average {BasicAverage}",
-            stock.Presentation?.Listing?.Ticker,
-            stock.Cik,
-            correction.Reason,
-            count.AccessionNumber,
-            sharesBefore,
-            count.Shares,
-            correction.CoverShares,
-            correction.MovedShares,
-            correction.IssuedShares,
-            correction.BasicAverage
+            shares.Value,
+            cancellationToken
         );
     }
 
