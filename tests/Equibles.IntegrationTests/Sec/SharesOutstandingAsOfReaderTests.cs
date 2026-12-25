@@ -182,6 +182,53 @@ public class SharesOutstandingAsOfReaderTests(ParadeDbFixture fixture)
             .NotBe(changedClass);
     }
 
+    // Reading a filing that states no cover count stores none, yet from then on its balance sheet may give the count.
+    [Fact]
+    public async Task OwnershipShareVersionTracksWhetherTheFilingWasRead()
+    {
+        var issuer = EquityIssuerSeed.Create(Ticker: "ONDS");
+        var sheet = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = "CommonStockSharesOutstanding",
+        };
+        var filing = new Document
+        {
+            EquityIssuerId = issuer.Id,
+            Content = new Equibles.Media.Data.Models.File
+            {
+                Name = "filing",
+                Extension = "txt",
+                ContentType = "text/plain",
+            },
+            DocumentType = DocumentType.TenQ,
+            ReportingDate = new DateOnly(2026, 4, 30),
+            ReportingForDate = AsOf,
+            AccessionNumber = "0001326801-26-000040",
+            XbrlStatus = XbrlCaptureStatus.Captured,
+            XbrlUncompressedSize = 5_000_000,
+            XbrlFactsVersion = XbrlFilingRead.CoverCountVersion - 1,
+        };
+        DbContext.AddRange(issuer, sheet, filing);
+        var count = CoverCount(issuer, sheet, 590_159_870m);
+        count.DocumentId = filing.Id;
+        DbContext.Add(count);
+        await DbContext.SaveChangesAsync();
+        var provider = new SharesOutstandingProvider(
+            new FinancialFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            new StockSplitRepository(DbContext)
+        );
+        var before = await provider.ReadOwnershipInputsVersion(issuer, CancellationToken.None);
+
+        filing.XbrlFactsVersion = XbrlFilingRead.CoverCountVersion;
+        await DbContext.SaveChangesAsync();
+
+        (await provider.ReadOwnershipInputsVersion(issuer, CancellationToken.None))
+            .Should()
+            .NotBe(before);
+    }
+
     // JBS's 20-F states its classes in whole shares and its next 10-Q a thousand times over; the weighted
     // average that settles which is right is an input to the count, so it moves the fingerprint too.
     [Fact]

@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.Data.Extensions;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
@@ -245,11 +246,7 @@ public class FinancialFactsImportService
             && syncStatus.CalendarEvidenceFingerprint == calendar.Fingerprint
             && lastSeen.HasValue
             && lastSeen.Value >= maxFiled
-            && !await HasSupersededFilingFills(
-                stock,
-                parsed.Select(p => p.Accession).Distinct().ToList(),
-                cancellationToken
-            )
+            && !await HasSupersededFilingFills(stock, parsed, cancellationToken)
         )
         {
             // Nothing filed since the last successful sync — record the check
@@ -357,7 +354,9 @@ public class FinancialFactsImportService
         CancellationToken cancellationToken
     )
     {
-        if (stock.Presentation?.Listing is not { MarketCountryCode: "US", Active: true })
+        // A company whose home listing stands in for its silent US line still files here, and its cover
+        // page counts the ordinary share that listing trades.
+        if (UsEquityDirectory.MainLine(stock) is not { MarketCountryCode: "US", Active: true })
             return;
         // The cover-page count is the common's; it never belongs on a listed note, preferred,
         // warrant or right.
@@ -396,8 +395,8 @@ public class FinancialFactsImportService
         EquityIssuerRepository stockRepository =
             scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
         EquityIssuer tracked = await stockRepository
-            .GetCurrentUsDirectoryByIds([stock.Id])
-            .FirstOrDefaultAsync(cancellationToken);
+            .GetCurrentUsListedCompanies()
+            .FirstOrDefaultAsync(company => company.Id == stock.Id, cancellationToken);
         if (
             tracked == null
             || tracked.Presentation.Listing.Security.SharesOutstanding == shares.Value
@@ -523,11 +522,7 @@ public class FinancialFactsImportService
                 _insertBatchSize,
                 items => FlushFacts(items, cancellationToken)
             );
-            await DeleteSupersededFilingFills(
-                stock,
-                parsed.Select(p => p.Accession).Distinct().ToList(),
-                cancellationToken
-            );
+            await DeleteSupersededFilingFills(stock, parsed, cancellationToken);
         }
 
         _logger.LogInformation(
@@ -965,24 +960,32 @@ public class FinancialFactsImportService
 
     private async Task<bool> HasSupersededFilingFills(
         EquityIssuer stock,
-        List<string> emittedAccessions,
+        List<ParsedFact> emitted,
         CancellationToken cancellationToken
     )
     {
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        return await PeriodicFilingFills(dbContext, stock, emittedAccessions)
-            .AnyAsync(cancellationToken);
+        return await PeriodicFilingFills(dbContext, stock, emitted).AnyAsync(cancellationToken);
     }
 
     // The consolidated 10-Q/10-K filing-XBRL fills of the issuer on accessions Company Facts
-    // emits. The form list mirrors XbrlFactExtractionService.DomesticPeriodicForms.
+    // emits, and a cover-page share count only where it emits that count: it can carry a filing and
+    // omit its count. The form list mirrors XbrlFactExtractionService.DomesticPeriodicForms.
     private static IQueryable<FinancialFact> PeriodicFilingFills(
         EquiblesFinancialDbContext dbContext,
         EquityIssuer stock,
-        List<string> emittedAccessions
-    ) =>
-        dbContext
+        List<ParsedFact> emitted
+    )
+    {
+        var emittedAccessions = emitted.Select(p => p.Accession).Distinct().ToList();
+        var coverTags = XbrlFactExtractionService.CoverShareCountTags;
+        var emittedCoverAccessions = emitted
+            .Where(p => p.Taxonomy == FactTaxonomy.Dei && coverTags.Contains(p.Tag))
+            .Select(p => p.Accession)
+            .Distinct()
+            .ToList();
+        return dbContext
             .Set<FinancialFact>()
             .Where(f =>
                 f.EquityIssuerId == stock.Id
@@ -996,21 +999,28 @@ public class FinancialFactsImportService
                     || f.Form == DocumentType.TenKa
                 )
                 && emittedAccessions.Contains(f.AccessionNumber)
+                && (
+                    f.FinancialConcept.Taxonomy != FactTaxonomy.Dei
+                    || !coverTags.Contains(f.FinancialConcept.Tag)
+                    || emittedCoverAccessions.Contains(f.AccessionNumber)
+                )
             );
+    }
 
     // A 10-Q/10-K consolidated fill stands in for Company Facts only until the API carries its
     // accession. The upsert above re-stamped every fill the API re-emitted, so a fill still on an
-    // emitted accession is one the API does not state, and goes. Extension concepts and dimensional
-    // rows never reach the API, and foreign-form fills keep filling what it omits.
+    // emitted accession is one the API does not state, and goes; a cover-page share count goes only
+    // when the API states that filing's count. Extension concepts and dimensional rows never reach
+    // the API, and foreign-form fills keep filling what it omits.
     private async Task DeleteSupersededFilingFills(
         EquityIssuer stock,
-        List<string> emittedAccessions,
+        List<ParsedFact> emitted,
         CancellationToken cancellationToken
     )
     {
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        var deleted = await PeriodicFilingFills(dbContext, stock, emittedAccessions)
+        var deleted = await PeriodicFilingFills(dbContext, stock, emitted)
             .ExecuteDeleteAsync(cancellationToken);
         if (deleted > 0)
             _logger.LogInformation(

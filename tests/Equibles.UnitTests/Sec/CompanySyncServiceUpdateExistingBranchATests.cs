@@ -1,6 +1,7 @@
 using System.Reflection;
 using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.Data;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Configuration;
@@ -184,5 +185,72 @@ public class CompanySyncServiceUpdateExistingBranchATests
         existing
             .Presentation.Listing.Ticker.Should()
             .Be("OLD", "Branch A returned before the main update ran");
+    }
+
+    // A home listing stands in for a silent US line until that line trades again; SEC's list says nothing about trading, so
+    // neither an unchanged row, a renamed company nor a new US symbol hands the company back.
+    [Theory]
+    [InlineData("ABCDF", "Home Listed Corp")]
+    [InlineData("ABCDF", "Renamed Corp")]
+    [InlineData("ABCXF", "Home Listed Corp")]
+    public async Task UpdateExistingStock_HomeListingStandsInForTheUsLine_KeepsThePresentation(
+        string secTicker,
+        string secName
+    )
+    {
+        using var db = NewDb();
+        EquityIssuer moved = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0000000002",
+            Ticker: "ABCDF",
+            Name: "Home Listed Corp"
+        );
+        var home = new EquityListing
+        {
+            Ticker = "ABCD",
+            MarketCountryCode = "CA",
+            MarketIdentifierCode = "XTSE",
+            IdentityState = EquityIdentityState.Verified,
+            IsDirectoryListed = true,
+        };
+        moved.Securities.Add(new EquitySecurity { Issuer = moved, Listings = [home] });
+        moved.Presentation.PreviousListing = moved.Presentation.Listing;
+        moved.Presentation.Listing = home;
+        EquityIssuer other = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0000000999",
+            Ticker: "OTHER",
+            Name: "Other"
+        );
+        db.Set<EquityIssuer>().AddRange(moved, other);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var repository = new EquityIssuerRepository(db);
+        var state = BuildState(
+            db,
+            await repository.GetAll().FirstAsync(s => s.Cik == "0000000002"),
+            await repository.GetAll().FirstAsync(s => s.Cik == "0000000999"),
+            "OTHER"
+        );
+
+        await Invoke(
+            BuildSut(),
+            new CompanyInfo
+            {
+                Cik = "0000000002",
+                Name = secName,
+                Tickers = [secTicker],
+            },
+            secTicker,
+            state
+        );
+
+        db.ChangeTracker.Clear();
+        var stored = await repository.GetAll().FirstAsync(s => s.Cik == "0000000002");
+        stored.Presentation.Listing.Ticker.Should().Be("ABCD");
+        stored.Name.Should().Be(secName);
+        var main = UsEquityDirectory.MainLine(stored);
+        main.Ticker.Should().Be(secTicker);
+        main.Active.Should().BeTrue();
+        main.IsDirectoryListed.Should().BeTrue();
+        (await repository.GetUsByTicker(secTicker)).Id.Should().Be(moved.Id);
     }
 }
