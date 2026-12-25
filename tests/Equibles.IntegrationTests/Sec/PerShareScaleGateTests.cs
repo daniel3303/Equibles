@@ -347,7 +347,7 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
         await Extract(json);
         (await Stored(inline)).Should().BeEquivalentTo([(2024, 2.2905m)]);
         await Extract(
-            await Seed(2023, new EsefPerShareReport().PerShare(Eps, 2024, "2.290,5").Build(Lei))
+            await Seed(2026, new EsefPerShareReport().PerShare(Eps, 2024, "2.290,5").Build(Lei))
         );
 
         await Extract(inline);
