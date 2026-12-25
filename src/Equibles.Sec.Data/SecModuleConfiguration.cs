@@ -150,6 +150,23 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
             b.Property(row => row.CancelledShare).HasConversion<string>().HasMaxLength(16);
             b.Property(row => row.MovedCancelledShare).HasConversion<string>().HasMaxLength(16);
         });
+        builder.Entity<CusipCandidateVerdict>(b =>
+        {
+            b.HasOne(row => row.Candidate)
+                .WithMany()
+                .HasForeignKey(row => row.CandidateId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.Property(row => row.Verdict).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.Reason).HasConversion<string>().HasMaxLength(32);
+            b.Property(row => row.ProofKind).HasConversion<string>().HasMaxLength(32);
+            b.Property(row => row.WaitsFor).HasConversion<string>().HasMaxLength(96);
+            b.Property(row => row.Bar).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.ReasonIfShown).HasConversion<string>().HasMaxLength(32);
+            b.Property(row => row.ReasonIfNotShown).HasConversion<string>().HasMaxLength(32);
+            b.Property(row => row.RatioExplainedBy).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.Unread).HasConversion<string>().HasMaxLength(96);
+        });
+        builder.Entity<RegistrantFilingListRead>();
         builder
             .Entity<CusipSubjectRead>()
             .Property(row => row.Status)

@@ -66,6 +66,7 @@ public class CusipHandoverVerdictServiceTests : IAsyncLifetime
         services.AddScoped<CusipHandoverVerdictService>();
         services.AddSingleton<CusipHandoverFilingLists>();
         services.AddSingleton<ErrorReporter>();
+        services.AddSingleton(TimeProvider.System);
         services.AddSingleton(_edgar);
         _services = services.BuildServiceProvider();
     }
