@@ -7,3 +7,5 @@
 - Add the classes of common stock that a cover page leaves out when the balance sheet and the averages count them.
 - Leave a class of preferred stock, notes or warrants out of a company's past share counts when only another of its
   reports, filed by then, proves that it is not common stock.
+- Describe the shares outstanding in the holdings tools as the reported count of common shares, which no longer comes
+  from a cover page alone.
