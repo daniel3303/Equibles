@@ -140,18 +140,21 @@ public partial class ListedCusipTransferService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<ListedCusipTransferService> _logger;
     private readonly HoldingsCorpusCoverage _corpusCoverage;
+    private readonly HoldingsRealtimeReplaySignal _signal;
     private readonly IReadOnlyList<IListedCusipTransferVeto> _vetoes;
 
     public ListedCusipTransferService(
         IServiceScopeFactory scopeFactory,
         ILogger<ListedCusipTransferService> logger,
         HoldingsCorpusCoverage corpusCoverage,
+        HoldingsRealtimeReplaySignal signal,
         IEnumerable<IListedCusipTransferVeto> vetoes = null
     )
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
         _corpusCoverage = corpusCoverage;
+        _signal = signal;
         _vetoes = vetoes?.ToList() ?? [];
     }
 
@@ -627,6 +630,9 @@ public partial class ListedCusipTransferService
     public async Task<Result> Transfer(CancellationToken cancellationToken)
     {
         var numbers = await MoveNumbersOfMovedSymbols(cancellationToken);
+        // Asked for here, since the numbers are committed even when the funds after them fail.
+        if (numbers.Queued > 0)
+            _signal.RequestRecovery();
         var funds = await Move(await Read(cancellationToken), cancellationToken);
         return new Result(
             numbers.Funds + funds.Funds,

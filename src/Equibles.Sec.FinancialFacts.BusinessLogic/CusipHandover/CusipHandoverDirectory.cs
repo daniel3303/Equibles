@@ -1,7 +1,7 @@
 using Equibles.CommonStocks.BusinessLogic.CusipHandover;
 using Equibles.CommonStocks.Data.Helpers;
 
-namespace Equibles.Sec.HostedService.Models;
+namespace Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
 
 /// <summary>The inputs of the handover rules that are small enough to read whole, once per pass.</summary>
 public sealed class CusipHandoverDirectory
