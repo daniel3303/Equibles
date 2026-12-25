@@ -10,4 +10,7 @@ public sealed class LseInstrumentList
     public int StatedCount { get; set; }
     public DateTime CapturedAt { get; set; }
     public List<LseInstrument> Instruments { get; set; } = [];
+    public LseReceiptObservations ReceiptObservations { get; set; }
 }
+
+public sealed record LseReceiptObservations(string Sheet, LseInstrumentList List, string ReadError);

@@ -243,8 +243,19 @@ public class StockTabServiceLoadKeyMetricsQuarterlyEpsTests : IDisposable
     }
 
     // A 10-for-1 split after the 10-K: the filed EPS is per old share, the close per new share.
-    [Fact]
-    public async Task LoadKeyMetrics_SplitAfterTheAnnualFiling_RestatesEpsOntoTheClosesShareBasis()
+    // One the issuer's later comparatives never restated changed no share, so the EPS stands.
+    [Theory]
+    [InlineData(null, 8.00, 25.00)]
+    [InlineData(
+        Equibles.CorporateActions.Data.Models.StockSplitPerShareEvidence.Unmoved,
+        80.00,
+        2.50
+    )]
+    public async Task LoadKeyMetrics_SplitAfterTheAnnualFiling_RestatesEpsOntoTheClosesShareBasis(
+        Equibles.CorporateActions.Data.Models.StockSplitPerShareEvidence? comparatives,
+        double expectedEps,
+        double expectedPe
+    )
     {
         EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
             Id: Guid.NewGuid(),
@@ -311,6 +322,7 @@ public class StockTabServiceLoadKeyMetricsQuarterlyEpsTests : IDisposable
                     EffectiveDate = new DateOnly(2026, 3, 2),
                     Numerator = 10,
                     Denominator = 1,
+                    PerShareEvidence = comparatives,
                 }
             );
         await _dbContext.SaveChangesAsync();
@@ -338,7 +350,7 @@ public class StockTabServiceLoadKeyMetricsQuarterlyEpsTests : IDisposable
 
         var result = await sut.LoadKeyMetrics(stock);
 
-        result.EpsDiluted.Should().Be(8m);
-        result.PeRatio.Should().Be(25m);
+        result.EpsDiluted.Should().Be((decimal)expectedEps);
+        result.PeRatio.Should().Be((decimal)expectedPe);
     }
 }

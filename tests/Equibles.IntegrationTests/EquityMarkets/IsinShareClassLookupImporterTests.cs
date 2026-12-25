@@ -10,6 +10,7 @@ using Equibles.Integrations.OpenFigi;
 using Equibles.IntegrationTests.Helpers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Newtonsoft.Json.Linq;
 
 namespace Equibles.IntegrationTests.EquityMarkets;
 
@@ -225,9 +226,52 @@ public class IsinShareClassLookupImporterTests(ParadeDbFixture fixture)
         reply.Bodies.Should().ContainSingle().Which.Should().Contain(Isin);
     }
 
+    // Airbus's over-the-counter answer is missing from every reply. Its composite line alone would read as a share with no
+    // US quote, and the next ISIN's answers would move into its place.
+    [Fact]
+    public async Task AHalfAnsweredIsinIsRetriedTheNextDayAndItsBatchIsStored()
+    {
+        await using var services = Services();
+        var reply = new Reply(HttpStatusCode.OK, null)
+        {
+            Answers =
+            {
+                [Isin + "|US"] = JArray.Parse(Answer)[0],
+                ["US78462F1030|US"] = JArray.Parse(FundAnswer)[0],
+                ["US78462F1030|UV"] = JArray.Parse(FundAnswer)[1],
+            },
+        };
+
+        (await Importer(services, reply).LookUp([Isin, "US78462F1030"], CancellationToken.None))
+            .Should()
+            .Be(2);
+
+        DbContext.ChangeTracker.Clear();
+        var airbus = await DbContext
+            .Set<IsinShareClassLookup>()
+            .SingleAsync(row => row.Isin == Isin);
+        (airbus.CheckedAt, airbus.SourceRecordId, airbus.ShareClassFigi)
+            .Should()
+            .Be((null, null, null));
+        airbus.LastError.Should().NotBeNullOrEmpty();
+        airbus
+            .NextAttemptAt.Should()
+            .BeCloseTo(DateTime.UtcNow.AddDays(1), TimeSpan.FromMinutes(5));
+        var fund = await DbContext
+            .Set<IsinShareClassLookup>()
+            .SingleAsync(row => row.Isin == "US78462F1030");
+        (fund.ShareClassFigi, fund.QuotedOverTheCounter, fund.LastError)
+            .Should()
+            .Be(("BBG001S72SM3", false, null));
+        fund.UsTickers.Should().Equal("SPY");
+    }
+
     private sealed class Reply(HttpStatusCode status, string body) : HttpMessageHandler
     {
         public List<string> Bodies { get; } = [];
+
+        // Without a fixed body: the answer of each asked "isin|exchange", and none for one not named here.
+        public Dictionary<string, JToken> Answers { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
@@ -235,9 +279,19 @@ public class IsinShareClassLookupImporterTests(ParadeDbFixture fixture)
         )
         {
             Bodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
+            var content =
+                body
+                ?? new JArray(
+                    JArray
+                        .Parse(Bodies[^1])
+                        .Select(job =>
+                            Answers.GetValueOrDefault(job["idValue"] + "|" + job["exchCode"])
+                        )
+                        .Where(answer => answer != null)
+                ).ToString();
             return new HttpResponseMessage(status)
             {
-                Content = new StringContent(body, Encoding.UTF8, "application/json"),
+                Content = new StringContent(content, Encoding.UTF8, "application/json"),
             };
         }
     }

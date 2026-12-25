@@ -163,6 +163,9 @@ public class InstitutionalHoldingsToolsGetTopHoldersTests : ParadeDbMcpTestBase
         var carriedFiler = new InstitutionalHolder { Cik = "104", Name = "Carried Fund" };
         DbContext.AddRange(stock, currentFiler, carriedFiler);
         DbContext.Add(MakeHolding(stock, currentFiler, current, shares: 100));
+        var call = MakeHolding(stock, currentFiler, current, shares: 800);
+        call.OptionType = OptionType.Call;
+        DbContext.Add(call);
         DbContext.Add(
             MakeHolding(stock, carriedFiler, previous, shares: 10, listedTicker: "CARR.B")
         );
@@ -197,8 +200,12 @@ public class InstitutionalHoldingsToolsGetTopHoldersTests : ParadeDbMcpTestBase
         var output = await sut.GetTopHolders(stock.Presentation.Listing.Ticker);
 
         output.Should().Contain("Combined view");
-        output.Should().Contain("200 shares");
-        output.Should().Contain("| Carried Fund \\* | 104 | Common (CARR.B) | 100 |");
+        output.Should().Contain("1,000 shares").And.Contain("(200 shares held outright;");
+        output
+            .Should()
+            .MatchRegex(
+                @"\| Carried Fund \\\* \| 104 \| Common \(CARR\.B\) \| 100 \| [\d.]+ \| 50\.00% \|"
+            );
         // Only the filer that has not filed yet is marked, and the footnote names its quarter.
         output.Should().Contain("| Current Fund | 103 | Common | 100 |");
         output

@@ -64,6 +64,11 @@ public class OutboundHostGateTests
     )]
     [InlineData("https://home.kepco.co.kr/", "https://kepco.co.kr/", "https://www.kt.co.kr/")]
     [InlineData(
+        "https://www.hdfc.bank.in/",
+        "https://hdfc.bank.in/investors",
+        "https://www.icici.bank.in/"
+    )]
+    [InlineData(
         "https://www.acme.com.au/investors",
         "https://acme.com.au/",
         "https://www.other.com.au/"
@@ -80,6 +85,16 @@ public class OutboundHostGateTests
 
         gate.IsCoolingDown(sameCompany).Should().BeTrue();
         gate.IsCoolingDown(neighbour).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Cooldown_OnAHostingPlatform_ParksThePlatform()
+    {
+        // The platform's own servers refused us, whichever customer's name they answered under.
+        var gate = Gate();
+        gate.RecordRateLimited("https://d2ghdaxqb194v2.cloudfront.net/deck.pdf");
+
+        gate.IsCoolingDown("https://dd7pmep5szm19.cloudfront.net/call.mp3").Should().BeTrue();
     }
 
     [Fact]

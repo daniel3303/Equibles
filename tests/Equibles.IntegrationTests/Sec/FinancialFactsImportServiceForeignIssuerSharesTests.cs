@@ -115,7 +115,10 @@ public class FinancialFactsImportServiceForeignIssuerSharesTests : IAsyncLifetim
             },
         };
 
-    private FinancialFactsImportService BuildService(ISharesOutstandingProvider sharesProvider)
+    private FinancialFactsImportService BuildService(
+        ISharesOutstandingProvider sharesProvider,
+        ILogger<FinancialFactsImportService> logger = null
+    )
     {
         var secEdgarClient = Substitute.For<ISecEdgarClient>();
         secEdgarClient.GetCompanyFacts("0000320193").Returns(RevenueFacts());
@@ -126,19 +129,24 @@ public class FinancialFactsImportServiceForeignIssuerSharesTests : IAsyncLifetim
         return new FinancialFactsImportService(
             CreateScopeFactory(sharesProvider),
             secEdgarClient,
-            Substitute.For<ILogger<FinancialFactsImportService>>(),
+            logger ?? Substitute.For<ILogger<FinancialFactsImportService>>(),
             errorReporter
         );
     }
 
-    private async Task<EquityIssuer> Seed(long sharesOutstanding, string ticker)
+    private async Task<EquityIssuer> Seed(
+        long sharesOutstanding,
+        string ticker,
+        double marketCap = 0
+    )
     {
         EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
             Id: Guid.NewGuid(),
             Ticker: ticker,
             Name: ticker,
             Cik: "0000320193",
-            SharesOutStanding: sharesOutstanding
+            SharesOutStanding: sharesOutstanding,
+            MarketCapitalization: marketCap
         );
         await using var seed = _fixture.CreateDbContext();
         seed.Set<EquityIssuer>().Add(stock);
@@ -192,5 +200,90 @@ public class FinancialFactsImportServiceForeignIssuerSharesTests : IAsyncLifetim
         await BuildService(sharesProvider).Import(stock, CancellationToken.None);
 
         (await StoredShares(stock.Id)).Should().Be(14_687_356_000L);
+    }
+
+    [Fact]
+    public async Task Import_CountBecomesUnproven_ClearsTheStoredCountWithItsMarketCap()
+    {
+        EquityIssuer stock = await Seed(25_955_564, "ESE", marketCap: 5_000_000_000);
+        var sharesProvider = Substitute.For<ISharesOutstandingProvider>();
+        sharesProvider
+            .GetCurrentSharesOutstanding(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns((long?)null);
+        sharesProvider
+            .GetCurrentSharesEvidence(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new CurrentSharesOutstanding(
+                    0,
+                    new DateOnly(2027, 2, 3),
+                    new DateOnly(2027, 2, 8),
+                    SharesOutstandingSourceKind.PeriodicCover
+                )
+                {
+                    Unproven = new(
+                        ShareCountCorrectionReason.OwnShares,
+                        CoverShares: 31_020_000,
+                        MovedShares: 5_056_771,
+                        ProvenAsOf: new DateOnly(2026, 11, 25)
+                    ),
+                }
+            );
+
+        await BuildService(sharesProvider).Import(stock, CancellationToken.None);
+
+        await using var verify = _fixture.CreateDbContext();
+        var stored = await verify.Set<EquityIssuer>().FirstAsync(s => s.Id == stock.Id);
+        stored.Presentation.Listing.Security.SharesOutstanding.Should().Be(0);
+        stored.Presentation.Listing.Security.MarketCapitalization.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Import_StoredCountIsCorrectedForANewReason_LeavesTheProofInTheLog()
+    {
+        EquityIssuer stock = await Seed(31_012_335, "ESE");
+        var sharesProvider = Substitute.For<ISharesOutstandingProvider>();
+        sharesProvider
+            .GetCurrentSharesOutstanding(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns(25_955_564L);
+        sharesProvider
+            .GetNewlyCorrectedShares(
+                Arg.Any<EquityIssuer>(),
+                31_012_335,
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new CurrentSharesOutstanding(
+                    25_955_564,
+                    new DateOnly(2026, 11, 20),
+                    new DateOnly(2026, 11, 30),
+                    SharesOutstandingSourceKind.PeriodicCover
+                )
+                {
+                    AccessionNumber = "0000866706-26-000050",
+                    Correction = new(
+                        ShareCountCorrectionReason.OwnShares,
+                        CoverShares: 31_012_335,
+                        MovedShares: 5_056_771,
+                        Shares: 25_955_564
+                    ),
+                }
+            );
+        var logger = Substitute.For<ILogger<FinancialFactsImportService>>();
+
+        await BuildService(sharesProvider, logger).Import(stock, CancellationToken.None);
+
+        logger
+            .ReceivedCalls()
+            .Select(call => call.GetArguments())
+            .Where(arguments => arguments is [LogLevel.Warning, ..])
+            .Select(arguments => arguments[2].ToString())
+            .Should()
+            .ContainSingle(line =>
+                line.Contains("ESE")
+                && line.Contains("OwnShares")
+                && line.Contains("0000866706-26-000050")
+                && line.Contains("31012335 before, 25955564 after")
+                && line.Contains("moved 5056771")
+            );
     }
 }
