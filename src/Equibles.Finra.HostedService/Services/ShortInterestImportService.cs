@@ -391,10 +391,11 @@ public class ShortInterestImportService
                 )
                 .Where(x => x.Resolved && !currentListings.Contains(x.Listing.EquityListingId))
                 .ToList();
-            var recoveredListings = former
+            var guardedListings = former
                 .Select(x => x.Listing.EquityListingId)
                 .Where(trackedListings.Contains)
                 .ToHashSet();
+            guardedListings.UnionWith(overTheCounterIds);
             // An over-the-counter line takes only what no current or former symbol resolved, by its
             // exact spelling. The class alone never tells it apart: SEC filers' lines carry it too.
             var foreignLines = current
@@ -455,7 +456,7 @@ public class ShortInterestImportService
             var inserted = await BatchPersister.Persist(
                 items,
                 InsertBatchSize,
-                batch => ValidateAndPersistBatch(batch, recoveredListings, date, cancellationToken)
+                batch => ValidateAndPersistBatch(batch, guardedListings, date, cancellationToken)
             );
 
             _logger.LogInformation(
@@ -537,10 +538,10 @@ public class ShortInterestImportService
     }
 
     // Revalidate captured listing IDs before writing a batch from the source snapshot.
-    // recoveredListings are those whose rows carry a former symbol's record.
+    // OTC lines and former-symbol recoveries retain their exact filed spelling.
     private async Task ValidateAndPersistBatch(
         List<ShortInterest> batch,
-        IReadOnlySet<Guid> recoveredListings,
+        IReadOnlySet<Guid> guardedListings,
         DateOnly date,
         CancellationToken cancellationToken
     )
@@ -574,12 +575,21 @@ public class ShortInterestImportService
         var existing = await repo.GetBySettlementDate(date)
             .Where(row => listingIds.Contains(row.EquityListingId))
             .ToDictionaryAsync(row => row.EquityListingId, cancellationToken);
-        // A former symbol's record never rewrites a row stored under another symbol.
+        // A proved extension belongs to the writer that owns its dated evidence.
         var filed = validBatch
             .Where(row =>
-                !recoveredListings.Contains(row.EquityListingId)
-                || !existing.TryGetValue(row.EquityListingId, out var stored)
-                || string.Equals(stored.ListedTicker, row.ListedTicker, StringComparison.Ordinal)
+                !existing.TryGetValue(row.EquityListingId, out var stored)
+                || (
+                    stored.OtcExtensionId == null
+                    && (
+                        !guardedListings.Contains(row.EquityListingId)
+                        || string.Equals(
+                            stored.ListedTicker,
+                            row.ListedTicker,
+                            StringComparison.Ordinal
+                        )
+                    )
+                )
             )
             .ToList();
         foreach (var row in filed)

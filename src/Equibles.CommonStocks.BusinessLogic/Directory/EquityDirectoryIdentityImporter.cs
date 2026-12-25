@@ -382,6 +382,16 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 );
             if (ReferenceEquals(issuer.Presentation.Listing, replaced))
                 UsEquityDirectory.Present(issuer, listing);
+            if (input.ReplacedOn is { } replacedOn)
+                await EquityListingSuccessionManager.Store(
+                    issuers,
+                    replaced,
+                    listing,
+                    EquityListingSuccessionEvidence.ExchangeNotice,
+                    input.SourceUrl,
+                    replacedOn,
+                    cancellationToken
+                );
         }
         if (!retired && !input.SecondLine)
         {

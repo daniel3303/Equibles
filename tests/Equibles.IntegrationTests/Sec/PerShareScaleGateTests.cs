@@ -1,0 +1,974 @@
+using System.Data.Common;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.CorporateActions.Data.Models;
+using Equibles.Data;
+using Equibles.IntegrationTests.Helpers;
+using Equibles.Media.BusinessLogic;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.HostedService.Services;
+using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.Repositories;
+using Equibles.TestSupport;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using NSubstitute;
+using Xunit;
+using File = Equibles.Media.Data.Models.File;
+
+namespace Equibles.IntegrationTests.Sec;
+
+/// <summary>
+/// European per-share figures filed with a scale of thousands, through complete extractions: what is stored, what the
+/// ledger keeps, and that neither depends on which report arrives first.
+/// </summary>
+[Collection(ParadeDbCollection.Name)]
+public class PerShareScaleGateTests : ParadeDbMcpTestBase
+{
+    private const string Lei = "549300JUGBT2EH17X827";
+    private const string Eps = EsefPerShareReport.BasicEps;
+
+    private EquityIssuer _issuer;
+
+    public PerShareScaleGateTests(ParadeDbFixture fixture)
+        : base(fixture) { }
+
+    // The FY2025 report files both years a thousand times too large; the FY2024 report states 2024 correctly.
+    private static EsefPerShareReport Scaled() =>
+        new EsefPerShareReport()
+            .PerShare(Eps, 2025, "2,29", scale: 3, decimals: 0)
+            .PerShare(Eps, 2024, "1,47", scale: 3, decimals: 0);
+
+    private static EsefPerShareReport Right() =>
+        new EsefPerShareReport().PerShare(Eps, 2024, "1,47");
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Extract_OtherReportStatesTheFigure_StoresBothYearsWithoutTheScale(
+        bool scaledFirst
+    )
+    {
+        var scaled = await Seed(2025, Scaled().Build(Lei));
+        var right = await Seed(2024, Right().Build(Lei));
+
+        foreach (var document in scaledFirst ? [scaled, right] : new[] { right, scaled })
+            await Extract(document);
+
+        (await Stored(scaled)).Should().BeEquivalentTo([(2025, 2.29m), (2024, 1.47m)]);
+        (await Stored(right)).Should().BeEquivalentTo([(2024, 1.47m)]);
+        // The precision filed with the scaled figure does not describe the corrected one.
+        (await Facts(scaled))
+            .Should()
+            .OnlyContain(fact => fact.Decimals == null);
+        (await Ledger())
+            .Should()
+            .BeEquivalentTo([
+                (2025, 2290m, nameof(PerShareScaleRule.CorrectedPerShareScale)),
+                (2024, 1470m, nameof(PerShareScaleRule.CorrectedPerShareScale)),
+            ]);
+    }
+
+    [Fact]
+    public async Task Extract_NothingSettlesTheFigure_WithholdsItUntilAReportDoes()
+    {
+        var scaled = await Seed(2025, Scaled().Build(Lei));
+
+        await Extract(scaled);
+        await Extract(scaled);
+
+        (await Stored(scaled)).Should().BeEmpty();
+        (await Ledger())
+            .Should()
+            .BeEquivalentTo([
+                (2025, 2290m, nameof(PerShareScaleRule.UnprovenPerShareScale)),
+                (2024, 1470m, nameof(PerShareScaleRule.UnprovenPerShareScale)),
+            ]);
+    }
+
+    // Shares issued are not a weighted average: only the weighted count proves the figure from the report itself.
+    [Theory]
+    [InlineData(EsefPerShareReport.WeightedShares, true)]
+    [InlineData(EsefPerShareReport.SharesIssued, false)]
+    public async Task Extract_ReportsOwnProfitAndShares_CorrectOnlyFromAWeightedCount(
+        string shareTag,
+        bool corrected
+    )
+    {
+        var document = await Seed(
+            2025,
+            new EsefPerShareReport()
+                .PerShare(Eps, 2025, "2,29", scale: 3)
+                .Money(EsefPerShareReport.OwnersProfit, 2025, "141.316", scale: 3)
+                .Shares(shareTag, 2025, "61.685.000")
+                .Build(Lei)
+        );
+
+        await Extract(document);
+
+        (await Stored(document))
+            .Should()
+            .BeEquivalentTo(corrected ? [(2025, 2.29m)] : Array.Empty<(int, decimal)>());
+    }
+
+    [Fact]
+    public async Task Extract_OwnProductAgreesWithTheFigure_StoresItAsFiled()
+    {
+        var document = await Seed(
+            2025,
+            new EsefPerShareReport()
+                .PerShare(Eps, 2025, "2,29", scale: 3)
+                .Money(EsefPerShareReport.OwnersProfit, 2025, "141.316", scale: 6)
+                .Shares(EsefPerShareReport.WeightedShares, 2025, "61.685", scale: 3)
+                .Build(Lei)
+        );
+
+        await Extract(document);
+
+        (await Stored(document)).Should().BeEquivalentTo([(2025, 2290m)]);
+        (await Ledger()).Should().BeEmpty();
+    }
+
+    // A consolidation of a thousand to one makes the later figure right, whether or not its report files a scale.
+    [Theory]
+    [InlineData(3, "1,47")]
+    [InlineData(null, "1.470")]
+    public async Task Extract_SharesConsolidatedBetweenTheReports_NeverDividesTheFigure(
+        int? scale,
+        string text
+    )
+    {
+        var before = await Seed(2024, Right().Build(Lei));
+        var after = await Seed(
+            2025,
+            new EsefPerShareReport().PerShare(Eps, 2024, text, scale).Build(Lei)
+        );
+        DbContext.Add(
+            new StockSplit
+            {
+                EquityIssuerId = _issuer.Id,
+                EffectiveDate = new DateOnly(2025, 2, 5),
+                Numerator = 1,
+                Denominator = 1000,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        await Extract(before);
+        await Extract(after);
+
+        (await Stored(before)).Should().BeEquivalentTo([(2024, 1.47m)]);
+        (await Stored(after))
+            .Should()
+            .BeEquivalentTo(scale == null ? [(2024, 1470m)] : Array.Empty<(int, decimal)>());
+    }
+
+    // Rows stored before facts carried a source are labelled Company Facts; the accession and form still find them.
+    [Theory]
+    [InlineData(FinancialFactSource.CompanyFacts, "2290", "2.29")]
+    [InlineData(FinancialFactSource.FilingXbrl, "2290", "2.29")]
+    // A value that is no longer the one filed was settled elsewhere.
+    [InlineData(FinancialFactSource.FilingXbrl, "7", "7")]
+    public async Task Extract_FigureStoredByAnEarlierRead_ReplacesOnlyTheValueAsFiled(
+        FinancialFactSource source,
+        string stored,
+        string expected
+    )
+    {
+        var right = await Seed(2024, Right().Build(Lei));
+        await Extract(right);
+        var scaled = await Seed(2025, Scaled().Build(Lei));
+        await Store(scaled, 2025, decimal.Parse(stored), source);
+
+        await Extract(scaled);
+
+        (await Stored(scaled)).Should().Contain((2025, decimal.Parse(expected))).And.HaveCount(2);
+    }
+
+    [Fact]
+    public async Task Extract_UnprovenFigureStoredByAnEarlierRead_RemovesIt()
+    {
+        var scaled = await Seed(2025, Scaled().Build(Lei));
+        await Seed(2024, Right().Build(Lei));
+        await StoreConcept();
+        await Store(scaled, 2025, 2290m, FinancialFactSource.CompanyFacts);
+
+        await Extract(scaled);
+
+        (await Stored(scaled)).Should().BeEmpty();
+    }
+
+    // The list leaves out what the worker's own selection would pass over, or it would never empty.
+    [Theory]
+    [InlineData(20, 0, 0, false, true)]
+    [InlineData(XbrlFactExtractionService.PerShareScaleReplayVersion, 0, 0, false, false)]
+    [InlineData(20, Document.MaxXbrlFactsAttempts, 20, false, true)]
+    [InlineData(
+        20,
+        Document.MaxXbrlFactsAttempts,
+        XbrlFactExtractionService.PerShareScaleReplayVersion,
+        false,
+        false
+    )]
+    [InlineData(20, 0, 0, true, false)]
+    public async Task Replay_ReportTheWorkerWouldNotRead_IsNotPicked(
+        int version,
+        int attempts,
+        int attemptVersion,
+        bool archived,
+        bool due
+    )
+    {
+        var right = await Seed(2024, Right().Build(Lei));
+        var report = await Seed(2025, Json(2024, "1470"), XbrlType.JsonXbrl);
+        report.XbrlFactsAttempts = attempts;
+        report.XbrlFactsAttemptVersion = attemptVersion;
+        report.XbrlFactsVersion = version;
+        await StoreConcept();
+        await Store(right, 2024, 1.47m, FinancialFactSource.FilingXbrl);
+        await Store(report, 2024, 1470m, FinancialFactSource.FilingXbrl);
+        if (archived)
+        {
+            DbContext.Add(
+                new SecArchiveDocument
+                {
+                    DocumentId = report.Id,
+                    AccessionNumber = "0000000001-26-000001",
+                    FilerCik = "1",
+                    Form = "20-F",
+                }
+            );
+            await DbContext.SaveChangesAsync();
+        }
+
+        (await Due()).Should().Equal(due ? [report.Id] : []);
+    }
+
+    [Theory]
+    [InlineData("6560000", "6.56", true)]
+    [InlineData("1470", "1.47", true)]
+    [InlineData("1470", "1.80", false)]
+    public async Task Replay_JsonReportAThousandOrAMillionTimesAnother_IsPicked(
+        string value,
+        string other,
+        bool due
+    )
+    {
+        var right = await Seed(2024, Right().Build(Lei));
+        var json = await Seed(2025, Json(2024, value), XbrlType.JsonXbrl);
+        await StoreConcept();
+        await Store(right, 2024, decimal.Parse(other), FinancialFactSource.FilingXbrl);
+        await Store(json, 2024, decimal.Parse(value), FinancialFactSource.FilingXbrl);
+
+        (await Due()).Should().Equal(due ? [json.Id] : []);
+    }
+
+    // The JSON copy of the same report states no scale, so it follows the inline one, in either order.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Extract_JsonCopyOfTheReport_FollowsTheInlineOne(bool jsonFirst)
+    {
+        await Extract(await Seed(2024, Right().Build(Lei)));
+        var inline = await Seed(2025, Scaled().Build(Lei));
+        var json = await Seed(2025, Json(2025, "2290.00"), XbrlType.JsonXbrl);
+
+        foreach (var document in jsonFirst ? [json, inline] : new[] { inline, json })
+            await Extract(document);
+
+        (await Stored(json)).Should().BeEquivalentTo([(2025, 2.29m)]);
+        (await Stored(inline)).Should().BeEquivalentTo([(2025, 2.29m), (2024, 1.47m)]);
+    }
+
+    // A withheld inline figure must not stay published through the JSON copy; the report that proves it lifts both.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Extract_InlineFigureWithheld_WithholdsTheJsonCopyUntilBothAreProven(
+        bool jsonFirst
+    )
+    {
+        var inline = await Seed(2025, Scaled().Build(Lei));
+        var json = await Seed(2025, Json(2024, "1470"), XbrlType.JsonXbrl);
+
+        foreach (var document in jsonFirst ? [json, inline] : new[] { inline, json })
+            await Extract(document);
+
+        (await Stored(inline)).Should().BeEmpty();
+        (await Stored(json)).Should().BeEmpty();
+
+        await Extract(await Seed(2024, Right().Build(Lei)));
+
+        (await Stored(inline)).Should().BeEquivalentTo([(2025, 2.29m), (2024, 1.47m)]);
+        (await Stored(json)).Should().BeEquivalentTo([(2024, 1.47m)]);
+    }
+
+    // The other way round: a report that states the filed value in digits brings both back as filed.
+    [Fact]
+    public async Task Extract_WithheldFigureLaterConfirmed_StoresItAndItsJsonCopyAsFiled()
+    {
+        var inline = await Seed(
+            2025,
+            new EsefPerShareReport().PerShare(Eps, 2024, "2,2905", scale: 3).Build(Lei)
+        );
+        var json = await Seed(2025, Json(2024, "2290.5"), XbrlType.JsonXbrl);
+        await Extract(inline);
+        await Extract(json);
+        (await Stored(json)).Should().BeEmpty();
+
+        await Extract(
+            await Seed(2024, new EsefPerShareReport().PerShare(Eps, 2024, "2.290,5").Build(Lei))
+        );
+
+        (await Stored(inline)).Should().BeEquivalentTo([(2024, 2290.5m)]);
+        (await Stored(json)).Should().BeEquivalentTo([(2024, 2290.5m)]);
+        (await Ledger()).Should().BeEmpty();
+    }
+
+    // A figure already corrected is withheld, with its JSON copy, once another report states it as filed.
+    [Fact]
+    public async Task Extract_CorrectedFigureLaterInConflict_IsWithheldOnTheNextRead()
+    {
+        await Extract(
+            await Seed(2024, new EsefPerShareReport().PerShare(Eps, 2024, "2,2905").Build(Lei))
+        );
+        var inline = await Seed(
+            2025,
+            new EsefPerShareReport().PerShare(Eps, 2024, "2,2905", scale: 3).Build(Lei)
+        );
+        var json = await Seed(2025, Json(2024, "2290.5"), XbrlType.JsonXbrl);
+        await Extract(inline);
+        await Extract(json);
+        (await Stored(inline)).Should().BeEquivalentTo([(2024, 2.2905m)]);
+        await Extract(
+            await Seed(2023, new EsefPerShareReport().PerShare(Eps, 2024, "2.290,5").Build(Lei))
+        );
+
+        await Extract(inline);
+
+        (await Stored(inline)).Should().BeEmpty();
+        (await Stored(json)).Should().BeEmpty();
+    }
+
+    // A JSON report without an inline copy, against a report that states the figure smaller.
+    [Theory]
+    // ASR: 6,560,000 against 6.56 euros.
+    [InlineData("6560000", "6,56", null, null, "6.56")]
+    // At a thousand the two reports must also count the same shares.
+    [InlineData("1470", "1,47", 58_000_000L, "58.000.000", "1.47")]
+    // No count says whether the shares were consolidated in between, and no split is stored: hidden.
+    [InlineData("1470", "1,47", null, null, null)]
+    // The other report prints thousands of euros and leaves the scale out; the JSON figure is right.
+    [InlineData("1.17", "0,00117", null, null, "1.17")]
+    // Nothing contradicts it.
+    [InlineData("1470", "1,60", null, null, "1470")]
+    public async Task Extract_JsonReportWithoutAnInlineCopy_IsJudgedAgainstTheOtherReport(
+        string value,
+        string other,
+        long? shares,
+        string otherShares,
+        string expected
+    )
+    {
+        var report = new EsefPerShareReport().PerShare(Eps, 2024, other);
+        if (otherShares != null)
+            report.Shares(EsefPerShareReport.WeightedShares, 2024, otherShares);
+        await Extract(await Seed(2024, report.Build(Lei)));
+        var json = await Seed(2025, Json(2024, value, shares), XbrlType.JsonXbrl);
+
+        await Extract(json);
+
+        (await Stored(json))
+            .Should()
+            .BeEquivalentTo(
+                expected == null ? Array.Empty<(int, decimal)>() : [(2024, decimal.Parse(expected))]
+            );
+    }
+
+    // Iberpapel's 3,841-style figure stays as filed when it comes alone. The report that contradicts it sends it back.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Extract_FourDigitFigureAnotherReportStatesSmaller_IsCorrectedInEitherOrder(
+        bool groupedFirst
+    )
+    {
+        var grouped = await Seed(
+            2022,
+            new EsefPerShareReport().DotDecimal(Eps, 2022, "1,470").Build(Lei)
+        );
+        var right = await Seed(
+            2023,
+            new EsefPerShareReport().PerShare(Eps, 2022, "1,470").Build(Lei)
+        );
+        foreach (var document in groupedFirst ? [grouped, right] : new[] { right, grouped })
+        {
+            await Extract(document);
+            document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+            await DbContext.SaveChangesAsync();
+        }
+
+        if (groupedFirst)
+        {
+            (await Stored(grouped)).Should().BeEquivalentTo([(2022, 1470m)]);
+            (await ReadVersion(grouped)).Should().Be(0);
+            await Extract(grouped);
+        }
+
+        (await Stored(grouped)).Should().BeEquivalentTo([(2022, 1.47m)]);
+        (await ReadVersion(right)).Should().Be(XbrlFactExtractionService.CurrentVersion);
+    }
+
+    // The worker restarts with every release. Stopped right after it stored the smaller figure, the next read finds
+    // nothing new in this report, so the other one must have been sent back by then.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Extract_WorkerStoppedOnceTheSmallerFigureIsStored_HasSentTheLargerReportBack(
+        bool anEarlierReadStoredIt
+    )
+    {
+        var grouped = await Seed(
+            2022,
+            new EsefPerShareReport().DotDecimal(Eps, 2022, "1,470").Build(Lei)
+        );
+        var right = await Seed(
+            2023,
+            new EsefPerShareReport().DotDecimal(Eps, 2022, "1,47").Build(Lei)
+        );
+        await Extract(grouped);
+        grouped.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        await DbContext.SaveChangesAsync();
+        if (anEarlierReadStoredIt)
+            await Store(right, 2022, 147m, FinancialFactSource.FilingXbrl);
+
+        var stopped = () => Extract(right, new StopAfterStoringAFigure());
+        await stopped.Should().ThrowAsync<OperationCanceledException>();
+
+        (await Stored(right)).Should().BeEquivalentTo([(2022, 1.47m)]);
+        (await ReadVersion(grouped)).Should().Be(0);
+        await Extract(right);
+        await Extract(grouped);
+        (await Stored(grouped)).Should().BeEquivalentTo([(2022, 1.47m)]);
+    }
+
+    // Lets the command that stores or corrects a figure through and stops at the next one.
+    private sealed class StopAfterStoringAFigure : DbCommandInterceptor
+    {
+        private bool _isStored;
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Stop();
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<int> NonQueryExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            _isStored |= result > 0 && command.CommandText.Contains("\"FinancialFact\"");
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Stop();
+            return ValueTask.FromResult(result);
+        }
+
+        private void Stop()
+        {
+            if (_isStored)
+                throw new OperationCanceledException("The worker stops here.");
+        }
+    }
+
+    // A stored consolidation leaves both reports a figure a thousand times the other's. Each would send the other back on
+    // every read if a figure it already stored counted again.
+    [Fact]
+    public async Task Extract_TwoReportsEachAThousandTimesTheOthersFigure_DoNotSendEachOtherBackForEver()
+    {
+        const string dividend = EsefPerShareReport.Dividend;
+        var first = await Seed(
+            2022,
+            new EsefPerShareReport()
+                .DotDecimal(Eps, 2022, "1,470")
+                .PerShare(dividend, 2022, "2,350")
+                .Build(Lei)
+        );
+        var second = await Seed(
+            2023,
+            new EsefPerShareReport()
+                .PerShare(Eps, 2022, "1,470")
+                .DotDecimal(dividend, 2022, "2,350")
+                .Build(Lei)
+        );
+        DbContext.Add(
+            new StockSplit
+            {
+                EquityIssuerId = _issuer.Id,
+                EffectiveDate = new DateOnly(2023, 2, 5),
+                Numerator = 1,
+                Denominator = 1000,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        foreach (var document in new[] { first, second })
+        {
+            await Extract(document);
+            document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+            await DbContext.SaveChangesAsync();
+        }
+        (await ReadVersion(first)).Should().Be(0);
+
+        await Extract(first);
+
+        (await ReadVersion(second)).Should().Be(XbrlFactExtractionService.CurrentVersion);
+        (await Ledger()).Should().BeEmpty();
+    }
+
+    // The unit decides which lines are judged: a dividend paid and a discontinued operation's EPS are per share too.
+    [Theory]
+    [InlineData("DividendsPaidOrdinarySharesPerShare")]
+    [InlineData("BasicEarningsLossPerShareFromDiscontinuedOperations")]
+    public async Task Extract_AnyLineInMoneyPerShare_IsJudged(string tag)
+    {
+        var scaled = await Seed(
+            2025,
+            new EsefPerShareReport().PerShare(tag, 2024, "24,00", scale: 6).Build(Lei)
+        );
+        await Extract(scaled);
+        (await Stored(scaled, tag)).Should().BeEmpty();
+
+        await Extract(
+            await Seed(2024, new EsefPerShareReport().PerShare(tag, 2024, "24,00").Build(Lei))
+        );
+
+        (await Stored(scaled, tag)).Should().BeEquivalentTo([(2024, 24m)]);
+    }
+
+    // An earlier read made 123,456 of a text that fits its format in no single way. The report gives no fact for it
+    // now, so the row goes, unless another copy of the figure in the report was read.
+    [Theory]
+    [InlineData(false, "123456", false)]
+    [InlineData(true, "123456", true)]
+    // Not what that read made of the text.
+    [InlineData(false, "1234.56", true)]
+    public async Task Extract_StoredFigureWhoseTextIsNowRefused_IsWithdrawn(
+        bool otherCopy,
+        string stored,
+        bool kept
+    )
+    {
+        var page = new EsefPerShareReport().DotDecimal(Eps, 2025, "1,234,56");
+        if (otherCopy)
+            page.DotDecimal(Eps, 2025, "123,456");
+        var report = await Seed(2025, page.Build(Lei));
+        await StoreConcept();
+        await Store(report, 2025, decimal.Parse(stored), FinancialFactSource.CompanyFacts);
+
+        await Extract(report);
+        // Neither ledger gate restores it.
+        await Extract(
+            await Seed(
+                2024,
+                Right().Money(EsefPerShareReport.OwnersProfit, 2024, "90.000", scale: 3).Build(Lei)
+            )
+        );
+
+        (await Stored(report))
+            .Should()
+            .BeEquivalentTo(kept ? [(2025, decimal.Parse(stored))] : Array.Empty<(int, decimal)>());
+        (await Ledger())
+            .Should()
+            .BeEquivalentTo(
+                kept
+                    ? Array.Empty<(int, decimal, string)>()
+                    : [(2025, 123456m, nameof(UnreadableFigureRule.UnreadableFigure))]
+            );
+    }
+
+    // The balance-sheet gate shares the ledger and restores what its own rules no longer refuse.
+    [Fact]
+    public async Task Extract_AnotherReportOfTheIssuer_DoesNotRestoreAWithheldFigure()
+    {
+        var scaled = await Seed(2025, Scaled().Build(Lei));
+        await Extract(scaled);
+        var other = await Seed(
+            2023,
+            new EsefPerShareReport()
+                .PerShare(Eps, 2023, "1,10")
+                .Money(EsefPerShareReport.OwnersProfit, 2023, "90.000", scale: 3)
+                .Build(Lei)
+        );
+
+        await Extract(other);
+
+        (await Stored(scaled)).Should().BeEmpty();
+        (await Ledger()).Should().HaveCount(2);
+    }
+
+    // LU-VE's FY2025 report files both years with a scale of 3; its FY2024 report states 1.55, so 2024 is proven and
+    // 2025, which no other report states, follows as the same line filed the same way.
+    [Fact]
+    public async Task Extract_LuVe2025_CorrectsBothYearsFromTheOneItsPriorReportStates()
+    {
+        const string lei = "815600E90F75EE920594";
+        var prior = await Seed(
+            2024,
+            new EsefPerShareReport().PerShare(Eps, 2024, "1,55").Build(lei),
+            lei: lei
+        );
+        await Extract(prior);
+        var report = await Seed(2025, await Excerpt("luve-2025-per-share-excerpt.xhtml"), lei: lei);
+
+        await Extract(report);
+
+        (await Stored(report)).Should().BeEquivalentTo([(2025, 1.72m), (2024, 1.55m)]);
+        // Nothing proves the diluted line, which the prior report here does not state.
+        (await Stored(report, EsefPerShareReport.DilutedEps))
+            .Should()
+            .BeEmpty();
+    }
+
+    // GVS's FY2021 report prints its EPS in thousands of euros, 0,00039 with a scale of 3: right as filed.
+    [Fact]
+    public async Task Extract_Gvs2021_KeepsAFigurePrintedInTheScaleItIsFiledWith()
+    {
+        var report = await Seed(
+            2021,
+            await Excerpt("gvs-2021-per-share-excerpt.xhtml"),
+            lei: "81560013EACB40B52D17"
+        );
+
+        await Extract(report);
+
+        (await Stored(report)).Should().BeEquivalentTo([(2021, 0.39m), (2020, 0.57m)]);
+        (await Stored(report, EsefPerShareReport.DilutedEps))
+            .Should()
+            .BeEquivalentTo([(2021, 0.39m), (2020, 0.56m)]);
+        (await Ledger()).Should().BeEmpty();
+    }
+
+    // Maurel & Prom prints its EPS in thousands of dollars (0,00117). Its xBRL-JSON copy states the right 1.17 and no
+    // scale, and stays as filed even beside a report that leaves the scale out.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Extract_MaurelProm2024Json_KeepsTheRightFigures(bool besideUnscaledReport)
+    {
+        const string lei = "969500ZTYI9C1C594X25";
+        if (besideUnscaledReport)
+            await Extract(
+                await Seed(
+                    2023,
+                    new EsefPerShareReport()
+                        .PerShare(Eps, 2024, "0,00117")
+                        .PerShare(Eps, 2023, "0,00106")
+                        .Build(lei, "USD"),
+                    lei: lei
+                )
+            );
+        var json = await Seed(
+            2024,
+            await Excerpt("maurel-prom-2024-per-share-excerpt.json"),
+            XbrlType.JsonXbrl,
+            lei
+        );
+
+        await Extract(json);
+
+        (await Stored(json)).Should().BeEquivalentTo([(2024, 1.17m), (2023, 1.06m)]);
+        (await Ledger()).Should().BeEmpty();
+    }
+
+    // Martela's FY2020 report files 1,16 as dot-decimal; the read before this one stored 116.
+    [Fact]
+    public async Task Extract_Martela2020_ReplacesTheWholeNumberAnEarlierReadStored()
+    {
+        var report = await Seed(
+            2020,
+            await Excerpt("martela-2020-per-share-excerpt.xhtml"),
+            lei: "743700M4EIEVD61PNN55"
+        );
+        await StoreConcept();
+        await Store(report, 2020, -116m, FinancialFactSource.CompanyFacts);
+
+        await Extract(report);
+
+        (await Stored(report)).Should().BeEquivalentTo([(2020, -1.16m), (2019, -0.61m)]);
+        (await Facts(report)).Should().OnlyContain(fact => fact.Decimals == 2);
+        (await Stored(report, EsefPerShareReport.OwnersProfit))
+            .Should()
+            .BeEquivalentTo([(2020, -4_806_000m), (2019, -2_541_000m)]);
+        (await Ledger()).Should().BeEmpty();
+    }
+
+    // BioArctic's FY2024 report has both faults: 2,60 as dot-decimal with a scale of 3 was stored as 260,000. The
+    // separator has one reading; the scale waits for a report that states the figure.
+    [Fact]
+    public async Task Extract_BioArctic2024_WithholdsItUntilAnotherReportProvesTheScale()
+    {
+        const string eps = "BasicEarningsLossPerShareFromContinuingOperations";
+        var report = await Seed(
+            2024,
+            await Excerpt("bioarctic-2024-per-share-excerpt.xhtml"),
+            lei: "549300Y0OI2WVUNHLC33"
+        );
+        await StoreConcept(eps);
+        await Store(report, 2023, 260_000m, FinancialFactSource.CompanyFacts, eps, "SEK/shares");
+
+        await Extract(report);
+
+        (await Stored(report, eps)).Should().BeEmpty();
+
+        await Extract(
+            await Seed(
+                2023,
+                new EsefPerShareReport()
+                    .PerShare(eps, 2023, "2,60")
+                    .Build("549300Y0OI2WVUNHLC33", "SEK")
+            )
+        );
+
+        (await Stored(report, eps)).Should().BeEquivalentTo([(2024, -2.00m), (2023, 2.60m)]);
+    }
+
+    // The English edition of Revenio's FY2022 report files 0,818 as dot-decimal; the Finnish one files it right.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Extract_Revenio2022_TheOtherLanguageProvesTheFigure(bool englishFirst)
+    {
+        const string lei = "743700I27E0FWSXLKK04";
+        var english = await Seed(
+            2022,
+            await Excerpt("revenio-2022-en-per-share-excerpt.xhtml"),
+            lei: lei
+        );
+        var finnish = await Seed(
+            2022,
+            await Excerpt("revenio-2022-fi-per-share-excerpt.xhtml"),
+            lei: lei,
+            edition: 1
+        );
+
+        foreach (var document in englishFirst ? [english, finnish] : new[] { finnish, english })
+            await Extract(document);
+
+        (await Stored(english)).Should().BeEquivalentTo([(2022, 0.818m), (2021, 0.652m)]);
+        (await Stored(finnish)).Should().BeEquivalentTo([(2022, 0.818m), (2021, 0.652m)]);
+    }
+
+    private static Task<string> Excerpt(string name) =>
+        System.IO.File.ReadAllTextAsync(
+            Path.Combine(AppContext.BaseDirectory, "TestAssets", "Esef", name)
+        );
+
+    private async Task Extract(Document document, IInterceptor interceptor = null)
+    {
+        await using var context = Fixture.CreateDbContext(options =>
+        {
+            if (interceptor != null)
+                options.AddInterceptors(interceptor);
+        });
+        var scopeFactory = ServiceScopeSubstitute.Create(
+            (typeof(EquiblesFinancialDbContext), context),
+            (typeof(FinancialConceptRepository), new FinancialConceptRepository(context)),
+            (typeof(EquityListingRepository), new EquityListingRepository(context))
+        );
+        var fileManager = Substitute.For<IFileManager>();
+        fileManager.GetContent(Arg.Any<File>()).Returns(ci => ((File)ci[0]).FileContent.Bytes);
+        var service = new XbrlFactExtractionService(
+            scopeFactory,
+            new InlineXbrlParser(),
+            new StandaloneXbrlParser(),
+            fileManager,
+            NullLogger<XbrlFactExtractionService>()
+        );
+        await service.Extract(document, CancellationToken.None);
+    }
+
+    private async Task<Document> Seed(
+        int year,
+        string envelope,
+        XbrlType type = XbrlType.InlineIxbrl,
+        string lei = Lei,
+        int edition = 0
+    )
+    {
+        _issuer ??= new EquityIssuer
+        {
+            Name = "Example Industries",
+            LegalEntityIdentifier = lei,
+            FiscalYearEndMonth = 12,
+            FiscalYearEndDay = 31,
+        };
+        var compressed = GzipCompressor.Compress(System.Text.Encoding.UTF8.GetBytes(envelope));
+        var document = new Document
+        {
+            Issuer = _issuer,
+            Content = StoredFile("report", [0x20]),
+            DocumentType = DocumentType.EsefAnnualReport,
+            ReportingForDate = new DateOnly(year, 12, 31),
+            ReportingDate = new DateOnly(year + 1, 3, 31),
+            AccessionNumber =
+                type == XbrlType.JsonXbrl
+                    ? $"{year:D4}{new string('a', 28)}"
+                    : $"{lei}-{year}1231-{edition}",
+            XbrlStatus = XbrlCaptureStatus.Captured,
+            XbrlType = type,
+            XbrlContent = StoredFile("xbrl", compressed),
+            XbrlUncompressedSize = envelope.Length,
+        };
+        DbContext.Add(document);
+        await DbContext.SaveChangesAsync();
+        return document;
+    }
+
+    private static File StoredFile(string name, byte[] bytes) =>
+        new()
+        {
+            Name = name,
+            Extension = "gz",
+            ContentType = "application/gzip",
+            Size = bytes.Length,
+            FileContent = new Equibles.Media.Data.Models.FileContent { Bytes = bytes },
+        };
+
+    private Task<List<Guid>> Due() =>
+        PerShareScaleReplay.Due(
+            DbContext,
+            new DocumentRepository(DbContext).GetLiveDocuments(),
+            CancellationToken.None
+        );
+
+    private Task<int> ReadVersion(Document document) =>
+        DbContext
+            .Set<Document>()
+            .Where(d => d.Id == document.Id)
+            .Select(d => d.XbrlFactsVersion)
+            .SingleAsync();
+
+    private static string Json(int year, string value, long? shares = null)
+    {
+        var count =
+            shares == null
+                ? ""
+                : $$"""
+                    ,
+                    "f2": {
+                      "value": "{{shares}}",
+                      "decimals": 0,
+                      "dimensions": {
+                        "concept": "ifrs-full:{{EsefPerShareReport.WeightedShares}}",
+                        "entity": "scheme:{{Lei}}",
+                        "period": "{{year}}-01-01T00:00:00/{{year + 1}}-01-01T00:00:00",
+                        "unit": "xbrli:shares"
+                      }
+                    }
+                    """;
+        return $$"""
+            {
+              "documentInfo": {
+                "documentType": "https://xbrl.org/2021/xbrl-json",
+                "taxonomy": ["https://xbrl.ifrs.org/taxonomy/2024-03-27/full_ifrs_entry_point.xsd"],
+                "namespaces": {
+                  "ifrs-full": "https://xbrl.ifrs.org/taxonomy/2024-03-27/ifrs-full",
+                  "iso4217": "http://www.xbrl.org/2003/iso4217",
+                  "scheme": "http://standards.iso.org/iso/17442",
+                  "xbrl": "https://xbrl.org/2021",
+                  "xbrli": "http://www.xbrl.org/2003/instance"
+                }
+              },
+              "facts": {
+                "f1": {
+                  "value": "{{value}}",
+                  "decimals": 0,
+                  "dimensions": {
+                    "concept": "ifrs-full:{{Eps}}",
+                    "entity": "scheme:{{Lei}}",
+                    "period": "{{year}}-01-01T00:00:00/{{year + 1}}-01-01T00:00:00",
+                    "unit": "iso4217:EUR/xbrli:shares"
+                  }
+                }{{count}}
+              }
+            }
+            """;
+    }
+
+    private async Task StoreConcept(string tag = Eps)
+    {
+        DbContext.Add(new FinancialConcept { Taxonomy = FactTaxonomy.IfrsFull, Tag = tag });
+        await DbContext.SaveChangesAsync();
+    }
+
+    private async Task Store(
+        Document document,
+        int year,
+        decimal value,
+        FinancialFactSource source,
+        string tag = Eps,
+        string unit = "EUR/shares"
+    )
+    {
+        var concept = await DbContext.Set<FinancialConcept>().SingleAsync(c => c.Tag == tag);
+        DbContext.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = _issuer.Id,
+                FinancialConceptId = concept.Id,
+                DocumentId = document.Id,
+                Unit = unit,
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = new DateOnly(year, 1, 1),
+                PeriodEnd = new DateOnly(year, 12, 31),
+                Value = value,
+                Decimals = 0,
+                FiscalYear = year,
+                FiscalPeriod = SecFiscalPeriod.FullYear,
+                Form = document.DocumentType,
+                FiledDate = document.ReportingDate,
+                AccessionNumber = document.AccessionNumber,
+                DimensionsKey = "",
+                Source = source,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+    }
+
+    private Task<List<FinancialFact>> Facts(Document document, string tag = Eps) =>
+        DbContext
+            .Set<FinancialFact>()
+            .AsNoTracking()
+            .Where(fact =>
+                fact.AccessionNumber == document.AccessionNumber && fact.FinancialConcept.Tag == tag
+            )
+            .ToListAsync();
+
+    private async Task<List<(int, decimal)>> Stored(Document document, string tag = Eps) =>
+        (await Facts(document, tag)).Select(fact => (fact.PeriodEnd.Year, fact.Value)).ToList();
+
+    private async Task<List<(int, decimal, string)>> Ledger() =>
+        (await DbContext.Set<FinancialFactRefusal>().AsNoTracking().ToListAsync())
+            .Select(row => (row.PeriodEnd.Year, row.Value, row.Rule))
+            .ToList();
+}

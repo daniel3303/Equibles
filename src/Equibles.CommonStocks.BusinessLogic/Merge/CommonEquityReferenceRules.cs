@@ -150,6 +150,9 @@ public static class CommonEquityReferenceRules
         // When the sweep last looked at an issuer; the survivor is looked at again within a day.
         new("RestatedRevenueCheck") { DropRetired = true },
         new("HoldingsCusipRescan"),
+        // The company a replaced line's claim was proved for, held without a foreign key: the claim answers only while its
+        // successor listing belongs to that company, so it follows both.
+        new("EquityListingSuccession"),
         // A subcontract pair names its prime and its subcontractor without foreign keys, as a party names the company
         // it resolved to; each follows its company.
         new("GovernmentSubcontract"),
