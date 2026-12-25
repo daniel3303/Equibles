@@ -681,7 +681,7 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
         if (besideUnscaledReport)
             await Extract(
                 await Seed(
-                    2023,
+                    2025,
                     new EsefPerShareReport()
                         .PerShare(Eps, 2024, "0,00117")
                         .PerShare(Eps, 2023, "0,00106")
