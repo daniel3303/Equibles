@@ -43,7 +43,7 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
-      Include="../Equibles.UnitTests/Fred/Fixtures/ecb-exr-*.json"
+      Include="../Equibles.UnitTests/Fred/Fixtures/ecb-*.json"
       Link="Fred/Fixtures/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />

@@ -1,10 +1,15 @@
+using Equibles.Errors.BusinessLogic;
 using Equibles.Fred.HostedService;
+using Equibles.Fred.HostedService.Configuration;
+using Equibles.Fred.HostedService.Ecb;
 using Equibles.Fred.HostedService.Extensions;
 using Equibles.Fred.HostedService.Services;
 using Equibles.Fred.HostedService.UsSchedules;
+using Equibles.Integrations.Fred.Configuration;
 using Equibles.Integrations.Fred.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using NSubstitute;
 
 namespace Equibles.UnitTests.Fred;
 
@@ -143,5 +148,42 @@ public class FredServiceCollectionExtensionsTests
                 d => d.ImplementationType == typeof(FredScraperWorker),
                 "AddHostedService<FredScraperWorker>() must register the worker as IHostedService so the FRED macroeconomic series fetch runs at startup"
             );
+    }
+
+    [Fact]
+    public void AddFredWorker_RegistersEcbInterestRateImporterWorkerAndHttpClientWithoutFredApiKey()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHttpClient();
+        services.Configure<FredScraperOptions>(_ => { });
+        services.Configure<FredOptions>(_ => { });
+        services.AddSingleton(
+            Substitute.For<ErrorReporter>(
+                Substitute.For<IServiceScopeFactory>(),
+                Substitute.For<Microsoft.Extensions.Logging.ILogger<ErrorReporter>>()
+            )
+        );
+
+        services.AddFredWorker();
+
+        services.Should().Contain(d => d.ServiceType == typeof(EcbInterestRateImportService));
+        services
+            .Where(d => d.ServiceType == typeof(IHostedService))
+            .Select(d => d.ImplementationType)
+            .Should()
+            .Contain([typeof(EcbExchangeRateWorker), typeof(EcbInterestRateWorker)]);
+
+        using var provider = services.BuildServiceProvider(validateScopes: true);
+        using var scope = provider.CreateScope();
+        scope.ServiceProvider.GetRequiredService<IFredClient>().IsConfigured.Should().BeFalse();
+        scope
+            .ServiceProvider.GetRequiredService<EcbInterestRateImportService>()
+            .Should()
+            .NotBeNull();
+        var httpFactory = provider.GetRequiredService<IHttpClientFactory>();
+        var client = httpFactory.CreateClient(EcbDataPortal.ClientName);
+        client.Timeout.Should().Be(TimeSpan.FromMinutes(2));
+        client.DefaultRequestHeaders.UserAgent.ToString().Should().Contain("Equibles/1.0");
     }
 }
