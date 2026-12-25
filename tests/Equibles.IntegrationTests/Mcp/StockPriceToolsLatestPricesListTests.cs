@@ -130,8 +130,10 @@ public class StockPriceToolsLatestPricesListTests(ParadeDbFixture fixture)
     [Fact]
     public async Task GetLatestClosingPrices_MixedList_GivesEachTickerTheRowItGetsAlone()
     {
+        // The 2025-12-17 close is a day before its own year, and inside the year of the stock that stopped trading.
         Bars(
             Company("PLAN").Presentation.Listing,
+            (new DateOnly(2025, 12, 17), 900m),
             (YearAgo, 90m),
             (new DateOnly(2026, 3, 2), 140m),
             (Before, 100m),
@@ -174,7 +176,7 @@ public class StockPriceToolsLatestPricesListTests(ParadeDbFixture fixture)
         }
         var paris = Venue("AIRV", "XPAR", "FR", "EUR").Presentation.Listing;
         Bars(paris, (YearAgo, 150m), (new DateOnly(2026, 12, 16), 200m), (Newest, 202m));
-        DbContext.Add(Bar(paris, Before, 200m, volume: 0));
+        DbContext.Add(Bar(paris, Before, 210m, volume: 0));
         Bars(
             Venue("LNDN", "XLON", "GB", "GBP").Presentation.Listing,
             (YearAgo, 9m),
@@ -223,6 +225,9 @@ public class StockPriceToolsLatestPricesListTests(ParadeDbFixture fixture)
         Rows(list).Should().HaveCount(asked.Length).And.Equal(alone.SelectMany(Rows));
         list.Should()
             .Contain(
+                "| PLAN | 2026-12-18 | 101.00 | +1.00 | +1.00% | 1,000,000 | 140.00 | 90.00 | -27.86% | +12.22% | 2026-03-02 | 2025-12-18 |"
+            )
+            .And.Contain(
                 "| OLDY | 2025-03-04 | 20.00 | +1.00 | +5.26% | 1,000,000 | 40.00 | 15.00 | -50.00% | +33.33% | 2024-06-03 | 2024-09-03 |"
             )
             .And.Contain(
@@ -230,6 +235,9 @@ public class StockPriceToolsLatestPricesListTests(ParadeDbFixture fixture)
             )
             .And.Contain("| SPLT | 2026-12-18 | 52.00 | +2.00 | +4.00% | 1,000,000 | 60.00\\*")
             .And.Contain("| CERT | 2026-12-18 | 52.00 | +2.00 | +4.00% | 1,000,000 | 70.00 |")
+            .And.Contain(
+                "| XPAR:AIRV | 2026-12-18 | 202.00 | — | — | 1,000,000 | 202.00 | 150.00 |"
+            )
             .And.Contain("| HALT | 2026-12-17 | 7.00 |")
             .And.Contain("LNDN → XLON:LNDN (LNDN abroad)")
             .And.Contain("OLDT → NEWT (NEWT Inc)")

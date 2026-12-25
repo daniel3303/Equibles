@@ -254,14 +254,9 @@ public static class CommonStockRepositoryExtensions
         foreach (var (ticker, typed, dashed) in asked)
         {
             var claimants = claims[typed].ToList();
+            // Which spelling of a dotted ticker wins depends on the kind of each claim, so the claims of both count.
             if (dashed != typed)
-            {
-                // Which spelling wins depends on the kind of each claim, so a ticker claimed in both is not settled.
-                var dashClaimants = claims[dashed].ToList();
-                if (claimants.Count > 0 && dashClaimants.Count > 0)
-                    continue;
-                claimants.AddRange(dashClaimants);
-            }
+                claimants.AddRange(claims[dashed]);
             if (claimants.Count != 1)
                 continue;
 

@@ -103,7 +103,7 @@ public class CommonStockRepositoryExtensionsResolveByTickersTests : IDisposable
         switch (reason)
         {
             case "two companies claim it":
-                EquityIssuerSeed.SetReferenceTickers(first, ["SAME"]);
+                EquityIssuerSeed.SetSecondaryTickers(first, ["SAME"]);
                 EquityIssuerSeed.SetSecondaryTickers(second, ["SAME"]);
                 break;
             case "the other company's main line carries no flag":
