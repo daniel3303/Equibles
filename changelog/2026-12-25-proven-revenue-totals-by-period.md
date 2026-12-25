@@ -1,0 +1,3 @@
+### Changed
+
+- A proven revenue total is now judged period by period. A year keeps its total when its own annual report or any later one proves it, and one restated or badly tagged quarter no longer sends the whole year back to the part. A quarter shows the total a filing proves. A figure its filing's own costs and income contradict is no longer shown: another filed figure for that quarter takes its place, or the quarter is left out. Any other quarter stays as filed. No growth rate is shown between a proven total and a figure that only carries the total's tag. A fourth quarter can disappear where the year is a proven total and one of its quarters is not.

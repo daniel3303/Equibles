@@ -10,37 +10,25 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 public sealed class ComparableRevenueTotals : RevenueTotals
 {
     /// <summary>No proven total: every comparison is allowed.</summary>
-    public static new readonly ComparableRevenueTotals None = new(
-        [],
-        new HashSet<RevenueFigure>(),
-        new HashSet<RevenueFigure>()
-    );
+    public static new readonly ComparableRevenueTotals None = new([], new HashSet<RevenueFigure>());
 
     private readonly IReadOnlySet<RevenueFigure> _standing;
-    private readonly IReadOnlySet<RevenueFigure> _restated;
 
     /// <summary>A verdict over the proven totals and the figures that stand on their own.</summary>
     /// <param name="claims">The proven totals to read.</param>
     /// <param name="standing">The figures under a part's tag that are a total in their own filing.</param>
-    /// <param name="restated">The figures under a part's tag that only another filing shows to be a total.</param>
+    /// <param name="replaced">As <see cref="RevenueTotals"/> takes it.</param>
+    /// <param name="withheld">As <see cref="RevenueTotals"/> takes it.</param>
     public ComparableRevenueTotals(
         IEnumerable<RevenueTotalClaim> claims,
         IReadOnlySet<RevenueFigure> standing,
-        IReadOnlySet<RevenueFigure> restated
+        IReadOnlyDictionary<RevenueFigure, (Guid Place, FinancialFact Total)> replaced = null,
+        IReadOnlySet<RevenueFigure> withheld = null
     )
-        : base(claims)
-    {
-        _standing = standing;
-        _restated = restated;
-    }
+        : base(claims, replaced, withheld) => _standing = standing;
 
-    /// <summary>
-    /// The same verdict for the as-originally-reported reading, where what another filing states is no
-    /// evidence. A reading cut off at a day needs no such step: load the verdict from the filings known
-    /// by then.
-    /// </summary>
-    public ComparableRevenueTotals AsOriginallyReported() =>
-        new(Claims, _standing, new HashSet<RevenueFigure>());
+    /// <inheritdoc cref="RevenueTotals.AsOriginallyReported"/>
+    public new ComparableRevenueTotals AsOriginallyReported() => new(Claims, _standing);
 
     /// <summary>
     /// Whether the revenue figures of one result may be set against each other or added up. False where
@@ -65,8 +53,7 @@ public sealed class ComparableRevenueTotals : RevenueTotals
             return true;
 
         var read = figures.ToList();
-        var parts = read.Where(figure => !_standing.Contains(figure) && !_restated.Contains(figure))
-            .ToList();
+        var parts = read.Where(figure => !_standing.Contains(figure)).ToList();
         return !read.Any(figure =>
             ClaimOf(figure.Filing) is { } claim
             && claim.TotalConceptId == figure.ConceptId
