@@ -709,6 +709,8 @@ public static partial class RevenueBreakdownCore
             false,
             revenue.JoinedNames
         );
+        var revenueByCell = ReportedRowsByCell(reportedRevenue, revenue);
+        var incomeByCell = ReportedRowsByCell(reportedIncome, income);
         var incomeByMember = income
             .Members.GroupBy(m => XbrlMemberNames.Fold(m.Member), StringComparer.Ordinal)
             .ToDictionary(
@@ -759,6 +761,16 @@ public static partial class RevenueBreakdownCore
                         i,
                         incomeMember,
                         incomeIndex
+                    )
+                    && !OlderFilingDisagrees(
+                        MarginLeg.At(revenueMember, i),
+                        MarginLeg.At(incomeMember, incomeIndex),
+                        revenueByCell[
+                            (member, revenueMember.PeriodStartAt(i), revenue.PeriodEnds[i])
+                        ],
+                        incomeByCell[
+                            (member, revenueMember.PeriodStartAt(i), revenue.PeriodEnds[i])
+                        ]
                     )
                 )
                 {

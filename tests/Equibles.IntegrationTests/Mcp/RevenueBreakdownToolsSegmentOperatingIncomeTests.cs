@@ -291,7 +291,8 @@ public class RevenueBreakdownToolsSegmentOperatingIncomeTests : ParadeDbMcpTestB
             [(SegmentAxis, "nvda:SingaporeMember")]
         );
         // Amendment restates Compute alone. Its $11B cannot reconcile to the $30B consolidated
-        // figure, proving that this is not a complete re-disaggregation.
+        // figure, proving that this is not a complete re-disaggregation. Its margin stays blank: the
+        // original filing's own $10B over the same revenue is 28.6%, not 31.4%.
         AddFact(
             stock,
             operatingIncome,

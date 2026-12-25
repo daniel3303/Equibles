@@ -652,7 +652,9 @@ public class RevenueBreakdownTools
                 "_Derived as segment operating income ÷ revenue × 100 only where the member and exact "
                     + "period match and revenue is positive; a renamed member is shown under its newest "
                     + "filed name, and income filed under the older name is matched there "
-                    + "unless it conflicts; missing cells are not estimated._"
+                    + "unless it conflicts; a margin is left blank when its two amounts come from filings "
+                    + "of different dates and the older filing's own amounts give a margin a point or "
+                    + "more away; missing cells are not estimated._"
             );
         }
     }
