@@ -1,4 +1,5 @@
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 
 namespace Equibles.Sec.FinancialFacts.Data.Statements;
@@ -45,6 +46,9 @@ public static class FlowFactRows
     /// <param name="filedFacts">
     /// The alias's rows as filed: one that a proven total stands for still shows that its year was restated.
     /// </param>
+    /// <param name="firstFiled">
+    /// As <see cref="FourthQuarterProof.Read"/> takes it; given, a fourth quarter a release contradicts is left out too.
+    /// </param>
     /// <param name="operatingCashFlow">
     /// Whether the alias is operating cash flow, whose second quarter is withheld, before a fourth is worked out,
     /// where its filing repeats the half-year there (<see cref="OperatingCashFlowQuarterEvidence"/>).
@@ -56,7 +60,7 @@ public static class FlowFactRows
         ComparableRevenueTotals revenueTotals,
         IReadOnlyCollection<FinancialFact> filedFacts,
         HashSet<FinancialFact> derived,
-        bool asFirstFiled,
+        FirstFiledReleaseChecks firstFiled,
         bool operatingCashFlow = false
     )
     {
@@ -79,15 +83,30 @@ public static class FlowFactRows
         derived.UnionWith(withQuarters.Where(f => !filed.Contains(f)));
         var picked = Pick(withQuarters, conceptPriority, false, null);
         var shown = new HashSet<FinancialFact>(picked, ReferenceEqualityComparer.Instance);
+        // The figures another one stands for still show that a year was restated, to the reading without the checks
+        // as well: that one has to be the figure shown today.
+        var removed = revenueTotals.RemovedFrom(filedFacts);
         var withFourth = DerivedFourthQuarter.Append(
             picked,
             nonNegative,
             withQuarters,
             revenueTotals,
-            asFirstFiled,
-            removed: revenueTotals.RemovedFrom(filedFacts)
+            firstFiled?.Beside(
+                DerivedFourthQuarter.Append(
+                    picked,
+                    nonNegative,
+                    withQuarters,
+                    revenueTotals,
+                    removed: removed
+                )
+            ),
+            removed: removed
         );
         derived.UnionWith(withFourth.Where(f => !shown.Contains(f)));
-        return withFourth;
+        return firstFiled == null
+            ? withFourth
+            : withFourth.FindAll(row =>
+                row.FiscalPeriod != SecFiscalPeriod.Q4 || !firstFiled.Contradicts(row)
+            );
     }
 }

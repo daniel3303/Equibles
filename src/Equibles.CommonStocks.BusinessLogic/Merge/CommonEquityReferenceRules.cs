@@ -147,6 +147,8 @@ public static class CommonEquityReferenceRules
         new("CusipHandoverVerdict") { DropRetired = true },
         // Candidates are found again from what the survivor holds; the evidence about a number names no issuer.
         new("CusipHandoverCandidate") { DropRetired = true },
+        // When the sweep last looked at an issuer; the survivor is looked at again within a day.
+        new("RestatedRevenueCheck") { DropRetired = true },
         new("HoldingsCusipRescan"),
         // The company a replaced line's claim was proved for, held without a foreign key: the claim answers only while its
         // successor listing belongs to that company, so it follows both.

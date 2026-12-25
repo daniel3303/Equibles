@@ -20,9 +20,9 @@ public static class DerivedFourthQuarter
     /// the rows were picked from, every version and fiscal stamp included. Without it the picked rows
     /// alone must prove the remainder. <paramref name="totals"/> refuses a remainder between a proven
     /// revenue total and a part of it (<see cref="ComparableRevenueTotals.Comparable(IEnumerable{FinancialFact})"/>).
-    /// <paramref name="asFirstFiled"/> reads the quarter of a year restated without its quarters as first
-    /// filed, marked <see cref="FinancialFact.AsFirstFiled"/>; that one adds up with the three quarters to
-    /// the year first filed, not to the one shown. <paramref name="laterReports"/> is as
+    /// <paramref name="firstFiled"/> reads the quarter of a year restated without its quarters as first
+    /// filed, marked <see cref="FinancialFact.AsFirstFiled"/>, where the company's release allows it; that one
+    /// adds up with the three quarters to the year first filed, not to the one shown. <paramref name="laterReports"/> is as
     /// <see cref="FourthQuarterProof.Read"/> takes it, and so is <paramref name="removed"/>.
     /// </summary>
     public static List<FinancialFact> Append(
@@ -30,7 +30,7 @@ public static class DerivedFourthQuarter
         bool rejectNegative,
         IReadOnlyCollection<FinancialFact> stated = null,
         ComparableRevenueTotals totals = null,
-        bool asFirstFiled = false,
+        FirstFiledReleaseChecks firstFiled = null,
         IReadOnlyCollection<FinancialFact> laterReports = null,
         IReadOnlyCollection<FinancialFact> removed = null
     )
@@ -62,7 +62,7 @@ public static class DerivedFourthQuarter
                 year,
                 rows,
                 (stated ?? []).Concat(rows).Append(year),
-                asFirstFiled,
+                firstFiled,
                 laterReports,
                 removed
             );

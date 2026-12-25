@@ -51,10 +51,7 @@ public partial class HybridChunkSearcher
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
-            _logger.LogWarning(
-                exception,
-                "Searching a document in memory failed or timed out; searching the index"
-            );
+            LogFailed(exception);
             return null;
         }
 
@@ -84,17 +81,28 @@ public partial class HybridChunkSearcher
                 )
                 : [];
         var byId = passages.ToDictionary(passage => passage.Id);
+        // The document was cut into new passages since they were read above.
+        if (vectorIds.Exists(id => !byId.ContainsKey(id)))
+            return null;
         var fused = RrfFusion
             .Fuse([keyword.Select(passage => passage.Id).ToList(), vectorIds], _options.RrfK)
-            .Where(byId.ContainsKey)
             .Select(id => byId[id]);
         var chosen = ApplyPoolControls(fused, null, null, 0)
             .Take(maxResults)
             .Select(passage => passage.Id)
             .ToList();
 
-        var results = await MaterializeInOrder(chosen, [], cancellationToken);
-        // The document was cut into new passages since they were read above.
+        List<Chunk> results;
+        try
+        {
+            results = await MaterializeInOrder(chosen, [], cancellationToken);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            LogFailed(exception);
+            return null;
+        }
+        // The same, found only here because no vector named a new passage.
         if (results.Count < chosen.Count)
             return null;
 
@@ -133,6 +141,12 @@ public partial class HybridChunkSearcher
             })
             .ToListAsync(deadline.Token);
     }
+
+    private void LogFailed(Exception exception) =>
+        _logger.LogWarning(
+            exception,
+            "Searching a document in memory failed or timed out; searching the index"
+        );
 
     private void LogLeftToTheIndex(string reason) =>
         _logger.LogInformation("Document search left to the index because of {Reason}", reason);

@@ -272,6 +272,43 @@ public class AnchoredStandInFactsDebtDropsTests
         asOf.Should().Equal(await Loaded(new FinancialFactRepository(db)));
     }
 
+    // One filing stored under a company and its subsidiary, which tags the same figures. JELD-WEN's balance sheet gives it
+    // the line of 1,152.4M and says nothing about the subsidiary, whose own sheet was not captured.
+    [Fact]
+    public async Task Load_IssuersSharingAFiling_AreEachJudgedOnTheirOwnBalanceSheet()
+    {
+        await using var db = NewDb();
+        var (issuer, _) = await Seed(db, "jeld-2024-12-31", balanceSheet: null);
+        var subsidiary = Guid.NewGuid();
+        foreach (var fact in await db.Set<FinancialFact>().ToListAsync())
+        {
+            var copy = fact.Restamped(fact.FiscalYear, fact.FiscalPeriod);
+            copy.EquityIssuerId = subsidiary;
+            db.Add(copy);
+        }
+        await db.SaveChangesAsync();
+        FinancialConceptAliases.TryResolve(LongTerm, out var refs);
+
+        var given = new List<Guid>();
+        foreach (
+            var standIn in AnchoredStandIns
+                .ForAll(refs)
+                .Where(s => AnchoredStandInFacts.CanLoad(s, null, []))
+        )
+        {
+            var history = await AnchoredStandInFacts.Load(
+                standIn,
+                new FinancialFactRepository(db),
+                new FinancialConceptRepository(db),
+                null,
+                [issuer, subsidiary]
+            );
+            given.AddRange(history.StandIns.Select(f => f.EquityIssuerId));
+        }
+
+        given.Should().NotBeEmpty().And.OnlyContain(id => id == issuer);
+    }
+
     private static async Task<(FinancialFact Pick, List<AnchoredStandIn.FactKey> Dropped)> Read(
         string fixture,
         string alias,

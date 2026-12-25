@@ -55,6 +55,7 @@ public class FinancialStatementTools
     private readonly RevenueTotalsOptIn _revenueTotalsOptIn;
     private readonly InterimReportForms _interimReportForms;
     private readonly AsFirstFiledRevenueQuarterOptIn _asFirstFiledRevenueOptIn;
+    private readonly ReleaseStatedRevenueRepository _statedRevenueRepository;
     private readonly ILogger<FinancialStatementTools> _logger;
 
     public FinancialStatementTools(
@@ -73,9 +74,11 @@ public class FinancialStatementTools
         IAnnualFinancialFactsReader annualFactsReader = null,
         RevenueTotalsOptIn revenueTotalsOptIn = null,
         InterimReportForms interimReportForms = null,
-        AsFirstFiledRevenueQuarterOptIn asFirstFiledRevenueOptIn = null
+        AsFirstFiledRevenueQuarterOptIn asFirstFiledRevenueOptIn = null,
+        ReleaseStatedRevenueRepository statedRevenueRepository = null
     )
     {
+        _statedRevenueRepository = statedRevenueRepository;
         _asFirstFiledRevenueOptIn = asFirstFiledRevenueOptIn;
         _interimReportForms = interimReportForms ?? InterimReportForms.SixKOnly;
         _revenueTotalsOptIn = revenueTotalsOptIn;
@@ -259,8 +262,15 @@ public class FinancialStatementTools
                 // (BankRevenueSeries). Both are the issuer's, so they are read once for every period tried.
                 var revenueTotals = RevenueTotals.None;
                 List<FinancialFact> bankRevenue = [];
+                FirstFiledReleaseChecks firstFiled = null;
                 if (statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts)))
                 {
+                    firstFiled = await FirstFiledReleaseCheckReader.Load(
+                        _asFirstFiledRevenueOptIn,
+                        _statedRevenueRepository,
+                        _releaseFigureRepository,
+                        stock.Id
+                    );
                     var bank = await BankTopLineFacts.Load(knownFacts, concepts, stock.Id);
                     if (bank.StatesBothParts)
                     {
@@ -277,7 +287,7 @@ public class FinancialStatementTools
                             concepts,
                             comparable,
                             stock.Id,
-                            _asFirstFiledRevenueOptIn != null
+                            firstFiled
                         );
                     }
                     else
@@ -311,6 +321,7 @@ public class FinancialStatementTools
                         halfYears,
                         revenueTotals,
                         bankRevenue,
+                        firstFiled,
                         requestedPeriod == SecFiscalPeriod.Q4,
                         annual
                     );
@@ -394,6 +405,7 @@ public class FinancialStatementTools
         HalfYearReporting halfYears,
         RevenueTotals revenueTotals,
         IReadOnlyCollection<FinancialFact> bankRevenue,
+        FirstFiledReleaseChecks firstFiled,
         bool explicitFourthQuarter = false,
         AnnualFactRows annual = null
     )
@@ -591,8 +603,7 @@ public class FinancialStatementTools
                 .ToList();
             if (deriveFourthQuarter)
             {
-                HashSet<Guid> asFirstFiledConceptIds =
-                    _asFirstFiledRevenueOptIn == null ? [] : revenueConceptIds;
+                HashSet<Guid> asFirstFiledConceptIds = firstFiled == null ? [] : revenueConceptIds;
                 var priorYear = await FlowsStamped(knownFacts, stock, selectedYear - 1, conceptIds);
                 facts = StatementFourthQuarter.Append(
                     facts,
@@ -603,6 +614,7 @@ public class FinancialStatementTools
                     rejectNegativeConceptIds,
                     selectedYear,
                     asFirstFiledConceptIds,
+                    firstFiled,
                     asFirstFiledConceptIds.Count == 0
                         ? []
                         : await FlowsStamped(
@@ -787,6 +799,15 @@ public class FinancialStatementTools
         )
             selected = selected.ConvertAll(row =>
                 BankTopLine.IsRevenue(row.Line.Concepts) ? (row.Line, null, seriesRow) : row
+            );
+        // Whichever way the line came to its fourth quarter, a release that states another figure takes it away.
+        if (firstFiled != null && selectedPeriod == SecFiscalPeriod.Q4)
+            selected = selected.ConvertAll(row =>
+                BankTopLine.IsRevenue(row.Line.Concepts)
+                && row.Fact != null
+                && firstFiled.Contradicts(row.Fact)
+                    ? (row.Line, null, null)
+                    : row
             );
         // A fiscal year's line a host states is its figure for the period the statement is anchored to, or no
         // figure: a line it withholds stays empty, never refilled from another concept or a dimensional fact.
