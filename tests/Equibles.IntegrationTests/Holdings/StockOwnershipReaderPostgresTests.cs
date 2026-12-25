@@ -317,23 +317,25 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             );
         }
 
+        // The version reads the share counts and the figures that can correct a cover page.
+        const int versionReads = 2;
         var first = await Read();
         first.Answer.Summary.SharesOutstanding.Should().Be(SharesOutstanding);
-        first.FactCommands.Should().BeGreaterThan(1);
+        first.FactCommands.Should().BeGreaterThan(versionReads);
         var repeat = await Read();
         repeat.Answer.Complete.Should().BeFalse();
         repeat.Answer.Summary.SharesOutstanding.Should().Be(SharesOutstanding);
-        repeat.FactCommands.Should().Be(1);
+        repeat.FactCommands.Should().Be(versionReads);
 
         fact.Value = 20_000_000;
         await write.SaveChangesAsync();
         var corrected = await Read();
         corrected.Answer.Summary.SharesOutstanding.Should().Be(20_000_000);
-        corrected.FactCommands.Should().BeGreaterThan(1);
+        corrected.FactCommands.Should().BeGreaterThan(versionReads);
         var after = await Read();
         after.Answer.Complete.Should().BeFalse();
         after.Answer.Summary.SharesOutstanding.Should().Be(20_000_000);
-        after.FactCommands.Should().Be(1);
+        after.FactCommands.Should().Be(versionReads);
         _output.WriteLine(
             $"Financial-fact statements cold/repeat/corrected/repeat: {first.FactCommands}/{repeat.FactCommands}/{corrected.FactCommands}/{after.FactCommands}"
         );

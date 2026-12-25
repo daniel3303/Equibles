@@ -69,6 +69,7 @@ public class HolderIntelligenceRefreshServiceTests : IAsyncLifetime
         services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<FinancialFactRepository>();
         services.AddScoped<FinancialConceptRepository>();
+        services.AddScoped<StockSplitRepository>();
         services.AddScoped<SharesOutstandingAsOfReader>();
         services.AddScoped<ProcessedDataSetRepository>();
         services.AddScoped<FundScoreRepository>();
