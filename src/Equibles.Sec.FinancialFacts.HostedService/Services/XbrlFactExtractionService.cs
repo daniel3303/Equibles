@@ -420,7 +420,8 @@ public class XbrlFactExtractionService
                     [],
                     [],
                     stock.FiscalYearEndMonth,
-                    stock.FiscalYearEndDay
+                    stock.FiscalYearEndDay,
+                    yearEndFromReports: stock.FiscalYearEndFromReports
                 )
                 : await _calendarReader.Read(stock.Id, incomingAnnualPeriods, cancellationToken);
         var facts = new List<FinancialFact>();

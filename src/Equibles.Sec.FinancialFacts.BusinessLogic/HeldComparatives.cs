@@ -19,7 +19,6 @@ public sealed record FiledFigure(
     string Accession,
     DateOnly Filed,
     bool IsAnnualReport,
-    bool IsPeriodicReport,
     int? FilingYear,
     SecFiscalPeriod? FilingPeriod
 );
@@ -38,14 +37,8 @@ public sealed record FiledFigure(
 /// it moves the figure readers show for the year tenfold, across zero or to or from zero; it repeats
 /// what its own filing states for another period; or its filing restates the year's weighted share
 /// count, which puts every per-share figure and share count of that filing's year on another basis.
-/// Any other restatement takes its own year, where the latest filing wins.
-/// </para>
-/// <para>
-/// A quarter and a six- or nine-month span are judged the same way, against the first periodic report
-/// of the period they end, and one trip holds that filing's whole line for the fiscal year: a filing
-/// restates a line's quarters on one basis, and holding some of them would show the line on two. A
-/// restated share count holds the per-share figures and share counts of the year's interim spans. A
-/// span without a report of its own is never judged, only held beside one that trips.
+/// Any other restatement takes its own year, where the latest filing wins. A quarter or another span
+/// shorter than a year is never moved, so there is nothing of it to hold.
 /// </para>
 /// </summary>
 public static class HeldComparatives
@@ -89,12 +82,6 @@ public static class HeldComparatives
     {
         var held = new Dictionary<int, (int, SecFiscalPeriod)>();
         var before = figures.Distinct().ToDictionary(figure => figure, LabelBefore);
-        var filingLabels = figures
-            .GroupBy(figure => figure.Accession)
-            .ToDictionary(
-                filing => filing.Key,
-                filing => filing.Select(LabelOfFiling).FirstOrDefault(label => label != null)
-            );
         var filings = figures
             .Where(figure => figure.End <= figure.Filed)
             .GroupBy(figure => figure.Accession)
@@ -117,29 +104,7 @@ public static class HeldComparatives
             )
             .GroupBy(report => report.End)
             .ToDictionary(year => year.Key, year => year.Min());
-        // A filing can state a payment dated after its period, so an ordinary span says what it covers;
-        // the first report of a company formed in the quarter has none.
-        var interimReports = figures
-            .Where(figure =>
-                figure.IsPeriodicReport && !IsBalance(figure) && figure.End <= figure.Filed
-            )
-            .GroupBy(figure => (figure.Filed, figure.Accession))
-            .Select(report =>
-                (
-                    report.Key.Filed,
-                    report.Key.Accession,
-                    End: report
-                        .Where(figure => IsInterim(figure) || IsYear(figure))
-                        .DefaultIfEmpty(report.MaxBy(figure => figure.End))
-                        .Max(figure => figure.End)
-                )
-            )
-            .OrderBy(report => (report.Filed, report.Accession))
-            .ToList();
-        var interimReportByEnd =
-            new Dictionary<DateOnly, (DateOnly Filed, string Accession, DateOnly End)?>();
         var own = ownReports.Values.Select(report => report.Accession).ToHashSet();
-        var reports = own.Concat(interimReports.Select(report => report.Accession)).ToHashSet();
         // The label the closing balance of each own report had, which a short first period may not share.
         var yearBefore = figures
             .Where(figure => own.Contains(figure.Accession) && figure.End <= figure.Filed)
@@ -159,7 +124,7 @@ public static class HeldComparatives
                     calendar.ResolveFromFilings(figure.End, figure.End) ?? LabelOfFiling(figure)
             );
         var statedByReport = figures
-            .Where(figure => reports.Contains(figure.Accession))
+            .Where(figure => own.Contains(figure.Accession))
             .SelectMany(figure => LinesOf(figure).Select(line => (Line: line, Figure: figure)))
             .ToLookup(stated => (stated.Figure.Accession, stated.Line), stated => stated.Figure);
         var reportedBalances = figures
@@ -167,33 +132,18 @@ public static class HeldComparatives
             .SelectMany(figure => LinesOf(figure).Select(line => (line, figure.Unit, figure.End)))
             .ToHashSet();
 
-        var byConcept = figures.ToLookup(figure => (figure.Taxonomy, figure.Tag, figure.Unit));
+        var byConcept = figures
+            .Where(figure => IsBalance(figure) || IsYear(figure))
+            .ToLookup(figure => (figure.Taxonomy, figure.Tag, figure.Unit));
         var repeatable = figures
             .Where(figure => SignificantDigits(figure.Value) >= RepeatedDigits)
             .ToLookup(figure =>
                 (figure.Accession, figure.Taxonomy, figure.Tag, figure.Unit, figure.Value)
             );
-        var restatedYearCounts = figures
-            .Where(figure => IsYear(figure) && IsWeightedShareCount(figure) && IsRestated(figure))
-            .ToList();
-        var restatedShareCounts = restatedYearCounts
+        var restatedShareCounts = figures
+            .Where(figure => IsYear(figure) && LinesOf(figure).Any(WeightedShareLines.Contains))
+            .Where(figure => Shown(figure) is { } shown && !IsSameFigure(shown.Value, figure.Value))
             .Select(figure => (figure.Accession, OwnReport(figure).Value.End))
-            .ToHashSet();
-        var restatedShareYears = restatedYearCounts
-            .Where(figure => FiscalYearOf(figure) != null)
-            .Select(figure => (figure.Accession, FiscalYearOf(figure).Value))
-            .ToHashSet();
-        var interimShareCounts = figures
-            .Where(figure => IsInterim(figure) && IsWeightedShareCount(figure))
-            .ToLookup(figure => figure.Accession);
-        var interimComparatives = figures.Where(IsMovedInterimComparative).ToList();
-        var trippedLines = interimComparatives
-            .Where(figure => IsRetagged(figure) || IsSuspectFigure(figure))
-            .SelectMany(ScopesOf)
-            .ToHashSet();
-        var trippedShareYears = interimComparatives
-            .Where(IsOnRestatedInterimShares)
-            .Select(figure => (figure.Accession, FiscalYearOf(figure).Value))
             .ToHashSet();
 
         for (var index = 0; index < figures.Count; index++)
@@ -204,8 +154,7 @@ public static class HeldComparatives
                 && (
                     IsBalance(figure)
                         ? IsOffTheYearEnd(figure) || IsRetagged(figure) || IsSuspect(figure)
-                    : IsYear(figure) ? IsRetagged(figure) || IsSuspect(figure)
-                    : IsMovedInterimComparative(figure) && IsInTrippedScope(figure)
+                        : IsYear(figure) && (IsRetagged(figure) || IsSuspect(figure))
                 )
                 && LabelOf(figure) is { } label
             )
@@ -215,50 +164,7 @@ public static class HeldComparatives
 
         // Judged by the own report's label, not the year number: SEC names some years for their start.
         bool HadItsOwnYear(FiledFigure figure) =>
-            OwnReport(figure) is { } report && before[figure] == OwnLabel(figure, report.Accession);
-
-        // The label the period had in its own report.
-        (int, SecFiscalPeriod)? OwnLabel(FiledFigure figure, string report) =>
-            IsInterim(figure)
-                ? calendar.ResolveFromFilings(figure.Start, figure.End) ?? filingLabels[report]
-                : yearBefore[report];
-
-        // A span the calendar cannot place, or places where its filing is, stays put by itself.
-        bool IsMovedInterimComparative(FiledFigure figure) =>
-            IsInterim(figure)
-            && OwnReport(figure)?.Accession != figure.Accession
-            && !HadItsOwnYear(figure)
-            && calendar.Resolve(figure.Start, figure.End) is { } label
-            && label != LabelOf(figure);
-
-        int? FiscalYearOf(FiledFigure figure) => calendar.Resolve(figure.Start, figure.End)?.Year;
-
-        bool IsInTrippedScope(FiledFigure figure) =>
-            ScopesOf(figure).Any(trippedLines.Contains)
-            || IsOnShareBasis(figure)
-                && trippedShareYears.Contains((figure.Accession, FiscalYearOf(figure).Value));
-
-        // A tag no line lists is a line of its own.
-        IEnumerable<(string Accession, int Year, string Line)> ScopesOf(FiledFigure figure) =>
-            LinesOf(figure)
-                .DefaultIfEmpty($"{figure.Taxonomy}:{figure.Tag}")
-                .Select(line => (figure.Accession, FiscalYearOf(figure).Value, line));
-
-        // The span's own count decides where the filing states one, moved or not.
-        bool IsOnRestatedInterimShares(FiledFigure figure)
-        {
-            if (!IsOnShareBasis(figure))
-                return false;
-            var counts = interimShareCounts[figure.Accession]
-                .Where(count => IsNear(count.Start, figure.Start) && IsNear(count.End, figure.End))
-                .ToList();
-            return counts.Count > 0
-                ? counts.Exists(IsRestated)
-                : restatedShareYears.Contains((figure.Accession, FiscalYearOf(figure).Value));
-        }
-
-        bool IsRestated(FiledFigure figure) =>
-            Shown(figure) is { } shown && !IsSameFigure(shown.Value, figure.Value);
+            OwnReport(figure) is { } report && before[figure] == yearBefore[report.Accession];
 
         (int, SecFiscalPeriod)? LabelBefore(FiledFigure figure) =>
             calendar.ResolveFromFilings(figure.Start, figure.End) ?? LabelOfFiling(figure);
@@ -271,17 +177,12 @@ public static class HeldComparatives
             {
                 var label = figure.IsAnnualReport
                     ? calendar.Resolve(period.End, period.End)
-                    : calendar.Resolve(period.Start, period.End);
+                    : calendar.ResolveFiling(period.Start, period.End);
                 if (
                     label != null
                     && (!figure.IsAnnualReport || label.Value.Period == SecFiscalPeriod.FullYear)
                 )
-                    // SEC labels some annual reports Q4. A quarter such a report holds back stays there:
-                    // under the full year readers would promote it to the fourth quarter.
-                    return
-                        IsInterim(figure) && LabelOfFiling(figure) is { Period: SecFiscalPeriod.Q4 }
-                        ? (label.Value.Year, SecFiscalPeriod.Q4)
-                        : label;
+                    return label;
             }
             return LabelOfFiling(figure);
         }
@@ -308,11 +209,10 @@ public static class HeldComparatives
             && figure.Filed > report.Filed
             && LinesOf(figure).Any(line => WouldReplace(figure, report, line));
 
-        bool IsSuspect(FiledFigure figure) => IsSuspectFigure(figure) || IsOnRestatedShares(figure);
-
-        bool IsSuspectFigure(FiledFigure figure) =>
+        bool IsSuspect(FiledFigure figure) =>
             Shown(figure) is { } shown
-            && (IsSuspectMove(shown.Value, figure.Value) || RepeatsAnotherPeriod(figure, shown));
+                && (IsSuspectMove(shown.Value, figure.Value) || RepeatsAnotherPeriod(figure, shown))
+            || IsOnRestatedShares(figure);
 
         // The figure readers show for the year before this comparative joins it: that of the latest
         // filing already labelled like the year's own report, which is the report itself or an
@@ -327,20 +227,12 @@ public static class HeldComparatives
                 return null;
             return byConcept[(figure.Taxonomy, figure.Tag, figure.Unit)]
                 .Where(f =>
-                    before[f] == OwnLabel(figure, report.Accession)
+                    before[f] == yearBefore[report.Accession]
                     && IsBalance(f) == IsBalance(figure)
-                    && IsYear(f) == IsYear(figure)
                     && IsNear(f.End, figure.End)
                     && IsNear(f.Start, figure.Start)
                 )
-                .MaxBy(f =>
-                    (
-                        f.End,
-                        IsInterim(figure) ? f.IsPeriodicReport : f.IsAnnualReport,
-                        f.Filed,
-                        f.Accession
-                    )
-                );
+                .MaxBy(f => (f.End, f.IsAnnualReport, f.Filed, f.Accession));
         }
 
         bool RepeatsAnotherPeriod(FiledFigure figure, FiledFigure shown) =>
@@ -353,24 +245,11 @@ public static class HeldComparatives
                 );
 
         bool IsOnRestatedShares(FiledFigure figure) =>
-            IsOnShareBasis(figure)
+            FactSplitBasis.Classify(figure.Taxonomy, figure.Tag, figure.Unit) != FactSplitKind.None
             && OwnReport(figure) is { } report
             && restatedShareCounts.Contains((figure.Accession, report.End));
 
         (DateOnly Filed, string Accession, DateOnly End)? OwnReport(FiledFigure figure) =>
-            IsInterim(figure) ? InterimReport(figure.End) : AnnualReport(figure);
-
-        (DateOnly Filed, string Accession, DateOnly End)? InterimReport(DateOnly end)
-        {
-            if (!interimReportByEnd.TryGetValue(end, out var report))
-                interimReportByEnd[end] = report = interimReports
-                    .Where(candidate => IsNear(candidate.End, end))
-                    .Select(candidate => ((DateOnly, string, DateOnly)?)candidate)
-                    .FirstOrDefault();
-            return report;
-        }
-
-        (DateOnly Filed, string Accession, DateOnly End)? AnnualReport(FiledFigure figure) =>
             ownReports
                 .Values.Where(report => IsNear(report.End, figure.End))
                 .OrderBy(report => Math.Abs(report.End.DayNumber - figure.End.DayNumber))
@@ -413,7 +292,7 @@ public static class HeldComparatives
 
     private static int Days(FiledFigure figure) => figure.End.DayNumber - figure.Start.DayNumber;
 
-    private static (int Year, SecFiscalPeriod Period)? LabelOfFiling(FiledFigure figure) =>
+    private static (int, SecFiscalPeriod)? LabelOfFiling(FiledFigure figure) =>
         figure is { FilingYear: { } year, FilingPeriod: { } period } ? (year, period) : null;
 
     private static bool IsSuspectMove(decimal shown, decimal later)
@@ -437,22 +316,6 @@ public static class HeldComparatives
             .Replace(".", "", StringComparison.Ordinal)
             .Trim('0')
             .Length;
-
-    private static bool IsWeightedShareCount(FiledFigure figure) =>
-        LinesOf(figure).Any(WeightedShareLines.Contains);
-
-    private static bool IsOnShareBasis(FiledFigure figure) =>
-        FactSplitBasis.Classify(figure.Taxonomy, figure.Tag, figure.Unit) != FactSplitKind.None;
-
-    // A discrete quarter or a six- or nine-month span.
-    private static bool IsInterim(FiledFigure figure) =>
-        Days(figure)
-            is >= FiscalPeriodSpanDays.MinQuarter
-                and <= FiscalPeriodSpanDays.MaxQuarter
-                or >= FiscalPeriodSpanDays.MinHalfYear
-                and <= FiscalPeriodSpanDays.MaxHalfYear
-                or >= FiscalPeriodSpanDays.MinNineMonths
-                and <= FiscalPeriodSpanDays.MaxNineMonths;
 
     private static bool IsYear(FiledFigure figure) =>
         Days(figure) is >= FiscalPeriodSpanDays.MinAnnual and <= FiscalPeriodSpanDays.MaxAnnual;

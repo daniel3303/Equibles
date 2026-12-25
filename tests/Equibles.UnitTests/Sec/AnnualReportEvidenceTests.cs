@@ -95,7 +95,8 @@ public class AnnualReportEvidenceTests
             [],
             yearEnd?.Month,
             yearEnd?.Day,
-            eras: evidence.Eras()
+            eras: evidence.Eras(),
+            yearEndFromReports: yearEnd != null
         );
     }
 
@@ -154,9 +155,9 @@ public class AnnualReportEvidenceTests
             .Should()
             .Be((2013, SecFiscalPeriod.FullYear));
         calendar
-            .Resolve(Day("2013-10-01"), Day("2013-12-31"))
+            .Resolve(Day("2014-09-30"), Day("2014-09-30"))
             .Should()
-            .Be((2014, SecFiscalPeriod.Q1));
+            .Be((2014, SecFiscalPeriod.FullYear));
         calendar
             .Resolve(Day("2015-02-01"), Day("2016-01-30"))
             .Should()
@@ -165,7 +166,8 @@ public class AnnualReportEvidenceTests
             .Resolve(Day("2017-01-29"), Day("2018-02-03"))
             .Should()
             .Be((2018, SecFiscalPeriod.FullYear));
-        // The months between the two calendars belong to neither, and are not refused either.
+        // A quarter keeps its filing's label, as do the months between the two calendars.
+        calendar.Resolve(Day("2013-10-01"), Day("2013-12-31")).Should().BeNull();
         calendar.Resolve(Day("2014-10-01"), Day("2014-12-31")).Should().BeNull();
         calendar.RefusesCalendar(Day("2014-10-01"), Day("2014-12-31")).Should().BeFalse();
     }

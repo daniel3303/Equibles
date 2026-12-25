@@ -196,7 +196,8 @@ public class FinancialFactsImportService
                         [],
                         [],
                         stock.FiscalYearEndMonth,
-                        stock.FiscalYearEndDay
+                        stock.FiscalYearEndDay,
+                        yearEndFromReports: stock.FiscalYearEndFromReports
                     )
                     : await _calendarReader.Read(
                         stock.Id,
@@ -594,9 +595,7 @@ public class FinancialFactsImportService
                     fact.Value,
                     fact.Accession,
                     fact.Filed,
-                    IsAnnualReport(fact.Form),
-                    IsAnnualReport(fact.Form)
-                        || fact.Form is "10-Q" or "10-Q/A" or "6-K" or "6-K/A",
+                    fact.Form is "10-K" or "10-K/A" or "20-F" or "20-F/A" or "40-F" or "40-F/A",
                     fact.FilingYear,
                     fact.FilingPeriod
                 )),
@@ -606,9 +605,6 @@ public class FinancialFactsImportService
         foreach (var (index, label) in held)
             (parsed[index].FiscalYear, parsed[index].FiscalPeriod) = label;
     }
-
-    private static bool IsAnnualReport(string form) =>
-        form is "10-K" or "10-K/A" or "20-F" or "20-F/A" or "40-F" or "40-F/A";
 
     private IEnumerable<ParsedFact> ParseFacts(
         CompanyFactsResponse response,

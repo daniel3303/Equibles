@@ -99,7 +99,10 @@ public class FiscalCalendarEvidenceReader(
             );
         // A fund's N-CSR span places the calendar only once the spans show a change, when it gives the year a fund's
         // later filings follow; otherwise it agrees with the stored year end, and leaving it out keeps the fingerprint.
-        var annualPeriods = calendarChanged
+        // Under a year end read from the annual reports it stays out as well, so a quarter keeps the label it had
+        // while the company had none.
+        var annualPeriods =
+            calendarChanged && !stock.FiscalYearEndFromReports
             ? reportedAnnualPeriods
             : reportedAnnualPeriods.Where(p => companyAnnualDates.Contains(p.End)).ToArray();
         if (calendarChanged)
@@ -186,7 +189,8 @@ public class FiscalCalendarEvidenceReader(
             stock.FiscalYearEndMonth,
             stock.FiscalYearEndDay,
             calendarChanged,
-            eras
+            eras,
+            stock.FiscalYearEndFromReports
         );
     }
 

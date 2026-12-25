@@ -176,4 +176,49 @@ public class HistoricalFiscalCalendarTests
         calendar.RefusesCalendar(new(2026, 4, 1), new(2026, 4, 1)).Should().BeTrue();
         calendar.RefusesCalendar(new(2025, 12, 31), new(2026, 3, 24)).Should().BeTrue();
     }
+
+    // A year end read from the annual reports places full years and balances. A quarter or a six- or
+    // nine-month span keeps the label it has without one, and is not refused.
+    [Fact]
+    public void YearEndFromReports_PlacesYearsAndBalancesOnly()
+    {
+        var fromReports = new HistoricalFiscalCalendar([], [], 6, 30, yearEndFromReports: true);
+        var recorded = new HistoricalFiscalCalendar([], [], 6, 30);
+        var start = new DateOnly(2015, 7, 1);
+        DateOnly[] interimEnds = [new(2015, 9, 30), new(2015, 12, 31), new(2016, 3, 31)];
+
+        fromReports
+            .Resolve(start, new(2016, 6, 30))
+            .Should()
+            .Be((2016, SecFiscalPeriod.FullYear));
+        fromReports
+            .Resolve(new(2015, 9, 30), new(2015, 9, 30))
+            .Should()
+            .Be((2016, SecFiscalPeriod.Q1));
+        foreach (var end in interimEnds)
+        {
+            recorded.Resolve(start, end).Should().NotBeNull();
+            fromReports.Resolve(start, end).Should().BeNull();
+            fromReports.RefusesCalendar(start, end).Should().BeFalse();
+        }
+    }
+
+    // The company's own annual report already places its quarters today, and still does.
+    [Fact]
+    public void YearEndFromReports_StoredAnnualReportStillPlacesItsQuarters()
+    {
+        var calendar = new HistoricalFiscalCalendar(
+            [(new(2015, 7, 1), new(2016, 6, 30))],
+            [],
+            6,
+            30,
+            yearEndFromReports: true
+        );
+
+        calendar
+            .Resolve(new(2015, 7, 1), new(2015, 9, 30))
+            .Should()
+            .Be((2016, SecFiscalPeriod.Q1));
+        calendar.Resolve(new(2016, 7, 1), new(2016, 9, 30)).Should().BeNull();
+    }
 }
