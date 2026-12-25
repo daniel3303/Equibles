@@ -27,6 +27,31 @@ public sealed class NportContract
         "DO",
     };
 
+    private static readonly HashSet<string> PlaceholderTitles = new(
+        StringComparer.OrdinalIgnoreCase
+    )
+    {
+        "NA",
+        "None",
+        "Null",
+        "-",
+        "--",
+        "Derivative",
+        "Derivative Contract",
+        "Future",
+        "Futures",
+        "Future Contract",
+        "Futures Contract",
+        "Forward",
+        "Forwards",
+        "Forward Contract",
+        "Forwards Contract",
+        "FX Forward",
+        "Currency Forward",
+        "Foreign Currency Forward",
+        "Foreign Exchange Forward",
+    };
+
     /// <summary>The contract row itself; its columns are what the report states.</summary>
     public NportDerivative Terms { get; private init; }
 
@@ -45,41 +70,63 @@ public sealed class NportContract
     public static NportContract Read(IEnumerable<NportDerivative> rows)
     {
         var ordered = rows?.OrderBy(row => row.Ordinal).ToList() ?? [];
-        var terms = ordered.FirstOrDefault(row => row.Part == NportDerivativePart.Contract);
-        if (terms == null)
+        var contractIndex = ordered.FindIndex(row => row.Part == NportDerivativePart.Contract);
+        if (contractIndex < 0)
             return null;
 
-        var further = ordered.Where(row => row.Part == NportDerivativePart.Notional).ToList();
-        var single = further.Count == 0 ? terms : null;
+        var terms = ordered[contractIndex];
+        var afterContract = ordered.Skip(contractIndex + 1).ToList();
+        // Rows after the first Underlying belong to the nested derivative, never the top-level contract.
+        var topLevel = afterContract
+            .TakeWhile(row => row.Part != NportDerivativePart.Underlying)
+            .ToList();
+        var underlying = afterContract.FirstOrDefault(row =>
+            row.Part == NportDerivativePart.Underlying
+        );
+        var furtherCounterparties = topLevel
+            .Where(row => row.Part == NportDerivativePart.Counterparty)
+            .ToList();
+        var furtherNotionals = topLevel
+            .Where(row => row.Part == NportDerivativePart.Notional)
+            .ToList();
+        var single = furtherNotionals.Count == 0 ? terms : null;
         return new NportContract
         {
             Terms = terms,
-            Name = BuildName(
-                terms,
-                ordered.FirstOrDefault(row => row.Part == NportDerivativePart.Underlying),
-                further
-            ),
+            Name = BuildName(terms, underlying, furtherCounterparties, furtherNotionals),
             Notional = single?.NotionalAmount,
             NotionalCurrency = single?.NotionalCurrency,
         };
     }
 
+    public static string DisplayName(NportHolding holding, NportContract contract) =>
+        DisplayName(holding?.Name, holding?.AssetCategory, contract, holding?.Title);
+
     /// <summary>
     /// The name to show for a holding. The filed one stays when the filer gave one, unless the
     /// line is a contract: there it is often only the counterparty or "Swap", so the terms follow.
+    /// Futures and forwards also keep a meaningful issue title, which distinguishes contracts such
+    /// as two-year and five-year Treasury futures that share a generic reference bond.
     /// </summary>
-    public static string DisplayName(string filedName, string assetCategory, NportContract contract)
+    public static string DisplayName(
+        string filedName,
+        string assetCategory,
+        NportContract contract,
+        string filedTitle = null
+    )
     {
-        var filed =
-            string.IsNullOrWhiteSpace(filedName)
-            || filedName.Trim().Equals("N/A", StringComparison.OrdinalIgnoreCase)
-                ? null
-                : filedName.Trim();
+        var filed = Filed(filedName);
         if (contract == null)
-            return filed ?? (IsDerivative(assetCategory) ? UnreadName : null);
-        return filed == null || contract.Name.Contains(filed, StringComparison.OrdinalIgnoreCase)
-            ? contract.Name
-            : $"{filed}: {contract.Name}";
+        {
+            return filed
+                ?? (IsDerivative(assetCategory) ? MeaningfulTitle(filedTitle) ?? UnreadName : null);
+        }
+
+        var name = Kept(filed, contract.Name);
+        var title = contract.Terms.Category is "FUT" or "FWD"
+            ? Kept(MeaningfulTitle(filedTitle), contract.Name)
+            : null;
+        return Prefix(name, title) is { } prefix ? $"{prefix}: {contract.Name}" : contract.Name;
     }
 
     public static bool IsDerivative(string assetCategory) =>
@@ -88,6 +135,7 @@ public sealed class NportContract
     private static string BuildName(
         NportDerivative terms,
         NportDerivative underlying,
+        List<NportDerivative> furtherCounterparties,
         List<NportDerivative> furtherNotionals
     )
     {
@@ -106,8 +154,13 @@ public sealed class NportContract
             parts.Add($"receives {receives}, pays {pays}");
         if (terms.StrikePrice is { } strike)
             parts.Add($"strike {Money(strike, terms.StrikeCurrency)}");
-        if (terms.CounterpartyName != null)
-            parts.Add(terms.CounterpartyName);
+        parts.AddRange(
+            furtherCounterparties
+                .Prepend(terms)
+                .Select(row => Filed(row.CounterpartyName))
+                .Where(name => name != null)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+        );
         if (terms.ExpirationDate is { } date)
             parts.Add($"{DateWord(terms.Category)} {date:yyyy-MM-dd}");
         var notionals = furtherNotionals
@@ -136,9 +189,44 @@ public sealed class NportContract
         };
         if (row.Category is "OPT" && row.PutOrCall is "Put" or "Call")
             kind = $"{row.PutOrCall} option";
-        return row.WrittenOrPurchased is "Written" or "Purchased"
-            ? $"{row.WrittenOrPurchased} {kind.ToLowerInvariant()}"
-            : kind;
+        var qualifier = row.WrittenOrPurchased is "Written" or "Purchased"
+            ? row.WrittenOrPurchased
+            : Direction(row.PayoffProfile);
+        return qualifier != null ? $"{qualifier} {kind.ToLowerInvariant()}" : kind;
+    }
+
+    private static string Direction(string payoffProfile)
+    {
+        if (string.Equals(payoffProfile, "Long", StringComparison.OrdinalIgnoreCase))
+            return "Long";
+        if (string.Equals(payoffProfile, "Short", StringComparison.OrdinalIgnoreCase))
+            return "Short";
+        return null;
+    }
+
+    private static string Filed(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        var trimmed = value.Trim();
+        return trimmed.Equals("N/A", StringComparison.OrdinalIgnoreCase) ? null : trimmed;
+    }
+
+    private static string MeaningfulTitle(string value) =>
+        Filed(value) is { } title && !PlaceholderTitles.Contains(title) ? title : null;
+
+    private static string Kept(string label, string contractName) =>
+        label == null || contractName.Contains(label, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : label;
+
+    private static string Prefix(string name, string title)
+    {
+        if (title == null || name?.Contains(title, StringComparison.OrdinalIgnoreCase) == true)
+            return name;
+        return name == null || title.Contains(name, StringComparison.OrdinalIgnoreCase)
+            ? title
+            : $"{title} ({name})";
     }
 
     // An index's name is enough; a security's issue says which of the issuer's lines it is.

@@ -229,7 +229,7 @@ public class FundDirectoryTools
                 result.AppendRows(
                     holdings,
                     h =>
-                        $"| {MarkdownText(NportContract.DisplayName(h.Name, h.AssetCategory, contracts.GetValueOrDefault(h.Id))) ?? "-"} | {MarkdownText(h.Cusip) ?? "-"} | {FundCodes.Balance(h.Balance)} | {MarkdownText(NportCodes.Unit(h.Units))} | ${FormatAmount(h.ValueUsd)} | {FormatPercent(h.PercentValue)} | {MarkdownText(NportCodes.AssetCategory(h.AssetCategory))}{(h.IsLendingCollateral ? NportLendingCollateralLabels.CategorySuffix : "")} | {MarkdownText(h.InvestmentCountry) ?? "-"} |{(hasContracts ? $" {Notional(contracts.GetValueOrDefault(h.Id))} |" : "")}"
+                        $"| {MarkdownText(NportContract.DisplayName(h, contracts.GetValueOrDefault(h.Id))) ?? "-"} | {MarkdownText(h.Cusip) ?? "-"} | {FundCodes.Balance(h.Balance)} | {MarkdownText(NportCodes.Unit(h.Units))} | ${FormatAmount(h.ValueUsd)} | {FormatPercent(h.PercentValue)} | {MarkdownText(NportCodes.AssetCategory(h.AssetCategory))}{(h.IsLendingCollateral ? NportLendingCollateralLabels.CategorySuffix : "")} | {MarkdownText(h.InvestmentCountry) ?? "-"} |{(hasContracts ? $" {Notional(contracts.GetValueOrDefault(h.Id))} |" : "")}"
                 );
 
                 if (hasContracts)
