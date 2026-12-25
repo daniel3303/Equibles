@@ -7,8 +7,8 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// The verdict of <see cref="RevenueTotalProof"/>: the filings that state a part of revenue under the
 /// alias's first-ranked tag beside the total, each with the total for that exact period. A reader still
 /// chooses the filing of a period its own way, and the total stands in the part's place inside that
-/// filing. Where that filing proves nothing but another one proves the same period, its part gives way
-/// to the latest proven total. What may be set against a total takes more evidence, which only a reader
+/// filing. Where that filing proves nothing, or a later one proves another total for the same period, its
+/// figure gives way to the latest proven total. What may be set against a total takes more evidence, which only a reader
 /// that compares figures loads (<see cref="ComparableRevenueTotals"/>).
 /// </summary>
 public class RevenueTotals
@@ -49,12 +49,32 @@ public class RevenueTotals
     /// <summary>The proven total of one filing and period, null when none is.</summary>
     protected RevenueTotalClaim ClaimOf(RevenueFiling filing) => _claims.GetValueOrDefault(filing);
 
-    /// <summary>The total to read where <paramref name="filing"/> is read under the part's tag, null when none is proven.</summary>
+    /// <summary>The total to read where <paramref name="filing"/> is read under this tag, null when it keeps its own figure.</summary>
     public decimal? TotalFor(RevenueFiling filing, Guid conceptId) =>
-        _claims.TryGetValue(filing, out var claim) && claim.PartConceptIds.Contains(conceptId)
+        ReplacementFor(filing, conceptId) is { } proven ? proven.Value
+        : _claims.TryGetValue(filing, out var claim) && claim.PartConceptIds.Contains(conceptId)
             ? claim.Total
-        : _replaced.TryGetValue(new(filing, conceptId), out var proven) ? proven.Total.Value
         : null;
+
+    /// <summary>
+    /// The other filing's fact <see cref="TotalFor"/> reads, for a caller that names the source; null where
+    /// the figure comes from <paramref name="filing"/> itself.
+    /// </summary>
+    public FinancialFact ReplacementFor(RevenueFiling filing, Guid conceptId) =>
+        _replaced.TryGetValue(new(filing, conceptId), out var proven) ? proven.Total : null;
+
+    /// <summary>
+    /// The rows of <paramref name="revenue"/> that <see cref="Read"/> leaves out: evidence that a period
+    /// was restated, never figures to show or subtract. A slice (<see cref="RevenueSlices"/>) is no
+    /// version of a period, so none is among them.
+    /// </summary>
+    public List<FinancialFact> RemovedFrom(IReadOnlyCollection<FinancialFact> revenue)
+    {
+        if (_claims.Count == 0)
+            return [];
+        var read = new HashSet<FinancialFact>(Read(revenue), ReferenceEqualityComparer.Instance);
+        return RevenueSlices.Without(revenue).Where(fact => !read.Contains(fact)).ToList();
+    }
 
     /// <summary>
     /// <paramref name="facts"/> with each proven total in its part's place: the part leaves, and a copy

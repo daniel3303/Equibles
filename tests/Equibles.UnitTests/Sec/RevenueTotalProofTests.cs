@@ -620,6 +620,241 @@ public class RevenueTotalProofTests
         Pick(Judge(facts).Read(RevenueOf(facts))).Value.Should().Be(90_000);
     }
 
+    // Invented figures: a later report restates the year and states one figure, which its own sums prove.
+    [Theory]
+    [InlineData(41_000, 60_000)]
+    [InlineData(null, null)]
+    public void Read_ALaterReportProvesItsOneFigure_ShowsThatFigure(int? grossProfit, int? cost)
+    {
+        // With no costs of its own the first report proves nothing, and the later one alone decides.
+        var proves = grossProfit != null;
+        List<FinancialFact> facts =
+        [
+            .. Year("0000000000-25-000001", 2024, (Revenues, 10_000), (Contract, 101_000)),
+            .. proves
+                ? Year(
+                    "0000000000-25-000001",
+                    2024,
+                    (GrossProfit, grossProfit.Value),
+                    (Cost, cost.Value)
+                )
+                : [],
+            .. Year(
+                "0000000000-26-000001",
+                2024,
+                (Contract, 81_000),
+                (GrossProfit, 31_000),
+                (Cost, 50_000)
+            ),
+        ];
+        var totals = Judge(facts);
+
+        Pick(totals.Read(RevenueOf(facts))).Value.Should().Be(81_000);
+        // A slice of the history that holds the first report alone shows the same figure.
+        Pick(totals.Read([facts[0], facts[1]])).Value.Should().Be(81_000);
+        Pick(totals.AsOriginallyReported().Read(RevenueOf(facts)), asOriginallyReported: true)
+            .Value.Should()
+            .Be(proves ? 101_000 : 10_000);
+    }
+
+    // Berry's third quarter of 2020: the later report tags contract revenue alone, a line above the
+    // total its own costs and income still come to.
+    [Fact]
+    public void Read_ALaterReportsSumsContradictItsOneFigure_KeepsTheEarlierFigure()
+    {
+        DateOnly start = new(2020, 7, 1),
+            end = new(2020, 9, 30);
+        (string, decimal)[] sums =
+        [
+            (CostsAndExpenses, 102_409_000),
+            (Nonoperating, -8_394_000),
+            (Pretax, -21_054_000),
+        ];
+        List<FinancialFact> facts =
+        [
+            .. Filing(
+                "0001705873-20-000054",
+                start,
+                end,
+                [(Revenues, 89_749_000), (Contract, 101_313_000), .. sums]
+            ),
+            .. Filing("0001705873-21-000055", start, end, [(Contract, 101_313_000), .. sums]),
+        ];
+        var totals = Judge(
+            facts,
+            (
+                "0001705873-21-000055",
+                Statement(end, "3 Months Ended", 1_000, (Contract, 101_313, false))
+            )
+        );
+
+        Shown(totals, facts, start, end).Should().Be(89_749_000);
+    }
+
+    // A year whose second and third quarters later reports restate while none restates the year (ATPC's
+    // 2025), and one already filed on the basis its quarters were restated to later.
+    [Theory]
+    [InlineData(1_125_129, false)]
+    [InlineData(605_090, true)]
+    public void DerivedFourthQuarter_TheQuartersWereRestatedSinceTheYearWasFiled_IsWorkedOutOnOneBasis(
+        int nineMonthsAsFiled,
+        bool workedOut
+    )
+    {
+        FinancialFact Of(string accession, DateOnly start, DateOnly end, decimal value, int quarter)
+        {
+            var fact = Filing(accession, start, end, (Contract, value)).Single();
+            fact.FiscalPeriod = quarter switch
+            {
+                1 => SecFiscalPeriod.Q1,
+                2 => SecFiscalPeriod.Q2,
+                3 => SecFiscalPeriod.Q3,
+                _ => SecFiscalPeriod.FullYear,
+            };
+            return fact;
+        }
+        DateOnly january = new(2025, 1, 1),
+            april = new(2025, 4, 1),
+            july = new(2025, 7, 1);
+        List<FinancialFact> shown =
+        [
+            Of("0000000000-26-000001", january, new(2025, 12, 31), 1_524_262, 4),
+            Of("0000000000-25-000001", january, new(2025, 3, 31), 289_037, 1),
+            Of("0000000000-27-000002", april, new(2025, 6, 30), 207_029, 2),
+            Of("0000000000-27-000003", july, new(2025, 9, 30), 109_024, 3),
+        ];
+        List<FinancialFact> removed =
+        [
+            Of("0000000000-25-000002", april, new(2025, 6, 30), 465_499, 2),
+            Of("0000000000-25-000003", july, new(2025, 9, 30), 370_593, 3),
+        ];
+        var nineMonths = Of(
+            "0000000000-25-000003",
+            january,
+            new(2025, 9, 30),
+            nineMonthsAsFiled,
+            3
+        );
+
+        DerivedFourthQuarter
+            .Append(shown, true, [.. shown, nineMonths], removed: removed)
+            .Should()
+            .HaveCount(workedOut ? 5 : 4);
+    }
+
+    // Invented figures: a later report states one figure and nothing that proves it.
+    [Fact]
+    public void Read_ALaterReportDoesNotProveItsOneFigure_KeepsWhatEachReportShows()
+    {
+        List<FinancialFact> facts =
+        [
+            .. Year(
+                "0000000000-25-000001",
+                2024,
+                (Revenues, 10_000),
+                (Contract, 101_000),
+                (GrossProfit, 41_000),
+                (Cost, 60_000)
+            ),
+            .. Year("0000000000-26-000001", 2024, (Contract, 81_000)),
+        ];
+        var read = Judge(facts).Read(RevenueOf(facts));
+
+        read.Where(f => f.AccessionNumber == "0000000000-26-000001")
+            .Select(f => f.Value)
+            .Should()
+            .Equal(81_000);
+        read.Should().NotContain(f => f.Value == 10_000);
+    }
+
+    // Invented figures: a figure below the part another filing states needs more than a gross profit, as
+    // a retailer's sales line does.
+    [Fact]
+    public void Read_ALaterGrossProfitTiesToASmallerFigure_KeepsTheLarger()
+    {
+        List<FinancialFact> facts =
+        [
+            .. Year("0000000000-25-000001", 2024, (Revenues, 101_000), (Contract, 91_000)),
+            .. Year(
+                "0000000000-26-000001",
+                2024,
+                (Contract, 91_000),
+                (GrossProfit, 31_000),
+                (Cost, 60_000)
+            ),
+        ];
+
+        Judge(facts).Claims.Should().BeEmpty();
+        Pick(Judge(facts).Read(RevenueOf(facts))).Value.Should().Be(101_000);
+    }
+
+    // Invented figures: two reports prove the year at different totals and a third proves nothing.
+    [Theory]
+    [InlineData("0000000000-24-000009")]
+    [InlineData("0000000000-27-000001")]
+    public void Weigh_TwoProvenVersionsAndAnUnprovenFiling_ReadsTheLatestProven(string unproven)
+    {
+        List<FinancialFact> facts =
+        [
+            .. Year(
+                "0000000000-25-000001",
+                2024,
+                (Revenues, 10_000),
+                (Contract, 101_000),
+                (GrossProfit, 41_000),
+                (Cost, 60_000)
+            ),
+            .. Year(
+                "0000000000-26-000001",
+                2024,
+                (Contract, 81_000),
+                (GrossProfit, 31_000),
+                (Cost, 50_000)
+            ),
+            .. Year(unproven, 2024, (Revenues, 12_000)),
+        ];
+        var totals = Judge(facts);
+        var read = totals.Read(RevenueOf(facts));
+
+        read.Should().OnlyContain(f => f.Value == 81_000);
+        foreach (var fact in RevenueOf(facts).Where(f => f.Value != 81_000))
+        {
+            var filing = RevenueFiling.TryOf(fact, out var key) ? key : default;
+            totals.TotalFor(filing, fact.FinancialConceptId).Should().Be(81_000);
+            totals
+                .ReplacementFor(filing, fact.FinancialConceptId)
+                .AccessionNumber.Should()
+                .Be("0000000000-26-000001");
+        }
+        totals
+            .RemovedFrom(RevenueOf(facts))
+            .Select(f => f.Value)
+            .Should()
+            .BeEquivalentTo([10_000m, 101_000m, 12_000m]);
+    }
+
+    // Invented figures: the earlier report proves its one figure, and a later one restates the year under
+    // two tags without proving either. The restatement is not a part of the older figure.
+    [Fact]
+    public void Read_ALaterReportRestatesAnEarlierProvenFigure_KeepsTheRestatement()
+    {
+        List<FinancialFact> facts =
+        [
+            .. Year(
+                "0000000000-25-000001",
+                2024,
+                (SalesNet, 81_000),
+                (GrossProfit, 31_000),
+                (Cost, 50_000)
+            ),
+            .. Year("0000000000-26-000001", 2024, (Contract, 83_000), (SalesNet, 84_000)),
+        ];
+        var totals = Judge(facts);
+
+        totals.Claims.Should().BeEmpty();
+        Pick(totals.Read(RevenueOf(facts))).Value.Should().Be(83_000);
+    }
+
     // A quarterly report proves its own columns, never another filing's year.
     [Fact]
     public void Read_OnlyAQuarterlyReportProvesTheYear_LeavesTheAnnualFigure()
@@ -787,6 +1022,79 @@ public class RevenueTotalProofTests
             )
             .Should()
             .BeFalse();
+    }
+
+    // Invented: the quarter's own report adds up to another figure, and the next year's restates it with
+    // nothing to judge it by. Neither is shown, nor a longer figure that would work the quarter out again.
+    [Fact]
+    public void Read_AContradictedQuarterRestatedWithoutProof_IsBlank()
+    {
+        DateOnly start = new(2024, 1, 1);
+        DateOnly april = new(2024, 4, 1);
+        DateOnly june = new(2024, 6, 30);
+        List<FinancialFact> facts =
+        [
+            .. Year(
+                "0000000000-25-000001",
+                2024,
+                (Revenues, 10_000),
+                (Contract, 100_000),
+                (GrossProfit, 40_000),
+                (Cost, 60_000)
+            ),
+            .. Filing(
+                "0000000000-24-000002",
+                april,
+                june,
+                (Revenues, 3_000),
+                (CostsAndExpenses, 21_000),
+                (OperatingIncome, 4_000)
+            ),
+            .. Filing("0000000000-25-000002", april, june, (Revenues, 3_100)),
+            .. Filing("0000000000-25-000002", april, june.AddDays(-1), (Contract, 3_050)),
+            .. Filing("0000000000-25-000002", april, june, (SalesNet, 3_100)),
+            .. Filing("0000000000-24-000002", start, june, (SalesNet, 5_000)),
+            .. Filing("0000000000-24-000001", start, new(2024, 3, 31), (SalesNet, 1_900)),
+        ];
+        var read = Judge(facts).Read(RevenueOf(facts));
+
+        read.Where(f => f.PeriodEnd == june).Should().BeEmpty();
+        StatementQuarterDerivation
+            .AppendDerived(read)
+            .Should()
+            .NotContain(f => f.PeriodStart == april && f.PeriodEnd == june);
+        read.Should().Contain(f => f.Value == 1_900);
+    }
+
+    // Invented: "costs and expenses" leaves out the cost of revenue stated beside it, so the income and
+    // those costs come to less than the true total.
+    [Fact]
+    public void Read_TheCostsLeaveOutTheCostOfRevenue_KeepsTheQuarter()
+    {
+        DateOnly start = new(2024, 4, 1);
+        DateOnly june = new(2024, 6, 30);
+        List<FinancialFact> facts =
+        [
+            .. Year(
+                "0000000000-25-000001",
+                2024,
+                (Revenues, 10_000),
+                (Contract, 100_000),
+                (GrossProfit, 40_000),
+                (Cost, 60_000)
+            ),
+            .. Filing(
+                "0000000000-24-000002",
+                start,
+                june,
+                (Revenues, 25_000),
+                (Cost, 15_000),
+                (CostsAndExpenses, 6_000),
+                (OperatingIncome, 4_000)
+            ),
+        ];
+
+        Shown(Judge(facts), facts, start, june).Should().Be(25_000);
     }
 
     // Teligent, first quarter of 2019: the part leaves, and the figure the filing's sums come to stays.
@@ -1154,7 +1462,39 @@ public class RevenueTotalProofTests
             .Be(comparable);
     }
 
-    // One result at a time: the part of 2017 refuses the growth it is an end of, and only that one.
+    // Invented: the year before states one figure under the total's own tag, and its costs and gross
+    // profit come to 90,000.
+    [Fact]
+    public void Comparable_TheTotalsTagIsContradictedByItsOwnFiling_IsRefused()
+    {
+        var before = Year(
+            "0000000000-25-000001",
+            2024,
+            (Contract, 8_000),
+            (GrossProfit, 40_000),
+            (Cost, 50_000)
+        );
+        var proven = Year(
+            "0000000000-26-000001",
+            2025,
+            (Revenues, 10_000),
+            (Contract, 100_000),
+            (GrossProfit, 45_000),
+            (Cost, 55_000)
+        );
+        var totals = Judge([.. before, .. proven]);
+
+        Shown(totals, before).Value.Should().Be(8_000);
+        totals.Comparable(Shown(totals, before), Shown(totals, proven)).Should().BeFalse();
+        totals
+            .AsOriginallyReported()
+            .Comparable(Shown(totals, before), Shown(totals, proven))
+            .Should()
+            .BeFalse();
+    }
+
+    // One result at a time: the part of 2017 refuses the growth it is an end of, and only that one. The
+    // first quarter of 2019 states the total's tag alone and nothing to judge it by, so it is compared.
     [Fact]
     public void Comparable_AWholeHistoryAtOnce_RefusesUnrelatedResults()
     {
@@ -1172,6 +1512,19 @@ public class RevenueTotalProofTests
         totals.Comparable(history[1], history[2]).Should().BeTrue();
         totals.Comparable(history[0], history[1]).Should().BeFalse();
         totals.Comparable(history).Should().BeFalse();
+
+        // Invented costs that come to another figure than the one it states.
+        next.AddRange(
+            Filing(
+                "0001104657-20-000013",
+                new(2019, 1, 1),
+                new(2019, 3, 29),
+                (GrossProfit, 60_000_000),
+                (Cost, 250_000_000)
+            )
+        );
+        totals = Judge([.. part, .. year, .. next]);
+        totals.Comparable(history[1], history[2]).Should().BeFalse();
     }
 
     // Materion's second quarter of 2017 is its half year less its first quarter, both the part's tag.
@@ -1198,7 +1551,8 @@ public class RevenueTotalProofTests
     }
 
     // The four quarters to March 2018: the second and third of 2017 read the part's tag, the others the
-    // total's. One such quarter is enough to refuse the sum.
+    // total's. One such quarter is enough to refuse the sum, and so is one under the total's tag that
+    // its own filing contradicts.
     [Fact]
     public void Comparable_OneQuarterOfAWindowIsAPart_IsRefused()
     {
@@ -1219,6 +1573,19 @@ public class RevenueTotalProofTests
 
         totals.Comparable([Shown(totals, proven), .. fourth, .. third]).Should().BeFalse();
         totals.Comparable([Shown(totals, proven), .. fourth]).Should().BeTrue();
+
+        // Invented costs that come to another figure than the one it states.
+        var costs = Filing(
+            "0001104657-19-000007",
+            new(2017, 9, 30),
+            new(2017, 12, 31),
+            (GrossProfit, 60_000_000),
+            (Cost, 250_000_000)
+        );
+        Judge([.. proven, .. third, .. fourth, .. costs])
+            .Comparable([Shown(totals, proven), .. fourth])
+            .Should()
+            .BeFalse();
     }
 
     // Invented: one tag states the year and its three quarters, but the year shown is a proven total and

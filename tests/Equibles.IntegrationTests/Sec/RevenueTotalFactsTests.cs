@@ -194,10 +194,22 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
 
         // The new fact wins the display pick. A different span cannot borrow the proven total; another
         // filing of the same span, which proves nothing itself, gives way to it.
+        var documents = await DbContext
+            .Set<ReportedFinancialStatement>()
+            .ToDictionaryAsync(s => s.AccessionNumber, s => s.DocumentId);
+        foreach (
+            var fact in await DbContext
+                .Set<FinancialFact>()
+                .Where(f => f.AccessionNumber == SecondAnnual)
+                .ToListAsync()
+        )
+            fact.DocumentId = documents[SecondAnnual];
         DbContext.Add(
             new FinancialFact
             {
                 EquityIssuerId = issuer.Id,
+                // Any other report stands for the filing whose figure gives way.
+                DocumentId = documents[FirstAnnual],
                 FinancialConcept = Concept("Revenues"),
                 Unit = "USD",
                 PeriodType = FactPeriodType.Duration,
@@ -215,7 +227,20 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         await DbContext.SaveChangesAsync();
 
         var (shown, hidden) = sameFiling ? ("1,175,000", "1,362,935") : ("1,362,935", "1,175,000");
-        (await breakdown.GetRevenueBreakdown("LE")).Should().Contain(shown).And.NotContain(hidden);
+        var answer = await breakdown.GetRevenueBreakdown("LE");
+        answer.Should().Contain(shown).And.NotContain(hidden);
+        // The figure is cited to the filing it is read from.
+        var (cited, other) = sameFiling
+            ? (documents[FirstAnnual], documents[SecondAnnual])
+            : (documents[SecondAnnual], documents[FirstAnnual]);
+        answer
+            .Split('\n')
+            .SkipWhile(line => !line.Contains(shown))
+            .Skip(1)
+            .First()
+            .Should()
+            .Contain(cited.ToString())
+            .And.NotContain(other.ToString());
     }
 
     // A host that builds the comparison itself passes the opt-in too, so leaving it out keeps the part.
@@ -327,6 +352,78 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         statement.Should().Contain("100,000").And.NotContain("20,000,000");
         compared.Should().Contain("100,000");
         original.Should().Contain("20,000");
+    }
+
+    // Renmin Tianli: the report on 2015 restates 2014 without a business it left (38.5 million, from 43.8),
+    // while the 2015 quarters beside it still hold that business. The year less them is no quarter, and the
+    // restatement shows only in the figures of 2014 the proven total takes the place of.
+    [Theory]
+    [InlineData(Host.Bare)]
+    [InlineData(Host.OptedIn)]
+    public async Task Tools_TheYearBeforeIsRestated_WorkOutNoFourthQuarter(Host host)
+    {
+        const string annual = "0001193805-16-002823";
+        var issuer = AddIssuer();
+        Annual(
+            issuer,
+            "0001193805-15-000391",
+            2014,
+            ("Revenues", 42_265.741m),
+            ("SalesRevenueNet", 43_752.242m),
+            ("GrossProfit", 8_108.298m),
+            ("CostOfGoodsSold", 35_643.944m),
+            ("OperatingExpenses", 4_605.091m),
+            ("OperatingIncomeLoss", 3_503.207m)
+        );
+        Figures(
+            issuer,
+            (annual, new(2016, 3, 1), SecFiscalPeriod.FullYear),
+            new(2014, 1, 1),
+            new(2014, 12, 31),
+            ("Revenues", 38_533.474m),
+            ("GrossProfit", 5_607.015m),
+            ("CostOfGoodsSold", 32_926.459m),
+            ("OperatingExpenses", 3_764.095m),
+            ("OperatingIncomeLoss", 1_842.920m)
+        );
+        Annual(
+            issuer,
+            annual,
+            2015,
+            ("Revenues", 37_367.956m),
+            ("GrossProfit", 8_696.988m),
+            ("CostOfGoodsSold", 28_670.968m)
+        );
+        (string Accession, SecFiscalPeriod Period, DateOnly End, decimal Thousands)[] quarters =
+        [
+            ("0001193805-15-000732", SecFiscalPeriod.Q1, new(2015, 3, 31), 11_349.836m),
+            ("0001193805-15-001362", SecFiscalPeriod.Q2, new(2015, 6, 30), 10_635.970m),
+            ("0001193805-15-001884", SecFiscalPeriod.Q3, new(2015, 9, 30), 9_456.786m),
+        ];
+        foreach (var (accession, period, end, thousands) in quarters)
+            Figures(
+                issuer,
+                (accession, end.AddDays(45), period),
+                new(2015, end.Month - 2, 1),
+                end,
+                ("Revenues", thousands)
+            );
+        await DbContext.SaveChangesAsync();
+
+        using var captured = McpResultCapture.Begin();
+        var series = await Sut(host).GetFinancialFact("LE", "revenue");
+        await Statements(host).GetFinancialStatement("LE", year: 2015, period: "Q4");
+
+        series.Should().Contain("38,533").And.Contain("37,367");
+        captured
+            .Get<FinancialFactHistoryCapture>()
+            .Rows.Should()
+            .NotContain(row => row.PeriodStart == new DateOnly(2015, 10, 1));
+        captured
+            .Results.OfType<FinancialStatementCapture>()
+            .SelectMany(statement => statement.Lines)
+            .Should()
+            .NotContain(line => line.Concept == "Revenues");
     }
 
     // Materion's first quarters: 2018 states the total beside a part, 2017 only the part, which its own
@@ -885,6 +982,7 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             new EquityIssuerRepository(DbContext),
             ErrorManager,
             NullLogger<RevenueBreakdownTools>(),
+            documents: new DocumentRepository(DbContext),
             annualFactsReader: AnnualReader(host),
             revenueTotalsOptIn: OptInOf(host)
         );

@@ -15,9 +15,8 @@ public static class RevenueTotalFacts
 {
     /// <summary>
     /// The verdict over each issuer's whole history, whatever slice of it the caller reads, so a
-    /// one-year statement and the fact series agree. The evidence is loaded only for the filings that
-    /// state two revenue figures for one period, which few issuers have, and for the filings beside a
-    /// proven total. It says which figure to read; a reader that compares figures asks
+    /// one-year statement and the fact series agree. The evidence is loaded only for the periods a filing
+    /// states two revenue figures for, which few issuers have, and for the filings beside a proven total. It says which figure to read; a reader that compares figures asks
     /// <see cref="LoadComparable"/> instead.
     /// </summary>
     /// <param name="optIn">The host's registration; null, for a host without one, proves nothing.</param>
@@ -42,8 +41,8 @@ public static class RevenueTotalFacts
     }
 
     /// <summary>
-    /// The same totals with the evidence a comparison takes, off one read of the history: every filing on
-    /// the part's tag, not only those beside a proven total. A reader that only shows figures asks
+    /// The same totals with the evidence a comparison takes, off one read of the history: every filing's
+    /// sums, not only those beside a proven total, since a figure under any tag can be set against one. A reader that only shows figures asks
     /// <see cref="Load"/>; an issuer without a proven total costs nothing more.
     /// </summary>
     /// <param name="optIn">The host's registration; null, for a host without one, proves nothing.</param>
@@ -67,7 +66,7 @@ public static class RevenueTotalFacts
             : await Weigh(proven, forComparison: true, financialFactRepository, cancellationToken);
     }
 
-    // The filings' statements are always asked: one that names another total outweighs their sums.
+    // A statement that names another total outweighs the filing's sums, so it is asked wherever it can.
     private static async Task<ComparableRevenueTotals> Weigh(
         Proven proven,
         bool forComparison,
@@ -76,19 +75,26 @@ public static class RevenueTotalFacts
     )
     {
         var readings = RevenueTotalProof.Readings(proven.Totals, proven.History, forComparison);
-        var filings = readings.Select(filing => filing.Key).ToList();
+        var evidence = await LoadEvidence(
+            financialFactRepository,
+            readings.Select(filing => filing.Key).ToList(),
+            proven.EvidenceIds,
+            cancellationToken
+        );
+        var asked = RevenueTotalProof.StatementsToAsk(
+            proven.Totals,
+            readings,
+            proven.History,
+            evidence,
+            proven.Concepts
+        );
         return RevenueTotalProof.Weigh(
             proven.Totals,
             readings,
             proven.History,
-            await LoadEvidence(
-                financialFactRepository,
-                filings,
-                proven.EvidenceIds,
-                cancellationToken
-            ),
+            evidence,
             proven.Concepts,
-            await LoadStatements(financialFactRepository, filings, cancellationToken)
+            await LoadStatements(financialFactRepository, asked, cancellationToken)
         );
     }
 

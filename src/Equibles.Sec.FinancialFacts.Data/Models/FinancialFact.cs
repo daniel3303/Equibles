@@ -189,11 +189,10 @@ public class FinancialFact
             AsFirstFiled = asFirstFiled,
         };
 
-    /// <summary>A copy that ranks in its alias where <paramref name="conceptId"/> does, never a mutation of a tracked row.</summary>
-    public FinancialFact InPlaceOf(Guid conceptId) =>
-        InPlaceOf(conceptId, FiscalYear, FiscalPeriod);
-
-    /// <summary>The same copy under the fiscal stamp of the figure it stands in for.</summary>
+    /// <summary>
+    /// A copy that ranks in its alias where <paramref name="conceptId"/> does, under the fiscal stamp of the
+    /// figure it stands in for; never a mutation of a tracked row.
+    /// </summary>
     public FinancialFact InPlaceOf(Guid conceptId, int fiscalYear, SecFiscalPeriod fiscalPeriod)
     {
         var copy = Restamped(fiscalYear, fiscalPeriod);
