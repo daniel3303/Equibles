@@ -41,7 +41,7 @@ public sealed class FirstFiledReleaseChecks
         _shownOtherwise = shownOtherwise;
     }
 
-    /// <summary>For a reader without a store of releases: every quarter stays blank.</summary>
+    /// <summary>For a reader without a store of releases: it adds no quarter.</summary>
     public static FirstFiledReleaseChecks NoStore { get; } = new(null);
 
     /// <summary>

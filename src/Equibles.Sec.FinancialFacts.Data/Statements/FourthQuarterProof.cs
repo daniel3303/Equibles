@@ -43,7 +43,7 @@ public static class FourthQuarterProof
     /// <param name="year">The fiscal year as shown.</param>
     /// <param name="quarters">The shown first, second and third quarters, in order.</param>
     /// <param name="stated">Every filed version the rows were picked from.</param>
-    /// <param name="firstFiled">Reads a restated year's quarter as first filed where the company's own release allows it, and withholds it where it does not; null reads the shown year less the shown quarters only. A caller that has this other reading too keeps its figure (<see cref="FirstFiledReleaseChecks.TakesOver"/>).</param>
+    /// <param name="firstFiled">Reads a restated year's quarter as first filed where the company's own release allows it, and no quarter where it does not; null reads the shown year less the shown quarters only. A caller asks for that reading too and keeps its figure (<see cref="FirstFiledReleaseChecks.TakesOver"/>).</param>
     /// <param name="removed">Filed figures the series shows another one for, which can show that a year was restated. No row is picked or subtracted from them.</param>
     /// <param name="laterReports">What else the same reports state of the line, for a caller whose <paramref name="stated"/> holds one tag or one year only: its other tags, and its figures under later fiscal stamps, by which a later year's report is known.</param>
     public static FourthQuarterReading Read(
