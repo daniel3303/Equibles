@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories.Models;
 
@@ -118,7 +119,7 @@ public static class HolderQuarterlyActivityCalculator
             // from the common shares of the same security, never a share-count change.
             .GroupBy(h => new SecurityKey(
                 h.EquityIssuerId,
-                h.ListedTicker ?? h.Issuer?.Presentation?.Listing?.Ticker,
+                h.ListedTicker ?? UsEquityDirectory.MainLine(h.Issuer)?.Ticker,
                 h.ShareType,
                 h.OptionType
             ))
@@ -127,7 +128,7 @@ public static class HolderQuarterlyActivityCalculator
                 g => new StockAggregate
                 {
                     StockId = g.Key.CommonStockId,
-                    PrimaryTicker = g.First().Issuer?.Presentation?.Listing?.Ticker,
+                    PrimaryTicker = UsEquityDirectory.MainLine(g.First().Issuer)?.Ticker,
                     ListedTicker = g.Key.ListedTicker,
                     Ticker = g.Key.ListedTicker,
                     Name = g.First().Issuer?.Name,

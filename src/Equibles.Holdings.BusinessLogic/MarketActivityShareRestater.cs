@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
@@ -42,7 +43,7 @@ public class MarketActivityShareRestater
         var primaryTickers = await _commonStockRepository
             .GetCurrentUsDirectoryByIds(stockIds)
             .AsNoTracking()
-            .Select(stock => new { stock.Id, Ticker = stock.Presentation.Listing.Ticker })
+            .Select(stock => new { stock.Id, Ticker = UsEquityDirectory.MainLine(stock).Ticker })
             .ToDictionaryAsync(stock => stock.Id, stock => stock.Ticker, cancellationToken);
         var splitsByStock = (
             await _stockSplitRepository
@@ -128,14 +129,14 @@ public class MarketActivityShareRestater
         {
             if (row.ListingShares.Count == 0)
                 throw new InvalidOperationException(
-                    $"Cannot restate holdings activity for {stock.Presentation.Listing.Ticker} without listing-share snapshots."
+                    $"Cannot restate holdings activity for {UsEquityDirectory.MainLine(stock).Ticker} without listing-share snapshots."
                 );
 
             row.CurrentShares = RestateListingTotal(
                 row.ListingShares,
                 listing => listing.CurrentShares,
                 row.ReportDate,
-                stock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(stock).Ticker,
                 splits
             );
             row.PreviousShares = row.PreviousReportDate is { } previousReportDate
@@ -143,7 +144,7 @@ public class MarketActivityShareRestater
                     row.ListingShares,
                     listing => listing.PreviousShares,
                     previousReportDate,
-                    stock.Presentation.Listing.Ticker,
+                    UsEquityDirectory.MainLine(stock).Ticker,
                     splits
                 )
                 : 0;

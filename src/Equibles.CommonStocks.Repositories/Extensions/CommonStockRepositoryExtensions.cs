@@ -19,11 +19,11 @@ public static class CommonStockRepositoryExtensions
     )
     {
         var stocks = await repository
-            .GetCurrentUsDirectory()
+            .GetCurrentUsListedCompanies()
             .Select(stock => new
             {
                 stock.Id,
-                Ticker = stock.Presentation.Listing.Ticker,
+                Ticker = UsEquityDirectory.MainLine(stock).Ticker,
                 ReferenceTickers = stock
                     .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
                     .Where(nativeListing =>
@@ -87,7 +87,7 @@ public static class CommonStockRepositoryExtensions
     }
 
     /// <summary>
-    /// Current US directory issuers whose default listing or a US reference listing carries
+    /// Current US-listed issuers whose main US line or a US reference listing carries
     /// exactly this ticker. Each branch filters one listing's ticker so PostgreSQL starts from
     /// the ticker index; an OR across both listings walked every directory issuer.
     /// </summary>
@@ -100,20 +100,42 @@ public static class CommonStockRepositoryExtensions
             .GetCurrentUsDirectory()
             .Where(candidate => candidate.Presentation.Listing.Ticker == listedTicker)
             .Select(candidate => candidate.Id)
+            .Union(repository.GetStoodInForUsTickerOwnerIds(listedTicker))
             .Union(repository.GetUsReferenceTickerOwnerIds(listedTicker));
     }
 
+    private static IQueryable<Guid> GetStoodInForUsTickerOwnerIds(
+        this EquityIssuerRepository repository,
+        string listedTicker
+    )
+    {
+        return repository
+            .GetHomePresentedUsCompanies()
+            .Where(candidate => candidate.Presentation.PreviousListing.Ticker == listedTicker)
+            .Select(candidate => candidate.Id);
+    }
+
     /// <summary>
-    /// Current US directory issuers holding a US reference listing with exactly this ticker, one
-    /// id per issuer. A flat join from the ticker index keeps the lookup off the whole directory.
+    /// Current US-listed issuers holding a US reference listing with exactly this ticker, one id per issuer. Each branch
+    /// is a flat join from the ticker index, which keeps the lookup off the whole directory.
     /// </summary>
     public static IQueryable<Guid> GetUsReferenceTickerOwnerIds(
         this EquityIssuerRepository repository,
         string listedTicker
     )
     {
-        return repository
-            .GetCurrentUsDirectory()
+        return HoldersOfUsReferenceTicker(repository.GetCurrentUsDirectory(), listedTicker)
+            .Union(
+                HoldersOfUsReferenceTicker(repository.GetHomePresentedUsCompanies(), listedTicker)
+            );
+    }
+
+    private static IQueryable<Guid> HoldersOfUsReferenceTicker(
+        IQueryable<EquityIssuer> issuers,
+        string listedTicker
+    )
+    {
+        return issuers
             .SelectMany(
                 candidate => candidate.Securities.SelectMany(security => security.Listings),
                 (candidate, listing) => new { candidate.Id, Listing = listing }
@@ -123,8 +145,7 @@ public static class CommonStockRepositoryExtensions
                 && claim.Listing.IsReferenceListed
                 && claim.Listing.Ticker == listedTicker
             )
-            .Select(claim => claim.Id)
-            .Distinct();
+            .Select(claim => claim.Id);
     }
 
     /// <summary>
@@ -146,6 +167,7 @@ public static class CommonStockRepositoryExtensions
                     {
                         candidate.Id,
                         Presentation = candidate.Presentation.Listing,
+                        StoodInFor = candidate.Presentation.PreviousListing,
                         Listing = listing,
                     }
             )
@@ -154,7 +176,13 @@ public static class CommonStockRepositoryExtensions
                 && claim.Listing.Ticker == listedTicker
                 && (
                     !claim.Listing.Active
-                    || !(claim.Presentation.MarketCountryCode == "US" && claim.Presentation.Active)
+                    || !(
+                        claim.Presentation.MarketCountryCode == "US" && claim.Presentation.Active
+                        || claim.Presentation.MarketCountryCode != null
+                            && claim.Presentation.MarketCountryCode != "US"
+                            && claim.StoodInFor.MarketCountryCode == "US"
+                            && claim.StoodInFor.Active
+                    )
                 )
             )
             .Select(claim => claim.Id)
@@ -173,6 +201,90 @@ public static class CommonStockRepositoryExtensions
             : ambiguous ? (null, Ambiguous(ticker))
             : (null, NotFound(ticker));
     }
+
+    /// <summary>
+    /// <see cref="ResolveByTicker"/> and <see cref="SecondaryTickerPolicy.ResolveListedTicker"/> for a list, in two reads:
+    /// the exact US line of each ticker that one company alone claims and that names one active line of it. A ticker
+    /// left out is not unknown, only not settled here (two claimants, a retired line, a dotted ticker claimed in both
+    /// spellings, a symbol outside the US), so its caller asks ResolveByTicker.
+    /// </summary>
+    public static async Task<
+        IReadOnlyDictionary<string, (EquityIssuer Stock, EquityListing Line)>
+    > ResolveByTickers(this EquityIssuerRepository repository, IReadOnlyCollection<string> tickers)
+    {
+        var resolved = new Dictionary<string, (EquityIssuer Stock, EquityListing Line)>(
+            StringComparer.Ordinal
+        );
+        var asked = tickers
+            .Select(ticker =>
+                (
+                    Ticker: ticker,
+                    Typed: TickerNormalizer.Normalize(ticker),
+                    Dashed: TickerNormalizer.NormalizeDashListed(ticker)
+                )
+            )
+            .Where(ticker => ticker.Typed != null)
+            .ToList();
+        if (asked.Count == 0)
+            return resolved;
+
+        var spellings = asked
+            .SelectMany(ticker => new[] { ticker.Typed, ticker.Dashed })
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        // Every holder of a spelling, whatever its line's flags and state: the claims are counted below, because the
+        // same conditions in SQL make PostgreSQL read whole tables. So does this read inside the next one: together
+        // they join more tables than the planner reorders.
+        var holderIds = await repository
+            .GetListings()
+            .Where(listing =>
+                listing.MarketCountryCode == "US" && spellings.Contains(listing.Ticker)
+            )
+            .Select(listing => listing.Security.EquityIssuerId)
+            .Distinct()
+            .ToListAsync();
+        var holders = await repository
+            .GetCurrentUsListedCompanies()
+            .Where(issuer => holderIds.Contains(issuer.Id))
+            .AsSingleQuery()
+            .ToListAsync();
+        var claims = holders
+            .SelectMany(stock =>
+                ClaimedUsTickers(stock).Select(ticker => (Ticker: ticker, Stock: stock))
+            )
+            .ToLookup(claim => claim.Ticker, claim => claim.Stock, StringComparer.Ordinal);
+
+        foreach (var (ticker, typed, dashed) in asked)
+        {
+            var claimants = claims[typed].ToList();
+            // Which spelling of a dotted ticker wins depends on the kind of each claim, so the claims of both count.
+            if (dashed != typed)
+                claimants.AddRange(claims[dashed]);
+            if (claimants.Count != 1)
+                continue;
+
+            var stock = claimants[0];
+            var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+            var lines = UsLines(stock).Where(line => line.Ticker == listedTicker).Take(2).ToList();
+            if (lines is [{ Active: true } line])
+                resolved[ticker] = (stock, line);
+        }
+        return resolved;
+    }
+
+    // The tickers ResolveByTicker finds a company under: its main US line, its US reference lines in any state and its
+    // active US directory lines.
+    private static IEnumerable<string> ClaimedUsTickers(EquityIssuer stock) =>
+        UsLines(stock)
+            .Where(line => line.IsReferenceListed || line.Active && line.IsDirectoryListed)
+            .Append(UsEquityDirectory.MainLine(stock))
+            .Select(line => line.Ticker)
+            .Distinct(StringComparer.Ordinal);
+
+    private static IEnumerable<EquityListing> UsLines(EquityIssuer stock) =>
+        stock
+            .Securities.SelectMany(security => security.Listings)
+            .Where(listing => listing.MarketCountryCode == "US");
 
     /// <summary>
     /// ResolveByTicker for historical reads: when no current issuer trades the ticker, the one
@@ -198,7 +310,7 @@ public static class CommonStockRepositoryExtensions
         {
             // A ticker a listed company still trades, even off the directory, is never handed back.
             var stillTraded = await repository
-                .GetCurrentUsDirectory()
+                .GetCurrentUsListedCompanies()
                 .AnyAsync(candidate =>
                     candidate.Securities.Any(security =>
                         security.Listings.Any(listing =>
@@ -245,7 +357,7 @@ public static class CommonStockRepositoryExtensions
         var (former, formerError) = await repository.ResolveByTickerIncludingDelisted(ticker);
         if (former == null)
             return (null, null, formerError ?? error);
-        var main = former.Presentation?.Listing;
+        var main = UsEquityDirectory.MainLine(former);
         var delistedMainLine =
             main is { MarketCountryCode: "US", Active: false, WasReferenceListed: false }
             && SecondaryTickerPolicy.ResolveListedTicker(former, ticker) == main.Ticker;
@@ -290,7 +402,7 @@ public static class CommonStockRepositoryExtensions
                 .Select(candidate => new
                 {
                     candidate.Name,
-                    Presentation = candidate.Presentation.Listing,
+                    Presentation = UsEquityDirectory.MainLine(candidate),
                     DelistedOn = candidate
                         .Securities.SelectMany(security => security.Listings)
                         .Where(listing =>
@@ -343,7 +455,7 @@ public static class CommonStockRepositoryExtensions
         {
             var ownerIds = repository.GetUsTickerOwnerIds(listedTicker).OrderBy(id => id).Take(2);
             return repository
-                .GetCurrentUsDirectory()
+                .GetCurrentUsListedCompanies()
                 .Where(candidate => ownerIds.Contains(candidate.Id))
                 .AsSingleQuery()
                 .ToListAsync();
@@ -382,7 +494,7 @@ public static class CommonStockRepositoryExtensions
 
         var padded = canonical.PadLeft(10, '0');
         var matches = await repository
-            .GetCurrentUsDirectory()
+            .GetCurrentUsListedCompanies()
             .Where(stock =>
                 stock.Cik == validated
                 || stock.Cik == canonical

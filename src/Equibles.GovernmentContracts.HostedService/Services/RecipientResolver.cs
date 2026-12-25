@@ -32,7 +32,7 @@ public class RecipientResolver
             scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
 
         var stocks = await repository
-            .GetCurrentUsDirectory()
+            .GetCurrentUsListedCompanies()
             .Where(s => s.Name != null)
             .Select(s => new { s.Id, s.Name })
             .ToListAsync(cancellationToken);
@@ -52,7 +52,7 @@ public class RecipientResolver
         EquityIssuerRepository repository =
             scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
         var issuers = await repository
-            .GetCurrentUsDirectory()
+            .GetCurrentUsListedCompanies()
             .Where(issuer => issuer.Name != null)
             .Select(issuer => new
             {

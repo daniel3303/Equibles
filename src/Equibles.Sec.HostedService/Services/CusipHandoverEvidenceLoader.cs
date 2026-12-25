@@ -75,7 +75,7 @@ public partial class CusipHandoverEvidenceLoader
             .GetIssuerRows()
             .AsNoTracking()
             .Where(issuer =>
-                issuer.Presentation.Listing.MarketCountryCode == UnitedStates
+                UsEquityDirectory.MainLine(issuer).MarketCountryCode == UnitedStates
                 && (issuer.EntityType == null || issuer.EntityType.ToLower() != InvestmentCompany)
             )
             .Select(issuer => new
@@ -83,9 +83,9 @@ public partial class CusipHandoverEvidenceLoader
                 issuer.Id,
                 issuer.Cik,
                 issuer.SecondaryCiks,
-                issuer.Presentation.Listing.Ticker,
-                issuer.Presentation.Listing.EquitySecurityId,
-                issuer.Presentation.Listing.Security.Cusip,
+                UsEquityDirectory.MainLine(issuer).Ticker,
+                UsEquityDirectory.MainLine(issuer).EquitySecurityId,
+                UsEquityDirectory.MainLine(issuer).Security.Cusip,
             })
             .ToListAsync(cancellationToken);
         var issuers = presentations.ToDictionary(

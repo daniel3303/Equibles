@@ -179,7 +179,7 @@ public static class FundOverlapCalculator
             {
                 CommonStockId = g.Key.CommonStockId,
                 ListedTicker = g.Key.ListedTicker,
-                Ticker = g.Key.ListedTicker ?? g.First().Issuer?.Presentation?.Listing?.Ticker,
+                Ticker = g.Key.ListedTicker ?? UsEquityDirectory.MainLine(g.First().Issuer)?.Ticker,
                 Name = ProductName(g.First().Issuer, g.Key.ListedTicker),
                 Shares = g.Sum(h => h.Shares),
                 Value = g.Sum(h => h.Value),

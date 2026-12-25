@@ -101,6 +101,28 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
         result.Should().Contain("may not add up to it");
     }
 
+    // The same quarter under the opt-in: 120M is the 2023 report's own figure, so it is one first filed.
+    [Fact]
+    public async Task Series_AReplacedYearsDerivedQuarterReadAsFirstFiled_IsMarked()
+    {
+        await SeedRestatedYear(withFourthQuarter: false);
+
+        using var captured = McpResultCapture.Begin();
+        var result = await Sut(asFirstFiled: new AsFirstFiledRevenueQuarterOptIn())
+            .GetFinancialFact("SOLD", "revenue");
+
+        result.Should().Contain("$30,000,000 (derived, as first filed)");
+        captured
+            .Get<FinancialFactHistoryCapture>()
+            .Rows.Where(row => row.AsFirstFiled)
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .Match<FinancialFactCaptureRow>(row =>
+                row.Period == SecFiscalPeriod.Q4 && row.FiscalYear == 2023 && row.Derived
+            );
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -271,7 +293,10 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
         await _db.SaveChangesAsync();
     }
 
-    private FinancialFactsTools Sut(IAnnualFinancialFactsReader host = null) =>
+    private FinancialFactsTools Sut(
+        IAnnualFinancialFactsReader host = null,
+        AsFirstFiledRevenueQuarterOptIn asFirstFiled = null
+    ) =>
         new(
             new StatementFactRepository(_db),
             new FinancialConceptRepository(_db),
@@ -280,7 +305,8 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
             null,
             NullLogger<FinancialFactsTools>.Instance,
             reportedStatementRepository: new ReportedFinancialStatementRepository(_db),
-            annualFactsReader: host
+            annualFactsReader: host,
+            asFirstFiledRevenueOptIn: asFirstFiled
         );
 
     private sealed class HostReader(bool readsLaterReports, AnnualFactsReading reading = null)
