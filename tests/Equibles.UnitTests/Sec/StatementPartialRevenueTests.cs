@@ -1,0 +1,325 @@
+using System.Globalization;
+using Equibles.CommonStocks.Data;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.CorporateActions.Data;
+using Equibles.CorporateActions.Repositories;
+using Equibles.Data;
+using Equibles.Mcp;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.Mcp.Captures;
+using Equibles.Sec.FinancialFacts.Mcp.Tools;
+using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.TestSupport;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Equibles.UnitTests.Sec;
+
+/// <summary>
+/// The revenue line of a fourth quarter where the preferred measure's year was restated without its quarters and
+/// another tag of the line still gives one. The figures are as companies filed them, in thousands.
+/// </summary>
+public sealed class StatementPartialRevenueTests : IDisposable
+{
+    private const string Contract = "RevenueFromContractWithCustomerExcludingAssessedTax";
+
+    // A total beside the fees within it. The total's year is restated two reports later.
+    private const string TotalAndItsFees = """
+        Revenues 2021-01-01 2021-03-31 15562000 2021-05-06
+        Revenues 2021-04-01 2021-06-30 18524000 2021-08-06
+        Revenues 2021-07-01 2021-09-30 16905000 2021-11-09
+        Revenues 2021-01-01 2021-12-31 71080000 2022-02-18
+        Revenues 2021-01-01 2021-12-31 71080000 2023-02-23
+        Revenues 2021-01-01 2021-12-31 68696000 2024-02-16
+        RevenueFromContractWithCustomerExcludingAssessedTax 2021-01-01 2021-03-31 515000 2021-05-06
+        RevenueFromContractWithCustomerExcludingAssessedTax 2021-04-01 2021-06-30 514000 2021-08-06
+        RevenueFromContractWithCustomerExcludingAssessedTax 2021-07-01 2021-09-30 516000 2021-11-09
+        RevenueFromContractWithCustomerExcludingAssessedTax 2021-01-01 2021-12-31 2074000 2022-02-18
+        """;
+
+    // A bank that tags no total: its revenue is the sum of two parts, one of them restated.
+    private const string BankAndItsFees = """
+        InterestIncomeExpenseNet 2022-01-01 2022-03-31 24298 2022-05-05
+        InterestIncomeExpenseNet 2022-04-01 2022-06-30 26519 2022-08-03
+        InterestIncomeExpenseNet 2022-07-01 2022-09-30 29910 2022-11-04
+        InterestIncomeExpenseNet 2022-01-01 2022-12-31 113681 2023-03-14
+        InterestIncomeExpenseNet 2022-01-01 2022-12-31 113681 2025-03-11
+        NoninterestIncome 2022-01-01 2022-03-31 9309 2022-05-05
+        NoninterestIncome 2022-04-01 2022-06-30 8961 2022-08-03
+        NoninterestIncome 2022-07-01 2022-09-30 8823 2022-11-04
+        NoninterestIncome 2022-01-01 2022-12-31 35321 2023-03-14
+        NoninterestIncome 2022-01-01 2022-12-31 34647 2025-03-11
+        RevenueFromContractWithCustomerExcludingAssessedTax 2022-01-01 2022-03-31 7370 2022-05-05
+        RevenueFromContractWithCustomerExcludingAssessedTax 2022-04-01 2022-06-30 7485 2022-08-03
+        RevenueFromContractWithCustomerExcludingAssessedTax 2022-07-01 2022-09-30 7384 2022-11-04
+        RevenueFromContractWithCustomerExcludingAssessedTax 2022-01-01 2022-12-31 29364 2023-03-14
+        """;
+
+    // The other tag's year is near the total's first version and far from the shown one, and equals neither.
+    private const string TotalOfTwoVersions = """
+        Revenues 2023-01-01 2023-03-31 986000 2023-05-04
+        Revenues 2023-04-01 2023-06-30 957000 2023-08-04
+        Revenues 2023-07-01 2023-09-30 963000 2023-11-03
+        Revenues 2023-01-01 2023-12-31 3906000 2024-02-16
+        Revenues 2023-01-01 2023-12-31 100469 2026-02-20
+        RevenueFromContractWithCustomerExcludingAssessedTax 2023-01-01 2023-03-31 961000 2023-05-04
+        RevenueFromContractWithCustomerExcludingAssessedTax 2023-04-01 2023-06-30 932000 2023-08-04
+        RevenueFromContractWithCustomerExcludingAssessedTax 2023-07-01 2023-09-30 938000 2023-11-03
+        RevenueFromContractWithCustomerExcludingAssessedTax 2023-01-01 2023-12-31 3805000 2024-02-16
+        """;
+
+    // Two tags restate the year alike, and one of them its quarters too.
+    private const string RestatedAlike = """
+        RevenueFromContractWithCustomerExcludingAssessedTax 2020-07-01 2020-09-30 175877 2020-11-09
+        RevenueFromContractWithCustomerExcludingAssessedTax 2020-10-01 2020-12-31 218805 2021-02-09
+        RevenueFromContractWithCustomerExcludingAssessedTax 2021-01-01 2021-03-31 236532 2021-05-10
+        RevenueFromContractWithCustomerExcludingAssessedTax 2020-07-01 2021-06-30 889124 2021-09-20
+        RevenueFromContractWithCustomerExcludingAssessedTax 2020-07-01 2021-06-30 899812 2023-02-27
+        RevenueFromContractWithCustomerIncludingAssessedTax 2020-07-01 2020-09-30 175877 2020-11-09
+        RevenueFromContractWithCustomerIncludingAssessedTax 2020-10-01 2020-12-31 218805 2021-02-09
+        RevenueFromContractWithCustomerIncludingAssessedTax 2021-01-01 2021-03-31 236532 2021-05-10
+        RevenueFromContractWithCustomerIncludingAssessedTax 2020-07-01 2021-06-30 889124 2021-09-20
+        RevenueFromContractWithCustomerIncludingAssessedTax 2020-07-01 2020-09-30 174454 2023-02-27
+        RevenueFromContractWithCustomerIncludingAssessedTax 2020-10-01 2020-12-31 219660 2023-02-27
+        RevenueFromContractWithCustomerIncludingAssessedTax 2021-01-01 2021-03-31 244090 2023-02-27
+        RevenueFromContractWithCustomerIncludingAssessedTax 2020-07-01 2021-06-30 899812 2023-02-27
+        """;
+
+    // The other tag states the total's year at a version between the first and the shown one.
+    private const string AgreesWithAnEarlierVersion = """
+        Revenues 2020-01-01 2020-03-31 6240 2020-04-28
+        Revenues 2020-04-01 2020-06-30 5748 2020-08-04
+        Revenues 2020-07-01 2020-09-30 7597 2020-11-05
+        Revenues 2020-01-01 2020-12-31 21802 2021-03-01
+        Revenues 2020-01-01 2020-12-31 21800 2022-02-28
+        Revenues 2020-01-01 2020-12-31 25900 2023-02-23
+        RevenueFromContractWithCustomerExcludingAssessedTax 2020-01-01 2020-03-31 6200 2020-04-28
+        RevenueFromContractWithCustomerExcludingAssessedTax 2020-01-01 2020-06-30 12000 2020-08-04
+        RevenueFromContractWithCustomerExcludingAssessedTax 2020-01-01 2020-09-30 19500 2020-11-05
+        RevenueFromContractWithCustomerExcludingAssessedTax 2020-01-01 2020-12-31 21800 2021-03-01
+        """;
+
+    private readonly EquiblesFinancialDbContext _db = NewDb();
+    private DateOnly _yearEnd;
+    private readonly EquityIssuer _issuer = EquityIssuerSeed.Create(
+        Id: Guid.NewGuid(),
+        Ticker: "PART",
+        Name: "Part Company",
+        Cik: "PART"
+    );
+
+    public void Dispose() => _db.Dispose();
+
+    [Theory]
+    [InlineData(TotalAndItsFees)]
+    [InlineData(BankAndItsFees)]
+    [InlineData(TotalOfTwoVersions)]
+    public async Task RevenueLine_AnotherTagStatesTheWithheldYearAtNoneOfItsVersions_IsEmpty(
+        string filed
+    )
+    {
+        await Seed(filed);
+
+        (await RevenueLine()).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(RestatedAlike, 261_608)]
+    [InlineData(AgreesWithAnEarlierVersion, 2_300)]
+    public async Task RevenueLine_AnotherTagStatesTheWithheldYearAtOneOfItsVersions_KeepsItsQuarter(
+        string filed,
+        int thousands
+    )
+    {
+        await Seed(filed);
+
+        (await RevenueLine()).Value.Should().Be(thousands * 1_000m);
+    }
+
+    // A second tag that is withheld too is no measure of the line, so the tag after it is still judged against the total.
+    [Fact]
+    public async Task RevenueLine_ASecondWithheldTagIsAPartToo_IsStillEmpty()
+    {
+        await Seed(
+            TotalAndItsFees
+                + $"\n{Contract} 2021-01-01 2021-12-31 1900000 2024-02-16\n"
+                + SalesOf(TotalAndItsFees)
+        );
+
+        (await RevenueLine()).Should().BeNull();
+    }
+
+    // Nothing is withheld where the bank's sum lacks a quarter of the year: no fourth could be worked out from it.
+    [Fact]
+    public async Task RevenueLine_TheBankSumLacksAQuarter_KeepsTheTagsQuarter()
+    {
+        await Seed(
+            string.Join(
+                '\n',
+                BankAndItsFees
+                    .Split('\n')
+                    .Where(row => !row.StartsWith("NoninterestIncome 2022-07-01"))
+            )
+        );
+
+        (await RevenueLine()).Value.Should().Be(7_125_000m);
+    }
+
+    // The tag is a part of revenue and the whole of the line that is named after it.
+    [Fact]
+    public async Task AnotherLine_NamesThePartAsItsOwn_KeepsItsQuarter()
+    {
+        await Seed(TotalAndItsFees.Replace(Contract, "RevenuesNetOfInterestExpense"));
+
+        (await RevenueLine()).Should().BeNull();
+        (await Line("total-net-revenue")).Value.Should().Be(529_000_000m);
+    }
+
+    // A quarter a report states is no remainder of a year, so it stays whatever it measures.
+    [Fact]
+    public async Task RevenueLine_TheOtherTagsQuarterIsFiled_KeepsIt()
+    {
+        await Seed(TotalAndItsFees + $"\n{Contract} 2021-10-01 2021-12-31 529000 2022-02-18");
+
+        (await RevenueLine())
+            .Should()
+            .Match<FinancialFactCaptureRow>(row => row.Value == 529_000_000m && !row.Derived);
+    }
+
+    // The line is empty without the option, so with it the total's own quarter as first filed fills it once the
+    // release states the same, and the fees never do.
+    [Theory]
+    [InlineData(TotalAndItsFees, 20_089.0, 71_080.0, 20_089_000)]
+    [InlineData(BankAndItsFees, 41.182, 149.002, 41_182)]
+    [InlineData(TotalOfTwoVersions, 1_000.0, 3_906.0, 1_000_000)]
+    [InlineData(TotalAndItsFees, null, null, null)]
+    [InlineData(TotalAndItsFees, 529.0, 2_074.0, null)]
+    public async Task RevenueLine_OptedIn_ShowsOnlyTheTotalTheReleaseConfirms(
+        string filed,
+        double? quarter,
+        double? year,
+        int? thousands
+    )
+    {
+        await Seed(filed);
+        _db.Add(
+            new ReleaseStatedRevenue
+            {
+                EquityIssuerId = _issuer.Id,
+                PeriodEnd = _yearEnd,
+                Version = ReleaseStatedRevenue.CurrentVersion,
+                TextsFingerprint = "one",
+                Unit = "USD",
+                Quarter = (decimal?)quarter,
+                Year = (decimal?)year,
+            }
+        );
+        await _db.SaveChangesAsync();
+
+        var line = await RevenueLine(new AsFirstFiledRevenueQuarterOptIn());
+
+        (line?.Value, line?.AsFirstFiled)
+            .Should()
+            .Be((thousands * 1_000m, thousands == null ? null : true));
+    }
+
+    // The contract tag's rows under a later tag of the line.
+    private static string SalesOf(string filed) =>
+        string.Join('\n', filed.Split('\n').Where(row => row.StartsWith(Contract)))
+            .Replace(Contract, "SalesRevenueNet");
+
+    private async Task Seed(string filed)
+    {
+        _db.Add(_issuer);
+        var rows = filed.Split('\n').Select(row => row.Split(' ')).ToList();
+        _yearEnd = rows.Max(row => Date(row[2]));
+        var concepts = rows.Select(row => row[0])
+            .Distinct()
+            .ToDictionary(
+                tag => tag,
+                tag => new FinancialConcept
+                {
+                    Taxonomy = FactTaxonomy.UsGaap,
+                    Tag = tag,
+                    Label = tag,
+                }
+            );
+        foreach (var row in rows)
+        {
+            var (start, end) = (Date(row[1]), Date(row[2]));
+            var annual = end.DayNumber - start.DayNumber > 300;
+            var months = (_yearEnd.Year - end.Year) * 12 + _yearEnd.Month - end.Month;
+            _db.Add(
+                new FinancialFact
+                {
+                    EquityIssuerId = _issuer.Id,
+                    FinancialConcept = concepts[row[0]],
+                    Unit = "USD",
+                    PeriodType = FactPeriodType.Duration,
+                    PeriodStart = start,
+                    PeriodEnd = end,
+                    Value = decimal.Parse(row[3], CultureInfo.InvariantCulture) * 1_000m,
+                    FiscalYear = _yearEnd.Year,
+                    FiscalPeriod = annual
+                        ? SecFiscalPeriod.FullYear
+                        : (SecFiscalPeriod)(4 - months / 3),
+                    Form = annual || months == 0 ? DocumentType.TenK : DocumentType.TenQ,
+                    FiledDate = Date(row[4]),
+                    AccessionNumber = $"0-{row[4]}",
+                    DimensionsKey = "",
+                }
+            );
+        }
+        await _db.SaveChangesAsync();
+
+        static DateOnly Date(string text) => DateOnly.Parse(text, CultureInfo.InvariantCulture);
+    }
+
+    private Task<FinancialFactCaptureRow> RevenueLine(
+        AsFirstFiledRevenueQuarterOptIn optIn = null
+    ) => Line("revenue", optIn);
+
+    private async Task<FinancialFactCaptureRow> Line(
+        string concept,
+        AsFirstFiledRevenueQuarterOptIn optIn = null
+    )
+    {
+        using var captured = McpResultCapture.Begin();
+        await new FinancialStatementTools(
+            new StatementFactRepository(_db),
+            new FinancialConceptRepository(_db),
+            new EquityIssuerRepository(_db),
+            new StockSplitRepository(_db),
+            null,
+            NullLogger<FinancialStatementTools>.Instance,
+            asFirstFiledRevenueOptIn: optIn,
+            statedRevenueRepository: new ReleaseStatedRevenueRepository(_db)
+        ).GetFinancialStatement("PART", "income", _yearEnd.Year, "Q4");
+        return captured
+            .Get<FinancialStatementCapture>()
+            ?.Lines.SingleOrDefault(line => line.Concept == concept)
+            ?.Fact;
+    }
+
+    private static EquiblesFinancialDbContext NewDb()
+    {
+        var db = new EquiblesFinancialDbContext(
+            new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
+                .UseInMemoryDatabase(Guid.NewGuid().ToString())
+                .Options,
+            new IModuleConfiguration[]
+            {
+                new CommonStocksModuleConfiguration(),
+                new CorporateActionsModuleConfiguration(),
+                new FinancialFactsTestModuleConfiguration(),
+            }
+        );
+        db.Database.EnsureCreated();
+        return db;
+    }
+}

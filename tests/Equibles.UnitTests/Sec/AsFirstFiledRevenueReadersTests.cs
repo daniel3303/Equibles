@@ -227,19 +227,19 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
     }
 
     // The total's own report is not on record, so it has no quarter as first filed. Without the option another tag
-    // takes the line, also one that covers a part of the year or states it only since the restatement: with it the
-    // line stays that tag's, and no quarter as first filed.
+    // of the same year takes the line, also one that states it only since the restatement: with it the line stays that
+    // tag's, and no quarter as first filed. A tag that covers a part of the year fills it neither way.
     [Theory]
-    [InlineData(40, "2026-02-14", false, 5)]
-    [InlineData(90, "2026-02-14", false, 20)]
+    [InlineData(40, "2026-02-14", false, null)]
+    [InlineData(90, "2026-02-14", false, 20.0)]
     [InlineData(90.1, "2026-02-14", false, 20.1)]
-    [InlineData(90, "2025-02-14", false, 20)]
-    [InlineData(90, "2026-02-14", true, 20)]
+    [InlineData(90, "2025-02-14", false, 20.0)]
+    [InlineData(90, "2026-02-14", true, 20.0)]
     public async Task Statement_TheTotalIsWithheld_KeepsTheTagShownWithoutTheOption(
         double otherYear,
         string otherFiled,
         bool quartersRepeated,
-        double today
+        double? today
     )
     {
         var issuer = Issuer("PART");
@@ -255,12 +255,13 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             SeedQuarters(issuer, other, 2023, filedYear: 2026);
         await _db.SaveChangesAsync();
 
-        (await RevenueLine("PART", optedIn: false)).Value.Should().Be((decimal)today * 1_000_000m);
-        (await RevenueLine("PART", optedIn: true))
-            .Should()
-            .Match<FinancialFactCaptureRow>(row =>
-                row.Value == (decimal)today * 1_000_000m && !row.AsFirstFiled
-            );
+        foreach (var optedIn in new[] { false, true })
+        {
+            var line = await RevenueLine("PART", optedIn);
+            (line?.Value, line?.AsFirstFiled)
+                .Should()
+                .Be(((decimal?)today * 1_000_000m, today == null ? null : false));
+        }
     }
 
     // The line is empty without the option. The total's own report is not on record, and the second tag, whose year
