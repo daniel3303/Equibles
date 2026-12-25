@@ -9757,6 +9757,55 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("ReleaseStatedQuarter");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatedRevenue", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreationTime")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("PeriodEnd")
+                        .HasColumnType("date");
+
+                    b.Property<decimal?>("Quarter")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("QuarterRounding")
+                        .HasColumnType("numeric");
+
+                    b.Property<int>("Releases")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("SourceLine")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SourceRow")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal?>("Year")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("YearRounding")
+                        .HasColumnType("numeric");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EquityIssuerId", "PeriodEnd");
+
+                    b.ToTable("ReleaseStatedRevenue");
+                });
+
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatementFigure", b =>
                 {
                     b.Property<Guid>("Id")
@@ -11363,6 +11412,15 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired();
 
                     b.Navigation("Read");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatedRevenue", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", null)
+                        .WithMany()
+                        .HasForeignKey("EquityIssuerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatementFigure", b =>

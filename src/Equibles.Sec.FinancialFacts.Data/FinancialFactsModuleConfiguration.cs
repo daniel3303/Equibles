@@ -139,6 +139,12 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
             .WithMany()
             .HasForeignKey(quarter => quarter.EquityIssuerId)
             .OnDelete(DeleteBehavior.Restrict);
+        builder
+            .Entity<ReleaseStatedRevenue>()
+            .HasOne<EquityIssuer>()
+            .WithMany()
+            .HasForeignKey(revenue => revenue.EquityIssuerId)
+            .OnDelete(DeleteBehavior.Restrict);
 
         builder
             .Entity<FinancialFactsSyncStatus>()

@@ -55,6 +55,7 @@ public class FinancialStatementTools
     private readonly RevenueTotalsOptIn _revenueTotalsOptIn;
     private readonly InterimReportForms _interimReportForms;
     private readonly AsFirstFiledRevenueQuarterOptIn _asFirstFiledRevenueOptIn;
+    private readonly ReleaseStatedRevenueRepository _statedRevenueRepository;
     private readonly ILogger<FinancialStatementTools> _logger;
 
     public FinancialStatementTools(
@@ -73,9 +74,11 @@ public class FinancialStatementTools
         IAnnualFinancialFactsReader annualFactsReader = null,
         RevenueTotalsOptIn revenueTotalsOptIn = null,
         InterimReportForms interimReportForms = null,
-        AsFirstFiledRevenueQuarterOptIn asFirstFiledRevenueOptIn = null
+        AsFirstFiledRevenueQuarterOptIn asFirstFiledRevenueOptIn = null,
+        ReleaseStatedRevenueRepository statedRevenueRepository = null
     )
     {
+        _statedRevenueRepository = statedRevenueRepository;
         _asFirstFiledRevenueOptIn = asFirstFiledRevenueOptIn;
         _interimReportForms = interimReportForms ?? InterimReportForms.SixKOnly;
         _revenueTotalsOptIn = revenueTotalsOptIn;
@@ -261,9 +264,19 @@ public class FinancialStatementTools
                         ? await AnnualFactRows.Read(_annualFactsReader, [stock])
                         : AnnualFactRows.Empty;
 
+                var showsRevenue = statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts));
+                var firstFiled = showsRevenue
+                    ? await FirstFiledReleaseCheckReader.Load(
+                        _asFirstFiledRevenueOptIn,
+                        _statedRevenueRepository,
+                        _releaseFigureRepository,
+                        stock.Id
+                    )
+                    : null;
+
                 // A bank's revenue is its own tag or its bank sum by its whole history, so the line takes the
                 // figure the fact series shows for the period (BankRevenueSeries).
-                var bankRevenue = statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts))
+                var bankRevenue = showsRevenue
                     ? await BankRevenueSeries.Load(
                         knownFacts,
                         _financialConceptRepository,
@@ -274,7 +287,7 @@ public class FinancialStatementTools
                             : null,
                         _revenueTotalsOptIn,
                         stock.Id,
-                        _asFirstFiledRevenueOptIn != null
+                        firstFiled
                     )
                     : [];
 
@@ -299,6 +312,7 @@ public class FinancialStatementTools
                         operatingCostsClaimant,
                         halfYears,
                         bankRevenue,
+                        firstFiled,
                         requestedPeriod == SecFiscalPeriod.Q4,
                         annual
                     );
@@ -381,6 +395,7 @@ public class FinancialStatementTools
         string operatingCostsClaimant,
         HalfYearReporting halfYears,
         IReadOnlyCollection<FinancialFact> bankRevenue,
+        FirstFiledReleaseChecks firstFiled,
         bool explicitFourthQuarter = false,
         AnnualFactRows annual = null
     )
@@ -563,7 +578,7 @@ public class FinancialStatementTools
             if (deriveFourthQuarter)
             {
                 HashSet<Guid> asFirstFiledConceptIds =
-                    _asFirstFiledRevenueOptIn == null
+                    firstFiled == null
                         ? []
                         : statementLines
                             .Where(line => BankTopLine.IsRevenue(line.Concepts))
@@ -582,6 +597,7 @@ public class FinancialStatementTools
                     rejectNegativeConceptIds,
                     selectedYear,
                     asFirstFiledConceptIds,
+                    firstFiled,
                     asFirstFiledConceptIds.Count == 0
                         ? []
                         : await FlowsStamped(

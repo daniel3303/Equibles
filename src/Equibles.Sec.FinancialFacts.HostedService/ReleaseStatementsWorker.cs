@@ -13,7 +13,8 @@ namespace Equibles.Sec.FinancialFacts.HostedService;
 /// <summary>
 /// Reads each recent earnings release once for the statement figures it states before the 10-Q or
 /// 10-K, and each release of a longer window once for the fourth quarter it states. The two are
-/// marked apart, so reading the quarter never replaces a figure already placed.
+/// marked apart, so reading the quarter never replaces a figure already placed. Then it looks up the
+/// fourth quarters of revenue of restated years, some issuers a cycle.
 /// </summary>
 public class ReleaseStatementsWorker : BaseScraperWorker
 {
@@ -24,6 +25,10 @@ public class ReleaseStatementsWorker : BaseScraperWorker
     private const int OutageFailures = 3;
 
     private readonly ReleaseReadBackoff _backoff = new();
+
+    // Where the sweep over restated years stands; it starts again the day after it reached the last issuer.
+    private Guid _revenueCursor = Guid.Empty;
+    private DateOnly? _revenueSweptOn;
 
     protected override string WorkerName => "Earnings release statements";
     protected override TimeSpan SleepInterval { get; }
@@ -47,6 +52,73 @@ public class ReleaseStatementsWorker : BaseScraperWorker
     }
 
     protected override async Task DoWork(CancellationToken stoppingToken)
+    {
+        await ReadReleases(stoppingToken);
+        await LookUpRestatedRevenue(stoppingToken);
+    }
+
+    private async Task LookUpRestatedRevenue(CancellationToken stoppingToken)
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        if (_options.RevenueIssuersPerCycle <= 0 || _revenueSweptOn == today)
+            return;
+
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var (page, restated) = await scope
+            .ServiceProvider.GetRequiredService<ReleaseStatedRevenueService>()
+            .NextIssuers(_revenueCursor, _options.RevenueIssuersPerCycle, stoppingToken);
+        var lookedUp = 0;
+        var failuresInARow = 0;
+        foreach (var issuerId in restated)
+        {
+            stoppingToken.ThrowIfCancellationRequested();
+            await using var issuerScope = ScopeFactory.CreateAsyncScope();
+            try
+            {
+                lookedUp += await issuerScope
+                    .ServiceProvider.GetRequiredService<ReleaseStatedRevenueService>()
+                    .LookUp(issuerId, stoppingToken);
+                failuresInARow = 0;
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning(
+                    ex,
+                    "Release revenue lookup failed for issuer {IssuerId}.",
+                    issuerId
+                );
+                await ErrorReporter.Report(
+                    ErrorSource,
+                    "ReleaseStatements.LookUpRevenue",
+                    ex,
+                    $"issuerId: {issuerId}"
+                );
+                // The page is asked for again on the next cycle.
+                if (++failuresInARow >= OutageFailures)
+                    return;
+            }
+        }
+
+        if (lookedUp > 0)
+            Logger.LogInformation(
+                "Release revenue lookup: {Years} restated year(s) of {Issuers} issuer(s) looked up.",
+                lookedUp,
+                restated.Count
+            );
+        if (page.Count == _options.RevenueIssuersPerCycle)
+        {
+            _revenueCursor = page[^1];
+            return;
+        }
+        _revenueCursor = Guid.Empty;
+        _revenueSweptOn = today;
+    }
+
+    private async Task ReadReleases(CancellationToken stoppingToken)
     {
         var batchSize = Math.Max(1, _options.BatchSize);
         var today = DateOnly.FromDateTime(DateTime.UtcNow);

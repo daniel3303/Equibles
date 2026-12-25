@@ -15,14 +15,14 @@ public static class BankRevenueSeries
 {
     /// <summary>The rows; none for an issuer that does not state both parts of the bank sum.</summary>
     /// <param name="reportedStatements">What a later report's year is read from; null replaces none.</param>
-    /// <param name="asFirstFiled">Whether the host shows a restated year's fourth quarter as first filed.</param>
+    /// <param name="firstFiled">As <see cref="FourthQuarterProof.Read"/> takes it.</param>
     public static async Task<List<FinancialFact>> Load(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
         IQueryable<ReportedFinancialStatement> reportedStatements,
         RevenueTotalsOptIn revenueTotalsOptIn,
         Guid issuerId,
-        bool asFirstFiled,
+        FirstFiledReleaseChecks firstFiled,
         CancellationToken cancellationToken = default
     )
     {
@@ -59,7 +59,7 @@ public static class BankRevenueSeries
             StatementQuarterDerivation.IsNonNegative(BankTopLine.RevenueAlias),
             totals,
             new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
-            asFirstFiled
+            firstFiled
         );
         var rows = await LaterReportRevenueFacts.Replace(
             financialFactRepository,
@@ -74,7 +74,7 @@ public static class BankRevenueSeries
             .Where(year => !ReferenceEquals(year.First, year.Second))
             .Select(year => year.Second)
             .ToList();
-        return asFirstFiled && restated.Count > 0
+        return firstFiled != null && restated.Count > 0
             ? LaterReportRevenue.MarkFirstFiledQuarters(rows, restated, facts)
             : rows;
     }

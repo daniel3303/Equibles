@@ -127,28 +127,7 @@ public static partial class ReleaseFourthQuarterReader
     /// <summary>The one fourth quarter the release proves, or null.</summary>
     public static ReleaseFourthQuarter Read(string releaseText, DateOnly releaseFiled)
     {
-        if (string.IsNullOrWhiteSpace(releaseText))
-            return null;
-
-        var tables = ReleaseTable.ReadAll(releaseText);
-        var statements = tables
-            .Select(
-                (table, index) =>
-                    Statement.Read(table, tables.ElementAtOrDefault(index + 1), releaseFiled)
-            )
-            .Where(statement => statement != null)
-            .ToList();
-        // Some releases print the quarter and the year as two statements with the same lines.
-        var years = statements.Where(statement => !statement.HasQuarter).ToList();
-        var read = statements
-            .Where(statement => statement.HasQuarter && statement.HasYear)
-            .Concat(
-                statements
-                    .Where(statement => statement.HasQuarter && !statement.HasYear)
-                    .SelectMany(quarter =>
-                        years.Where(year => year.End == quarter.End).Select(quarter.Beside)
-                    )
-            )
+        var read = Statements(releaseText, releaseFiled)
             .Select(statement => ReadStatement(statement.Rows, statement.End))
             .Where(quarter => quarter != null)
             .ToList();
@@ -167,6 +146,34 @@ public static partial class ReleaseFourthQuarterReader
                 .Count() == 1
             ? read[0]
             : null;
+    }
+
+    // The release's tables that state the quarter beside the year.
+    private static List<Statement> Statements(string releaseText, DateOnly releaseFiled)
+    {
+        if (string.IsNullOrWhiteSpace(releaseText))
+            return [];
+
+        var tables = ReleaseTable.ReadAll(releaseText);
+        var statements = tables
+            .Select(
+                (table, index) =>
+                    Statement.Read(table, tables.ElementAtOrDefault(index + 1), releaseFiled)
+            )
+            .Where(statement => statement != null)
+            .ToList();
+        // Some releases print the quarter and the year as two statements with the same lines.
+        var years = statements.Where(statement => !statement.HasQuarter).ToList();
+        return statements
+            .Where(statement => statement.HasQuarter && statement.HasYear)
+            .Concat(
+                statements
+                    .Where(statement => statement.HasQuarter && !statement.HasYear)
+                    .SelectMany(quarter =>
+                        years.Where(year => year.End == quarter.End).Select(quarter.Beside)
+                    )
+            )
+            .ToList();
     }
 
     private static ReleaseFourthQuarter ReadStatement(List<Row> rows, DateOnly end)

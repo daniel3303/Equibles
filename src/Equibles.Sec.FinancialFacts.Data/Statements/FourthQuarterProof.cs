@@ -43,13 +43,13 @@ public static class FourthQuarterProof
     /// <param name="year">The fiscal year as shown.</param>
     /// <param name="quarters">The shown first, second and third quarters, in order.</param>
     /// <param name="stated">Every filed version the rows were picked from.</param>
-    /// <param name="asFirstFiled">Reads a restated year's quarter as first filed; false keeps it withheld.</param>
+    /// <param name="firstFiled">Reads a restated year's quarter as first filed where the company's own release allows it, and withholds it where it does not; null keeps every such quarter withheld.</param>
     /// <param name="laterReports">What else the same reports state of the line, for a caller whose <paramref name="stated"/> holds one tag or one year only: its other tags, and its figures under later fiscal stamps, by which a later year's report is known.</param>
     public static FourthQuarterReading Read(
         FinancialFact year,
         IReadOnlyList<FinancialFact> quarters,
         IEnumerable<FinancialFact> stated,
-        bool asFirstFiled = false,
+        FirstFiledReleaseChecks firstFiled = null,
         IEnumerable<FinancialFact> laterReports = null
     )
     {
@@ -74,16 +74,17 @@ public static class FourthQuarterProof
             .Select(f => f.FinancialConceptId)
             .Concat(filed.Select(f => f.FinancialConceptId).Order())
             .Distinct();
-        var reports = asFirstFiled
-            ? filed
-                .Concat(
-                    (laterReports ?? []).Where(f =>
-                        f.PeriodEnd > year.PeriodEnd || f.Unit == year.Unit
+        var reports =
+            firstFiled != null
+                ? filed
+                    .Concat(
+                        (laterReports ?? []).Where(f =>
+                            f.PeriodEnd > year.PeriodEnd || f.Unit == year.Unit
+                        )
                     )
-                )
-                .Select(f => new FiledFactVersion(f))
-                .ToList()
-            : null;
+                    .Select(f => new FiledFactVersion(f))
+                    .ToList()
+                : null;
         FourthQuarterReading plain = null;
         foreach (var concept in concepts)
         {
@@ -94,7 +95,8 @@ public static class FourthQuarterProof
                     .Where(f => f.FinancialConceptId == concept)
                     .Select(f => new FiledFactVersion(f))
                     .ToList(),
-                reports
+                reports,
+                firstFiled
             );
             if (decides)
                 return reading;
@@ -144,7 +146,8 @@ public static class FourthQuarterProof
         FinancialFact year,
         IReadOnlyList<FinancialFact> quarters,
         List<FiledFactVersion> versions,
-        List<FiledFactVersion> reports
+        List<FiledFactVersion> reports,
+        FirstFiledReleaseChecks firstFiled
     )
     {
         if (reports != null && WitnessYear(year, versions) is { } shown)
@@ -156,7 +159,12 @@ public static class FourthQuarterProof
                 reports
             );
             if (judged.IsAsFirstFiled)
-                return (new FourthQuarterReading(judged.Year.Fact, judged), true);
+                return (
+                    firstFiled.Shows(judged)
+                        ? new FourthQuarterReading(judged.Year.Fact, judged)
+                        : null,
+                    true
+                );
             if (judged.IsWithheld)
                 return (null, true);
             if (

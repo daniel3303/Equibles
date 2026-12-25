@@ -48,7 +48,7 @@ public static class FlowFactRows
         bool nonNegative,
         ComparableRevenueTotals revenueTotals,
         HashSet<FinancialFact> derived,
-        bool asFirstFiled
+        FirstFiledReleaseChecks firstFiled
     )
     {
         var filed = new HashSet<FinancialFact>(facts, ReferenceEqualityComparer.Instance);
@@ -67,7 +67,7 @@ public static class FlowFactRows
             nonNegative,
             withQuarters,
             revenueTotals,
-            asFirstFiled
+            firstFiled
         );
         derived.UnionWith(withFourth.Where(f => !shown.Contains(f)));
         return withFourth;

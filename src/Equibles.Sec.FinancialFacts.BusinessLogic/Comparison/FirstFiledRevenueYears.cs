@@ -1,0 +1,107 @@
+using Equibles.Sec.FinancialFacts.Data;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.Repositories;
+using Microsoft.EntityFrameworkCore;
+
+namespace Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
+
+/// <summary>
+/// The fiscal years whose fourth quarter of revenue some reader would show as first filed, found with the
+/// readers' own steps, so that each can be looked up in the company's releases.
+/// </summary>
+public static class FirstFiledRevenueYears
+{
+    /// <summary>
+    /// The years' last days. The series reads the line over the whole history and the statement reads each tag
+    /// by itself off one fiscal stamp, with proven totals or without, so all of these are asked.
+    /// </summary>
+    public static async Task<List<DateOnly>> Load(
+        StatementFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        Guid issuerId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        FinancialConceptAliases.TryResolve(BankTopLine.RevenueAlias, out var refs);
+        var line = new StatementLine(BankTopLine.RevenueAlias, null, refs);
+        var (ownPriority, conceptsById) = await new FinancialConceptResolver(
+            financialFactRepository,
+            financialConceptRepository
+        ).ResolveConcepts(refs);
+        var revenueIds = ownPriority.Keys.ToList();
+        var revenue = await financialFactRepository
+            .GetConsolidatedByIssuerId(issuerId)
+            .AsNoTracking()
+            .Where(f => revenueIds.Contains(f.FinancialConceptId))
+            .ToListAsync(cancellationToken);
+        var bank = await BankTopLineFacts.Load(
+            financialFactRepository,
+            financialConceptRepository,
+            issuerId,
+            cancellationToken
+        );
+        var totals = await RevenueTotalFacts.LoadComparable(
+            new RevenueTotalsOptIn(),
+            financialFactRepository,
+            financialConceptRepository,
+            [issuerId],
+            cancellationToken
+        );
+
+        var ends = new SortedSet<DateOnly>();
+        foreach (var reading in new[] { ComparableRevenueTotals.None, totals })
+        {
+            var (facts, priority) = bank.Fold(revenue, ownPriority, reading);
+            Add(
+                FlowFactRows.PickWithDerivedQuarters(
+                    facts,
+                    priority,
+                    StatementQuarterDerivation.IsNonNegative(BankTopLine.RevenueAlias),
+                    reading,
+                    new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
+                    FirstFiledReleaseChecks.ToLookUp
+                )
+            );
+            var stamped = reading
+                .Read(revenue)
+                .Where(f =>
+                    f.PeriodType == FactPeriodType.Duration
+                    && f.PeriodEnd.DayNumber - f.PeriodStart.DayNumber
+                        is >= 0
+                            and <= StatementLineFacts.MaxSupportedDurationDays
+                )
+                .ToLookup(f => f.FiscalYear);
+            foreach (var fiscalYear in stamped)
+                Add(StatementQuarters(fiscalYear.Key, stamped));
+        }
+        return [.. ends];
+
+        void Add(IEnumerable<FinancialFact> rows) =>
+            ends.UnionWith(rows.Where(row => row.AsFirstFiled).Select(row => row.PeriodEnd));
+
+        List<FinancialFact> StatementQuarters(int fiscalYear, ILookup<int, FinancialFact> stamped)
+        {
+            var asked = revenueIds.ToHashSet();
+            var idByKey = conceptsById.ToDictionary(
+                concept => (concept.Value.Taxonomy, concept.Value.Tag),
+                concept => concept.Key
+            );
+            var nonNegative = StatementQuarterDerivation.GetNonNegativeConceptIds([line], idByKey);
+            List<FinancialFact> own = [.. stamped[fiscalYear]];
+            return StatementFourthQuarter.Append(
+                StatementQuarterDerivation.AppendDerived(own, nonNegative),
+                own,
+                [.. stamped[fiscalYear - 1]],
+                [line],
+                idByKey,
+                nonNegative,
+                fiscalYear,
+                asked,
+                FirstFiledReleaseChecks.ToLookUp,
+                [.. stamped[fiscalYear + 1]]
+            );
+        }
+    }
+}
