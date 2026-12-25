@@ -183,6 +183,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     documentRepository,
                     checkpoints,
                     registrations,
+                    db.Set<FinancialFact>(),
                     _perShareScaleReplay
                 )
                 .OrderByDescending(d => d.ReportingDate)
@@ -281,12 +282,14 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         DocumentRepository documents,
         IQueryable<FinancialFactsSyncStatus> checkpoints,
         IQueryable<IssuerSecurityRegistration> registrations,
+        IQueryable<FinancialFact> facts,
         IReadOnlyCollection<Guid> perShareScaleReplay = null
     ) =>
         SelectDueDocuments(
             documents.GetLiveDocuments().Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
             checkpoints,
             registrations,
+            facts,
             perShareScaleReplay
         );
 
@@ -294,12 +297,14 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         IQueryable<Document> documents,
         IQueryable<FinancialFactsSyncStatus> checkpoints,
         IQueryable<IssuerSecurityRegistration> registrations,
+        IQueryable<FinancialFact> facts,
         IReadOnlyCollection<Guid> perShareScaleReplay = null
     )
     {
         var perShareScale = perShareScaleReplay?.ToList() ?? [];
         var filedSince = XbrlFactExtractionService.TargetedReplayFiledSince;
         var coverNameFiledSince = XbrlFactExtractionService.CoverNameReplayFiledSince;
+        var coverCounts = XbrlFactExtractionService.ConsolidatedCoverCounts(facts);
         return documents.Where(d =>
             (
                 d.XbrlFactsVersion < XbrlFactExtractionService.TargetedReplayFloor
@@ -415,6 +420,30 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                         || r.Title.ToLower() == "depositary share"
                         || (r.Title.Contains("(") && !r.Title.Contains(")"))
                     )
+                )
+            )
+            // A recent 10-Q/10-K with no consolidated cover count re-reads once, one an earlier version gave up on
+            // included. A usable count is dated inside its filing window, and stating that window lets the provider
+            // reach it through the issuer, concept and period index instead of reading every count of the issuer.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.CoverCountReplayVersion
+                && (
+                    d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                    || d.XbrlFactsAttemptVersion < XbrlFactExtractionService.CoverCountReplayVersion
+                )
+                && d.ReportingDate >= filedSince
+                // XbrlFactExtractionService.DomesticPeriodicForms, spelled out for EF.
+                && (
+                    d.DocumentType == DocumentType.TenQ
+                    || d.DocumentType == DocumentType.TenQa
+                    || d.DocumentType == DocumentType.TenK
+                    || d.DocumentType == DocumentType.TenKa
+                )
+                && !coverCounts.Any(f =>
+                    f.EquityIssuerId == d.EquityIssuerId
+                    && f.PeriodEnd >= d.ReportingForDate
+                    && f.PeriodEnd <= d.ReportingDate
+                    && f.AccessionNumber == d.AccessionNumber
                 )
             )
             // Every European inline report, once. They take their turn by date like everything else, so a new filing waits

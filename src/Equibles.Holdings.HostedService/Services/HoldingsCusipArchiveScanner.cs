@@ -23,14 +23,30 @@ internal static class HoldingsCusipArchiveScanner
         DateOnly ReportDate,
         // The filed quantity of each position, summed over its rows as the importer sums them.
         IReadOnlyDictionary<Position, long> Positions,
-        // False when a matched row lacked a kind, quantity or value column, a positive quantity,
-        // or carried its value as its share count: the archive then does not say what the importer
-        // stores for it.
+        // False when a matched row lacked a kind, a readable value or a positive quantity, or
+        // carried its value as its share count.
         bool PositionsRead,
         // True when a RESTATEMENT in the same archive is the base of its filer's book for the
         // period: the import drops this filing and that amendment alone speaks for the quarter.
         bool Restated
-    );
+    )
+    {
+        public bool IsAmendment { get; init; }
+
+        // The VALUE of each position as filed, summed over the same rows as its quantity. A filing is
+        // in thousands of dollars or in dollars by its date. An unread CUSIP may have a partial sum.
+        public IReadOnlyDictionary<Position, long> FiledValues { get; init; } =
+            new Dictionary<Position, long>();
+
+        // The scanned CUSIPs whose own rows make PositionsRead false. The others are stated plainly,
+        // whatever else was scanned for and found in the same filing.
+        public IReadOnlySet<string> UnreadCusips { get; init; } = new HashSet<string>();
+
+        // The filer's title of class for each CUSIP: that of its largest outright share row, else of
+        // its first row. Absent when the filer gives none.
+        public IReadOnlyDictionary<string, string> ClassTitles { get; init; } =
+            new Dictionary<string, string>();
+    }
 
     // Every affected filing, not only each filer's earliest: recovery skips a stored tail that an
     // earlier filing left unchanged, so a later affected filing must be queued in its own right.
@@ -38,13 +54,18 @@ internal static class HoldingsCusipArchiveScanner
         ZipArchive archive,
         HashSet<string> cusips,
         DateOnly minReportDate,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool requireNumericFiledValues = true
     )
     {
         // Read the original source, before amendment deduplication and CUSIP mapping:
         // an unresolved position has no stored holding from which to discover its filer.
         var accessions = new Dictionary<string, Dictionary<Position, long>>(StringComparer.Ordinal);
-        var unread = new HashSet<string>(StringComparer.Ordinal);
+        var titles = new Dictionary<string, Dictionary<string, (string Title, long Quantity)>>(
+            StringComparer.Ordinal
+        );
+        var values = new Dictionary<string, Dictionary<Position, long>>(StringComparer.Ordinal);
+        var unread = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         await foreach (
             var row in Read(
                 archive,
@@ -52,7 +73,7 @@ internal static class HoldingsCusipArchiveScanner
                 ["ACCESSION_NUMBER", "CUSIP"],
                 cancellationToken,
                 // A missing kind column leaves the grain unknown; it never reads as outright shares.
-                optional: ["SSHPRNAMTTYPE", "PUTCALL", "SSHPRNAMT", "VALUE"]
+                optional: ["SSHPRNAMTTYPE", "PUTCALL", "SSHPRNAMT", "VALUE", "TITLEOFCLASS"]
             )
         )
         {
@@ -64,9 +85,15 @@ internal static class HoldingsCusipArchiveScanner
                     throw new InvalidDataException("A matching CUSIP has no accession number.");
                 if (!accessions.TryGetValue(accession, out var named))
                     accessions[accession] = named = [];
+                if (!values.TryGetValue(accession, out var valued))
+                    values[accession] = valued = [];
                 // The importer may recover a zero quantity from the listing's price, and rewrites
                 // a share count that repeats the filed value, so neither row says what is stored.
                 var quantity = ParseLong(row.GetValueOrDefault("SSHPRNAMT"));
+                var rawValue = GetValue(row, "VALUE");
+                // A failed parse contributes zero to the sum, so evidence needs a successful
+                // parse on every row to distinguish a complete total from a partial one.
+                var valueRead = long.TryParse(rawValue, out var value);
                 var position = new Position(
                     cusip,
                     ParseShareType(GetValue(row, "SSHPRNAMTTYPE")),
@@ -75,15 +102,19 @@ internal static class HoldingsCusipArchiveScanner
                 if (
                     row.GetValueOrDefault("SSHPRNAMTTYPE") == null
                     || row.GetValueOrDefault("PUTCALL") == null
-                    || row.GetValueOrDefault("VALUE") == null
+                    || (requireNumericFiledValues ? !valueRead : rawValue == null)
                     || quantity <= 0
-                    || (
-                        position.ShareType == ShareType.Shares
-                        && quantity == ParseLong(GetValue(row, "VALUE"))
-                    )
+                    || (position.ShareType == ShareType.Shares && quantity == value)
                 )
-                    unread.Add(accession);
+                {
+                    if (!unread.TryGetValue(accession, out var odd))
+                        unread[accession] = odd = new(StringComparer.OrdinalIgnoreCase);
+                    odd.Add(cusip);
+                }
                 named[position] = named.GetValueOrDefault(position) + quantity;
+                valued[position] = valued.GetValueOrDefault(position) + value;
+                if (GetValue(row, "TITLEOFCLASS") is { Length: > 0 } title)
+                    KeepTitle(titles, accession, position, title, quantity);
             }
         }
         // As the importer reads them: the last row it accepts stands for its accession, so a
@@ -128,9 +159,21 @@ internal static class HoldingsCusipArchiveScanner
                 filed,
                 report,
                 named,
-                PositionsRead: !unread.Contains(accession),
+                PositionsRead: !unread.ContainsKey(accession),
                 Restated: false
-            );
+            )
+            {
+                IsAmendment = form.IsAmendmentFormType(),
+                FiledValues = values[accession],
+                UnreadCusips = unread.GetValueOrDefault(accession) ?? [],
+                ClassTitles = titles.TryGetValue(accession, out var stated)
+                    ? stated.ToDictionary(
+                        entry => entry.Key,
+                        entry => entry.Value.Title,
+                        StringComparer.OrdinalIgnoreCase
+                    )
+                    : new Dictionary<string, string>(),
+            };
         }
         if (listed.Count != accessions.Count)
             throw new InvalidDataException("Matched accessions are missing from SUBMISSION.tsv.");
@@ -140,6 +183,24 @@ internal static class HoldingsCusipArchiveScanner
             .OrderBy(row => row.FilingDate)
             .ThenBy(row => row.AccessionNumber, StringComparer.Ordinal)
             .ToList();
+    }
+
+    private static void KeepTitle(
+        Dictionary<string, Dictionary<string, (string Title, long Quantity)>> titles,
+        string accession,
+        Position position,
+        string title,
+        long quantity
+    )
+    {
+        if (!titles.TryGetValue(accession, out var stated))
+            titles[accession] = stated = new(StringComparer.OrdinalIgnoreCase);
+        // Below any share row, so an option's or a bond's title stands only when no share row does.
+        var weight = position is { ShareType: ShareType.Shares, OptionType: null }
+            ? quantity
+            : long.MinValue;
+        if (!stated.TryGetValue(position.Cusip, out var kept) || weight > kept.Quantity)
+            stated[position.Cusip] = (title, weight);
     }
 
     private static async IAsyncEnumerable<Dictionary<string, string>> Read(

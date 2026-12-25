@@ -16,7 +16,7 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     // AddEquityListingWasReferenceListed (the issuer merge carries the mark over in SQL); AddEquityIssuerSuccession's table
     // is read by the fails-to-deliver CUSIP seeder and every CUSIP write; MarkRepeatedInsiderReports' column is written by
     // every insider trade insert; AddCrowdfundingOfferingsAndMarketWideFormD's FormDFiling columns are written by every
-    // Form D insert; AddEquityIssuerPreviousPresentation's column is written by every presentation insert;
+    // Form D insert; AddEquityIssuerPreviousPresentation's column is read by every US ticker lookup;
     // AddInsiderTradingPlans' Document columns are written by every document insert;
     // AddReportedStatementKindVersion's columns are written by every statement insert.
     // Current XBRL cover extraction checks SecArchiveDocument when it compares filing copies.

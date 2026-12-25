@@ -44,12 +44,15 @@ namespace Equibles.IntegrationTests.Helpers;
 /// </summary>
 public class ParadeDbFixture : IAsyncLifetime
 {
+    // Autovacuum stays off so background workers neither race ResetAsync's pg_statistic cleanup
+    // nor hold snapshots / async commits that keep VACUUM from marking seeded pages all-visible.
     private readonly PostgreSqlContainer _container = new PostgreSqlBuilder(
         "paradedb/paradedb:0.26.2-pg18"
     )
         .WithDatabase("equibles_integration")
         .WithUsername("postgres")
         .WithPassword("postgres")
+        .WithCommand("-c", "autovacuum=off")
         .Build();
 
     protected virtual string MigrationTarget => null;
@@ -200,7 +203,11 @@ public class ParadeDbFixture : IAsyncLifetime
         if (legacyMappings)
             configured = configured.Append(new Equibles.TestSupport.LegacyEquityTestMappings());
         if (pinned)
-            configured = configured.Append(new Equibles.TestSupport.PinnedSchemaTestMappings());
+            configured = configured.Append(
+                pinnedSchema == null
+                    ? new Equibles.TestSupport.HistoricalSchemaTestMappings()
+                    : new Equibles.TestSupport.PinnedSchemaTestMappings()
+            );
         return new EquiblesFinancialDbContext(
             optionsBuilder.Options,
             new ModuleConfigurationSet<EquiblesFinancialDbContext>(configured)
@@ -237,5 +244,132 @@ public class ParadeDbFixture : IAsyncLifetime
         )
             await clearStatistics.ExecuteNonQueryAsync();
         InstitutionalHoldingRepository.ResetProcessWideCaches();
+    }
+
+    /// <summary>
+    /// Flushes asynchronous commits and vacuums the given tables so index-only plan tests see
+    /// complete visibility coverage. Fails with server state instead of retrying if any table
+    /// still has pages left unmarked.
+    /// </summary>
+    public async Task SettleForIndexOnlyReadsAsync(params string[] tables)
+    {
+        ArgumentNullException.ThrowIfNull(tables);
+        if (tables.Length == 0)
+            throw new ArgumentException("At least one table name is required.", nameof(tables));
+        foreach (var table in tables)
+        {
+            if (
+                string.IsNullOrWhiteSpace(table)
+                || !table.All(c => char.IsLetterOrDigit(c) || c == '_')
+            )
+                throw new ArgumentException(
+                    $"Invalid PostgreSQL table name '{table}'.",
+                    nameof(tables)
+                );
+        }
+
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync();
+
+        // Keep synchronous commits on this session and flush all earlier asynchronous commits across
+        // the cluster before VACUUM; run ANALYZE after VACUUM so pg_statistic updates never leave an
+        // unflushed XID between two vacuumed tables in the same call.
+        await using (var sync = new NpgsqlCommand("SET synchronous_commit = on;", connection))
+            await sync.ExecuteNonQueryAsync();
+
+        await using (var checkpoint = new NpgsqlCommand("CHECKPOINT;", connection))
+            await checkpoint.ExecuteNonQueryAsync();
+
+        var quoted = string.Join(", ", tables.Select(table => $"\"{table}\""));
+        await using (
+            var vacuum = new NpgsqlCommand(
+                $"VACUUM (FREEZE, DISABLE_PAGE_SKIPPING) {quoted};",
+                connection
+            )
+        )
+            await vacuum.ExecuteNonQueryAsync();
+
+        await using (var analyze = new NpgsqlCommand($"ANALYZE {quoted};", connection))
+            await analyze.ExecuteNonQueryAsync();
+
+        var visibility = new Dictionary<string, (int Pages, int AllVisible)>(
+            StringComparer.Ordinal
+        );
+        await using (
+            var check = new NpgsqlCommand(
+                """
+                SELECT relname, relpages, relallvisible
+                FROM pg_class
+                WHERE relnamespace = 'public'::regnamespace
+                  AND relname = ANY(@tables)
+                """,
+                connection
+            )
+        )
+        {
+            check.Parameters.AddWithValue("tables", tables);
+            await using var reader = await check.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                visibility[reader.GetString(0)] = (reader.GetInt32(1), reader.GetInt32(2));
+        }
+
+        var failures = new List<string>();
+        foreach (var table in tables)
+        {
+            if (!visibility.TryGetValue(table, out var stats))
+                failures.Add($"{table}: missing from pg_class");
+            else if (stats.Pages <= 0 || stats.AllVisible != stats.Pages)
+                failures.Add($"{table}: relpages={stats.Pages}, relallvisible={stats.AllVisible}");
+        }
+
+        if (failures.Count == 0)
+            return;
+
+        string walStatus;
+        await using (
+            var wal = new NpgsqlCommand(
+                "SELECT pg_current_wal_flush_lsn()::text, pg_current_wal_insert_lsn()::text",
+                connection
+            )
+        )
+        await using (var reader = await wal.ExecuteReaderAsync())
+        {
+            walStatus = await reader.ReadAsync()
+                ? $"flush_lsn={reader.GetString(0)}, insert_lsn={reader.GetString(1)}"
+                : "unavailable";
+        }
+
+        var sessions = new List<string>();
+        await using (
+            var activity = new NpgsqlCommand(
+                """
+                SELECT pid,
+                       coalesce(backend_type, ''),
+                       coalesce(state, ''),
+                       coalesce(backend_xid::text, ''),
+                       coalesce(backend_xmin::text, ''),
+                       left(coalesce(query, ''), 120)
+                FROM pg_stat_activity
+                WHERE pid <> pg_backend_pid()
+                ORDER BY pid
+                """,
+                connection
+            )
+        )
+        await using (var reader = await activity.ExecuteReaderAsync())
+        {
+            while (await reader.ReadAsync())
+            {
+                sessions.Add(
+                    $"pid={reader.GetInt32(0)} type={reader.GetString(1)} state={reader.GetString(2)} "
+                        + $"xid={reader.GetString(3)} xmin={reader.GetString(4)} query={reader.GetString(5)}"
+                );
+            }
+        }
+
+        throw new InvalidOperationException(
+            $"Visibility map incomplete after VACUUM ({string.Join("; ", failures)}). "
+                + $"WAL: {walStatus}. Other sessions: {(sessions.Count == 0 ? "none" : string.Join(" | ", sessions))}"
+        );
     }
 }

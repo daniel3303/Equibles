@@ -11,4 +11,7 @@ public enum ChangeRefusal
 
     /// <summary>A later annual report restates a year between the two, and no one report states both sides of it (<see cref="Statements.RestatedYearBreaks"/>).</summary>
     YearRestatedByLaterReport = 2,
+
+    /// <summary>One figure is a fourth quarter as first filed, and no one annual report states both years at the figures the two quarters come from (<see cref="Statements.FirstFiledFourthQuarter"/>).</summary>
+    FourthQuarterAsFirstFiled = 3,
 }

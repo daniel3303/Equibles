@@ -10,6 +10,7 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Microsoft.EntityFrameworkCore;
 using File = Equibles.Media.Data.Models.File;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -199,6 +200,35 @@ public class FinancialFactsToolsPresentedCashFlowTests : ParadeDbMcpTestBase
             .GetFinancialStatement("FIX", statement: "cashflow", year: 2025, period: "FY");
 
         result.Should().Contain("141,959,000").And.NotContain("62,400,000");
+    }
+
+    // A restatement of twice every figure, filed a year later: its total would settle the period, so the sum stands on
+    // the report's own day only while nothing filed after it is read.
+    [Fact]
+    public async Task GetFinancialStatement_AsOfTheReportsDay_ReadsBothLinesWithoutItsRestatement()
+    {
+        await SeedFix();
+        foreach (var fact in await DbContext.Set<FinancialFact>().ToListAsync())
+        {
+            var restated = fact.Restamped(fact.FiscalYear, fact.FiscalPeriod);
+            restated.Value *= 2;
+            restated.FiledDate = Filed.AddYears(1);
+            restated.AccessionNumber = "restated";
+            DbContext.Add(restated);
+        }
+        await DbContext.SaveChangesAsync();
+        Task<string> CashFlow(string asOf) =>
+            StatementSut()
+                .GetFinancialStatement(
+                    "FIX",
+                    statement: "cashflow",
+                    year: 2025,
+                    period: "FY",
+                    asOf: asOf
+                );
+
+        (await CashFlow("2026-02-19")).Should().Contain("141,959,000").And.NotContain("62,400,000");
+        (await CashFlow(null)).Should().NotContain("141,959,000");
     }
 
     [Fact]

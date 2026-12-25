@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using System.Text.Json;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
@@ -592,7 +593,8 @@ public class EquityIssuerMergeManager
         {
             if (retired.Cik == null || survivor.Cik == null)
                 refusals.Add("A successor fold joins two SEC filers.");
-            var listedTicker = retired.Presentation?.Listing is { MarketCountryCode: "US" } listed
+            var listedTicker = UsEquityDirectory.MainLine(retired)
+                is { MarketCountryCode: "US" } listed
                 ? listed.Ticker
                 : null;
             if (

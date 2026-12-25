@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Data.Models.Taxonomies;
 using Equibles.Core.AutoWiring;
@@ -795,7 +796,7 @@ public class HoldingsAggregateRefreshService
             .Where(h =>
                 (h.ReportDate == reportDate || h.ReportDate == previousReportDate)
                 && h.FilingType == FilingType.Form13F
-                && h.Issuer.Presentation.Listing.Active
+                && UsEquityDirectory.MainLine(h.Issuer).Active
             )
             .AsActivityLegs()
             .GroupBy(h => h.EquityIssuerId)
@@ -853,12 +854,12 @@ public class HoldingsAggregateRefreshService
                 stock => stock.Id,
                 (holding, stock) => new { Holding = holding, Stock = stock }
             )
-            .Where(row => row.Stock.Presentation.Listing.Active)
+            .Where(row => UsEquityDirectory.MainLine(row.Stock).Active)
             .GroupBy(row => new
             {
                 row.Holding.EquityIssuerId,
                 PriceSeriesTicker = row.Holding.ListedTicker
-                    ?? row.Stock.Presentation.Listing.Ticker,
+                    ?? UsEquityDirectory.MainLine(row.Stock).Ticker,
             })
             .Select(group => new
             {
@@ -1058,7 +1059,7 @@ public class HoldingsAggregateRefreshService
                     $"""
                     WITH filer_values AS (
                         SELECT i."EquityIssuerId",
-                               COALESCE(i."ListedTicker", e1."Ticker") AS "PriceSeriesTicker",
+                               COALESCE(i."ListedTicker", e2."Ticker", e1."Ticker") AS "PriceSeriesTicker",
                                i."InstitutionalHolderId",
                                sum(CASE WHEN i."ShareType" = {(int)ShareType.Shares}
                                              AND i."OptionType" IS NULL
@@ -1067,10 +1068,12 @@ public class HoldingsAggregateRefreshService
                         INNER JOIN "EquityIssuer" AS e ON i."EquityIssuerId" = e."Id"
                         LEFT JOIN "EquityIssuerPresentation" AS e0 ON e."Id" = e0."EquityIssuerId"
                         LEFT JOIN "EquityListing" AS e1 ON e0."EquityListingId" = e1."Id"
+                        LEFT JOIN "EquityListing" AS e2 ON e0."PreviousEquityListingId" = e2."Id"
+                                                      AND e2."MarketCountryCode" = 'US' AND e1."MarketCountryCode" <> 'US'
                         WHERE i."ReportDate" = {reportDate}
                           AND i."FilingType" = {(int)FilingType.Form13F}
-                          AND e1."Active"
-                        GROUP BY i."EquityIssuerId", COALESCE(i."ListedTicker", e1."Ticker"), i."InstitutionalHolderId"
+                          AND COALESCE(e2."Active", e1."Active")
+                        GROUP BY i."EquityIssuerId", COALESCE(i."ListedTicker", e2."Ticker", e1."Ticker"), i."InstitutionalHolderId"
                     ), ranked AS (
                         SELECT *, row_number() OVER (
                             PARTITION BY "EquityIssuerId", "PriceSeriesTicker" ORDER BY "Value" DESC
@@ -1097,12 +1100,12 @@ public class HoldingsAggregateRefreshService
             .Where(h =>
                 h.ReportDate == reportDate
                 && h.FilingType == FilingType.Form13F
-                && h.Issuer.Presentation.Listing.Active
+                && UsEquityDirectory.MainLine(h.Issuer).Active
             )
             .Select(h => new
             {
                 h.EquityIssuerId,
-                PriceSeriesTicker = h.ListedTicker ?? h.Issuer.Presentation.Listing.Ticker,
+                PriceSeriesTicker = h.ListedTicker ?? UsEquityDirectory.MainLine(h.Issuer).Ticker,
                 h.InstitutionalHolderId,
                 Value = h.ShareType == ShareType.Shares && h.OptionType == null ? h.Value : 0L,
             })
@@ -1168,7 +1171,7 @@ public class HoldingsAggregateRefreshService
             .Where(h =>
                 (h.ReportDate == reportDate || h.ReportDate == previousReportDate)
                 && h.FilingType == FilingType.Form13F
-                && h.Issuer.Presentation.Listing.Active
+                && UsEquityDirectory.MainLine(h.Issuer).Active
                 && (h.ReportDate == reportDate || filedCurrent.Contains(h.InstitutionalHolderId))
                 && (
                     h.ReportDate == previousReportDate
