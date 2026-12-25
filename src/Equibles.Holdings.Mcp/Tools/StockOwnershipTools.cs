@@ -303,7 +303,7 @@ public class StockOwnershipTools
             }
             var listedTicker =
                 SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker)
-                ?? stock.Presentation.Listing.Ticker;
+                ?? UsEquityDirectory.MainLine(stock).Ticker;
             var label = ListingLabel(stock, listedTicker);
             var blocks = await _beneficialOwnershipReader.Read(stock, readTicker);
             if (blocks.Count == 0)
@@ -564,7 +564,7 @@ public class StockOwnershipTools
         result.AppendLine();
         if (summary.SharesOutstanding is { } outstanding)
             result.AppendLine(
-                $"_Shares outstanding: {McpFormat.WholeNumber(outstanding)}, the issuer's latest cover-page count restated onto today's split basis._"
+                $"_Shares outstanding: {McpFormat.WholeNumber(outstanding)}, the issuer's latest reported count of common shares, on today's split basis._"
             );
         if (summary.PercentUnavailableReason != null)
             result.AppendLine($"_% Out is unavailable: {summary.PercentUnavailableReason}._");

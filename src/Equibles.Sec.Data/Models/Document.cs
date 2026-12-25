@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
+using System.Globalization;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
 using Microsoft.EntityFrameworkCore;
@@ -59,7 +60,23 @@ public class Document
 
     public DocumentType DocumentType { get; set; }
 
+    /// <summary>
+    /// The day the source filed or published the document. For a type marked
+    /// <see cref="DocumentType.DatedByFirstSeen"/> it is the day the file was first stored here, which
+    /// says nothing about its publication; <see cref="DatedLabel"/> words either one.
+    /// </summary>
     public DateOnly ReportingDate { get; set; }
+
+    /// <summary>
+    /// Name of the query filter that hides documents dated by the day they were first stored. A reader
+    /// lifts it by this name alone, through the repository methods that say so, and labels their date.
+    /// </summary>
+    public const string FirstSeenFilter = "FirstSeenDocuments";
+
+    /// <summary>The date with the word it stands for: "filed 2026-03-12" or "first seen 2026-03-12".</summary>
+    public string DatedLabel =>
+        (DocumentType?.DatedByFirstSeen == true ? "first seen " : "filed ")
+        + ReportingDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
     public DateOnly ReportingForDate { get; set; }
 

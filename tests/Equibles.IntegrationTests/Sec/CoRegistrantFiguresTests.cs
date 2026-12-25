@@ -188,6 +188,39 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
         (await LineFigures(subsidiary)).Should().Be((shares, 0d));
     }
 
+    // Company Facts states the parent's cover count under the shared accession. A fill gives way to such a count, a
+    // subsidiary's own one never does.
+    [Fact]
+    public async Task Extract_CompanyFactsStatesACoverCountOfTheFiling_KeepsTheSubsidiarysOwn()
+    {
+        var (parent, subsidiary) = await SeedCompanies(ListedSecurityType.CommonShares);
+        await SeedCopy(parent);
+        var copy = await SeedCopy(subsidiary);
+        await SeedFact(
+            subsidiary,
+            copy,
+            FinancialFactSource.CompanyFacts,
+            ParentShares,
+            FactTaxonomy.Dei,
+            "EntityCommonStockSharesOutstanding",
+            "shares"
+        );
+
+        await Extract(copy);
+        await Import(subsidiary, ParentFigures());
+
+        await using var db = fixture.CreateDbContext();
+        var counts = await db.Set<FinancialFact>()
+            .Where(fact =>
+                fact.EquityIssuerId == subsidiary
+                && fact.DimensionsKey == ""
+                && fact.FinancialConcept.Tag == "EntityCommonStockSharesOutstanding"
+            )
+            .Select(fact => new { fact.Value, fact.Source })
+            .ToListAsync();
+        counts.Should().Equal(new { Value = 84_108_789m, Source = FinancialFactSource.FilingXbrl });
+    }
+
     [Fact]
     public async Task Import_NewlyProvenCoRegistrantWithOlderFacts_ClearsAnUnprovenCommonCount()
     {
@@ -350,23 +383,24 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
         Guid issuerId,
         Guid? documentId,
         FinancialFactSource source,
-        decimal value
+        decimal value,
+        FactTaxonomy taxonomy = FactTaxonomy.UsGaap,
+        string tag = "Assets",
+        string unit = "USD"
     )
     {
         await using var db = fixture.CreateDbContext();
         var concept = await db.Set<FinancialConcept>()
-            .FirstOrDefaultAsync(row => row.Taxonomy == FactTaxonomy.UsGaap && row.Tag == "Assets");
+            .FirstOrDefaultAsync(row => row.Taxonomy == taxonomy && row.Tag == tag);
         if (concept == null)
-            db.Add(
-                concept = new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = "Assets" }
-            );
+            db.Add(concept = new FinancialConcept { Taxonomy = taxonomy, Tag = tag });
         db.Add(
             new FinancialFact
             {
                 EquityIssuerId = issuerId,
                 FinancialConcept = concept,
                 DocumentId = documentId,
-                Unit = "USD",
+                Unit = unit,
                 PeriodType = FactPeriodType.Instant,
                 PeriodStart = ReportDate,
                 PeriodEnd = ReportDate,
