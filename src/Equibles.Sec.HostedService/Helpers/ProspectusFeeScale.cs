@@ -18,15 +18,35 @@ internal static class ProspectusFeeScale
     // Every line is rounded to 0.01%, so a part may exceed the whole by one step.
     private const decimal RoundingStep = 0.0001m;
 
+    // Rounded gross, waiver and net lines can drift by two steps across a sum.
+    private const decimal WaiverRoundingTolerance = 2 * RoundingStep;
+
     internal static bool IsImplausible(ProspectusFeeData fee) =>
         fee.ManagementFee >= ManagementFeeLimit
         || (fee.NetExpenses ?? fee.TotalExpenses) >= PaidExpensesLimit
+        || fee.TotalExpenses < 0
+        || fee.NetExpenses < 0
         || IsAboveTotal(fee.ManagementFee, fee)
         || IsAboveTotal(fee.DistributionFee, fee)
         || IsAboveTotal(fee.NonPlanDistributionFee, fee)
         || IsAboveTotal(fee.OtherExpenses, fee)
-        || IsAboveTotal(fee.AcquiredFundFees, fee);
+        || IsAboveTotal(fee.AcquiredFundFees, fee)
+        || HasInconsistentWaiver(fee);
 
     private static bool IsAboveTotal(decimal? part, ProspectusFeeData fee) =>
         part > fee.TotalExpenses + RoundingStep;
+
+    private static bool HasInconsistentWaiver(ProspectusFeeData fee)
+    {
+        if (fee.FeeWaiver is not { } waiver)
+            return fee.NetExpenses > fee.TotalExpenses + RoundingStep;
+        if (fee.TotalExpenses is not { } total)
+            return Math.Abs(waiver) >= PaidExpensesLimit;
+        if (fee.NetExpenses is not { } net)
+            return Math.Abs(waiver) > total + RoundingStep;
+        return waiver <= 0
+            ? Math.Abs(total + waiver - net) > WaiverRoundingTolerance
+            : Math.Abs(total - waiver - net) > WaiverRoundingTolerance
+                && Math.Abs(total + waiver - net) > WaiverRoundingTolerance;
+    }
 }

@@ -157,8 +157,9 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
     [Fact]
     public async Task ImportPending_TwoFilingsOfOneDayThatDisagree_AreSetAside_UntilTheyAgree()
     {
-        // The supplement as if filed on the day of the prospectus it amends.
-        string SameDay(string line) => line.Replace("\t20261109\t", "\t20260421\t");
+        // The supplement as if filed and taking effect on the day of the prospectus it amends.
+        string SameDay(string line) =>
+            line.Replace("\t20261110\t497\t20261109\t", "\t20260428\t497\t20260421\t");
         List("2026q2_rr1.zip", Archive("2026q2"));
         List("2026-11_rr1.zip", Archive("2026-11", SameDay));
         await Sut().ImportPending(2, CancellationToken.None);
@@ -183,6 +184,37 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
 
         (await Newest(AmendedClass, Today)).NetExpenses.Should().Be(0.0099m);
         (await Newest(AmendedClass, new DateOnly(2026, 5, 1))).NetExpenses.Should().Be(0.0131m);
+    }
+
+    [Fact]
+    public async Task GetNewest_AFutureEffectiveSameDayFiling_DoesNotSuppressEarlierHistoricalFee()
+    {
+        // Filed on the day of the April prospectus, while still taking effect on 10 November.
+        string SameFilingDay(string line) => line.Replace("\t20261109\t", "\t20260421\t");
+        List("2026q2_rr1.zip", Archive("2026q2"));
+        List("2026-11_rr1.zip", Archive("2026-11", SameFilingDay));
+        await Sut().ImportPending(2, CancellationToken.None);
+
+        await using (var verify = _fixture.CreateDbContext())
+            (
+                await verify
+                    .Set<FundClassFee>()
+                    .Where(fee => fee.ClassId == AmendedClass)
+                    .OrderBy(fee => fee.AccessionNumber)
+                    .Select(fee => fee.SetAside)
+                    .ToListAsync()
+            )
+                .Should()
+                .Equal((FundClassFeeSetAside?)null, FundClassFeeSetAside.ConflictingFilings);
+        (await Newest(AmendedClass, new DateOnly(2026, 5, 1))).NetExpenses.Should().Be(0.0131m);
+        (await Newest(AmendedClass, new DateOnly(2026, 11, 9))).NetExpenses.Should().Be(0.0131m);
+        (await Newest(AmendedClass, Today)).Should().BeNull();
+
+        List("2026q4_rr1.zip", Archive("2026-11"));
+        await Sut().ImportPending(2, CancellationToken.None);
+
+        (await Newest(AmendedClass, new DateOnly(2026, 5, 1))).NetExpenses.Should().Be(0.0131m);
+        (await Newest(AmendedClass, Today)).NetExpenses.Should().Be(0.0099m);
     }
 
     [Fact]
@@ -246,6 +278,100 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
         ledger["2026-11_rr1.zip"].ImportedAt.Should().NotBeNull();
     }
 
+    [Fact]
+    public async Task ImportPending_ARecoveredEarlierArchive_BringsNewerUnattributedFeesOnline()
+    {
+        static string EarlierQuarterProof(string line) =>
+            line.Replace("0001193125-25-251777", "0001193125-25-150000")
+                .Replace("\t20251101\t", "\t20250801\t")
+                .Replace("\t20251027\t", "\t20250728\t")
+                .Replace("2025-11-01", "2025-08-01")
+                .Replace("\tC000265930\tI2", "\tC000212343\tI")
+                .Replace("\t0.0091\t", "\t0.0125\t")
+                .Replace("\t-0.0135\t", "\t-0.0101\t");
+
+        List("2025q3_rr1.zip", Archive("2025q4", EarlierQuarterProof));
+        List("2025q4_rr1.zip", Archive("2025q4"));
+        _edgar
+            .DownloadStream(Folder + "2025q3_rr1.zip")
+            .Returns<Stream>(_ =>
+                throw new HttpRequestException("unavailable", null, HttpStatusCode.NotFound)
+            );
+
+        await Sut().ImportPending(2, CancellationToken.None);
+        (await Newest("C000212343", Today)).Should().BeNull();
+
+        _time.GetUtcNow().Returns(new DateTimeOffset(2026, 12, 24, 13, 0, 0, TimeSpan.Zero));
+        var q3 = Archive("2025q4", EarlierQuarterProof);
+        _edgar
+            .DownloadStream(Folder + "2025q3_rr1.zip")
+            .Returns(_ => Task.FromResult<Stream>(new MemoryStream(q3)));
+
+        (await Sut().ImportPending(2, CancellationToken.None)).Should().BeFalse();
+
+        (await Newest("C000212343", Today)).NetExpenses.Should().Be(0.0091m);
+        (await Newest("C000212343", new DateOnly(2025, 9, 1))).NetExpenses.Should().Be(0.0125m);
+        await using var verify = _fixture.CreateDbContext();
+        var q4Ledger = await verify
+            .Set<ProspectusDataSetImport>()
+            .SingleAsync(row => row.FileName == "2025q4_rr1.zip");
+        q4Ledger.FeeCount.Should().Be(2);
+        q4Ledger.UnattributedCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ImportPending_AStalledDownloadBody_TimesOut_AndCleansUpItsTempFile()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("prospectus-stall-");
+        try
+        {
+            _catalog.Add("2026-11_rr1.zip");
+            _edgar
+                .DownloadStream(Folder + "2026-11_rr1.zip")
+                .Returns(_ => Task.FromResult<Stream>(new StalledStream()));
+
+            var sut = Sut(
+                downloadTimeout: TimeSpan.FromMilliseconds(100),
+                tempDirectory: tempDir.FullName
+            );
+            var act = () => sut.ImportPending(1, CancellationToken.None);
+
+            await act.Should().ThrowAsync<TimeoutException>();
+            Directory.GetFiles(tempDir.FullName).Should().BeEmpty();
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ImportPending_AnOversizedDownloadBody_IsRejected_AndCleansUpItsTempFile()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("prospectus-size-");
+        try
+        {
+            List("2026-10_rr1.zip", new byte[65_536]);
+            List("2026-11_rr1.zip", Archive("2026-11"));
+
+            var sut = Sut(maxArchiveBytes: 32_768, tempDirectory: tempDir.FullName);
+            await sut.ImportPending(2, CancellationToken.None);
+
+            Directory.GetFiles(tempDir.FullName).Should().BeEmpty();
+            await using var verify = _fixture.CreateDbContext();
+            var ledger = await verify
+                .Set<ProspectusDataSetImport>()
+                .ToDictionaryAsync(row => row.FileName);
+            ledger["2026-10_rr1.zip"].ImportedAt.Should().BeNull();
+            ledger["2026-10_rr1.zip"].LastFailure.Should().Contain("download limit");
+            ledger["2026-11_rr1.zip"].ImportedAt.Should().NotBeNull();
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
+
     private async Task<FundClassFee> Newest(string classId, DateOnly asOf)
     {
         await using var context = _fixture.CreateDbContext();
@@ -270,7 +396,11 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
             .Returns(_ => Task.FromResult<Stream>(new MemoryStream(archive)));
     }
 
-    private ProspectusDataSetImportService Sut()
+    private ProspectusDataSetImportService Sut(
+        TimeSpan? downloadTimeout = null,
+        long? maxArchiveBytes = null,
+        string tempDirectory = null
+    )
     {
         var scopeFactory = Substitute.For<IServiceScopeFactory>();
         scopeFactory
@@ -294,7 +424,59 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
             ),
             _time,
             Substitute.For<ILogger<ProspectusDataSetImportService>>()
-        );
+        )
+        {
+            DownloadTimeout =
+                downloadTimeout ?? ProspectusDataSetImportService.DefaultDownloadTimeout,
+            MaxArchiveBytes =
+                maxArchiveBytes ?? ProspectusDataSetImportService.DefaultMaxArchiveBytes,
+            TempDirectory = tempDirectory ?? Path.GetTempPath(),
+        };
+    }
+
+    private sealed class StalledStream : Stream
+    {
+        private bool _sentFirstChunk;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (!_sentFirstChunk)
+            {
+                _sentFirstChunk = true;
+                var count = Math.Min(1024, buffer.Length);
+                buffer[..count].Span.Fill(0x50);
+                return count;
+            }
+
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            throw new NotSupportedException();
+
+        public override void Flush() { }
+
+        public override long Seek(long offset, SeekOrigin origin) =>
+            throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) =>
+            throw new NotSupportedException();
     }
 
     private static byte[] Archive(string dataSet, Func<string, string> rewrite = null)

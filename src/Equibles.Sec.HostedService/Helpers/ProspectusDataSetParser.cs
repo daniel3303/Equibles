@@ -280,6 +280,7 @@ public static partial class ProspectusDataSetParser
                     new WaiverEndFact(
                         context.GetValueOrDefault(ClassAxis),
                         context.GetValueOrDefault(SeriesAxis),
+                        context.GetValueOrDefault(DocumentAxis),
                         WaiverEndDate.Parse(value)
                     )
                 );
@@ -324,7 +325,7 @@ public static partial class ProspectusDataSetParser
             if (values.Count == 1)
                 FeeLines[tag](fee, values.Single());
         if (fee.FeeWaiver != null || fee.NetExpenses != null)
-            fee.WaiverEndDate = WaiverEnd(filing, table.ClassId, fee.SeriesId);
+            fee.WaiverEndDate = WaiverEnd(filing, table.ClassId, fee.SeriesId, table.Documents);
         return fee;
     }
 
@@ -344,16 +345,39 @@ public static partial class ProspectusDataSetParser
         return Single(dates.Select(fact => (DateOnly?)fact.Date));
     }
 
-    // The class's own tag wins over the series-wide one. Several dates, or one that is not a plain
-    // date, leave the end unknown.
-    private static DateOnly? WaiverEnd(Filing filing, string classId, string seriesId)
+    // The class's own tag wins over the series-wide one, and a tag on another prospectus document in
+    // the same filing never crosses over. Several dates, or one that is not a plain date, leave the
+    // end unknown.
+    private static DateOnly? WaiverEnd(
+        Filing filing,
+        string classId,
+        string seriesId,
+        HashSet<string> documents
+    )
     {
-        var facts = filing.WaiverEnds.Where(fact => fact.ClassId == classId).ToList();
+        var classFacts = filing.WaiverEnds.Where(fact => fact.ClassId == classId).ToList();
+        var facts =
+            documents.Count > 0 ? DocumentScoped(classFacts, documents)
+            : classFacts.Any(fact => fact.Document == null)
+                ? classFacts.Where(fact => fact.Document == null).ToList()
+            : classFacts;
         if (facts.Count == 0)
-            facts = filing
-                .WaiverEnds.Where(fact => fact.ClassId == null && fact.SeriesId == seriesId)
-                .ToList();
+            facts = DocumentScoped(
+                filing.WaiverEnds.Where(fact => fact.ClassId == null && fact.SeriesId == seriesId),
+                documents
+            );
         return Single(facts.Select(fact => fact.Date));
+    }
+
+    private static List<WaiverEndFact> DocumentScoped(
+        IEnumerable<WaiverEndFact> facts,
+        HashSet<string> documents
+    )
+    {
+        var matching = facts
+            .Where(fact => fact.Document != null && documents.Contains(fact.Document))
+            .ToList();
+        return matching.Count > 0 ? matching : facts.Where(fact => fact.Document == null).ToList();
     }
 
     private static DateOnly? Single(IEnumerable<DateOnly?> dates)
@@ -406,7 +430,12 @@ public static partial class ProspectusDataSetParser
 
     private sealed record ProspectusDateFact(string Document, DateOnly Date);
 
-    private sealed record WaiverEndFact(string ClassId, string SeriesId, DateOnly? Date);
+    private sealed record WaiverEndFact(
+        string ClassId,
+        string SeriesId,
+        string Document,
+        DateOnly? Date
+    );
 
     private sealed class Filing
     {

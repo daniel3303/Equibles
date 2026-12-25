@@ -46,6 +46,36 @@ public class ProspectusDataSetParserTests
     }
 
     [Fact]
+    public void Parse_AWaiverEndDateOnAnotherShareClassDocument_DoesNotCrossDocuments()
+    {
+        Fee("2026-11", "C000048838").WaiverEndDate.Should().Be(new DateOnly(2028, 1, 31));
+
+        var withoutAdvisorEnd = Parse(
+            "2026-11",
+            (table, line) =>
+                table == "txt" && line.Contains("FidelityStrategicRealReturnFund-AMCIZPRO")
+                    ? ""
+                    : line
+        );
+        var advisor = withoutAdvisorEnd.Fees.Single(fee => fee.ClassId == "C000048838");
+        advisor.FeeWaiver.Should().Be(-0.0008m);
+        advisor.NetExpenses.Should().Be(0.0095m);
+        advisor.WaiverEndDate.Should().BeNull();
+
+        var differingSiblingEnd = Parse(
+            "2026-11",
+            (table, line) =>
+                table == "txt" && line.Contains("FidelityStrategicRealReturnFund-RetailPRO")
+                    ? line.Replace("2028-01-31", "2027-06-30")
+                    : line
+        );
+        differingSiblingEnd
+            .Fees.Single(fee => fee.ClassId == "C000048838")
+            .WaiverEndDate.Should()
+            .Be(new DateOnly(2028, 1, 31));
+    }
+
+    [Fact]
     public void Parse_AProposedProspectus_IsLeftOut()
     {
         var data = Parse("2026-11");
@@ -191,6 +221,122 @@ public class ProspectusDataSetParserTests
                     OtherExpenses = 1.0244m,
                     TotalExpenses = 1.0339m,
                     NetExpenses = 0.0095m,
+                }
+            )
+            .Should()
+            .BeFalse();
+    }
+
+    [Fact]
+    public void IsImplausible_AMixedScaleWaiver_IsFound_WhileValidSignsZerosAndRoundingAreKept()
+    {
+        var mixed = Parse(
+            "2026-11",
+            (table, line) =>
+                table == "num" && line.Contains("C000276796")
+                    ? line.Replace("\t-0.0019\t", "\t-0.19\t")
+                    : line
+        );
+        var dreyfus = mixed.Fees.Single(fee => fee.ClassId == "C000276796");
+        dreyfus.TotalExpenses.Should().Be(0.0042m);
+        dreyfus.FeeWaiver.Should().Be(-0.19m);
+        dreyfus.NetExpenses.Should().Be(0.0023m);
+        ProspectusFeeScale.IsImplausible(dreyfus).Should().BeTrue();
+
+        ProspectusFeeScale
+            .IsImplausible(
+                new ProspectusFeeData
+                {
+                    TotalExpenses = 0.0042m,
+                    FeeWaiver = 0.19m,
+                    NetExpenses = 0.0023m,
+                }
+            )
+            .Should()
+            .BeTrue();
+        ProspectusFeeScale
+            .IsImplausible(
+                new ProspectusFeeData
+                {
+                    TotalExpenses = 0.42m,
+                    FeeWaiver = -0.0019m,
+                    NetExpenses = 0.0023m,
+                }
+            )
+            .Should()
+            .BeTrue();
+        ProspectusFeeScale
+            .IsImplausible(
+                new ProspectusFeeData
+                {
+                    TotalExpenses = 0.0025m,
+                    FeeWaiver = -0.0010m,
+                    NetExpenses = 0.15m,
+                }
+            )
+            .Should()
+            .BeTrue();
+        ProspectusFeeScale
+            .IsImplausible(new ProspectusFeeData { TotalExpenses = 0.0042m, FeeWaiver = -0.19m })
+            .Should()
+            .BeTrue();
+
+        // Positive reduction, positive recoupment, explicit zeros and two-step rounding drift.
+        ProspectusFeeScale
+            .IsImplausible(
+                new ProspectusFeeData
+                {
+                    TotalExpenses = 0.0042m,
+                    FeeWaiver = 0.0019m,
+                    NetExpenses = 0.0023m,
+                }
+            )
+            .Should()
+            .BeFalse();
+        ProspectusFeeScale
+            .IsImplausible(
+                new ProspectusFeeData
+                {
+                    TotalExpenses = 0.0042m,
+                    FeeWaiver = 0.0005m,
+                    NetExpenses = 0.0047m,
+                }
+            )
+            .Should()
+            .BeFalse();
+        ProspectusFeeScale
+            .IsImplausible(
+                new ProspectusFeeData
+                {
+                    TotalExpenses = 0.0042m,
+                    FeeWaiver = 0m,
+                    NetExpenses = 0.0042m,
+                }
+            )
+            .Should()
+            .BeFalse();
+        ProspectusFeeScale
+            .IsImplausible(new ProspectusFeeData { TotalExpenses = 0.0042m, FeeWaiver = 0m })
+            .Should()
+            .BeFalse();
+        ProspectusFeeScale
+            .IsImplausible(
+                new ProspectusFeeData
+                {
+                    TotalExpenses = 0.0042m,
+                    FeeWaiver = -0.0042m,
+                    NetExpenses = 0m,
+                }
+            )
+            .Should()
+            .BeFalse();
+        ProspectusFeeScale
+            .IsImplausible(
+                new ProspectusFeeData
+                {
+                    TotalExpenses = 0.0103m,
+                    FeeWaiver = -0.0008m,
+                    NetExpenses = 0.0096m,
                 }
             )
             .Should()

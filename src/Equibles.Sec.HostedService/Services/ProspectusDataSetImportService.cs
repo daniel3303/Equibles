@@ -30,6 +30,13 @@ public class ProspectusDataSetImportService
 
     private const int InsertBatchSize = 1000;
 
+    internal const int DefaultMaxCatalogBytes = 5 * 1024 * 1024;
+
+    // A consolidated annual archive is several times a 60 MB quarter; cap far above a full year.
+    internal const long DefaultMaxArchiveBytes = 512L * 1024 * 1024;
+
+    internal static readonly TimeSpan DefaultDownloadTimeout = TimeSpan.FromMinutes(10);
+
     internal static readonly TimeSpan FailureRetryDelay = TimeSpan.FromHours(24);
 
     private readonly IServiceScopeFactory _scopeFactory;
@@ -37,6 +44,11 @@ public class ProspectusDataSetImportService
     private readonly ErrorReporter _errorReporter;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ProspectusDataSetImportService> _logger;
+
+    internal TimeSpan DownloadTimeout { get; init; } = DefaultDownloadTimeout;
+    internal int MaxCatalogBytes { get; init; } = DefaultMaxCatalogBytes;
+    internal long MaxArchiveBytes { get; init; } = DefaultMaxArchiveBytes;
+    internal string TempDirectory { get; init; } = Path.GetTempPath();
 
     public ProspectusDataSetImportService(
         IServiceScopeFactory scopeFactory,
@@ -60,40 +72,24 @@ public class ProspectusDataSetImportService
     /// </summary>
     public async Task<bool> ImportPending(int maxDataSets, CancellationToken cancellationToken)
     {
-        string html;
-        await using (
-            var catalogStream = await _secEdgarClient.DownloadStream(
-                ProspectusDataSetCatalog.PageUrl
-            )
-        )
-        using (var reader = new StreamReader(catalogStream, Encoding.UTF8))
-            html = await reader.ReadToEndAsync(cancellationToken);
+        var html = await ReadCatalog(cancellationToken);
         var catalog = ProspectusDataSetCatalog.Parse(html);
-
-        Dictionary<string, ProspectusDataSetImport> ledger;
-        using (var scope = _scopeFactory.CreateScope())
-        {
-            ledger = await scope
-                .ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
-                .Set<ProspectusDataSetImport>()
-                .AsNoTracking()
-                .ToDictionaryAsync(row => row.FileName, cancellationToken);
-        }
 
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var oldest = DateOnly.FromDateTime(now).AddMonths(-HistoryMonths);
-        var due = catalog
-            .Where(link => link.PeriodEnd >= oldest)
-            .Where(link =>
-                !ledger.TryGetValue(link.FileName, out var row)
-                || row.ParserVersion < ParserVersion
-                    && (row.LastFailureAt == null || row.LastFailureAt < now - FailureRetryDelay)
-            )
-            .ToList();
+        var inWindow = catalog.Where(link => link.PeriodEnd >= oldest).ToList();
+        var attempted = new HashSet<string>(StringComparer.Ordinal);
+        var processed = 0;
 
-        foreach (var link in due.Take(maxDataSets))
+        while (processed < maxDataSets)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var link = await NextDue(inWindow, attempted, now, cancellationToken);
+            if (link == null)
+                return false;
+
+            attempted.Add(link.FileName);
+            processed++;
             try
             {
                 await ImportDataSet(link, cancellationToken);
@@ -123,7 +119,34 @@ public class ProspectusDataSetImportService
             }
         }
 
-        return due.Count > maxDataSets;
+        return await NextDue(inWindow, attempted, now, cancellationToken) != null;
+    }
+
+    private async Task<ProspectusDataSetLink> NextDue(
+        List<ProspectusDataSetLink> inWindow,
+        HashSet<string> attempted,
+        DateTime now,
+        CancellationToken cancellationToken
+    )
+    {
+        Dictionary<string, ProspectusDataSetImport> ledger;
+        using (var scope = _scopeFactory.CreateScope())
+        {
+            ledger = await scope
+                .ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
+                .Set<ProspectusDataSetImport>()
+                .AsNoTracking()
+                .ToDictionaryAsync(row => row.FileName, cancellationToken);
+        }
+
+        return inWindow.FirstOrDefault(link =>
+            !attempted.Contains(link.FileName)
+            && (
+                !ledger.TryGetValue(link.FileName, out var row)
+                || row.ParserVersion < ParserVersion
+                    && (row.LastFailureAt == null || row.LastFailureAt < now - FailureRetryDelay)
+            )
+        );
     }
 
     private async Task RecordFailure(
@@ -214,6 +237,28 @@ public class ProspectusDataSetImportService
             ledger.LastFailure = null;
             await dbContext.SaveChangesAsync(cancellationToken);
 
+            // An earlier archive that recovered after a newer one already ran can supply the series
+            // proof that the newer archive lacked, so any later archive with unattributed rows is
+            // queued again.
+            if (fees.Count > 0)
+            {
+                await dbContext
+                    .Set<ProspectusDataSetImport>()
+                    .Where(row =>
+                        row.FileName != link.FileName
+                        && row.ParserVersion >= ParserVersion
+                        && row.UnattributedCount > 0
+                        && (
+                            row.PeriodEnd > link.PeriodEnd
+                            || row.PeriodEnd == link.PeriodEnd && row.PeriodStart < link.PeriodStart
+                        )
+                    )
+                    .ExecuteUpdateAsync(
+                        setters => setters.SetProperty(row => row.ParserVersion, 0),
+                        cancellationToken
+                    );
+            }
+
             await transaction.CommitAsync(cancellationToken);
             _logger.LogInformation(
                 "Prospectus data set {File}: stored {Fees} fee tables; left out {Proposals} proposals and {Unattributed} fee tables without a proven class",
@@ -225,6 +270,37 @@ public class ProspectusDataSetImportService
         });
     }
 
+    private async Task<string> ReadCatalog(CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(DownloadTimeout);
+        try
+        {
+            await using var catalogStream = await _secEdgarClient
+                .DownloadStream(ProspectusDataSetCatalog.PageUrl)
+                .WaitAsync(deadline.Token);
+            using var memory = new MemoryStream();
+            await CopyBounded(
+                catalogStream,
+                memory,
+                MaxCatalogBytes,
+                "The SEC prospectus catalogue",
+                deadline.Token
+            );
+            memory.Position = 0;
+            using var reader = new StreamReader(memory, Encoding.UTF8);
+            return await reader.ReadToEndAsync(deadline.Token);
+        }
+        catch (OperationCanceledException exception)
+            when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"Reading the SEC prospectus catalogue timed out after {DownloadTimeout}.",
+                exception
+            );
+        }
+    }
+
     // A zip is read from its end, so the archive goes to a temporary file, not to memory: a
     // consolidated year is several times the size of a quarter.
     private async Task<ProspectusDataSetData> Download(
@@ -232,19 +308,81 @@ public class ProspectusDataSetImportService
         CancellationToken cancellationToken
     )
     {
-        await using var file = new FileStream(
-            Path.Join(Path.GetTempPath(), $"prospectus-data-set-{Guid.NewGuid():N}.zip"),
-            FileMode.CreateNew,
-            FileAccess.ReadWrite,
-            FileShare.None,
-            81920,
-            FileOptions.DeleteOnClose | FileOptions.Asynchronous
-        );
-        await using (var download = await _secEdgarClient.DownloadStream(link.Url))
-            await download.CopyToAsync(file, cancellationToken);
-        file.Position = 0;
-        using var archive = new ZipArchive(file, ZipArchiveMode.Read);
-        return ProspectusDataSetParser.Parse(archive);
+        var tempPath = Path.Join(TempDirectory, $"prospectus-data-set-{Guid.NewGuid():N}.zip");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(DownloadTimeout);
+        try
+        {
+            await using var file = new FileStream(
+                tempPath,
+                FileMode.CreateNew,
+                FileAccess.ReadWrite,
+                FileShare.None,
+                81920,
+                FileOptions.Asynchronous
+            );
+            await using (
+                var download = await _secEdgarClient
+                    .DownloadStream(link.Url)
+                    .WaitAsync(deadline.Token)
+            )
+            {
+                await CopyBounded(
+                    download,
+                    file,
+                    MaxArchiveBytes,
+                    $"Prospectus data set {link.FileName}",
+                    deadline.Token
+                );
+            }
+            file.Position = 0;
+            using var archive = new ZipArchive(file, ZipArchiveMode.Read);
+            return ProspectusDataSetParser.Parse(archive);
+        }
+        catch (OperationCanceledException exception)
+            when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"Downloading prospectus data set {link.FileName} timed out after {DownloadTimeout}.",
+                exception
+            );
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(tempPath);
+            }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+            { }
+        }
+    }
+
+    private static async Task CopyBounded(
+        Stream source,
+        Stream destination,
+        long maxBytes,
+        string label,
+        CancellationToken cancellationToken
+    )
+    {
+        var buffer = new byte[81920];
+        long total = 0;
+        while (true)
+        {
+            var read = await source
+                .ReadAsync(buffer, cancellationToken)
+                .AsTask()
+                .WaitAsync(cancellationToken);
+            if (read == 0)
+                return;
+            total += read;
+            if (total > maxBytes)
+                throw new InvalidDataException(
+                    $"{label} exceeds the {maxBytes}-byte download limit."
+                );
+            await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+        }
     }
 
     // A class no header of this archive lists is accepted only under the series already stored for it.
@@ -275,31 +413,47 @@ public class ProspectusDataSetImportService
     }
 
     // Two filings of one day under one prospectus date that state different totals leave no way to
-    // tell which is in use; a filing of a later day replaces the earlier one instead.
+    // tell which is in use once both have taken effect; an earlier-effective one stays valid until
+    // the later-effective one's day arrives, and a filing of a later day replaces the earlier one.
     private static async Task MarkConflictingFilings(
         EquiblesFinancialDbContext dbContext,
         List<string> classIds,
         CancellationToken cancellationToken
     )
     {
-        var comparable = dbContext
+        var editable = dbContext
             .Set<FundClassFee>()
             .Where(fee =>
                 fee.SetAside == null || fee.SetAside == FundClassFeeSetAside.ConflictingFilings
             );
-        var conflicting = comparable.Where(fee =>
-            classIds.Contains(fee.ClassId)
-            && comparable.Any(other =>
-                other.ClassId == fee.ClassId
-                && other.FilingDate == fee.FilingDate
-                && other.ProspectusDate == fee.ProspectusDate
-                && (
-                    other.TotalExpenses != fee.TotalExpenses || other.NetExpenses != fee.NetExpenses
+        var comparable =
+            from fee in editable
+            let prospectusOrFiling = fee.ProspectusDate ?? fee.FilingDate
+            let baseDate = prospectusOrFiling > fee.FilingDate ? prospectusOrFiling : fee.FilingDate
+            let effectiveOrBase = fee.EffectiveDate ?? baseDate
+            select new
+            {
+                Fee = fee,
+                ActiveFrom = effectiveOrBase > baseDate ? effectiveOrBase : baseDate,
+            };
+        var conflictingIds = await comparable
+            .Where(row =>
+                classIds.Contains(row.Fee.ClassId)
+                && comparable.Any(other =>
+                    other.Fee.Id != row.Fee.Id
+                    && other.Fee.ClassId == row.Fee.ClassId
+                    && other.Fee.FilingDate == row.Fee.FilingDate
+                    && other.Fee.ProspectusDate == row.Fee.ProspectusDate
+                    && other.ActiveFrom <= row.ActiveFrom
+                    && (
+                        other.Fee.TotalExpenses != row.Fee.TotalExpenses
+                        || other.Fee.NetExpenses != row.Fee.NetExpenses
+                    )
                 )
             )
-        );
-        var conflictingIds = await conflicting.Select(fee => fee.Id).ToListAsync(cancellationToken);
-        await comparable
+            .Select(row => row.Fee.Id)
+            .ToListAsync(cancellationToken);
+        await editable
             .Where(fee =>
                 classIds.Contains(fee.ClassId)
                 && fee.SetAside == FundClassFeeSetAside.ConflictingFilings
@@ -309,7 +463,7 @@ public class ProspectusDataSetImportService
                 setters => setters.SetProperty(fee => fee.SetAside, (FundClassFeeSetAside?)null),
                 cancellationToken
             );
-        await comparable
+        await editable
             .Where(fee => conflictingIds.Contains(fee.Id))
             .ExecuteUpdateAsync(
                 setters =>
