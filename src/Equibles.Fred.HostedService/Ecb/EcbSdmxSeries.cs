@@ -47,16 +47,24 @@ public sealed class EcbSdmxSeries
             }
         }
 
-        Points =
-            (entry.Value["observations"] as JObject)
-                ?.Properties()
-                .Select(observation => new IndicatorPoint(
-                    dates[Position(observation.Name, dates.Count)],
-                    ObservationValue(observation.Value, Key)
-                ))
-                .OrderBy(point => point.Date)
-                .ToList()
-            ?? [];
+        var points = new List<IndicatorPoint>();
+        if (entry.Value["observations"] is JObject observations)
+        {
+            var seenDates = new HashSet<DateOnly>();
+            foreach (var observation in observations.Properties())
+            {
+                var date = dates[Position(observation.Name, dates.Count)];
+                if (!seenDates.Add(date))
+                {
+                    throw new InvalidDataException(
+                        $"The ECB stated duplicate observations of {Key} on {date:yyyy-MM-dd}."
+                    );
+                }
+                points.Add(new IndicatorPoint(date, ObservationValue(observation.Value, Key)));
+            }
+            points.Sort((left, right) => left.Date.CompareTo(right.Date));
+        }
+        Points = points;
     }
 
     public (string Id, string Name) Dimension(string id) =>

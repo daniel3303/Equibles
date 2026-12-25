@@ -159,7 +159,7 @@ public class FredServiceCollectionExtensionsTests
         services.Configure<FredScraperOptions>(_ => { });
         services.Configure<FredOptions>(_ => { });
         services.AddSingleton(
-            Substitute.For<ErrorReporter>(
+            new ErrorReporter(
                 Substitute.For<IServiceScopeFactory>(),
                 Substitute.For<Microsoft.Extensions.Logging.ILogger<ErrorReporter>>()
             )

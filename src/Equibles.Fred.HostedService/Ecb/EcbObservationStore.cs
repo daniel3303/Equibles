@@ -6,7 +6,7 @@ namespace Equibles.Fred.HostedService.Ecb;
 
 // Applies an ECB series' observations and updates its first and last valued dates in the caller's single SaveChanges,
 // so an interruption never leaves ObservationStart or ObservationEnd pointing at an emptied period.
-internal static class EcbObservationStore
+public static class EcbObservationStore
 {
     public static async Task<(int Added, int Revised)> Store(
         FredObservationRepository observationRepo,
@@ -16,6 +16,14 @@ internal static class EcbObservationStore
         CancellationToken cancellationToken
     )
     {
+        var seenDates = new HashSet<DateOnly>(points.Count);
+        if (points.FirstOrDefault(point => !seenDates.Add(point.Date)) is { } duplicate)
+        {
+            throw new InvalidDataException(
+                $"Duplicate observation date {duplicate.Date:yyyy-MM-dd} for series {series.SeriesId}."
+            );
+        }
+
         series.LastUpdated = updatedAtUtc;
         if (points.Count == 0)
             return (0, 0);

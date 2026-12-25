@@ -247,18 +247,12 @@ public class EcbExchangeRateImportService : IImporter
     private static IQueryable<FredSeries> ExchangeRateSeries(FredSeriesRepository seriesRepo) =>
         seriesRepo
             .GetAll()
+            .Where(series => series.Source == IndicatorSource.Ecb)
             .Where(series =>
-                series.Source == IndicatorSource.Ecb
-                && (
-                    (
-                        series.SourceKey != null
-                        && series.SourceKey != ""
-                        && series.SourceKey.StartsWith(ExchangeRateKeyPrefix)
-                    )
-                    || (
-                        (series.SourceKey == null || series.SourceKey == "")
-                        && series.SeriesId.StartsWith(ExchangeRateSeriesIdPrefix)
-                    )
+                (series.SourceKey != null && series.SourceKey.StartsWith(ExchangeRateKeyPrefix))
+                || (
+                    string.IsNullOrEmpty(series.SourceKey)
+                    && series.SeriesId.StartsWith(ExchangeRateSeriesIdPrefix)
                 )
             );
 

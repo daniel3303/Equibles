@@ -43,6 +43,7 @@ public class EcbInterestRateImportService : IImporter
     public async Task Import(CancellationToken cancellationToken)
     {
         var client = _httpFactory.CreateClient(ClientName);
+        var failures = new List<(string Dataflow, Exception Exception)>();
         foreach (var dataflow in EcbInterestRateSources.Dataflows)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -57,6 +58,7 @@ public class EcbInterestRateImportService : IImporter
                     "Failed to fetch ECB {Dataflow} interest rates, skipping",
                     dataflow.Dataflow
                 );
+                failures.Add((dataflow.Dataflow, ex));
             }
             // An HttpClient timeout is a TaskCanceledException too; only shutdown may end the cycle,
             // so one timed-out or malformed dataflow never blocks the remaining dataflows.
@@ -67,13 +69,32 @@ public class EcbInterestRateImportService : IImporter
                     "Error importing ECB {Dataflow} interest rates",
                     dataflow.Dataflow
                 );
-                await _errorReporter.Report(
-                    ErrorSource.FredScraper,
-                    "EcbInterestRateImport.ImportDataflow",
-                    ex,
-                    $"dataflow: {dataflow.Dataflow}"
-                );
+                failures.Add((dataflow.Dataflow, ex));
             }
+        }
+
+        // When every dataflow fails, surface a faulted cycle so BaseScraperWorker backs off instead of recording a
+        // fresh completion and reports once the streak reaches ErrorReportThreshold.
+        if (failures.Count == EcbInterestRateSources.Dataflows.Count)
+        {
+            throw new AggregateException(
+                "All ECB interest-rate dataflows failed.",
+                failures.Select(failure => failure.Exception)
+            );
+        }
+
+        foreach (
+            var (failedDataflow, ex) in failures.Where(failure =>
+                failure.Exception is not HttpRequestException
+            )
+        )
+        {
+            await _errorReporter.Report(
+                ErrorSource.FredScraper,
+                "EcbInterestRateImport.ImportDataflow",
+                ex,
+                $"dataflow: {failedDataflow}"
+            );
         }
     }
 
@@ -117,25 +138,22 @@ public class EcbInterestRateImportService : IImporter
                     cancellationToken
                 )
             );
-            await StoreAnswer(dataflow, answer, from: null, cancellationToken);
+            await StoreAnswer(dataflow, dataflow.Series, answer, from: null, cancellationToken);
             return;
         }
 
-        if (withoutHistory.Count > 0)
+        foreach (var missing in withoutHistory)
         {
-            foreach (var missing in withoutHistory)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var backfill = EcbInterestRateSources.ParseObservations(
-                    dataflow,
-                    await EcbDataPortal.Get(
-                        client,
-                        EcbInterestRateSources.ObservationsAddress(dataflow, missing, from: null),
-                        cancellationToken
-                    )
-                );
-                await StoreAnswer(dataflow, backfill, from: null, cancellationToken);
-            }
+            cancellationToken.ThrowIfCancellationRequested();
+            var backfill = EcbInterestRateSources.ParseObservations(
+                dataflow,
+                await EcbDataPortal.Get(
+                    client,
+                    EcbInterestRateSources.ObservationsAddress(dataflow, missing, from: null),
+                    cancellationToken
+                )
+            );
+            await StoreAnswer(dataflow, [missing], backfill, from: null, cancellationToken);
         }
 
         var oldestEnd = withHistory.Min(series =>
@@ -150,38 +168,41 @@ public class EcbInterestRateImportService : IImporter
                 cancellationToken
             )
         );
-        await StoreAnswer(dataflow, windowAnswer, from, cancellationToken);
+        // Write only series that already held full history; a missing series whose full backfill answered empty must
+        // stay uninitialized so the next cycle retries its full history rather than truncating it to the window.
+        await StoreAnswer(dataflow, withHistory, windowAnswer, from, cancellationToken);
     }
 
     private async Task StoreAnswer(
         EcbInterestRateDataflow dataflow,
+        IReadOnlyList<EcbRegisteredInterestRate> targetSeries,
         IReadOnlyDictionary<string, IReadOnlyList<IndicatorPoint>> answer,
         DateOnly? from,
         CancellationToken cancellationToken
     )
     {
-        if (answer.Count == 0)
+        var matchedSeries = targetSeries
+            .Where(series => answer.ContainsKey(series.SourceKey))
+            .ToList();
+        if (matchedSeries.Count == 0)
             return;
 
         using var scope = _scopeFactory.CreateScope();
         var seriesRepo = scope.ServiceProvider.GetRequiredService<FredSeriesRepository>();
         var observationRepo = scope.ServiceProvider.GetRequiredService<FredObservationRepository>();
-        var seriesIds = dataflow.Series.Select(series => series.SeriesId).ToList();
+        var seriesIds = matchedSeries.Select(series => series.SeriesId).ToList();
         var storedById = await seriesRepo
             .GetAll()
             .Where(series => seriesIds.Contains(series.SeriesId))
             .ToDictionaryAsync(series => series.SeriesId, cancellationToken);
 
         int added = 0,
-            revised = 0,
-            touched = 0;
+            revised = 0;
         var now = _timeProvider.GetUtcNow().UtcDateTime;
-        foreach (var registered in dataflow.Series)
+        foreach (var registered in matchedSeries)
         {
             // Missing series in a partial response stay untouched and active; never apply FX discontinuation rules.
-            if (!answer.TryGetValue(registered.SourceKey, out var points))
-                continue;
-
+            var points = answer[registered.SourceKey];
             if (!storedById.TryGetValue(registered.SeriesId, out var series))
             {
                 series = seriesRepo.Add(new FredSeries { SeriesId = registered.SeriesId });
@@ -208,7 +229,6 @@ public class EcbInterestRateImportService : IImporter
             );
             added += seriesAdded;
             revised += seriesRevised;
-            touched++;
         }
 
         await seriesRepo.SaveChanges();
@@ -217,7 +237,7 @@ public class EcbInterestRateImportService : IImporter
             dataflow.Dataflow,
             added,
             revised,
-            touched,
+            matchedSeries.Count,
             from
         );
     }

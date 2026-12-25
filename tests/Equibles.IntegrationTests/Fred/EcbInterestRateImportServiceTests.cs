@@ -1,9 +1,12 @@
 using System.Net;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
+using Equibles.Errors.Data;
 using Equibles.Errors.Data.Models;
+using Equibles.Errors.Repositories;
 using Equibles.Fred.Data;
 using Equibles.Fred.Data.Models;
+using Equibles.Fred.HostedService;
 using Equibles.Fred.HostedService.Ecb;
 using Equibles.Fred.Repositories;
 using Equibles.IntegrationTests.Helpers;
@@ -39,17 +42,19 @@ public class EcbInterestRateImportServiceTests : IDisposable
 
     public EcbInterestRateImportServiceTests()
     {
-        _dbContext = TestDbContextFactory.Create(new FredModuleConfiguration());
+        _dbContext = TestDbContextFactory.Create(
+            new FredModuleConfiguration(),
+            new ErrorsModuleConfiguration()
+        );
         _seriesRepo = new FredSeriesRepository(_dbContext);
         _observationRepo = new FredObservationRepository(_dbContext);
+        var errorManager = new ErrorManager(new ErrorRepository(_dbContext));
         _scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(FredSeriesRepository), _seriesRepo),
-            (typeof(FredObservationRepository), _observationRepo)
+            (typeof(FredObservationRepository), _observationRepo),
+            (typeof(ErrorManager), errorManager)
         );
-        _errorReporter = Substitute.For<ErrorReporter>(
-            Substitute.For<IServiceScopeFactory>(),
-            Substitute.For<ILogger<ErrorReporter>>()
-        );
+        _errorReporter = new ErrorReporter(_scopeFactory, Substitute.For<ILogger<ErrorReporter>>());
         _responder = DefaultAnswer;
         var httpFactory = Substitute.For<IHttpClientFactory>();
         httpFactory
@@ -306,21 +311,19 @@ public class EcbInterestRateImportServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Import_IsolatesFailingOrEmptyDataflowsAndLeavesExistingSeriesActive()
+    public async Task Import_IsolatesPartialDataflowFailuresPersistsErrorRowAndLeavesExistingSeriesActive()
     {
         // First cycle: YC serves an outage HTML page; FM, EST and IRS still import (3 + 1 + 27 = 31 series).
         _yc = "<html>503 Service Unavailable</html>";
         await _sut.Import(CancellationToken.None);
 
         (await _dbContext.Set<FredSeries>().CountAsync(CancellationToken.None)).Should().Be(31);
-        await _errorReporter
-            .Received(1)
-            .Report(
-                ErrorSource.FredScraper,
-                "EcbInterestRateImport.ImportDataflow",
-                Arg.Any<InvalidDataException>(),
-                "dataflow: YC"
-            );
+        var errors = await _dbContext.Set<Error>().ToListAsync(CancellationToken.None);
+        var reported = errors.Should().ContainSingle().Subject;
+        reported.Source.Should().Be(ErrorSource.FredScraper);
+        reported.Context.Should().Be("EcbInterestRateImport.ImportDataflow");
+        reported.RequestSummary.Should().Be("dataflow: YC");
+        reported.Message.Should().Contain("JSON");
 
         // Second cycle: YC recovers, while FM fails over HTTP 503 and EST answers an empty window; FM and EST stay active.
         _yc = Fixture("ecb-yc-2026-12-25.json");
@@ -338,6 +341,234 @@ public class EcbInterestRateImportServiceTests : IDisposable
         (await Observations("ECB-FM.D.U2.EUR.4F.KR.DFR.LEV")).Should().HaveCount(3);
         (await Observations("ECB-EST.B.EU000A2X2A25.WT")).Should().HaveCount(3);
         (await Observations("ECB-YC.B.U2.EUR.4F.G_N_A.SV_C_YM.SR_10Y")).Should().HaveCount(3);
+        (await _dbContext.Set<Error>().CountAsync(CancellationToken.None)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Import_WhenAllFourDataflowsFail_ThrowsAggregateExceptionForWorkerBackoffAndThreshold()
+    {
+        // Transient HTTP 503 across every dataflow faults the cycle so BaseScraperWorker backs off instead of marking
+        // the cycle complete.
+        _responder = _ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+
+        var httpOutage = () => _sut.Import(CancellationToken.None);
+
+        var thrownHttp = (await httpOutage.Should().ThrowAsync<AggregateException>()).Which;
+        thrownHttp
+            .InnerExceptions.Should()
+            .HaveCount(4)
+            .And.OnlyContain(ex => ex is HttpRequestException);
+        (await _dbContext.Set<Error>().CountAsync(CancellationToken.None)).Should().Be(0);
+
+        // Full-portal HTML maintenance page across all 4 dataflows also throws without writing 4 premature per-dataflow
+        // Error rows ahead of the worker's 3-cycle ErrorReportThreshold.
+        _responder = DefaultAnswer;
+        _fm = _est = _yc = _irs = "<html>503 Maintenance</html>";
+
+        var htmlOutage = () => _sut.Import(CancellationToken.None);
+
+        var thrownHtml = (await htmlOutage.Should().ThrowAsync<AggregateException>()).Which;
+        thrownHtml
+            .InnerExceptions.Should()
+            .HaveCount(4)
+            .And.OnlyContain(ex => ex is InvalidDataException);
+        (await _dbContext.Set<Error>().CountAsync(CancellationToken.None)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Import_WhenMissingSeriesBackfillReturnsEmpty_SkipsWildcardWindowAndRecoversFullHistoryNextCycle()
+    {
+        var cancellationToken = CancellationToken.None;
+        var germany = new FredSeries
+        {
+            SeriesId = "ECB-IRS.M.DE.L.L40.CI.0000.EUR.N.Z",
+            Title = "Germany 10-Year Government Bond Yield (Convergence)",
+            Category = FredSeriesCategory.InterestRates,
+            CountryCode = "DE",
+            Source = IndicatorSource.Ecb,
+            SourceKey = "IRS.M.DE.L.L40.CI.0000.EUR.N.Z",
+            Frequency = "M",
+            Units = "Percent",
+            SeasonalAdjustment = "NSA",
+            ObservationStart = new DateOnly(2020, 1, 1),
+            ObservationEnd = new DateOnly(2026, 9, 1),
+        };
+        _dbContext.Set<FredSeries>().Add(germany);
+        _dbContext
+            .Set<FredObservation>()
+            .AddRange(
+                new FredObservation
+                {
+                    FredSeriesId = germany.Id,
+                    Date = new DateOnly(2020, 1, 1),
+                    Value = -0.25m,
+                },
+                new FredObservation
+                {
+                    FredSeriesId = germany.Id,
+                    Date = new DateOnly(2026, 9, 1),
+                    Value = 3.473m,
+                }
+            );
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        var polandBackfillBody = "";
+        _responder = uri =>
+        {
+            if (uri.AbsolutePath.Contains("/service/data/IRS/", StringComparison.Ordinal))
+            {
+                // Wildcard window answer carries all 27 EU countries (including Poland's latest 3 months); individual
+                // missing-series backfills answer empty on cycle 1, then Poland's full history on cycle 2.
+                var body =
+                    uri.AbsolutePath.EndsWith(
+                        "/IRS/M..L.L40.CI.0000..N.Z",
+                        StringComparison.Ordinal
+                    )
+                        ? _irs
+                    : uri.AbsolutePath.Contains(
+                        "/M.PL.L.L40.CI.0000.PLN.N.Z",
+                        StringComparison.Ordinal
+                    )
+                        ? polandBackfillBody
+                    : "";
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(body),
+                };
+            }
+            return DefaultAnswer(uri);
+        };
+
+        // Cycle 1: Poland's full-history backfill returns empty; wildcard window must refresh Germany without writing
+        // Poland's truncated 3-month tail.
+        await _sut.Import(cancellationToken);
+
+        (
+            await _seriesRepo
+                .GetBySeriesId("ECB-IRS.M.DE.L.L40.CI.0000.EUR.N.Z")
+                .SingleAsync(cancellationToken)
+        )
+            .ObservationEnd.Should()
+            .Be(new DateOnly(2026, 11, 1));
+        (
+            await _seriesRepo
+                .GetBySeriesId("ECB-IRS.M.PL.L.L40.CI.0000.PLN.N.Z")
+                .FirstOrDefaultAsync(cancellationToken)
+        )
+            .Should()
+            .BeNull();
+        (await Observations("ECB-IRS.M.PL.L.L40.CI.0000.PLN.N.Z")).Should().BeEmpty();
+
+        // Cycle 2: Poland's full-history backfill recovers and stores history back to 2001-01.
+        _requested.Clear();
+        polandBackfillBody = """
+            {"dataSets":[{"series":{"0:0:0:0:0:0:0:0:0":{"attributes":[0,0],"observations":{"0":[10.72],"1":[6.23],"2":[6.32],"3":[6.18]}}}}],
+             "structure":{
+               "dimensions":{
+                 "series":[{"id":"FREQ","values":[{"id":"M"}]},{"id":"REF_AREA","values":[{"id":"PL"}]},
+                   {"id":"IR_TYPE","values":[{"id":"L"}]},{"id":"TR_TYPE","values":[{"id":"L40"}]},
+                   {"id":"MATURITY_CAT","values":[{"id":"CI"}]},{"id":"BS_COUNT_SECTOR","values":[{"id":"0000"}]},
+                   {"id":"CURRENCY_TRANS","values":[{"id":"PLN"}]},{"id":"IR_BUS_COV","values":[{"id":"N"}]},
+                   {"id":"IR_FV_TYPE","values":[{"id":"Z"}]}],
+                 "observation":[{"id":"TIME_PERIOD","values":[{"id":"2001-01"},{"id":"2026-09"},{"id":"2026-10"},{"id":"2026-11"}]}]},
+               "attributes":{"series":[
+                 {"id":"UNIT","values":[{"id":"PC"}]},
+                 {"id":"UNIT_MULT","values":[{"id":"0"}]}]}}}
+            """;
+
+        await _sut.Import(cancellationToken);
+
+        _requested
+            .Should()
+            .Contain(
+                new Uri(
+                    "https://data-api.ecb.europa.eu/service/data/IRS/M.PL.L.L40.CI.0000.PLN.N.Z?format=jsondata"
+                )
+            );
+        var poland = await _seriesRepo
+            .GetBySeriesId("ECB-IRS.M.PL.L.L40.CI.0000.PLN.N.Z")
+            .SingleAsync(cancellationToken);
+        poland.ObservationStart.Should().Be(new DateOnly(2001, 1, 1));
+        poland.ObservationEnd.Should().Be(new DateOnly(2026, 11, 1));
+        (await Observations("ECB-IRS.M.PL.L.L40.CI.0000.PLN.N.Z")).Should().HaveCount(4);
+    }
+
+    [Fact]
+    public async Task Store_DuplicateObservationDates_ThrowsWithoutMutatingNewOrExistingSeriesBounds()
+    {
+        var cancellationToken = CancellationToken.None;
+
+        // Case 1: duplicate date on a brand-new series/observation throws before inserting rows.
+        var unsavedSeries = new FredSeries
+        {
+            SeriesId = "ECB-FM.D.U2.EUR.4F.KR.DFR.LEV",
+            Title = "ECB Deposit Facility Rate",
+            Source = IndicatorSource.Ecb,
+            SourceKey = "FM.D.U2.EUR.4F.KR.DFR.LEV",
+            CountryCode = "EZ",
+        };
+        var duplicateNew = () =>
+            EcbObservationStore.Store(
+                _observationRepo,
+                unsavedSeries,
+                [
+                    new IndicatorPoint(new DateOnly(2026, 12, 23), 2.5m),
+                    new IndicatorPoint(new DateOnly(2026, 12, 23), 2.6m),
+                ],
+                Now.UtcDateTime,
+                cancellationToken
+            );
+
+        await duplicateNew.Should().ThrowAsync<InvalidDataException>();
+        unsavedSeries.ObservationStart.Should().BeNull();
+        unsavedSeries.ObservationEnd.Should().BeNull();
+
+        // Case 2: duplicate date [2.5] followed by [null] on an existing stored series leaves stored values and
+        // ObservationEnd untouched both via EcbObservationStore.Store and end-to-end through Import.
+        await _sut.Import(cancellationToken);
+        var estSeries = await _seriesRepo
+            .GetBySeriesId("ECB-EST.B.EU000A2X2A25.WT")
+            .SingleAsync(cancellationToken);
+
+        var duplicateExisting = () =>
+            EcbObservationStore.Store(
+                _observationRepo,
+                estSeries,
+                [
+                    new IndicatorPoint(new DateOnly(2026, 12, 23), 2.5m),
+                    new IndicatorPoint(new DateOnly(2026, 12, 23), null),
+                ],
+                Now.UtcDateTime.AddHours(1),
+                cancellationToken
+            );
+
+        await duplicateExisting.Should().ThrowAsync<InvalidDataException>();
+        estSeries.ObservationEnd.Should().Be(new DateOnly(2026, 12, 23));
+        (await Observations("ECB-EST.B.EU000A2X2A25.WT"))[^1].Value.Should().Be(2.697m);
+
+        _est = """
+            {"dataSets":[{"series":{"0:0:0":{"attributes":[0,0],"observations":{"0":[2.5],"1":[null]}}}}],
+             "structure":{
+               "dimensions":{
+                 "series":[{"id":"FREQ","values":[{"id":"B"}]},
+                   {"id":"BENCHMARK_ITEM","values":[{"id":"EU000A2X2A25"}]},
+                   {"id":"DATA_TYPE_EST","values":[{"id":"WT"}]}],
+                 "observation":[{"id":"TIME_PERIOD","values":[{"id":"2026-12-23"},{"id":"2026-12-23"}]}]},
+               "attributes":{"series":[
+                 {"id":"UNIT_MEASURE","values":[{"id":"PC"}]},
+                 {"id":"UNIT_MULT","values":[{"id":"0"}]}]}}}
+            """;
+
+        await _sut.Import(cancellationToken);
+
+        var refreshedEst = await _seriesRepo
+            .GetBySeriesId("ECB-EST.B.EU000A2X2A25.WT")
+            .SingleAsync(cancellationToken);
+        refreshedEst.ObservationEnd.Should().Be(new DateOnly(2026, 12, 23));
+        (await Observations("ECB-EST.B.EU000A2X2A25.WT"))[^1].Value.Should().Be(2.697m);
+        (await _dbContext.Set<Error>().SingleAsync(cancellationToken))
+            .RequestSummary.Should()
+            .Be("dataflow: EST");
     }
 
     [Fact]

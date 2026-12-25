@@ -27,7 +27,7 @@ public class EcbInterestRateWorkerTests
         var sut = new TestableEcbInterestRateWorker(
             Substitute.For<ILogger<EcbInterestRateWorker>>(),
             scopeFactory,
-            Substitute.For<ErrorReporter>(
+            new ErrorReporter(
                 Substitute.For<IServiceScopeFactory>(),
                 Substitute.For<ILogger<ErrorReporter>>()
             ),

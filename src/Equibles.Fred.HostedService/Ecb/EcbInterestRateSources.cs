@@ -182,12 +182,11 @@ public static class EcbInterestRateSources
         var registeredInFlow = RegisteredByDataflow[dataflow.Dataflow];
         var decoded = EcbSdmxDecoder.Read(json, dataflow.Dataflow, dataflow.MonthlyPeriods);
         var result = new Dictionary<string, IReadOnlyList<IndicatorPoint>>(StringComparer.Ordinal);
-        foreach (var series in decoded)
+        // Wildcard IRS responses also carry regional aggregates (D0, I10, I9, U2, V5), GB, and historical
+        // pre-accession national-currency series (BG/BGN); leave every non-registered key out.
+        foreach (var series in decoded.Where(series => registeredInFlow.ContainsKey(series.Key)))
         {
-            // Wildcard IRS responses also carry regional aggregates (D0, I10, I9, U2, V5), GB, and historical
-            // pre-accession national-currency series (BG/BGN); leave every non-registered key out.
-            if (!registeredInFlow.TryGetValue(series.Key, out var registered))
-                continue;
+            var registered = registeredInFlow[series.Key];
 
             var frequency = series.Dimension("FREQ").Id;
             if (frequency != registered.SourceFrequency)

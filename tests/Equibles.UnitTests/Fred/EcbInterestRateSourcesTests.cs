@@ -299,6 +299,16 @@ public class EcbInterestRateSourcesTests
         "FM",
         """{"dataSets":[{"series":{"0:0:0:0:0:0:0":{"attributes":[0,0],"observations":{"0":[2.75]}}}}],"structure":{"dimensions":{"series":[{"id":"FREQ","values":[{"id":"D"}]},{"id":"REF_AREA","values":[{"id":"U2"}]},{"id":"CURRENCY","values":[{"id":"EUR"}]},{"id":"PROVIDER_FM","values":[{"id":"4F"}]},{"id":"INSTRUMENT_FM","values":[{"id":"KR"}]},{"id":"PROVIDER_FM_ID","values":[{"id":"DFR"}]},{"id":"DATA_TYPE_FM","values":[{"id":"LEV"}]}],"observation":[{"id":"TIME_PERIOD","values":[{"id":"2026-12"}]}]},"attributes":{"series":[{"id":"UNIT","values":[{"id":"PCPA"}]},{"id":"UNIT_MULT","values":[{"id":"0"}]}]}}}"""
     )]
+    // Duplicate resolved TIME_PERIOD dates on a new observation ([2.5] and [2.6])
+    [InlineData(
+        "EST",
+        """{"dataSets":[{"series":{"0:0:0":{"attributes":[0,0],"observations":{"0":[2.5],"1":[2.6]}}}}],"structure":{"dimensions":{"series":[{"id":"FREQ","values":[{"id":"B"}]},{"id":"BENCHMARK_ITEM","values":[{"id":"EU000A2X2A25"}]},{"id":"DATA_TYPE_EST","values":[{"id":"WT"}]}],"observation":[{"id":"TIME_PERIOD","values":[{"id":"2026-12-23"},{"id":"2026-12-23"}]}]},"attributes":{"series":[{"id":"UNIT_MEASURE","values":[{"id":"PC"}]},{"id":"UNIT_MULT","values":[{"id":"0"}]}]}}}"""
+    )]
+    // Duplicate resolved TIME_PERIOD dates with [2.5] followed by [null]
+    [InlineData(
+        "EST",
+        """{"dataSets":[{"series":{"0:0:0":{"attributes":[0,0],"observations":{"0":[2.5],"1":[null]}}}}],"structure":{"dimensions":{"series":[{"id":"FREQ","values":[{"id":"B"}]},{"id":"BENCHMARK_ITEM","values":[{"id":"EU000A2X2A25"}]},{"id":"DATA_TYPE_EST","values":[{"id":"WT"}]}],"observation":[{"id":"TIME_PERIOD","values":[{"id":"2026-12-23"},{"id":"2026-12-23"}]}]},"attributes":{"series":[{"id":"UNIT_MEASURE","values":[{"id":"PC"}]},{"id":"UNIT_MULT","values":[{"id":"0"}]}]}}}"""
+    )]
     // Non-JSON or empty structure
     [InlineData("FM", "<html>Service unavailable</html>")]
     [InlineData("YC", "{}")]
