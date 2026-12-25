@@ -334,6 +334,41 @@ public class SharesOutstandingProviderNonCommonClassTests
         (await Provider(db).ReadOwnershipInputsVersion(stock, default)).Should().NotBe(before);
     }
 
+    // Alcoa: the annual report states the class as preferred stock, the quarterly one after it only on its cover page.
+    [Theory]
+    [InlineData(true, 258_902_338)]
+    [InlineData(false, 262_944_327)]
+    public async Task ReadAsOf_OnlyAnEarlierReportCanProveTheClass_IsLeftOutWhenItDoes(
+        bool proven,
+        long expected
+    )
+    {
+        await using var db = NewDb();
+        var stock = Stock();
+        db.Add(stock);
+        const string preferred = "aa:SeriesAConvertiblePreferredStockMember";
+        var stated = new Figure(
+            "PreferredStockSharesOutstanding",
+            4_041_989m,
+            (ClassAxis, preferred)
+        );
+        Report(
+            db,
+            stock,
+            [(Common, 258_884_337m), (preferred, 4_041_989m)],
+            proven ? [stated] : [],
+            months: -3
+        );
+        Report(db, stock, [(Common, 258_902_338m), (preferred, 4_041_989m)], [], months: 0);
+        await db.SaveChangesAsync();
+        var reader = new SharesOutstandingAsOfReader(
+            new FinancialFactRepository(db),
+            new FinancialConceptRepository(db)
+        );
+
+        (await reader.Read(new DateOnly(2026, 12, 31)))[stock.Id].Shares.Should().Be(expected);
+    }
+
     private static async Task<long?> Count(Case recorded)
     {
         await using var db = NewDb();

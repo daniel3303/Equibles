@@ -145,10 +145,7 @@ public class SplitShareCountEvidenceReconciler
                 && !ShareClassTotal.ExcludedMembers.Contains(fact.Member)
             )
             .ToListAsync(cancellationToken);
-        var notCommon = await new NonCommonShareClassReader(
-            _factRepository,
-            _conceptRepository
-        ).Read(
+        var proven = await new NonCommonShareClassReader(_factRepository, _conceptRepository).Read(
             perClass.Select(fact => new NonCommonShareClassReader.ClassCount(
                 new ShareReport(fact.EquityIssuerId, fact.FiledDate, fact.Form),
                 fact.Member,
@@ -156,6 +153,8 @@ public class SplitShareCountEvidenceReconciler
             )),
             cancellationToken
         );
+        // A class left out on one side of a split alone would pass for a move of the count.
+        var notCommon = proven.InEveryReport(DateOnly.MaxValue);
 
         var statedTotals = consolidated
             .Select(fact => (fact.EquityIssuerId, fact.AccessionNumber, fact.PeriodEnd))

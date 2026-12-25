@@ -124,7 +124,7 @@ public class SharesOutstandingAsOfReader
         foreach (var fact in facts.Where(f => !f.Consolidated))
             if (classByKey.TryGetValue(fact.DimensionsKey, out var classMember))
                 classMembers[fact.Id] = classMember;
-        var notCommon = await new NonCommonShareClassReader(
+        var proven = await new NonCommonShareClassReader(
             _financialFactRepository,
             _financialConceptRepository
         ).Read(
@@ -137,6 +137,7 @@ public class SharesOutstandingAsOfReader
                 )),
             cancellationToken
         );
+        var notCommon = proven.InEveryReport(asOf);
 
         var counts = new Dictionary<Guid, SharesOutstandingAsOf>();
         var covers = new List<OutsideOwnersShareCountReader.CoverCount>();

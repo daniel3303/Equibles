@@ -122,11 +122,9 @@ internal static class NonCommonShareClass
         IReadOnlyCollection<ReportFigure> report
     )
     {
-        if (!IsInDoubt(member))
+        if (!IsInDoubt(member) || StatesAsCommon(member, report))
             return false;
         var onMember = report.Where(figure => figure.Names(member)).ToList();
-        if (onMember.Exists(figure => CommonConcepts.Contains(figure.Tag)))
-            return false;
         if (
             onMember.Exists(figure =>
                 PreferredTerms.Contains(figure.Tag)
@@ -159,6 +157,10 @@ internal static class NonCommonShareClass
                 )
             );
     }
+
+    /// <summary>Whether the report states a figure for the class that only common stock has.</summary>
+    public static bool StatesAsCommon(string member, IEnumerable<ReportFigure> report) =>
+        report.Any(figure => CommonConcepts.Contains(figure.Tag) && figure.Names(member));
 
     /// <summary>
     /// Whether the report itself proves the class to be common stock, which adding it to a count needs. A class can be
