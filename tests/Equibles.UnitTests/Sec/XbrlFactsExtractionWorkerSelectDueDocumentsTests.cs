@@ -308,7 +308,8 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             .SelectDueDocuments(
                 new[] { copy, other }.AsQueryable(),
                 Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
-                Array.Empty<IssuerSecurityRegistration>().AsQueryable()
+                Array.Empty<IssuerSecurityRegistration>().AsQueryable(),
+                NoCoverCounts
             )
             .Should()
             .HaveCount(due ? 1 : 0);
