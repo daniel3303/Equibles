@@ -130,11 +130,13 @@ public class StockPriceToolsLatestPricesListTests(ParadeDbFixture fixture)
     [Fact]
     public async Task GetLatestClosingPrices_MixedList_GivesEachTickerTheRowItGetsAlone()
     {
-        // The 2025-12-17 close is a day before its own year, and inside the year of the stock that stopped trading.
+        // The 2025-12-17 close is a day before its own year, and inside the year of the stock that stopped trading;
+        // a close of zero is no price, so it is never the low.
         Bars(
             Company("PLAN").Presentation.Listing,
             (new DateOnly(2025, 12, 17), 900m),
             (YearAgo, 90m),
+            (new DateOnly(2026, 2, 2), 0m),
             (new DateOnly(2026, 3, 2), 140m),
             (Before, 100m),
             (Newest, 101m)
