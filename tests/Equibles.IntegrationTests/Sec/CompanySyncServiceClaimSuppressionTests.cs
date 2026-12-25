@@ -391,6 +391,449 @@ public class CompanySyncServiceClaimSuppressionTests : ParadeDbMcpTestBase
 
         listings["CUR.R"].Active.Should().BeTrue();
         listings["CUR.R"].IsReferenceListed.Should().BeTrue();
+
+        var repository = new EquityIssuerRepository(verify);
+        var resolvedSurviving = await repository.GetUsByTicker("CUR.R");
+        resolvedSurviving.Should().NotBeNull();
+        resolvedSurviving.Id.Should().Be(current.Id);
+        UsEquityDirectory.MainLine(resolvedSurviving).Ticker.Should().Be("CUR.R");
+        (await repository.GetUsByTicker("CUR")).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task SyncCompaniesFromSecApi_UpdateExistingCollision_SuppressionAppearsUnderLock_DoesNotRetireCollidingIncumbent()
+    {
+        var incumbent = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0000000999",
+            Ticker: "NEW",
+            Name: "Departed Incumbent Corp",
+            PriceHistoryBackfilledTickers: ["NEW"],
+            Website: "https://incumbent.example"
+        );
+        var updating = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0001000001",
+            Ticker: "OLD",
+            Name: "Updating Corp",
+            Website: "https://updating.example"
+        );
+        DbContext.AddRange(incumbent, updating);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        // Pre-selection allows NEW; inside BeginDirectoryIdentityWrite NEW becomes suppressed.
+        var suppression = new FakeTickerSuppression(call =>
+            call == 1 ? [] : [new SuppressedCompanyTicker(updating.Id, "NEW")]
+        );
+        await BuildService(
+                Feed(
+                    new CompanyInfo
+                    {
+                        Cik = "0001000001",
+                        Name = "Renamed Updating Corp",
+                        Tickers = ["NEW"],
+                        EntityType = "operating",
+                    }
+                ),
+                suppression
+            )
+            .SyncCompaniesFromSecApi();
+
+        suppression.Calls.Should().BeGreaterThanOrEqualTo(2);
+        await using var verify = Fixture.CreateDbContext();
+        var issuers = await verify
+            .Set<EquityIssuer>()
+            .Include(row => row.Presentation)
+                .ThenInclude(row => row.Listing)
+            .Include(row => row.Securities)
+                .ThenInclude(row => row.Listings)
+            .ToDictionaryAsync(row => row.Id);
+
+        var savedIncumbent = issuers[incumbent.Id];
+        var incumbentMain = UsEquityDirectory.MainLine(savedIncumbent);
+        incumbentMain.Ticker.Should().Be("NEW");
+        incumbentMain.Active.Should().BeTrue();
+        incumbentMain.IsDirectoryListed.Should().BeTrue();
+        incumbentMain.PriceHistoryBackfilled.Should().BeTrue();
+
+        var savedUpdating = issuers[updating.Id];
+        savedUpdating.Name.Should().Be("Updating Corp");
+        UsEquityDirectory.MainLine(savedUpdating).Ticker.Should().Be("OLD");
+        UsEquityDirectory.MainLine(savedUpdating).Active.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task SyncCompaniesFromSecApi_UpdateExistingCollision_SuppressionThrowsUnderLock_FailsClosedWithoutRetiringCollidingIncumbent()
+    {
+        var incumbent = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0000000999",
+            Ticker: "NEW",
+            Name: "Departed Incumbent Corp",
+            PriceHistoryBackfilledTickers: ["NEW"],
+            Website: "https://incumbent.example"
+        );
+        var updating = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0001000001",
+            Ticker: "OLD",
+            Name: "Updating Corp",
+            Website: "https://updating.example"
+        );
+        DbContext.AddRange(incumbent, updating);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var suppression = new FakeTickerSuppression(call =>
+            call == 2 ? throw new InvalidOperationException("suppression store unavailable") : []
+        );
+        var sut = BuildService(
+            Feed(
+                new CompanyInfo
+                {
+                    Cik = "0001000001",
+                    Name = "Renamed Updating Corp",
+                    Tickers = ["NEW"],
+                    EntityType = "operating",
+                }
+            ),
+            suppression
+        );
+
+        var act = () => sut.SyncCompaniesFromSecApi();
+
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("suppression store unavailable");
+
+        await using var verify = Fixture.CreateDbContext();
+        var issuers = await verify
+            .Set<EquityIssuer>()
+            .Include(row => row.Presentation)
+                .ThenInclude(row => row.Listing)
+            .Include(row => row.Securities)
+                .ThenInclude(row => row.Listings)
+            .ToDictionaryAsync(row => row.Id);
+
+        var savedIncumbent = issuers[incumbent.Id];
+        var incumbentMain = UsEquityDirectory.MainLine(savedIncumbent);
+        incumbentMain.Ticker.Should().Be("NEW");
+        incumbentMain.Active.Should().BeTrue();
+        incumbentMain.IsDirectoryListed.Should().BeTrue();
+        incumbentMain.PriceHistoryBackfilled.Should().BeTrue();
+
+        var savedUpdating = issuers[updating.Id];
+        savedUpdating.Name.Should().Be("Updating Corp");
+        UsEquityDirectory.MainLine(savedUpdating).Ticker.Should().Be("OLD");
+        UsEquityDirectory.MainLine(savedUpdating).Active.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task SyncCompaniesFromSecApi_ReplaceObsolete_ExistingIssuerSuppressionAppearsUnderLock_DoesNotRetireObsoleteIncumbent()
+    {
+        var obsolete = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0000000999",
+            Ticker: "REUSED",
+            Name: "Obsolete Holder Corp",
+            PriceHistoryBackfilledTickers: ["REUSED"],
+            Website: "https://obsolete.example"
+        );
+        DbContext.Add(obsolete);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        Guid concurrentIssuerId = Guid.Empty;
+        var suppression = new AsyncFakeTickerSuppression(async call =>
+        {
+            if (call == 1)
+            {
+                // Simulates another writer inserting an issuer row for incoming CIK 0001000001
+                // after BuildSyncState snapshot ExistingStocks, before ReplaceObsoleteStock locks.
+                await using var concurrentDb = Fixture.CreateDbContext();
+                var concurrentIssuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+                    Cik: "0001000001",
+                    Ticker: "OTHER",
+                    Name: "Concurrent Incoming Corp",
+                    Active: false
+                );
+                UsEquityDirectory.MainLine(concurrentIssuer).IsDirectoryListed = false;
+                concurrentIssuerId = concurrentIssuer.Id;
+                concurrentDb.Add(concurrentIssuer);
+                await concurrentDb.SaveChangesAsync();
+                return [];
+            }
+
+            return [new SuppressedCompanyTicker(concurrentIssuerId, "REUSED")];
+        });
+
+        await BuildService(
+                Feed(
+                    new CompanyInfo
+                    {
+                        Cik = "0001000001",
+                        Name = "Incoming Replacement Corp",
+                        Tickers = ["REUSED"],
+                        EntityType = "operating",
+                    }
+                ),
+                suppression
+            )
+            .SyncCompaniesFromSecApi();
+
+        suppression.Calls.Should().BeGreaterThanOrEqualTo(2);
+        await using var verify = Fixture.CreateDbContext();
+        var savedObsolete = await verify
+            .Set<EquityIssuer>()
+            .Include(row => row.Presentation)
+                .ThenInclude(row => row.Listing)
+            .Include(row => row.Securities)
+                .ThenInclude(row => row.Listings)
+            .SingleAsync(row => row.Id == obsolete.Id);
+        var obsoleteMain = UsEquityDirectory.MainLine(savedObsolete);
+        obsoleteMain.Ticker.Should().Be("REUSED");
+        obsoleteMain.Active.Should().BeTrue();
+        obsoleteMain.IsDirectoryListed.Should().BeTrue();
+        obsoleteMain.PriceHistoryBackfilled.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task SyncCompaniesFromSecApi_ReplaceObsolete_SuppressionThrowsUnderLock_FailsClosedWithoutRetiringObsoleteIncumbent()
+    {
+        var obsolete = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0000000999",
+            Ticker: "REUSED",
+            Name: "Obsolete Holder Corp",
+            PriceHistoryBackfilledTickers: ["REUSED"],
+            Website: "https://obsolete.example"
+        );
+        DbContext.Add(obsolete);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var suppression = new FakeTickerSuppression(call =>
+            call == 2 ? throw new InvalidOperationException("suppression store unavailable") : []
+        );
+        var sut = BuildService(
+            Feed(
+                new CompanyInfo
+                {
+                    Cik = "0001000001",
+                    Name = "Incoming Replacement Corp",
+                    Tickers = ["REUSED"],
+                    EntityType = "operating",
+                }
+            ),
+            suppression
+        );
+
+        var act = () => sut.SyncCompaniesFromSecApi();
+
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("suppression store unavailable");
+
+        await using var verify = Fixture.CreateDbContext();
+        var saved = await verify
+            .Set<EquityIssuer>()
+            .Include(row => row.Presentation)
+                .ThenInclude(row => row.Listing)
+            .Include(row => row.Securities)
+                .ThenInclude(row => row.Listings)
+            .SingleAsync();
+        saved.Id.Should().Be(obsolete.Id);
+        var mainLine = UsEquityDirectory.MainLine(saved);
+        mainLine.Ticker.Should().Be("REUSED");
+        mainLine.Active.Should().BeTrue();
+        mainLine.IsDirectoryListed.Should().BeTrue();
+        mainLine.PriceHistoryBackfilled.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task SyncCompaniesFromSecApi_SecondarySuppressionLiftsUnderDirectoryLock_KeepsSecondaryActive()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0001000001",
+            Ticker: "MAIN",
+            Name: "Acme Corp",
+            SecondaryTickers: ["MAIN.B"],
+            Website: "https://acme.example"
+        );
+        DbContext.Add(issuer);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        // Pre-selection suppresses MAIN.B; by the time UpdateExistingStock holds the directory
+        // lock, the suppression lifted, so MAIN.B must stay active and directory-listed.
+        var suppression = new FakeTickerSuppression(call =>
+            call == 1 ? [new SuppressedCompanyTicker(issuer.Id, "MAIN-B")] : []
+        );
+        await BuildService(
+                Feed(
+                    new CompanyInfo
+                    {
+                        Cik = "0001000001",
+                        Name = "Acme Corp",
+                        Tickers = ["MAIN", "MAIN.B"],
+                        EntityType = "operating",
+                    }
+                ),
+                suppression
+            )
+            .SyncCompaniesFromSecApi();
+
+        suppression.Calls.Should().BeGreaterThanOrEqualTo(2);
+        await using var verify = Fixture.CreateDbContext();
+        var saved = await verify
+            .Set<EquityIssuer>()
+            .Include(row => row.Presentation)
+                .ThenInclude(row => row.Listing)
+            .Include(row => row.Securities)
+                .ThenInclude(row => row.Listings)
+            .SingleAsync();
+        var listings = saved
+            .Securities.SelectMany(security => security.Listings)
+            .ToDictionary(listing => listing.Ticker);
+        listings["MAIN"].Active.Should().BeTrue();
+        listings["MAIN"].IsDirectoryListed.Should().BeTrue();
+        listings["MAIN.B"].Active.Should().BeTrue();
+        listings["MAIN.B"].IsDirectoryListed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task SyncCompaniesFromSecApi_PrimarySuppressionLiftsUnderDirectoryLock_DefersWithoutRetiringCollidingIncumbent()
+    {
+        var incumbent = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0000000999",
+            Ticker: "SECOND",
+            Name: "Departed Second Holder",
+            Website: "https://second.example"
+        );
+        var updating = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0001000001",
+            Ticker: "OLD",
+            Name: "Acme Corp",
+            Website: "https://acme.example"
+        );
+        DbContext.AddRange(incumbent, updating);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        // Call 1 suppresses FIRST so pre-selection picks SECOND (colliding with incumbent).
+        // Call 2 under the lock lifts FIRST, changing primary selection to FIRST != SECOND -> defer!
+        var suppression = new FakeTickerSuppression(call =>
+            call == 1 ? [new SuppressedCompanyTicker(updating.Id, "FIRST")] : []
+        );
+        await BuildService(
+                Feed(
+                    new CompanyInfo
+                    {
+                        Cik = "0001000001",
+                        Name = "Renamed Acme Corp",
+                        Tickers = ["FIRST", "SECOND"],
+                        EntityType = "operating",
+                    }
+                ),
+                suppression
+            )
+            .SyncCompaniesFromSecApi();
+
+        suppression.Calls.Should().BeGreaterThanOrEqualTo(2);
+        await using var verify = Fixture.CreateDbContext();
+        var issuers = await verify
+            .Set<EquityIssuer>()
+            .Include(row => row.Presentation)
+                .ThenInclude(row => row.Listing)
+            .Include(row => row.Securities)
+                .ThenInclude(row => row.Listings)
+            .ToDictionaryAsync(row => row.Id);
+        UsEquityDirectory.MainLine(issuers[incumbent.Id]).Active.Should().BeTrue();
+        UsEquityDirectory.MainLine(issuers[updating.Id]).Ticker.Should().Be("OLD");
+    }
+
+    [Fact]
+    public async Task SyncCompaniesFromSecApi_SuccessorAdoptionWithSuppressedBackfilledSecondary_DeactivatesAndResetsBackfillCompletion()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var incumbent = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0001000001",
+            Ticker: "MAIN",
+            Name: "Incumbent Corp",
+            SecondaryTickers: ["MAIN.B"],
+            PriceHistoryBackfilledTickers: ["MAIN", "MAIN.B"],
+            Website: "https://incumbent.example"
+        );
+        var secondary = incumbent
+            .Securities.SelectMany(security => security.Listings)
+            .Single(listing => listing.Ticker == "MAIN.B");
+        secondary.HistoricalPriceBackfillAttemptedAt = new DateTime(
+            2026,
+            12,
+            1,
+            0,
+            0,
+            0,
+            DateTimeKind.Utc
+        );
+        DbContext.Add(incumbent);
+        DbContext.Add(
+            new SecTickerDirectoryObservation
+            {
+                Cik = "1000001",
+                Ticker = "MAIN",
+                Exchange = "NYSE",
+                FirstObservedOn = today.AddDays(-30),
+                LastObservedOn = today.AddDays(-1),
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var client = Feed(
+            new CompanyInfo
+            {
+                Cik = "0002000002",
+                Name = "Successor Corp",
+                Tickers = ["MAIN", "MAIN.B"],
+                EntityType = "operating",
+            }
+        );
+        client
+            .GetCompanyMetadata("0002000002")
+            .Returns(
+                new CompanyMetadata
+                {
+                    Cik = "0002000002",
+                    EntityType = "operating",
+                    Exchanges = ["NYSE"],
+                    SuccessorRegistration = new SuccessorRegistration(
+                        "8-K12B",
+                        today,
+                        "0002000002-26-000001"
+                    ),
+                }
+            );
+
+        var suppression = new FakeTickerSuppression(_ =>
+            [new SuppressedCompanyTicker(incumbent.Id, "MAIN-B")]
+        );
+        await BuildService(client, suppression).SyncCompaniesFromSecApi();
+
+        await using var verify = Fixture.CreateDbContext();
+        var saved = await verify
+            .Set<EquityIssuer>()
+            .Include(row => row.Presentation)
+                .ThenInclude(row => row.Listing)
+            .Include(row => row.Securities)
+                .ThenInclude(row => row.Listings)
+            .SingleAsync();
+        saved.Cik.Should().Be("0002000002");
+        saved.SecondaryCiks.Should().Contain("0001000001");
+        var listings = saved
+            .Securities.SelectMany(security => security.Listings)
+            .ToDictionary(listing => listing.Ticker);
+        listings["MAIN"].Active.Should().BeTrue();
+        listings["MAIN"].IsDirectoryListed.Should().BeTrue();
+        listings["MAIN.B"].Active.Should().BeFalse();
+        listings["MAIN.B"].IsDirectoryListed.Should().BeFalse();
+        listings["MAIN.B"].PriceHistoryBackfilled.Should().BeFalse();
+        listings["MAIN.B"].HistoricalPriceBackfillAttemptedAt.Should().BeNull();
     }
 
     [Theory]
@@ -495,6 +938,24 @@ public class CompanySyncServiceClaimSuppressionTests : ParadeDbMcpTestBase
         {
             var call = Interlocked.Increment(ref _calls);
             return Task.FromResult(onCall(call));
+        }
+    }
+
+    private sealed class AsyncFakeTickerSuppression(
+        Func<int, Task<IReadOnlyCollection<SuppressedCompanyTicker>>> onCall
+    ) : ISecCompanyTickerSuppression
+    {
+        private int _calls;
+
+        public int Calls => _calls;
+
+        public Task<IReadOnlyCollection<SuppressedCompanyTicker>> GetSuppressedClaims(
+            DbContext dbContext,
+            CancellationToken cancellationToken
+        )
+        {
+            var call = Interlocked.Increment(ref _calls);
+            return onCall(call);
         }
     }
 }
