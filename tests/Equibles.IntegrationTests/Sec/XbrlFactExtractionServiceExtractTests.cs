@@ -570,6 +570,70 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             );
     }
 
+    // Aviva's FY2025 report dates the dividend its board declared on 2 March 2026. An annual report publishes nothing
+    // later than its year, with or without a dimension; a general one nothing later than its filing day.
+    [Theory]
+    [InlineData("EsefAnnualReport", "2025-12-31", "2026-03-05", new[] { "Assets", "ProfitLoss" })]
+    [InlineData("EsefReport", "2026-03-02", "2026-03-01", new[] { "Assets", "ProfitLoss" })]
+    [InlineData(
+        "EsefReport",
+        "2026-03-02",
+        "2026-03-05",
+        new[]
+        {
+            "Assets",
+            "DividendsProposedOrDeclaredBeforeFinancialStatementsAuthorisedForIssueButNotRecognisedAsDistributionToOwners",
+            "DividendsProposedOrDeclaredBeforeFinancialStatementsAuthorisedForIssueButNotRecognisedAsDistributionToOwnersPerShare",
+            "Equity",
+            "ProfitLoss",
+        }
+    )]
+    public async Task Extract_EuropeanReportWithLaterFigures_LeavesThemOut(
+        string form,
+        string reportingFor,
+        string filed,
+        string[] expected
+    )
+    {
+        const string lei = "YF0Y5B0IB8SM0ZFG9G81";
+        var html = await System.IO.File.ReadAllTextAsync(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "TestAssets",
+                "Esef",
+                "aviva-2025-declared-dividend-excerpt.xhtml"
+            )
+        );
+        html = html.Replace(
+                "</ix:resources>",
+                $"""
+                <xbrli:context id="qualified"><xbrli:entity><xbrli:identifier scheme="http://standards.iso.org/iso/17442">{lei}</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2026-03-02</xbrli:instant></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="ifrs-full:ComponentsOfEquityAxis">ifrs-full:IssuedCapitalMember</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+                </ix:resources>
+                """
+            )
+            .Replace(
+                "</body>",
+                """<ix:nonFraction name="ifrs-full:Equity" contextRef="qualified" unitRef="u-5" decimals="0">7</ix:nonFraction></body>"""
+            );
+        var document = await SeedDocument(html);
+        document.DocumentType = DocumentType.FromValue(form);
+        document.XbrlType = XbrlType.InlineIxbrl;
+        document.ReportingForDate = DateOnly.Parse(reportingFor);
+        document.ReportingDate = DateOnly.Parse(filed);
+        document.Issuer.Cik = null;
+        document.Issuer.LegalEntityIdentifier = lei;
+        await DbContext.SaveChangesAsync();
+
+        await BuildSut().Extract(document, CancellationToken.None);
+
+        var tags = await DbContext
+            .Set<FinancialFact>()
+            .Where(fact => fact.EquityIssuerId == document.EquityIssuerId)
+            .Select(fact => fact.FinancialConcept.Tag)
+            .ToListAsync();
+        tags.Should().BeEquivalentTo(expected);
+    }
+
     // Legrand tags its fixed-asset purchases with its own concept from FY2023; the JSON years must land on the same
     // company-specific row the inline years use, consolidated only.
     [Fact]

@@ -387,7 +387,7 @@ public class EsefReportImportService(
         CancellationToken cancellationToken
     )
     {
-        if (filing.PeriodEnd is not { } periodEnd)
+        if (filing.PeriodEnd is not { } indexedEnd)
             return EsefCaptureOutcome.Skipped;
 
         var sourceUrl = captureAddress.ToString();
@@ -435,17 +435,24 @@ public class EsefReportImportService(
             return EsefCaptureOutcome.Refused;
         }
 
+        // The index states when it received the report, not when the issuer filed it. It is the only
+        // date the source gives beyond the period, and it is never earlier than the filing.
+        var filingDay = filing.AddedAt is { } added
+            ? DateOnly.FromDateTime(added.Date)
+            : indexedEnd;
         var report = payload.Bytes;
         var envelope = report;
+        DateOnly? provenEnd = null;
         var large = report.Length > MaxReportBytes;
         if (large)
         {
             try
             {
-                envelope = EsefReportEnvelope.Build(
+                (envelope, provenEnd) = EsefReportEnvelope.Build(
                     report,
                     candidate.LegalEntityIdentifier,
-                    periodEnd
+                    indexedEnd,
+                    filingDay
                 );
             }
             // Only a proven annual report is read past the envelope limit, because the readers of a
@@ -468,18 +475,22 @@ public class EsefReportImportService(
         var html = large
             ? EsefReportEnvelope.Decode(report)
             : SameOriginTextReader.Decode(payload.CharSet, report);
-        var annual = isJson
-            ? EsefAnnualPeriod.IsProven(
-                new JsonXbrlParser().Parse(html, candidate.LegalEntityIdentifier, periodEnd),
+        provenEnd ??= isJson
+            ? EsefAnnualPeriod.Prove(
+                new JsonXbrlParser().Parse(html, candidate.LegalEntityIdentifier),
                 candidate.LegalEntityIdentifier,
-                periodEnd
+                indexedEnd,
+                filingDay
             )
-            : large
-                || EsefAnnualPeriod.IsProvenInline(
-                    html,
-                    candidate.LegalEntityIdentifier,
-                    periodEnd
-                );
+            : EsefAnnualPeriod.ProveInline(
+                html,
+                candidate.LegalEntityIdentifier,
+                indexedEnd,
+                filingDay
+            );
+        // The index dates some reports by one figure later than their year. The reference keeps its date, since
+        // that is the report's identity there.
+        var periodEnd = provenEnd ?? indexedEnd;
         byte[] content;
         if (isJson)
         {
@@ -535,17 +546,19 @@ public class EsefReportImportService(
         }
         // Stamp before publishing the envelope to extraction. An unread latest report or an
         // older backfill cannot prove the current calendar; ESEF also carries interim reports.
-        if (annual && periodEnd == latestPeriodEnd)
+        if (
+            provenEnd != null
+            && indexedEnd == latestPeriodEnd
+            && !await HasNewerAnnualReport(issuer.Id, periodEnd, cancellationToken)
+        )
             await StampFiscalYearEnd(issuer, periodEnd);
 
         await documentPersistence.Save(
             issuer,
             content,
             $"{reference}.txt",
-            annual ? DocumentType.EsefAnnualReport : DocumentType.EsefReport,
-            // The index states when it received the report, not when the issuer filed it. It is the only
-            // date the source gives beyond the period, and it is never earlier than the filing.
-            DateOnly.FromDateTime(filing.AddedAt?.Date ?? periodEnd.ToDateTime(TimeOnly.MinValue)),
+            provenEnd != null ? DocumentType.EsefAnnualReport : DocumentType.EsefReport,
+            filingDay,
             periodEnd,
             sourceUrl,
             reference,
@@ -637,6 +650,21 @@ public class EsefReportImportService(
             );
         }
     }
+
+    private Task<bool> HasNewerAnnualReport(
+        Guid issuerId,
+        DateOnly periodEnd,
+        CancellationToken cancellationToken
+    ) =>
+        documentRepository
+            .GetAll()
+            .AnyAsync(
+                document =>
+                    document.EquityIssuerId == issuerId
+                    && document.DocumentType == DocumentType.EsefAnnualReport
+                    && document.ReportingForDate > periodEnd,
+                cancellationToken
+            );
 
     /// <summary>
     /// Records the issuer's fiscal year end from the period its own annual report covers, when nothing has

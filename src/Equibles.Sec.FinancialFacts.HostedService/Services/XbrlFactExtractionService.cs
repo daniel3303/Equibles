@@ -411,6 +411,16 @@ public class XbrlFactExtractionService
             throw new InvalidOperationException("Unsupported captured XBRL representation.");
         }
 
+        // A European report can date a few figures after its own year, such as a dividend declared later, and some of
+        // those are plain errors; none of them is published. A general report's year is not known, its filing day is.
+        if (document.DocumentType?.IsEsef() == true)
+            parsed = EsefReportYear.EndingBy(
+                parsed,
+                document.DocumentType == DocumentType.EsefAnnualReport
+                    ? document.ReportingForDate
+                    : document.ReportingDate
+            );
+
         LogUnreadableFigures(document, unreadable);
         if (document.DocumentType?.IsEsef() == true)
             await WithdrawUnreadable(document, unreadable, parsed, cancellationToken);

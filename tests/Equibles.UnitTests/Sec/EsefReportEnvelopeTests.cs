@@ -287,6 +287,48 @@ public class EsefReportEnvelopeTests
         );
 
     [Fact]
+    public void DetectionTakesTheYearOfAReportThatDeclaresADividendAfterIt()
+    {
+        var source = File.ReadAllBytes(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "TestAssets",
+                "Esef",
+                "aviva-2025-declared-dividend-excerpt.xhtml"
+            )
+        );
+        var year = new DateOnly(2025, 12, 31);
+
+        var report = EsefReportEnvelope.Discover(source, new(2026, 3, 5), new(2025, 1, 1));
+
+        Assert.Equal(year, report.PeriodEnd);
+        Assert.Equal(
+            report.Envelope,
+            EsefReportEnvelope.Build(source, report.LegalEntityIdentifier, year)
+        );
+        Assert.Throws<InvalidDataException>(() =>
+            EsefReportEnvelope.Build(source, report.LegalEntityIdentifier, new(2026, 3, 2))
+        );
+    }
+
+    // Hosts that keep refused reports find them again by this text.
+    [Fact]
+    public void DetectionNamesTheLaterPeriodItRefuses() =>
+        Assert.Equal(
+            "Report has a future or later unsupported annual period.",
+            Assert
+                .Throws<InvalidDataException>(() =>
+                    EsefReportEnvelope.Discover(
+                        Encoding.UTF8.GetBytes(
+                            WithAdditionalYear(2025).Replace("2025-01-01", "2025-07-01")
+                        ),
+                        new(2026, 3, 1)
+                    )
+                )
+                .Message
+        );
+
+    [Fact]
     public void DetectionRejectsLaterInterimInsteadOfChoosingOlderAnnual() =>
         Assert.Throws<InvalidDataException>(() =>
             EsefReportEnvelope.Discover(
