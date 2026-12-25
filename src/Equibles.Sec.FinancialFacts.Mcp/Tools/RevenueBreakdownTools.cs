@@ -556,10 +556,13 @@ public class RevenueBreakdownTools
                         source.PeriodStart,
                         winner.PeriodEnd
                     );
-                    return (
-                        proven.TotalFor(filing, winner.ConceptId) ?? winner.Value,
-                        winner.DocumentId
-                    );
+                    // A total another filing proves is cited to that filing.
+                    return proven.ReplacementFor(filing, winner.ConceptId) is { } other
+                        ? (other.Value, other.DocumentId)
+                        : (
+                            proven.TotalFor(filing, winner.ConceptId) ?? winner.Value,
+                            winner.DocumentId
+                        );
                 }
             );
         return (new RevenueBreakdownTotals(rows), displayTotals);
