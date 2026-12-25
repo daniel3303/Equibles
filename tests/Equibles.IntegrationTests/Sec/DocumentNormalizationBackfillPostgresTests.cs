@@ -528,7 +528,12 @@ public class DocumentNormalizationBackfillPostgresTests : ParadeDbMcpTestBase
         await using var verify = Fixture.CreateDbContext();
         var saved = await verify.Set<Document>().SingleAsync(row => row.Id == document.Id);
         saved.ContentId.Should().Be(replacedContentId);
+        saved.NormalizedContentVersion.Should().Be(Document.FirstContentBuilderVersion);
+        saved.NormalizedContentAttempts.Should().Be(1);
         (await verify.Set<DocumentFundSection>().AnyAsync(row => row.DocumentId == document.Id))
+            .Should()
+            .BeFalse();
+        (await verify.Set<DocumentFundSeries>().AnyAsync(row => row.DocumentId == document.Id))
             .Should()
             .BeFalse();
     }

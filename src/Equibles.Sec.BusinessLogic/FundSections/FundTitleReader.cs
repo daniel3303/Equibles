@@ -111,9 +111,12 @@ internal sealed class FundTitleReader
 
         int? matched = null;
         var rest = new StringBuilder(key.Length);
-        foreach (Match token in TickerToken.Matches(FundTitleKey.WithoutMarkup(line)))
+        foreach (
+            var word in TickerToken
+                .Matches(FundTitleKey.WithoutMarkup(line))
+                .Select(token => token.Value.ToLowerInvariant())
+        )
         {
-            var word = token.Value.ToLowerInvariant();
             if (_tickers.TryGetValue(word, out var fund))
             {
                 if (matched is { } other && other != fund)

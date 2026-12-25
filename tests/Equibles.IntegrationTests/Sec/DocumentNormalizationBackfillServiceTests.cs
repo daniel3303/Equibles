@@ -251,7 +251,7 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
         var saved = await _dbContext.Set<Document>().SingleAsync(d => d.Id == document.Id);
         saved.ContentId.Should().Be(replacementContentId);
         saved.NormalizedContentVersion.Should().Be(Document.FirstContentBuilderVersion);
-        saved.NormalizedContentAttempts.Should().Be(1);
+        document.NormalizedContentAttempts.Should().Be(1);
         (await _dbContext.Set<DocumentFundSection>().AnyAsync()).Should().BeFalse();
         (await _dbContext.Set<DocumentFundSeries>().AnyAsync()).Should().BeFalse();
     }
