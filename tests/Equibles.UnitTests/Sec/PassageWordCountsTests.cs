@@ -18,7 +18,7 @@ public class PassageWordCountsTests
 
     // Words weighed by a damaged list would only rank passages worse, and no search would say so.
     [Theory]
-    [InlineData("// Counted\npassages 1000\n800 a the\n", "\"words\"")]
+    [InlineData("// Counted\npassages 1000\nunlisted 10\n800 a the\n", "\"words\"")]
     [InlineData("// Counted\npassages 1000\nwords 5\nunlisted 10\n800 a  the\n", "\"\"")]
     [InlineData("// Counted\npassages 1000\nwords 5\nunlisted 10\n800 a the\n7 the\n", "\"the\"")]
     public void Read_DamagedList_IsRefused(string list, string named)
