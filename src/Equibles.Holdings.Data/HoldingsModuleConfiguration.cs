@@ -470,6 +470,13 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
         builder.Entity<ProcessedDataSetAccession>();
         builder.Entity<HoldingsCusipRescan>();
         builder.Entity<HoldingsRescanFiling>();
+        // No date stands for every quarter, so it is one key value like any other.
+        builder
+            .Entity<CusipArchiveRead>()
+            .HasIndex(row => new { row.Cusip, row.ReportDate })
+            .IsUnique()
+            .AreNullsDistinct(false);
+        builder.Entity<CusipArchiveFiling>();
         builder.Entity<ProcessedFiling>();
         builder.Entity<HoldingsImportFailure>();
         builder.Entity<HoldingLabelConvergenceState>();

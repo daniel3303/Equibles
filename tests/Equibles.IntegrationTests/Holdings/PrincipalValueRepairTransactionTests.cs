@@ -81,7 +81,11 @@ public class PrincipalValueRepairTransactionTests(ParadeDbFixture fixture) : IAs
         );
         try
         {
-            await repair.Repair(CancellationToken.None);
+            // The failed phase is told to the caller, which tries the repair again.
+            await FluentActions
+                .Awaiting(() => repair.Repair(CancellationToken.None))
+                .Should()
+                .ThrowAsync<AggregateException>();
             failure.Fired.Should().BeTrue();
             await using (var read = fixture.CreateDbContext())
             {

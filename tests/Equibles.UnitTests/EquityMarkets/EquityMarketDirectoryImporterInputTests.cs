@@ -172,7 +172,8 @@ public class EquityMarketDirectoryImporterInputTests
     }
 
     [Theory]
-    [InlineData("ZAc")]
+    [InlineData("ZAC")]
+    [InlineData("kwf")]
     [InlineData("")]
     [InlineData(null)]
     public void UnknownQuotationToken_LeavesTheListingUnverifiedInsteadOfGuessing(string token)

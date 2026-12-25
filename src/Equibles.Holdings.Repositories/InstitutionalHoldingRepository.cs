@@ -195,7 +195,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     )
     {
         var rows = GetAll().Where(Is13F).Where(h => h.EquityIssuerId == stock.Id);
-        var presentation = stock.Presentation.Listing.Ticker;
+        var presentation = UsEquityDirectory.MainLine(stock).Ticker;
         return string.Equals(listedTicker, presentation, StringComparison.OrdinalIgnoreCase)
             ?
             [
@@ -470,7 +470,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     {
         var isPrimary = string.Equals(
             listedTicker,
-            stock.Presentation.Listing.Ticker,
+            UsEquityDirectory.MainLine(stock).Ticker,
             StringComparison.OrdinalIgnoreCase
         );
         return GetAll()
@@ -478,7 +478,8 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             .Where(h => h.EquityIssuerId == stock.Id)
             .Where(h =>
                 isPrimary
-                    ? h.ListedTicker == null || h.ListedTicker == stock.Presentation.Listing.Ticker
+                    ? h.ListedTicker == null
+                        || h.ListedTicker == UsEquityDirectory.MainLine(stock).Ticker
                     : h.ListedTicker == listedTicker
             );
     }
@@ -495,10 +496,10 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     {
         var isPrimary = string.Equals(
             listedTicker,
-            stock.Presentation.Listing.Ticker,
+            UsEquityDirectory.MainLine(stock).Ticker,
             StringComparison.OrdinalIgnoreCase
         );
-        var primaryTicker = stock.Presentation.Listing.Ticker;
+        var primaryTicker = UsEquityDirectory.MainLine(stock).Ticker;
         var rows = GetAll()
             .Where(h =>
                 h.FilingType == FilingType.Schedule13D || h.FilingType == FilingType.Schedule13G
@@ -592,7 +593,9 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 EquityIssuerId = h.EquityIssuerId,
                 IssuerName = h.Issuer.Name,
                 PresentationTicker =
-                    h.Issuer.Presentation != null ? h.Issuer.Presentation.Listing.Ticker : null,
+                    h.Issuer.Presentation != null
+                        ? UsEquityDirectory.MainLine(h.Issuer).Ticker
+                        : null,
                 ListedTickerActive =
                     h.ListedTicker == null
                     || h.Issuer.Securities.Any(security =>
@@ -604,10 +607,12 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                     ),
                 IssuerListed =
                     h.Issuer.Presentation != null
-                    && h.Issuer.Presentation.Listing.MarketCountryCode == "US"
-                    && h.Issuer.Presentation.Listing.Active,
+                    && UsEquityDirectory.MainLine(h.Issuer).MarketCountryCode == "US"
+                    && UsEquityDirectory.MainLine(h.Issuer).Active,
                 DelistedOn =
-                    h.Issuer.Presentation != null ? h.Issuer.Presentation.Listing.DelistedOn : null,
+                    h.Issuer.Presentation != null
+                        ? UsEquityDirectory.MainLine(h.Issuer).DelistedOn
+                        : null,
             };
     }
 
@@ -844,7 +849,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         if (
             string.Equals(
                 listedTicker,
-                stock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(stock).Ticker,
                 StringComparison.OrdinalIgnoreCase
             ) && !SecondaryTickerPolicy.IsExchangeTradedListing(stock, listedTicker)
         )
@@ -897,7 +902,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         CancellationToken cancellationToken = default
     )
     {
-        var presentationTicker = stock.Presentation.Listing.Ticker;
+        var presentationTicker = UsEquityDirectory.MainLine(stock).Ticker;
         var isPrimary = string.Equals(
             listedTicker,
             presentationTicker,
@@ -929,10 +934,10 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     {
         var seriesTicker = string.Equals(
             listedTicker,
-            stock.Presentation.Listing.Ticker,
+            UsEquityDirectory.MainLine(stock).Ticker,
             StringComparison.OrdinalIgnoreCase
         )
-            ? stock.Presentation.Listing.Ticker
+            ? UsEquityDirectory.MainLine(stock).Ticker
             : listedTicker;
         return DbContext
             .Set<StockQuarterlyListingActivity>()
@@ -1220,7 +1225,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         ExtendCommandTimeoutForMarketWideAggregates();
         return GetAll()
             .Where(Is13F)
-            .Where(holding => holding.Issuer.Presentation.Listing.Active)
+            .Where(holding => UsEquityDirectory.MainLine(holding.Issuer).Active)
             .Where(h => h.ReportDate == current || h.ReportDate == previous);
     }
 
@@ -1450,7 +1455,8 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 && DbContext
                     .Set<EquityIssuer>()
                     .Any(stock =>
-                        stock.Id == snapshot.EquityIssuerId && stock.Presentation.Listing.Active
+                        stock.Id == snapshot.EquityIssuerId
+                        && UsEquityDirectory.MainLine(stock).Active
                     )
             );
 
@@ -1465,7 +1471,8 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 && DbContext
                     .Set<EquityIssuer>()
                     .Any(stock =>
-                        stock.Id == snapshot.EquityIssuerId && stock.Presentation.Listing.Active
+                        stock.Id == snapshot.EquityIssuerId
+                        && UsEquityDirectory.MainLine(stock).Active
                     )
             );
 
@@ -1758,7 +1765,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         if (liveListingShares.Count == 0)
         {
             throw new InvalidOperationException(
-                $"Cannot load combined holdings activity for {stock.Presentation.Listing.Ticker} without listing-share rows."
+                $"Cannot load combined holdings activity for {UsEquityDirectory.MainLine(stock).Ticker} without listing-share rows."
             );
         }
 
@@ -1854,7 +1861,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 : await GetFiledHolderIdsAmong(currentReportDate, leavers)
                     .ToListAsync(cancellationToken);
         var listingShares = activity
-            .GroupBy(row => row.ListedTicker ?? stock.Presentation.Listing.Ticker)
+            .GroupBy(row => row.ListedTicker ?? UsEquityDirectory.MainLine(stock).Ticker)
             .Select(group => new StockQuarterlyListingActivity
             {
                 EquityIssuerId = stock.Id,
@@ -1911,7 +1918,8 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             .GroupBy(holding => new
             {
                 holding.ReportDate,
-                PriceSeriesTicker = holding.ListedTicker ?? stock.Presentation.Listing.Ticker,
+                PriceSeriesTicker = holding.ListedTicker
+                    ?? UsEquityDirectory.MainLine(stock).Ticker,
             })
             .Select(group => new
             {
@@ -1983,7 +1991,8 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 && DbContext
                     .Set<EquityIssuer>()
                     .Any(stock =>
-                        stock.Id == snapshot.EquityIssuerId && stock.Presentation.Listing.Active
+                        stock.Id == snapshot.EquityIssuerId
+                        && UsEquityDirectory.MainLine(stock).Active
                     )
             );
 
@@ -2140,7 +2149,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                     holding => holding.EquityIssuerId,
                     stock => stock.Id,
                     (holding, stock) =>
-                        new { Holding = holding, Ticker = stock.Presentation.Listing.Ticker }
+                        new { Holding = holding, Ticker = UsEquityDirectory.MainLine(stock).Ticker }
                 )
                 .GroupBy(row => new
                 {
@@ -2189,7 +2198,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 holding => holding.EquityIssuerId,
                 stock => stock.Id,
                 (holding, stock) =>
-                    new { Holding = holding, Ticker = stock.Presentation.Listing.Ticker }
+                    new { Holding = holding, Ticker = UsEquityDirectory.MainLine(stock).Ticker }
             )
             .GroupBy(row => new
             {
@@ -2230,7 +2239,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 holding => holding.EquityIssuerId,
                 stock => stock.Id,
                 (holding, stock) =>
-                    new { Holding = holding, Ticker = stock.Presentation.Listing.Ticker }
+                    new { Holding = holding, Ticker = UsEquityDirectory.MainLine(stock).Ticker }
             )
             .GroupBy(row => new
             {
@@ -2524,7 +2533,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         CancellationToken cancellationToken = default
     )
     {
-        var presentation = stock.Presentation.Listing;
+        var presentation = UsEquityDirectory.MainLine(stock);
         if (
             listedTicker == null
             || string.Equals(listedTicker, presentation.Ticker, StringComparison.OrdinalIgnoreCase)
@@ -2812,9 +2821,9 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             .WhereIf(
                 criteria.MinPctFloat.HasValue && pctPassthroughIds == null,
                 j =>
-                    j.cs.Presentation.Listing.Security.SharesOutstanding > 0
+                    UsEquityDirectory.MainLine(j.cs).Security.SharesOutstanding > 0
                     && (double)j.agg.CurrentShares
-                        / j.cs.Presentation.Listing.Security.SharesOutstanding
+                        / UsEquityDirectory.MainLine(j.cs).Security.SharesOutstanding
                         * 100.0
                         >= criteria.MinPctFloat.Value
             )
@@ -2823,9 +2832,9 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 j =>
                     pctPassthroughIds.Contains(j.agg.CommonStockId)
                     || (
-                        j.cs.Presentation.Listing.Security.SharesOutstanding > 0
+                        UsEquityDirectory.MainLine(j.cs).Security.SharesOutstanding > 0
                         && (double)j.agg.CurrentShares
-                            / j.cs.Presentation.Listing.Security.SharesOutstanding
+                            / UsEquityDirectory.MainLine(j.cs).Security.SharesOutstanding
                             * 100.0
                             >= criteria.MinPctFloat.Value
                     )
@@ -2833,9 +2842,9 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             .WhereIf(
                 criteria.MaxPctFloat.HasValue && pctPassthroughIds == null,
                 j =>
-                    j.cs.Presentation.Listing.Security.SharesOutstanding > 0
+                    UsEquityDirectory.MainLine(j.cs).Security.SharesOutstanding > 0
                     && (double)j.agg.CurrentShares
-                        / j.cs.Presentation.Listing.Security.SharesOutstanding
+                        / UsEquityDirectory.MainLine(j.cs).Security.SharesOutstanding
                         * 100.0
                         <= criteria.MaxPctFloat.Value
             )
@@ -2844,9 +2853,9 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 j =>
                     pctPassthroughIds.Contains(j.agg.CommonStockId)
                     || (
-                        j.cs.Presentation.Listing.Security.SharesOutstanding > 0
+                        UsEquityDirectory.MainLine(j.cs).Security.SharesOutstanding > 0
                         && (double)j.agg.CurrentShares
-                            / j.cs.Presentation.Listing.Security.SharesOutstanding
+                            / UsEquityDirectory.MainLine(j.cs).Security.SharesOutstanding
                             * 100.0
                             <= criteria.MaxPctFloat.Value
                     )
@@ -2855,11 +2864,11 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         return joined.Select(j => new ScreenerRow
         {
             CommonStockId = j.agg.CommonStockId,
-            Ticker = j.cs.Presentation.Listing.Ticker,
+            Ticker = UsEquityDirectory.MainLine(j.cs).Ticker,
             Name = j.cs.Name,
             IndustryId = j.cs.IndustryId,
             IndustryName = j.cs.Industry != null ? j.cs.Industry.Name : null,
-            SharesOutStanding = j.cs.Presentation.Listing.Security.SharesOutstanding,
+            SharesOutStanding = UsEquityDirectory.MainLine(j.cs).Security.SharesOutstanding,
             CurrentFilerCount = j.agg.CurrentFilerCount,
             PreviousFilerCount = j.agg.PreviousFilerCount,
             CurrentValue = j.agg.CurrentValue,
@@ -2868,10 +2877,10 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             NewFilerCount = j.agg.NewFilerCount,
             SoldOutFilerCount = j.agg.SoldOutFilerCount,
             PercentOfFloat =
-                j.cs.Presentation.Listing.Security.SharesOutstanding > 0
+                UsEquityDirectory.MainLine(j.cs).Security.SharesOutstanding > 0
                     ? (double?)(
                         (double)j.agg.CurrentShares
-                        / j.cs.Presentation.Listing.Security.SharesOutstanding
+                        / UsEquityDirectory.MainLine(j.cs).Security.SharesOutstanding
                         * 100.0
                     )
                     : null,
@@ -2988,7 +2997,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         DateOnly since
     )
     {
-        var presentationTicker = stock.Presentation.Listing.Ticker;
+        var presentationTicker = UsEquityDirectory.MainLine(stock).Ticker;
         var isPrimary = string.Equals(
             listedTicker,
             presentationTicker,
@@ -3061,7 +3070,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     {
         return GetAll()
             .Where(Is13F)
-            .Where(holding => holding.Issuer.Presentation.Listing.Active)
+            .Where(holding => UsEquityDirectory.MainLine(holding.Issuer).Active)
             .Where(h =>
                 h.ReportDate == current
                 || (
@@ -3639,7 +3648,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                         FilerCik = x.FilerCik,
                         CommonStockId = x.a.CommonStockId,
                         ListedTicker = x.a.ListedTicker,
-                        Ticker = x.a.ListedTicker ?? s.Presentation.Listing.Ticker,
+                        Ticker = x.a.ListedTicker ?? UsEquityDirectory.MainLine(s).Ticker,
                         // A trust's listed fund is its own product, so the trust's name is not
                         // its name (FundOverlapCalculator.ProductName). The stored row label is
                         // the listing's own ticker, so an exact comparison is the right one.

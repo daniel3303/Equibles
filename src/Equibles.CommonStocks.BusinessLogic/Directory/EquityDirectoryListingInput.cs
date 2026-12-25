@@ -28,6 +28,11 @@ public class EquityDirectoryListingInput
     // Names this source supplied as IssuerName before; an issuer still carrying one takes IssuerName.
     public List<string> ReplacedIssuerNames { get; set; } = [];
     public string LegalEntityIdentifier { get; set; }
+
+    // A home share admitted on conflicting legal entities is provisional until the exact authorities agree.
+    public bool ProvisionalIssuer { get; set; }
+    public bool ConfirmedIssuerByBothSources { get; set; }
+
     public List<string> RelatedIsins { get; set; } = [];
     public string Isin { get; set; }
 
@@ -56,6 +61,11 @@ public class EquityDirectoryListingInput
     // that stores this row, and its company is presented by the row's line where the ended one presented it. The write is
     // refused unless that leaves the company a verified line, so a renumbered share never loses its place.
     public string ReplacesIsin { get; set; }
+
+    // The first day the venue trades the share under Isin in place of ReplacesIsin, stated only by an exchange's notice
+    // of the change. It records the succession that lets the old symbol name the new line; without it the lines are
+    // swapped and nothing is recorded.
+    public DateOnly? ReplacedOn { get; set; }
 
     // The source's market homes the share: in the pass that makes the line presentable, and when the market is in the
     // share's issuing country, it takes its company's presentation from a line of the same share in another country

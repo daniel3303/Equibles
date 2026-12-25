@@ -9,7 +9,6 @@ public class Stock13FQuarterSummaryRepository(EquiblesFinancialDbContext dbConte
     : BaseRepository<Stock13FQuarterSummary>(dbContext)
 {
     private const int RetainedQuarters = 4;
-    private const int BatchSize = 4;
 
     // The limit plus one row distinguishes a complete book from a cut-off probe.
     private const int MaxBookLines = 16_000;
@@ -99,11 +98,15 @@ public class Stock13FQuarterSummaryRepository(EquiblesFinancialDbContext dbConte
     }
 
     /// <summary>
-    /// Refreshes missing or longest-unserved books first. The indexed probe stops one row past
-    /// the per-book limit, so an oversized issuer cannot consume the batch or publish a partial
-    /// result. One statement reads revisions and contents and serializes builders across replicas.
+    /// Refreshes the missing or longest-unserved books first, at most <paramref name="books"/> of
+    /// them. The indexed probe stops one row past the per-book limit, so an oversized issuer cannot
+    /// consume the batch or publish a partial result. One statement reads revisions and contents and
+    /// serializes builders across replicas.
     /// </summary>
-    public async Task<Stock13FQuarterSummaryBatch> RefreshBatch(CancellationToken cancellationToken)
+    public async Task<Stock13FQuarterSummaryBatch> RefreshBatch(
+        int books,
+        CancellationToken cancellationToken
+    )
     {
         if (!await IsAvailable(cancellationToken))
             return new Stock13FQuarterSummaryBatch();
@@ -205,7 +208,7 @@ public class Stock13FQuarterSummaryRepository(EquiblesFinancialDbContext dbConte
                         (SELECT coalesce(sum(line_count), 0) FROM books)::int AS "PositionLines"
                     """,
                 RetainedQuarters,
-                BatchSize,
+                books,
                 (int)FilingType.Form13F,
                 (int)ShareType.Shares,
                 MaxBookLines,

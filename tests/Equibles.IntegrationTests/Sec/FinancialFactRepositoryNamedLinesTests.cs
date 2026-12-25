@@ -1,0 +1,195 @@
+using Equibles.CommonStocks.Data.Models;
+using Equibles.IntegrationTests.Helpers;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.Repositories;
+using Microsoft.EntityFrameworkCore;
+using Xunit;
+
+namespace Equibles.IntegrationTests.Sec;
+
+/// <summary>
+/// A consolidated read of named lines leaves out the checks that cannot concern them, so it must hold for each line what
+/// the read of every line holds. Every line an alias names is filed here at one figure, where every check that can
+/// refuse a figure finds a reason to: a check that withheld a line it is not known to concern would tell the two apart.
+/// </summary>
+[Collection(ParadeDbCollection.Name)]
+public class FinancialFactRepositoryNamedLinesTests(ParadeDbFixture fixture)
+    : ParadeDbMcpTestBase(fixture)
+{
+    // One figure on every line makes each operating income equal to an expense total.
+    private const string OneFigure = "one-figure";
+
+    // The same without the lines that show expenses by function, so its IFRS cost of sales is no whole cost either.
+    private const string ByNature = "by-nature";
+
+    // Operating incomes of their own, filed last: nothing here is refused.
+    private const string Sound = "sound";
+
+    private static readonly DateOnly BeforeSound = new(2025, 12, 31);
+
+    private static readonly string[] ByFunctionTags =
+    [
+        "GrossProfit",
+        "DistributionCosts",
+        "AdministrativeExpense",
+        "SellingGeneralAndAdministrativeExpense",
+        "SalesAndMarketingExpense",
+        "GeneralAndAdministrativeExpense",
+    ];
+
+    [Fact]
+    public async Task Consolidated_OfOneNamedLine_HoldsWhatTheReadOfEveryLineHoldsOfIt()
+    {
+        var (issuerId, lines) = await Seed();
+        var repository = new FinancialFactRepository(DbContext);
+        var tagById = lines.ToDictionary(line => line.Id, line => line.Tag);
+
+        var stored = await Read(repository.GetByIssuerId(issuerId));
+        var whole = await Read(repository.GetConsolidatedByIssuerId(issuerId));
+
+        stored
+            .Except(whole)
+            .Select(fact => (fact.Filing, tagById[fact.Line]))
+            .Should()
+            .BeEquivalentTo([
+                (OneFigure, "OperatingIncomeLoss"),
+                (OneFigure, "ProfitLossFromOperatingActivities"),
+                (ByNature, "OperatingIncomeLoss"),
+                (ByNature, "ProfitLossFromOperatingActivities"),
+                (ByNature, "CostOfSales"),
+            ]);
+        var wholeByLine = whole.ToLookup(fact => fact.Line);
+        foreach (var line in lines)
+            (await Read(repository.GetConsolidatedByIssuerId(issuerId, [line])))
+                .Should()
+                .Equal(wholeByLine[line.Id], "{0} {1} was asked for", line.Taxonomy, line.Tag);
+    }
+
+    [Fact]
+    public async Task Consolidated_OfNamedLinesAsOfADay_HoldsWhatTheReadOfEveryLineHeldThen()
+    {
+        var (issuerId, lines) = await Seed();
+        var asOf = new FinancialFactRepository(DbContext).KnownOn(BeforeSound);
+
+        var whole = await Read(asOf.GetConsolidatedByIssuerId(issuerId));
+
+        whole.Select(fact => fact.Filing).Distinct().Should().Equal(ByNature, OneFigure);
+        (await Read(asOf.GetConsolidatedByIssuerId(issuerId, lines))).Should().Equal(whole);
+        (await Read(asOf.GetConsolidatedByIssuerIds([issuerId], lines))).Should().Equal(whole);
+    }
+
+    // A line no filing had stated yet is judged from its first figure on: that nothing was found is never remembered.
+    [Fact]
+    public async Task Consolidated_OfALineStoredAfterAReadFoundNone_JudgesItInTheNextRead()
+    {
+        var issuer = new EquityIssuer { Name = "VICI" };
+        var revenue = Concept(FactTaxonomy.UsGaap, "Revenues");
+        var costs = Concept(FactTaxonomy.UsGaap, "OperatingCostsAndExpenses");
+        DbContext.AddRange(issuer, revenue, costs);
+        // Each annual report's own year, in thousands: the second tagged its costs as its operating income.
+        Add(issuer, revenue, "fy2019", 894_798m, filed: new DateOnly(2020, 2, 20));
+        Add(issuer, costs, "fy2019", 52_299m, filed: new DateOnly(2020, 2, 20));
+        Add(issuer, revenue, "fy2020", 1_225_574m, filed: new DateOnly(2021, 2, 18));
+        Add(issuer, costs, "fy2020", 321_018m, filed: new DateOnly(2021, 2, 18));
+        await DbContext.SaveChangesAsync();
+        var facts = new FinancialFactRepository(DbContext);
+        var concepts = new FinancialConceptRepository(DbContext);
+        async Task<IEnumerable<string>> Incomes()
+        {
+            var line = await concepts.Resolve([FactTaxonomy.UsGaap], ["OperatingIncomeLoss"]);
+            var read = await Read(facts.GetConsolidatedByIssuerId(issuer.Id, line));
+            return read.Select(fact => fact.Filing);
+        }
+        (await Incomes()).Should().BeEmpty();
+
+        var income = Concept(FactTaxonomy.UsGaap, "OperatingIncomeLoss");
+        DbContext.Add(income);
+        Add(issuer, income, "fy2019", 842_499m, filed: new DateOnly(2020, 2, 20));
+        Add(issuer, income, "fy2020", 321_018m, filed: new DateOnly(2021, 2, 18));
+        await DbContext.SaveChangesAsync();
+
+        (await Incomes()).Should().Equal("fy2019");
+    }
+
+    private async Task<(Guid IssuerId, List<ConceptKey> Lines)> Seed()
+    {
+        var issuer = new EquityIssuer { Name = "Every line" };
+        var concepts = FinancialConceptAliases
+            .SupportedAliases.SelectMany(alias =>
+                FinancialConceptAliases.TryResolve(alias, out var refs) ? refs : []
+            )
+            .Select(line => (line.Taxonomy, line.Tag))
+            .Distinct()
+            .Select(line => Concept(line.Taxonomy, line.Tag))
+            .ToList();
+        DbContext.Add(issuer);
+        DbContext.AddRange(concepts);
+        foreach (var concept in concepts)
+        {
+            Add(issuer, concept, OneFigure, 100m, filed: new DateOnly(2024, 2, 20));
+            if (concept.Taxonomy != FactTaxonomy.IfrsFull || !ByFunctionTags.Contains(concept.Tag))
+                Add(issuer, concept, ByNature, 100m, filed: new DateOnly(2025, 2, 20));
+            var isOperatingIncome =
+                concept.Tag is "OperatingIncomeLoss" or "ProfitLossFromOperatingActivities";
+            Add(
+                issuer,
+                concept,
+                Sound,
+                isOperatingIncome ? 150m : 100m,
+                filed: new DateOnly(2026, 2, 20)
+            );
+        }
+        await DbContext.SaveChangesAsync();
+        var lines = await new FinancialConceptRepository(DbContext).Resolve(
+            concepts.Select(concept => concept.Taxonomy).Distinct().ToList(),
+            concepts.Select(concept => concept.Tag).Distinct().ToList()
+        );
+        return (issuer.Id, lines);
+    }
+
+    private static FinancialConcept Concept(FactTaxonomy taxonomy, string tag) =>
+        new()
+        {
+            Taxonomy = taxonomy,
+            Tag = tag,
+            Label = tag,
+        };
+
+    private void Add(
+        EquityIssuer issuer,
+        FinancialConcept concept,
+        string filing,
+        decimal value,
+        DateOnly filed
+    ) =>
+        DbContext.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = issuer.Id,
+                FinancialConceptId = concept.Id,
+                Unit = "USD",
+                Value = value,
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = new DateOnly(filed.Year - 1, 1, 1),
+                PeriodEnd = new DateOnly(filed.Year - 1, 12, 31),
+                FiscalYear = filed.Year - 1,
+                FiscalPeriod = SecFiscalPeriod.FullYear,
+                Form = DocumentType.TenK,
+                FiledDate = filed,
+                AccessionNumber = filing,
+            }
+        );
+
+    private static async Task<List<(string Filing, Guid Line)>> Read(
+        IQueryable<FinancialFact> facts
+    )
+    {
+        var rows = await facts
+            .Select(f => new { f.AccessionNumber, f.FinancialConceptId })
+            .ToListAsync();
+        return rows.Select(f => (f.AccessionNumber, f.FinancialConceptId)).Order().ToList();
+    }
+}

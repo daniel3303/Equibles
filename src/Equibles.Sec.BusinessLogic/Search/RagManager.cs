@@ -366,6 +366,6 @@ public class RagManager : IRagManager
         if (EquityListingSymbol.TryParse(ticker, out _, out _))
             return ticker.Trim();
         EquityIssuer stock = await _commonStockRepository.GetUsByTicker(ticker);
-        return stock?.Presentation?.Listing?.Ticker ?? ticker;
+        return EquityListingSymbol.Display(stock) ?? ticker;
     }
 }

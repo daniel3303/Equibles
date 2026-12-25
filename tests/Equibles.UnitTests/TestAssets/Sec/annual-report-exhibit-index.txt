@@ -1,0 +1,21 @@
+We have filed the following documents as part of this Annual Report:
+
+1. Consolidated Financial Statements.
+
+The following financial statements are filed as part of this report:
+
+Our consolidated financial statements are listed under Part II, Item 8. "Index to Consolidated Financial Statements" in this Annual Report.
+
+2. Financial Statement Schedules
+
+All financial statement schedules have been omitted because they are not applicable, not material or the required information is shown under Part II, Item 8. "Index to Consolidated Financial Statements" in this Annual Report.
+
+3. Exhibits
+
+The following exhibits, as required by Item 601 of Regulation S-K, which are incorporated herein by reference, are filed or furnished with this Annual Report, in each case as indicated therein.
+
+<table><tr><td rowspan="2">Exhibit Number</td><td rowspan="2">Description</td><td colspan="4">Incorporation by Reference</td></tr><tr><td>Form</td><td>SEC File No.</td><td>Exhibit</td><td>Filing Date</td></tr><tr><td>3.1</td><td>Articles of Amalgamation, as amended, as currently in effect</td><td>10-K</td><td>001-36421</td><td>3.1</td><td>02/24/21</td></tr><tr><td>3.2</td><td>Amended and Restated By-Law No. 2 amended as currently in effect</td><td>8-K</td><td>001-36421</td><td>3.2</td><td>04/27/21</td></tr><tr><td>4.1</td><td>Form of Common Shares Certificate of the Company</td><td>10-K</td><td>001-36421</td><td>4.1</td><td>02/24/21</td></tr><tr><td>4.2</td><td>Reference is made to Exhibits 3.1 and 3.2</td><td></td><td></td><td></td><td></td></tr><tr><td>4.3</td><td>Description of the Registrant's Common Shares</td><td>10-K</td><td>001-36421</td><td>4.3</td><td>02/24/21</td></tr><tr><td>10.1+</td><td>Form of Indemnity Agreement between the Registrant and each of its Directors and Executive Officers</td><td>10-K</td><td>001-36421</td><td>10.1</td><td>02/24/21</td></tr><tr><td>10.2+</td><td>Form of Option Commitment under the Equity Incentive Plan</td><td>S-8</td><td>333-216447</td><td>99.2</td><td>03/03/2017</td></tr><tr><td>10.3+</td><td>Aurinia Pharmaceuticals Inc. Amended and Restated Equity Plan</td><td>S-8</td><td>333-257424</td><td>10.1</td><td>06/25/21</td></tr><tr><td>10.4+</td><td>Aurinia Pharmaceuticals Inc. 2021 Employee Share Purchase Plan</td><td>S-8</td><td>333-257424</td><td>10.2</td><td>06/25/21</td></tr><tr><td>10.5</td><td>Collaboration and Licensing Agreement between the Registrant and Otuska Pharmaceutical Co. Ltd. dated December 17, 2020</td><td>6-K</td><td>001-36421</td><td>99.2</td><td>12/30/20</td></tr><tr><td>10.6#</td><td>Manufacturing Services Agreement between the Registrant and Lonza Ltd. dated November 16, 2020</td><td>10-K</td><td>001-36421</td><td>10.5</td><td>02/24/21</td></tr><tr><td>10.7#</td><td>Collaboration &amp; License Agreement between Aurinia Pharmaceuticals Inc. and Riptide Bioscience Inc. dated August 16, 2021</td><td>8-K</td><td>001-36421</td><td>99.1</td><td>08/17/21</td></tr><tr><td>10.8#</td><td>Lease agreement for space at 77 Upper Rock Circle, Rockville, MD between BOF II MD 77 Upper Rock LLC and Aurinia Pharma U.S. Inc. dated March 12, 2020</td><td>10-K</td><td>001-36421</td><td>10.6</td><td>02/24/21</td></tr></table>
+
+66
+
+<table><tr><td>10.9#</td><td>Cooperation Agreement, dated as of September 21, 2023, by and among MKT Capital Ltd., MKT Tactical Fund, SP, Antoine Khalife and Aurinia Pharmaceuticals Inc.</td><td>8-K</td><td>001-36421</td><td>10.1</td><td>09/21/23</td></tr><tr><td>10.10#</td><td>Softgel Commercial Supply Agreement between the Registrant and Catalent Pharma Solutions, LLC dated August 28, 2020</td><td>10-K</td><td>001-36421</td><td>10.9</td><td>02/24/21</td></tr><tr><td>10.11</td><td>Settlement Agreement among ILJIN Life Science Co. Ltd., Isotechnika Pharma Inc., and Aurinia Pharmaceuticals Inc., dated April 3, 2013</td><td>10-K</td><td>001-36421</td><td>10.10</td><td>02/24/21</td></tr></table>
