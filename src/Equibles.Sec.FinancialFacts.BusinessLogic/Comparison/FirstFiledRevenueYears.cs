@@ -14,8 +14,9 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 public static class FirstFiledRevenueYears
 {
     /// <summary>
-    /// The years' last days, each with the unit it is filed in (null for two of them). The series reads the line over the whole history and the statement reads each tag
-    /// by itself off one fiscal stamp, with proven totals or without, so all of these are asked.
+    /// The years' last days, each with the unit it is filed in (null for two of them). The series reads the line over
+    /// the whole history and the statement reads each tag by itself off one fiscal stamp, with proven totals or
+    /// without, so all of these are asked.
     /// </summary>
     public static async Task<List<(DateOnly PeriodEnd, string Currency)>> Load(
         StatementFactRepository financialFactRepository,

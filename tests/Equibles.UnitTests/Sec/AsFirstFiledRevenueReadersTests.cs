@@ -561,6 +561,7 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
                 {
                     EquityIssuerId = issuer.Id,
                     PeriodEnd = new DateOnly(year, 12, 31),
+                    TextsFingerprint = "none",
                 }
             );
         return issuer;

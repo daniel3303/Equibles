@@ -242,8 +242,9 @@ public class ReleaseStatedRevenueLaneTests : ReleaseStatedRevenueTestBase
             concept: Sales
         );
         AddYear(stock, 2024, year, new(2025, 3, 14), Sales);
-        AddStatement(stock, new(2025, 3, 14), year, year - 1_000m);
-        await SeedRelease(stock, YearEndReleases.XponentialRevenue);
+        var release = await SeedRelease(stock, YearEndReleases.XponentialRevenue);
+        AddStatement(stock, release.Id, new(2025, 3, 14), year, year - 1_000m);
+        await DbContext.SaveChangesAsync();
         (await Facts(false).GetFinancialFact("XPOF", "revenue"))
             .Should()
             .Contain($"{quarter} (derived)");
@@ -410,7 +411,13 @@ public class ReleaseStatedRevenueLaneTests : ReleaseStatedRevenueTestBase
     }
 
     // The report's income statement over its own year and the one before, in thousands.
-    private void AddStatement(EquityIssuer stock, DateOnly filed, decimal current, decimal prior)
+    private void AddStatement(
+        EquityIssuer stock,
+        Guid documentId,
+        DateOnly filed,
+        decimal current,
+        decimal prior
+    )
     {
         DbContext
             .Set<ReportedFinancialStatement>()
@@ -418,7 +425,7 @@ public class ReleaseStatedRevenueLaneTests : ReleaseStatedRevenueTestBase
                 new ReportedFinancialStatement
                 {
                     EquityIssuerId = stock.Id,
-                    DocumentId = Guid.NewGuid(),
+                    DocumentId = documentId,
                     AccessionNumber = $"{stock.Cik}-{filed:yyMMdd}",
                     Kind = ReportedStatementKind.Income,
                     RoleUri = "http://example.com/role/Operations",
