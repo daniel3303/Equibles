@@ -564,7 +564,7 @@ public class StockOwnershipTools
         result.AppendLine();
         if (summary.SharesOutstanding is { } outstanding)
             result.AppendLine(
-                $"_Shares outstanding: {McpFormat.WholeNumber(outstanding)}, the issuer's latest cover-page count restated onto today's split basis._"
+                $"_Shares outstanding: {McpFormat.WholeNumber(outstanding)}, the issuer's latest reported count of common shares, on today's split basis._"
             );
         if (summary.PercentUnavailableReason != null)
             result.AppendLine($"_% Out is unavailable: {summary.PercentUnavailableReason}._");

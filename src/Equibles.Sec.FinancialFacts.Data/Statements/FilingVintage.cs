@@ -168,11 +168,7 @@ public static class FilingVintage
         IFiledPeriod year
     ) =>
         annualVersions
-            .Where(prior =>
-                IsAnnual(prior.PeriodStart, prior.PeriodEnd)
-                && prior.PeriodEnd < year.PeriodStart
-                && year.PeriodStart.DayNumber - prior.PeriodEnd.DayNumber <= MaxPriorYearGapDays
-            )
+            .Where(prior => IsYearBefore(prior, year))
             .GroupBy(prior => (prior.PeriodStart, prior.PeriodEnd))
             .Any(prior =>
             {
@@ -236,14 +232,22 @@ public static class FilingVintage
     // A figure restated within rounding is the same figure: two tenths of a percent, or half a cent
     // a share, that of both figures where a split between their filings leaves them rounded apart.
     private static bool Agree(IFiledPeriod left, IFiledPeriod right) =>
-        Math.Abs(left.Value - right.Value)
-        <= Math.Max(
-            0.002m * Math.Max(Math.Abs(left.Value), Math.Abs(right.Value)),
-            1.02m
-                * (left.Rounding == right.Rounding ? left.Rounding : left.Rounding + right.Rounding)
+        Agree(
+            left.Value,
+            right.Value,
+            left.Rounding == right.Rounding ? left.Rounding : left.Rounding + right.Rounding
         );
 
-    private static bool SamePeriod(IFiledPeriod left, IFiledPeriod right) =>
+    internal static bool Agree(decimal left, decimal right, decimal rounding = 0.005m) =>
+        Math.Abs(left - right)
+        <= Math.Max(0.002m * Math.Max(Math.Abs(left), Math.Abs(right)), 1.02m * rounding);
+
+    internal static bool IsYearBefore(IFiledPeriod prior, IFiledPeriod year) =>
+        IsAnnual(prior.PeriodStart, prior.PeriodEnd)
+        && prior.PeriodEnd < year.PeriodStart
+        && year.PeriodStart.DayNumber - prior.PeriodEnd.DayNumber <= MaxPriorYearGapDays;
+
+    internal static bool SamePeriod(IFiledPeriod left, IFiledPeriod right) =>
         left.PeriodStart == right.PeriodStart && left.PeriodEnd == right.PeriodEnd;
 
     private static bool IsAnnual(DateOnly start, DateOnly end) =>

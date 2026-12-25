@@ -1,7 +1,9 @@
 using Equibles.CommonStocks.BusinessLogic.Directory;
 using Equibles.CommonStocks.BusinessLogic.Merge;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Data;
 using Equibles.Holdings.BusinessLogic;
@@ -674,6 +676,83 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         (await DbContext.Set<HoldingsCusipRescan>().AsNoTracking().SingleAsync())
             .AffectedIssuerIds.Should()
             .Equal(requester, survivor.Id);
+    }
+
+    // A verdict weighs a number against its issuer's main share, which the merge replaces. What proved
+    // an alias stays true of the number.
+    [Fact]
+    public async Task ARetiredIssuersVerdictsAreDroppedAndItsAliasesKeepTheirProof()
+    {
+        var retired = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "OLD", Name: "Old");
+        var survivor = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "NEW", Name: "New");
+        DbContext.AddRange(
+            retired,
+            survivor,
+            new CusipHandoverVerdict
+            {
+                EquityIssuerId = retired.Id,
+                ListedTicker = "OLDER",
+                Cusip = "000001100",
+                Verdict = CusipHandoverOutcome.Proven,
+            },
+            new EquityIssuerCusipAlias
+            {
+                EquityIssuerId = retired.Id,
+                Cusip = "000001100",
+                FirstSettledOn = new(2018, 1, 2),
+                LastSettledOn = new(2019, 12, 31),
+                ProofKind = CusipHandoverProof.OwnRecord,
+                RuleVersion = 1,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        var evidence = await Evidence();
+
+        var report = await Manager().Merge(Request(retired.Id, survivor.Id, evidence.Id));
+
+        report.Refusals.Should().BeEmpty();
+        (await DbContext.Set<CusipHandoverVerdict>().AnyAsync()).Should().BeFalse();
+        var alias = await DbContext.Set<EquityIssuerCusipAlias>().AsNoTracking().SingleAsync();
+        alias.EquityIssuerId.Should().Be(survivor.Id);
+        alias.FirstSettledOn.Should().Be(new DateOnly(2018, 1, 2));
+        alias.LastSettledOn.Should().Be(new DateOnly(2019, 12, 31));
+        alias.ProofKind.Should().Be(CusipHandoverProof.OwnRecord);
+        alias.RuleVersion.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task AReplacedLinesClaimFollowsItsCompanyAndStillNamesTheSuccessor()
+    {
+        await using var services = Services();
+        var (retired, survivor, listingId) = await SeedDuplicate(services);
+        var on = new DateOnly(2026, 11, 24);
+        DbContext.Add(
+            new EquityListingSuccession
+            {
+                MarketIdentifierCode = "XHKG",
+                ReplacedIsin = "KYG017191068",
+                Ticker = "01688",
+                EquityListingId = listingId,
+                SuccessorIsin = "KYG017191142",
+                EquityIssuerId = retired,
+                Evidence = EquityListingSuccessionEvidence.ExchangeNotice,
+                EvidenceSource = VenueSource,
+                EffectiveOn = on,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        var evidence = await Evidence();
+
+        var report = await Manager().Merge(Request(retired, survivor.Id, evidence.Id));
+
+        report.Refusals.Should().BeEmpty();
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<EquityListingSuccession>().SingleAsync())
+            .EquityIssuerId.Should()
+            .Be(survivor.Id);
+        (await new EquityIssuerRepository(DbContext).FindReplacedListing("XHKG:01688"))
+            .Should()
+            .Be(new ReplacedListing("XHKG:01688", "XHKG:09988", on));
     }
 
     [Fact]

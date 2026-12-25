@@ -1,6 +1,7 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
@@ -27,7 +28,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         var due = XbrlFactsExtractionWorker.SelectDueDocuments(
             new DocumentRepository(DbContext).GetByXbrlStatus(XbrlCaptureStatus.Captured),
             DbContext.Set<FinancialFactsSyncStatus>(),
-            DbContext.Set<IssuerSecurityRegistration>()
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>()
         );
 
         (await due.Select(d => d.Id).ToListAsync())
@@ -60,7 +62,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         var due = XbrlFactsExtractionWorker.SelectDueDocuments(
             new DocumentRepository(DbContext),
             DbContext.Set<FinancialFactsSyncStatus>(),
-            DbContext.Set<IssuerSecurityRegistration>()
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>()
         );
 
         (await due.Select(d => d.Id).ToListAsync()).Should().Equal(live.Id);
@@ -85,6 +88,30 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         esef.XbrlType = XbrlType.JsonXbrl;
         read.DocumentType = DocumentType.TenQ;
         read.XbrlFactsVersion = XbrlFactExtractionService.PrecisionReplayVersion;
+        // Without a cover count stored the cover replay would read it once more.
+        var cover = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        DbContext.AddRange(
+            cover,
+            new FinancialFact
+            {
+                EquityIssuerId = read.EquityIssuerId,
+                FinancialConceptId = cover.Id,
+                DocumentId = read.Id,
+                Unit = "shares",
+                Value = 40_000_000m,
+                PeriodType = FactPeriodType.Instant,
+                PeriodStart = read.ReportingDate,
+                PeriodEnd = read.ReportingDate,
+                FiledDate = read.ReportingDate,
+                Form = DocumentType.TenQ,
+                AccessionNumber = read.AccessionNumber,
+                DimensionsKey = "",
+            }
+        );
         foreach (var document in new[] { annual, interim, esef, esefInterim, eightK })
         {
             document.XbrlFactsVersion = XbrlFactExtractionService.PrecisionReplayVersion - 1;
@@ -94,12 +121,48 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         var due = XbrlFactsExtractionWorker.SelectDueDocuments(
             new DocumentRepository(DbContext),
             DbContext.Set<FinancialFactsSyncStatus>(),
-            DbContext.Set<IssuerSecurityRegistration>()
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>()
         );
 
         (await due.Select(d => d.Id).ToListAsync())
             .Should()
             .BeEquivalentTo([annual.Id, interim.Id, esef.Id, esefInterim.Id]);
+    }
+
+    // Every European inline report is due once more after the precision replay, a JSON one only from the list.
+    [Fact]
+    public async Task SelectDueDocuments_EuropeanInlineReports_AreDueOnce()
+    {
+        var annual = await SeedCapturedFiling("ANNUAL", "0000000003-26-000001");
+        var interim = await SeedCapturedFiling("INTERIM", "0000000004-26-000001");
+        var untyped = await SeedCapturedFiling("UNTYPED", "0000000005-26-000001");
+        var json = await SeedCapturedFiling("JSON", "0000000006-26-000001");
+        var listed = await SeedCapturedFiling("LISTED", "0000000007-26-000001");
+        var read = await SeedCapturedFiling("READ", "0000000008-26-000001");
+        foreach (var document in new[] { annual, interim, untyped, json, listed, read })
+        {
+            document.DocumentType = DocumentType.EsefAnnualReport;
+            document.XbrlType = XbrlType.InlineIxbrl;
+            document.XbrlFactsVersion = XbrlFactExtractionService.PerShareScaleReplayVersion - 1;
+        }
+        interim.DocumentType = DocumentType.EsefReport;
+        untyped.XbrlType = null;
+        json.XbrlType = listed.XbrlType = XbrlType.JsonXbrl;
+        read.XbrlFactsVersion = XbrlFactExtractionService.PerShareScaleReplayVersion;
+        await DbContext.SaveChangesAsync();
+
+        var due = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new DocumentRepository(DbContext),
+            DbContext.Set<FinancialFactsSyncStatus>(),
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>(),
+            [listed.Id]
+        );
+
+        (await due.Select(d => d.Id).ToListAsync())
+            .Should()
+            .BeEquivalentTo([annual.Id, interim.Id, untyped.Id, listed.Id]);
     }
 
     // The title test translates, and picks an 8-K no other replay reaches while its neighbours stay put.
@@ -133,7 +196,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         var due = XbrlFactsExtractionWorker.SelectDueDocuments(
             new DocumentRepository(DbContext),
             DbContext.Set<FinancialFactsSyncStatus>(),
-            DbContext.Set<IssuerSecurityRegistration>()
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>()
         );
 
         (await due.Select(d => d.Id).ToListAsync()).Should().Equal(right.Id);
@@ -176,7 +240,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         var due = XbrlFactsExtractionWorker.SelectDueDocuments(
             new DocumentRepository(DbContext),
             DbContext.Set<FinancialFactsSyncStatus>(),
-            DbContext.Set<IssuerSecurityRegistration>()
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>()
         );
 
         (await due.Select(d => d.Id).ToListAsync())

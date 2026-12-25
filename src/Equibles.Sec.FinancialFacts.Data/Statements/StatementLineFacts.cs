@@ -427,8 +427,33 @@ public static class StatementLineFacts
             PickAliasFact(BankTopLine.NoninterestIncomeAlias, conceptIdByKey, factByConceptId),
             PickAliasFact(BankTopLine.InterestExpenseAlias, conceptIdByKey, factByConceptId)
         );
+        // A quarter the filing states through its parts wins over one worked out as first filed, as a
+        // stated quarter always does.
+        if (
+            picked.Fact?.AsFirstFiled == true
+            && StatedBankSum(conceptIdByKey, factByConceptId) is { } stated
+        )
+            return (null, stated);
         return ReferenceEquals(topLine, picked.Fact) ? picked : (null, topLine);
     }
+
+    /// <summary>
+    /// The bank sum of the two parts the period's filings state, or null where either is missing or was
+    /// worked out from longer figures.
+    /// </summary>
+    public static FinancialFact StatedBankSum(
+        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIdByKey,
+        IReadOnlyDictionary<Guid, FinancialFact> factByConceptId
+    ) =>
+        BankTopLine.PickForPeriod(
+            null,
+            PickAliasFact(BankTopLine.NetInterestIncomeAlias, conceptIdByKey, factByConceptId),
+            PickAliasFact(BankTopLine.NoninterestIncomeAlias, conceptIdByKey, factByConceptId)
+        )
+            is { } sum
+        && !StatementQuarterDerivation.IsDerived(sum)
+            ? sum
+            : null;
 
     /// <summary>
     /// True when the company reported one of the line's concepts in some period. The revenue line
@@ -487,7 +512,9 @@ public static class StatementLineFacts
             factByConceptId
         );
         if (
-            !SameSpan(grossProfit, income)
+            // A quarter as first filed is on another basis than the cost beside it.
+            revenue?.AsFirstFiled == true
+            || !SameSpan(grossProfit, income)
             || !SameSpan(grossProfit, revenue)
             || !SameSpan(grossProfit, cost)
         )

@@ -148,6 +148,9 @@ public static class CommonEquityReferenceRules
         // Candidates are found again from what the survivor holds; the evidence about a number names no issuer.
         new("CusipHandoverCandidate") { DropRetired = true },
         new("HoldingsCusipRescan"),
+        // The company a replaced line's claim was proved for, held without a foreign key: the claim answers only while its
+        // successor listing belongs to that company, so it follows both.
+        new("EquityListingSuccession"),
         // A subcontract pair names its prime and its subcontractor without foreign keys, as a party names the company
         // it resolved to; each follows its company.
         new("GovernmentSubcontract"),

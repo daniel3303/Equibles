@@ -19,6 +19,7 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.Repositories;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Options;
 
 namespace Equibles.Sec.HostedService.Services;
@@ -41,6 +42,7 @@ public class CompanySyncService : ICompanySyncService
     private readonly ILogger<CompanySyncService> _logger;
     private readonly ErrorReporter _errorReporter;
     private readonly IBus _bus;
+    private readonly IReadOnlyList<ISecCompanyTickerSuppression> _tickerSuppressions;
 
     public CompanySyncService(
         IServiceScopeFactory serviceScopeFactory,
@@ -48,7 +50,8 @@ public class CompanySyncService : ICompanySyncService
         IOptions<WorkerOptions> workerOptions,
         ILogger<CompanySyncService> logger,
         ErrorReporter errorReporter,
-        IBus bus
+        IBus bus,
+        IEnumerable<ISecCompanyTickerSuppression> tickerSuppressions = null
     )
     {
         _serviceScopeFactory = serviceScopeFactory;
@@ -57,6 +60,7 @@ public class CompanySyncService : ICompanySyncService
         _logger = logger;
         _errorReporter = errorReporter;
         _bus = bus;
+        _tickerSuppressions = tickerSuppressions?.ToList() ?? [];
     }
 
     public async Task SyncCompaniesFromSecApi(CancellationToken cancellationToken = default)
@@ -89,7 +93,7 @@ public class CompanySyncService : ICompanySyncService
 
             using var listingSync = await CommonStockListingSyncLock.Acquire();
             using var scope = _serviceScopeFactory.CreateScope();
-            var state = await BuildSyncState(secCompanies, scope);
+            var state = await BuildSyncState(secCompanies, scope, cancellationToken);
             await DropFilingSuffixesFromDepartedRegistrants(state);
             await ClearTickerPlaceholders(state);
 
@@ -123,8 +127,11 @@ public class CompanySyncService : ICompanySyncService
                     .Where(ticker => ticker != null)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
+                Guid? ownerId = state.IssuerIdByCik.TryGetValue(canonicalCik, out var knownOwnerId)
+                    ? knownOwnerId
+                    : null;
                 var kept = await WithoutGivenUpTickers(
-                    state.IssuerIdByCik.TryGetValue(canonicalCik, out var ownerId) ? ownerId : null,
+                    ownerId,
                     normalizedTickers,
                     state,
                     cancellationToken
@@ -137,19 +144,18 @@ public class CompanySyncService : ICompanySyncService
                     );
                     continue;
                 }
+                state.EligibleTickersByCik[canonicalCik] = kept;
+                kept = WithoutSuppressedTickers(ownerId, kept, state.SuppressedClaims);
+                if (kept.Count == 0 && normalizedTickers.Count > 0)
+                {
+                    _logger.LogInformation(
+                        "CIK {Cik} lists only suppressed symbols; skipping directory claim sync",
+                        secCompany.Cik
+                    );
+                    continue;
+                }
                 normalizedTickers = kept;
-                var primaryTicker = UsPresentationTicker.Choose(
-                    normalizedTickers,
-                    state.FiledSecurityTypesByCik.GetValueOrDefault(canonicalCik)
-                );
-                // A filed-type override never contests another issuer's primary: SEC order then stands.
-                var secOrderTicker = UsPresentationTicker.Choose(normalizedTickers, null);
-                if (
-                    primaryTicker != secOrderTicker
-                    && state.PrimaryTickerToStock.TryGetValue(primaryTicker, out var holder)
-                    && CikNormalizer.Canonicalize(holder.Cik) != canonicalCik
-                )
-                    primaryTicker = secOrderTicker;
+                var primaryTicker = ChoosePrimaryTicker(canonicalCik, normalizedTickers, state);
                 if (string.IsNullOrEmpty(primaryTicker))
                 {
                     _logger.LogWarning(
@@ -195,6 +201,7 @@ public class CompanySyncService : ICompanySyncService
             }
 
             await WithdrawYieldedDepartedClaims(state);
+            await WithdrawSuppressedClaims(state, cancellationToken);
             await ReleaseAdoptedPredecessorIdentities(state, scope.ServiceProvider);
 
             _logger.LogInformation("Company synchronization completed successfully");
@@ -384,6 +391,70 @@ public class CompanySyncService : ICompanySyncService
         ];
     }
 
+    private async Task<HashSet<(Guid EquityIssuerId, string Ticker)>> LoadSuppressedClaims(
+        DbContext dbContext,
+        CancellationToken cancellationToken
+    )
+    {
+        var suppressed = new HashSet<(Guid EquityIssuerId, string Ticker)>();
+        foreach (var policy in _tickerSuppressions)
+        {
+            var claims = await policy.GetSuppressedClaims(dbContext, cancellationToken);
+            if (claims == null)
+                continue;
+            foreach (var claim in claims)
+            {
+                if (
+                    claim.EquityIssuerId != Guid.Empty
+                    && TickerNormalizer.NormalizeDashListed(claim.Ticker) is { } symbol
+                )
+                    suppressed.Add((claim.EquityIssuerId, symbol));
+            }
+        }
+        return suppressed;
+    }
+
+    private static bool IsSuppressed(
+        IReadOnlySet<(Guid EquityIssuerId, string Ticker)> suppressed,
+        Guid issuerId,
+        string ticker
+    ) =>
+        suppressed.Count > 0
+        && TickerNormalizer.NormalizeDashListed(ticker) is { } symbol
+        && suppressed.Contains((issuerId, symbol));
+
+    private static List<string> WithoutSuppressedTickers(
+        Guid? issuerId,
+        List<string> tickers,
+        IReadOnlySet<(Guid EquityIssuerId, string Ticker)> suppressed
+    ) =>
+        issuerId is not { } id || tickers.Count == 0 || suppressed.Count == 0
+            ? tickers
+            : [.. tickers.Where(ticker => !IsSuppressed(suppressed, id, ticker))];
+
+    private static string ChoosePrimaryTicker(
+        string canonicalCik,
+        IReadOnlyList<string> tickers,
+        StockSyncState state
+    )
+    {
+        var primaryTicker = UsPresentationTicker.Choose(
+            tickers,
+            canonicalCik != null
+                ? state.FiledSecurityTypesByCik.GetValueOrDefault(canonicalCik)
+                : null
+        );
+        // A filed-type override never contests another issuer's primary: SEC order then stands.
+        var secOrderTicker = UsPresentationTicker.Choose(tickers, null);
+        if (
+            primaryTicker != secOrderTicker
+            && state.PrimaryTickerToStock.TryGetValue(primaryTicker, out var holder)
+            && CikNormalizer.Canonicalize(holder.Cik) != canonicalCik
+        )
+            primaryTicker = secOrderTicker;
+        return primaryTicker;
+    }
+
     // SEC's directory may list a symbol another issuer's active listing holds; the claimant keeps it
     // unless the covers give it to the other (ContestedTickerYield).
     private async Task<List<string>> WithoutYieldedTickers(
@@ -437,11 +508,263 @@ public class CompanySyncService : ICompanySyncService
         }
     }
 
+    // Host evidence can suppress a symbol claim whether SEC still lists the registrant or not.
+    // Revalidated under the directory-write lock; reference-listed lines stay untouched.
+    private async Task WithdrawSuppressedClaims(
+        StockSyncState state,
+        CancellationToken cancellationToken
+    )
+    {
+        if (_tickerSuppressions.Count == 0 || state.SuppressedClaims.Count == 0)
+            return;
+        var suppressedIssuers = state
+            .SuppressedClaims.Select(claim => claim.EquityIssuerId)
+            .ToHashSet();
+        var candidates = state
+            .AllExistingStocks.Concat(state.ExistingStocks)
+            .Concat(state.DepartedRegistrants)
+            .DistinctBy(stock => stock.Id)
+            .Where(stock => suppressedIssuers.Contains(stock.Id))
+            .ToList();
+
+        foreach (var stock in candidates)
+        {
+            var claims = stock
+                .Securities.SelectMany(security => security.Listings)
+                .Where(listing =>
+                    IsWithdrawableClaim(stock, listing)
+                    && IsSuppressed(state.SuppressedClaims, stock.Id, listing.Ticker)
+                )
+                .Select(listing => (listing.Id, listing.Ticker))
+                .ToList();
+            foreach (var (listingId, ticker) in claims)
+            {
+                if (!await WithdrawSuppressedClaim(stock.Id, listingId, state, cancellationToken))
+                    continue;
+                _logger.LogInformation(
+                    "Withdrew suppressed SEC directory claim {Ticker} from issuer {IssuerId} (CIK: {Cik})",
+                    ticker,
+                    stock.Id,
+                    stock.Cik
+                );
+            }
+        }
+    }
+
+    private async Task<bool> WithdrawSuppressedClaim(
+        Guid issuerId,
+        Guid listingId,
+        StockSyncState state,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var transaction = await state.CommonStockRepository.BeginDirectoryIdentityWrite(
+            cancellationToken
+        );
+        var locked = await state.CommonStockRepository.GetForUpdate(issuerId, cancellationToken);
+        var listing = locked
+            ?.Securities.SelectMany(security => security.Listings)
+            .FirstOrDefault(candidate => candidate.Id == listingId);
+        if (listing == null || !IsWithdrawableClaim(locked, listing))
+            return false;
+        var suppressedUnderLock = await LoadSuppressedClaims(state.DbContext, cancellationToken);
+        state.SuppressedClaims = suppressedUnderLock;
+        if (!IsSuppressed(suppressedUnderLock, locked.Id, listing.Ticker))
+            return false;
+
+        var withdrawnTicker = listing.Ticker;
+        var (_, wasMainUsLine, survivingPrimaryTicker) = await WithdrawDirectoryListing(
+            locked,
+            listing,
+            suppressedUnderLock,
+            state,
+            cancellationToken
+        );
+        await state.CommonStockRepository.SaveChanges();
+        if (transaction != null)
+            await transaction.CommitAsync(cancellationToken);
+
+        if (wasMainUsLine)
+        {
+            if (
+                state.PrimaryTickerToStock.TryGetValue(withdrawnTicker, out var mapped)
+                && mapped.Id == locked.Id
+            )
+            {
+                state.PrimaryTickerToStock.Remove(withdrawnTicker);
+                state.ExistingPrimaryTickers.Remove(withdrawnTicker);
+            }
+            if (survivingPrimaryTicker != null)
+            {
+                state.ExistingPrimaryTickers.Add(survivingPrimaryTicker);
+                state.PrimaryTickerToStock[survivingPrimaryTicker] = locked;
+            }
+        }
+        return true;
+    }
+
     private static bool IsWithdrawableClaim(EquityIssuer issuer, EquityListing listing) =>
         listing.MarketCountryCode == "US"
         && listing.Active
         && !listing.IsReferenceListed
         && (listing.IsDirectoryListed || listing.Id == UsEquityDirectory.MainLine(issuer)?.Id);
+
+    private static void DeactivateDirectoryClaim(EquityListing listing)
+    {
+        listing.IsDirectoryListed = false;
+        listing.Active = false;
+        listing.PriceHistoryBackfilled = false;
+        listing.HistoricalPriceBackfillAttemptedAt = null;
+    }
+
+    private static async Task<(
+        bool Changed,
+        bool WasMainUsLine,
+        string SurvivingPrimaryTicker
+    )> WithdrawDirectoryListing(
+        EquityIssuer issuer,
+        EquityListing listing,
+        IReadOnlySet<(Guid EquityIssuerId, string Ticker)> suppressed,
+        StockSyncState state,
+        CancellationToken cancellationToken
+    )
+    {
+        var changed =
+            listing.IsDirectoryListed
+            || listing.Active
+            || listing.PriceHistoryBackfilled
+            || listing.HistoricalPriceBackfillAttemptedAt != null;
+        var wasMainUsLine =
+            issuer.Presentation?.EquityListingId == listing.Id
+            || UsEquityDirectory.MainLine(issuer)?.Id == listing.Id;
+        DeactivateDirectoryClaim(listing);
+        if (!wasMainUsLine || UsEquityDirectory.MainLine(issuer)?.Active == true)
+            return (changed, wasMainUsLine, null);
+
+        var survivingTicker = await ChooseSurvivingUsPrimary(
+            issuer,
+            listing.Id,
+            suppressed,
+            state,
+            cancellationToken
+        );
+        if (survivingTicker != null)
+        {
+            UsEquityDirectory.SelectPrimary(issuer, survivingTicker);
+            changed = true;
+        }
+        return (changed, true, survivingTicker);
+    }
+
+    private static async Task<bool> CleanUpDeactivatedDirectoryListings(
+        EquityIssuer issuer,
+        IReadOnlySet<Guid> activeUsListingsBefore,
+        IReadOnlySet<(Guid EquityIssuerId, string Ticker)> suppressed,
+        StockSyncState state,
+        CancellationToken cancellationToken
+    )
+    {
+        var anyChanged = false;
+        var withdrawnListings = issuer
+            .Securities.SelectMany(security => security.Listings)
+            .Where(listing =>
+                listing.MarketCountryCode == "US"
+                && !listing.Active
+                && !listing.IsReferenceListed
+                && (
+                    activeUsListingsBefore.Contains(listing.Id)
+                    || IsSuppressed(suppressed, issuer.Id, listing.Ticker)
+                )
+            )
+            .ToList();
+        foreach (var listing in withdrawnListings)
+        {
+            var (changed, _, _) = await WithdrawDirectoryListing(
+                issuer,
+                listing,
+                suppressed,
+                state,
+                cancellationToken
+            );
+            anyChanged |= changed;
+        }
+        return anyChanged;
+    }
+
+    private static async Task<string> ChooseSurvivingUsPrimary(
+        EquityIssuer issuer,
+        Guid excludedListingId,
+        IReadOnlySet<(Guid EquityIssuerId, string Ticker)> suppressed,
+        StockSyncState state,
+        CancellationToken cancellationToken
+    )
+    {
+        var candidates = issuer
+            .Securities.SelectMany(security => security.Listings)
+            .Where(candidate =>
+                candidate.Id != excludedListingId
+                && candidate.MarketCountryCode == "US"
+                && candidate.Active
+                && (candidate.IsReferenceListed || candidate.IsDirectoryListed)
+                && !string.IsNullOrWhiteSpace(candidate.Ticker)
+                && !(
+                    !candidate.IsReferenceListed
+                    && IsSuppressed(suppressed, issuer.Id, candidate.Ticker)
+                )
+            )
+            .ToList();
+        if (candidates.Count == 0)
+            return null;
+
+        if (state.DbContext != null)
+        {
+            var candidateUpperTickers = candidates
+                .Select(candidate => candidate.Ticker.ToUpperInvariant())
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            var claimedElsewhere = (
+                await state
+                    .DbContext.Set<EquityListing>()
+                    .AsNoTracking()
+                    .Where(other =>
+                        other.MarketCountryCode == "US"
+                        && other.Active
+                        && other.Security.EquityIssuerId != issuer.Id
+                        && (
+                            other.IsDirectoryListed
+                            || other.IsReferenceListed
+                            || other.Presentation != null
+                        )
+                        && other.Ticker != null
+                        && candidateUpperTickers.Contains(other.Ticker.ToUpper())
+                    )
+                    .Select(other => other.Ticker)
+                    .ToListAsync(cancellationToken)
+            ).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            candidates = candidates
+                .Where(candidate => !claimedElsewhere.Contains(candidate.Ticker))
+                .ToList();
+            if (candidates.Count == 0)
+                return null;
+        }
+
+        // Reference-listed lines outrank directory-only claims; within the tier, filed security
+        // classifications pick common shares ahead of warrants/units over deterministic symbol order.
+        var preferredTier = candidates.Any(candidate => candidate.IsReferenceListed)
+            ? candidates.Where(candidate => candidate.IsReferenceListed)
+            : candidates;
+        var orderedTickers = preferredTier
+            .Select(candidate => candidate.Ticker)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(ticker => ticker, StringComparer.Ordinal)
+            .ToList();
+        var canonicalCik = CikNormalizer.Canonicalize(issuer.Cik);
+        var filedTypes =
+            canonicalCik != null
+                ? state.FiledSecurityTypesByCik.GetValueOrDefault(canonicalCik)
+                : null;
+        return UsPresentationTicker.Choose(orderedTickers, filedTypes) ?? orderedTickers[0];
+    }
 
     private static async Task<bool> WithdrawClaim(
         Guid issuerId,
@@ -457,10 +780,7 @@ public class CompanySyncService : ICompanySyncService
             .FirstOrDefault(candidate => candidate.Id == listingId);
         if (listing == null || !IsWithdrawableClaim(locked, listing))
             return false;
-        listing.IsDirectoryListed = false;
-        listing.Active = false;
-        listing.PriceHistoryBackfilled = false;
-        listing.HistoricalPriceBackfillAttemptedAt = null;
+        DeactivateDirectoryClaim(listing);
         await state.CommonStockRepository.SaveChanges();
         if (transaction != null)
             await transaction.CommitAsync();
@@ -518,7 +838,8 @@ public class CompanySyncService : ICompanySyncService
 
     private async Task<StockSyncState> BuildSyncState(
         List<CompanyInfo> secCompanies,
-        IServiceScope scope
+        IServiceScope scope,
+        CancellationToken cancellationToken = default
     )
     {
         EquityIssuerRepository commonStockRepository =
@@ -615,9 +936,16 @@ public class CompanySyncService : ICompanySyncService
             );
 
         var coverNameChanges = await LoadCoverNameChanges(dbContext);
+        var suppressedClaims =
+            _tickerSuppressions.Count > 0
+                ? await LoadSuppressedClaims(dbContext, cancellationToken)
+                : [];
 
         return new StockSyncState
         {
+            CancellationToken = cancellationToken,
+            SuppressedClaims = suppressedClaims,
+            AllExistingStocks = allExistingStocks,
             IssuerIdByCik = issuerIdByCik,
             UsClaimants = usClaimants,
             SecCiks = secCiks,
@@ -813,6 +1141,7 @@ public class CompanySyncService : ICompanySyncService
     )
     {
         var canonicalCik = CikNormalizer.Canonicalize(secCompany.Cik);
+        var preLockChosenPrimary = primaryTicker;
         EquityIssuer existingStock = state.ExistingStocks.First(stock =>
             CikNormalizer.Canonicalize(stock.Cik) == canonicalCik
         );
@@ -840,16 +1169,20 @@ public class CompanySyncService : ICompanySyncService
             ];
             primaryTicker = presenting.Ticker;
         }
-        var combinedSecondaryTickers = MergeSecondaryTickers(
-            primaryTicker,
-            secondaryTickers,
-            existingStock
-                .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
-                .Where(nativeListing =>
-                    nativeListing.MarketCountryCode == "US" && (nativeListing.IsReferenceListed)
-                )
-                .Select(nativeListing => nativeListing.Ticker)
-                .ToList()
+        var combinedSecondaryTickers = WithoutSuppressedTickers(
+            existingStock.Id,
+            MergeSecondaryTickers(
+                primaryTicker,
+                secondaryTickers,
+                existingStock
+                    .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
+                    .Where(nativeListing =>
+                        nativeListing.MarketCountryCode == "US" && (nativeListing.IsReferenceListed)
+                    )
+                    .Select(nativeListing => nativeListing.Ticker)
+                    .ToList()
+            ),
+            state.SuppressedClaims
         );
         // Empty string counts as missing: the SEC metadata website field is blank for most
         // companies, and rows that captured that blank must stay eligible for a refill —
@@ -900,51 +1233,191 @@ public class CompanySyncService : ICompanySyncService
         if (!directoryChanged && fetchedWebsite == null && existingStock.Website == null)
             return;
 
-        if (!await TryClearPrimaryTickerCollision(secCompany, existingStock, primaryTicker, state))
+        if (
+            !TryFindCollidingObsoleteHolder(
+                secCompany,
+                existingStock,
+                primaryTicker,
+                state,
+                out EquityIssuer obsoleteHolder
+            )
+        )
             return;
 
-        await using var identityTransaction =
-            await state.CommonStockRepository.BeginDirectoryIdentityWrite();
-        existingStock = await state.CommonStockRepository.GetForUpdate(existingStock.Id);
-        if (existingStock == null)
-            return;
-        combinedSecondaryTickers = MergeSecondaryTickers(
-            primaryTicker,
-            secondaryTickers,
-            existingStock
-                .Securities.SelectMany(security => security.Listings)
-                .Where(listing => listing.MarketCountryCode == "US" && listing.IsReferenceListed)
-                .Select(listing => listing.Ticker)
-                .ToList()
-        );
-        var directorySnapshot = new EquityDirectorySnapshot(state.DbContext, existingStock);
-        var firstListing = existingStock.Presentation == null;
+        var expectedHolderCik = obsoleteHolder?.Cik;
+        var expectedHolderTicker = UsEquityDirectory.MainLine(obsoleteHolder)?.Ticker;
+        var loadingSuppressions = false;
+        var retiringObsolete = obsoleteHolder != null;
         var listed = false;
-        // Save old values for change detection.
-        var oldUsListing = UsEquityDirectory.MainLine(existingStock)
-            is { MarketCountryCode: "US" } usListing
-            ? usListing
-            : null;
-        var oldTicker = oldUsListing?.Ticker;
-        var oldActive = oldUsListing?.Active == true;
-        var oldDelistedOn = oldUsListing?.DelistedOn;
-        var oldName = existingStock.Name;
-        var oldSecondaryTickers = existingStock
-            .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
-            .Where(nativeListing =>
-                nativeListing.MarketCountryCode == "US"
-                && (
-                    nativeListing.IsDirectoryListed
-                    && nativeListing.Id != (UsEquityDirectory.MainLine(existingStock)?.Id)
-                )
-            )
-            .Select(nativeListing => nativeListing.Ticker)
-            .ToList()
-            .ToList();
-        var oldWebsite = existingStock.Website;
+        IDbContextTransaction identityTransaction = null;
+        EquityDirectorySnapshot holderSnapshot = null;
+        EquityDirectorySnapshot directorySnapshot = null;
 
         try
         {
+            identityTransaction = await state.CommonStockRepository.BeginDirectoryIdentityWrite(
+                state.CancellationToken
+            );
+            EquityIssuer lockedObsoleteHolder = null;
+            if (obsoleteHolder != null && obsoleteHolder.Id.CompareTo(existingStock.Id) < 0)
+            {
+                lockedObsoleteHolder = await state.CommonStockRepository.GetForUpdate(
+                    obsoleteHolder.Id,
+                    state.CancellationToken
+                );
+                existingStock = await state.CommonStockRepository.GetForUpdate(
+                    existingStock.Id,
+                    state.CancellationToken
+                );
+            }
+            else
+            {
+                existingStock = await state.CommonStockRepository.GetForUpdate(
+                    existingStock.Id,
+                    state.CancellationToken
+                );
+                if (obsoleteHolder != null)
+                {
+                    lockedObsoleteHolder = await state.CommonStockRepository.GetForUpdate(
+                        obsoleteHolder.Id,
+                        state.CancellationToken
+                    );
+                }
+            }
+            if (existingStock == null)
+                return;
+
+            var suppressedForMerge = state.SuppressedClaims;
+            if (_tickerSuppressions.Count > 0)
+            {
+                loadingSuppressions = true;
+                suppressedForMerge = await LoadSuppressedClaims(
+                    state.DbContext,
+                    state.CancellationToken
+                );
+                loadingSuppressions = false;
+                state.SuppressedClaims = suppressedForMerge;
+                if (IsSuppressed(suppressedForMerge, existingStock.Id, primaryTicker))
+                {
+                    _logger.LogInformation(
+                        "CIK {Cik} ticker {Ticker} became suppressed under the directory lock; leaving {IssuerId} for the next cycle",
+                        secCompany.Cik,
+                        primaryTicker,
+                        existingStock.Id
+                    );
+                    return;
+                }
+                if (
+                    canonicalCik != null
+                    && state.EligibleTickersByCik.TryGetValue(canonicalCik, out var eligibleTickers)
+                )
+                {
+                    var unsuppressed = WithoutSuppressedTickers(
+                        existingStock.Id,
+                        eligibleTickers,
+                        suppressedForMerge
+                    );
+                    var recomputedPrimary = ChoosePrimaryTicker(canonicalCik, unsuppressed, state);
+                    if (
+                        !string.Equals(
+                            recomputedPrimary,
+                            preLockChosenPrimary,
+                            StringComparison.OrdinalIgnoreCase
+                        )
+                    )
+                    {
+                        _logger.LogInformation(
+                            "CIK {Cik} primary ticker selection changed under the directory lock ({Before} -> {After}); leaving {IssuerId} for the next cycle",
+                            secCompany.Cik,
+                            preLockChosenPrimary,
+                            recomputedPrimary,
+                            existingStock.Id
+                        );
+                        return;
+                    }
+                    var recomputedSecondaries = unsuppressed
+                        .Where(ticker =>
+                            !string.Equals(
+                                ticker,
+                                primaryTicker,
+                                StringComparison.OrdinalIgnoreCase
+                            )
+                        )
+                        .ToList();
+                    secondaryTickers = await WithoutYieldedTickers(
+                        secCompany,
+                        existingStock.Id,
+                        recomputedSecondaries,
+                        state
+                    );
+                }
+                else
+                {
+                    secondaryTickers = WithoutSuppressedTickers(
+                        existingStock.Id,
+                        secondaryTickers,
+                        suppressedForMerge
+                    );
+                }
+            }
+
+            if (lockedObsoleteHolder != null)
+            {
+                ValidateRetirableIncumbent(
+                    lockedObsoleteHolder,
+                    expectedHolderCik,
+                    expectedHolderTicker
+                );
+                holderSnapshot = new EquityDirectorySnapshot(state.DbContext, lockedObsoleteHolder);
+                WithdrawObsoleteDirectoryClaims(lockedObsoleteHolder);
+                await state.CommonStockRepository.SaveChanges();
+            }
+            retiringObsolete = false;
+
+            combinedSecondaryTickers = WithoutSuppressedTickers(
+                existingStock.Id,
+                MergeSecondaryTickers(
+                    primaryTicker,
+                    secondaryTickers,
+                    existingStock
+                        .Securities.SelectMany(security => security.Listings)
+                        .Where(listing =>
+                            listing.MarketCountryCode == "US" && listing.IsReferenceListed
+                        )
+                        .Select(listing => listing.Ticker)
+                        .ToList()
+                ),
+                suppressedForMerge
+            );
+            directorySnapshot = new EquityDirectorySnapshot(state.DbContext, existingStock);
+            var firstListing = existingStock.Presentation == null;
+            // Save old values for change detection.
+            var oldUsListing = UsEquityDirectory.MainLine(existingStock)
+                is { MarketCountryCode: "US" } usListing
+                ? usListing
+                : null;
+            var oldTicker = oldUsListing?.Ticker;
+            var oldActive = oldUsListing?.Active == true;
+            var oldDelistedOn = oldUsListing?.DelistedOn;
+            var oldName = existingStock.Name;
+            var oldSecondaryTickers = existingStock
+                .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
+                .Where(nativeListing =>
+                    nativeListing.MarketCountryCode == "US"
+                    && (
+                        nativeListing.IsDirectoryListed
+                        && nativeListing.Id != (UsEquityDirectory.MainLine(existingStock)?.Id)
+                    )
+                )
+                .Select(nativeListing => nativeListing.Ticker)
+                .ToList();
+            var oldWebsite = existingStock.Website;
+            var activeUsListingsBefore = existingStock
+                .Securities.SelectMany(security => security.Listings)
+                .Where(listing => listing.MarketCountryCode == "US" && listing.Active)
+                .Select(listing => listing.Id)
+                .ToHashSet();
+
             if (
                 missingWebsite
                 && (
@@ -985,9 +1458,18 @@ public class CompanySyncService : ICompanySyncService
                 combinedSecondaryTickers,
                 activate: true
             );
+            var withdrawalCleaned = await CleanUpDeactivatedDirectoryListings(
+                existingStock,
+                activeUsListingsBefore,
+                suppressedForMerge,
+                state,
+                state.CancellationToken
+            );
 
             if (
-                UsEquityDirectory.MainLine(existingStock).Ticker == oldTicker
+                lockedObsoleteHolder == null
+                && !withdrawalCleaned
+                && UsEquityDirectory.MainLine(existingStock).Ticker == oldTicker
                 && UsEquityDirectory.MainLine(existingStock).Active == oldActive
                 && UsEquityDirectory.MainLine(existingStock).DelistedOn == oldDelistedOn
                 && existingStock.Name == oldName
@@ -1014,13 +1496,28 @@ public class CompanySyncService : ICompanySyncService
             // A ticker change orphans every URL published under the old symbol — record it
             // as a redirect alias BEFORE the manager's save so alias and rename commit in
             // the same unit of work. Staged only; the catch below unwinds it on rollback.
-            if (oldTicker != null && oldTicker != primaryTicker)
+            if (
+                oldTicker != null
+                && oldTicker != primaryTicker
+                && !IsSuppressed(suppressedForMerge, existingStock.Id, oldTicker)
+            )
                 await state.CommonStockManager.RecordTickerAlias(existingStock, oldTicker);
 
             await state.CommonStockManager.Update(existingStock);
             if (identityTransaction != null)
-                await identityTransaction.CommitAsync();
+                await identityTransaction.CommitAsync(state.CancellationToken);
             listed = firstListing;
+
+            if (obsoleteHolder != null)
+            {
+                UntrackRetiredStock(obsoleteHolder, expectedHolderTicker, state);
+                _logger.LogInformation(
+                    "Retired obsolete company {Name} (CIK: {Cik}) holding ticker {Ticker} without deleting its history",
+                    obsoleteHolder.Name,
+                    expectedHolderCik,
+                    primaryTicker
+                );
+            }
 
             if (oldTicker != primaryTicker)
             {
@@ -1040,41 +1537,62 @@ public class CompanySyncService : ICompanySyncService
                 secCompany.Name
             );
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!loadingSuppressions && ex is not OperationCanceledException)
         {
             if (identityTransaction != null)
                 await identityTransaction.RollbackAsync();
-            directorySnapshot.Restore();
+            directorySnapshot?.Restore();
+            holderSnapshot?.Restore();
             // Unwind any alias changes RecordTickerAlias staged for this failed rename — a
             // pending insert (the new alias) or delete (the last-writer-wins reclaim of a
             // stale one) would otherwise ride along on the NEXT SaveChanges of this
             // long-lived sync context, recording a redirect for a rename that never landed.
             // Earlier stocks in the batch already committed theirs (Update saves per stock),
             // so only this rename's pending entries can be in these states.
-            foreach (
-                var aliasEntry in state
-                    .DbContext.ChangeTracker.Entries<EquityIssuerTickerAlias>()
-                    .Where(e => e.State is EntityState.Added or EntityState.Deleted)
-                    .ToList()
-            )
+            if (state.DbContext != null && directorySnapshot != null)
             {
-                aliasEntry.State =
-                    aliasEntry.State == EntityState.Added
-                        ? EntityState.Detached
-                        : EntityState.Unchanged;
+                foreach (
+                    var aliasEntry in state
+                        .DbContext.ChangeTracker.Entries<EquityIssuerTickerAlias>()
+                        .Where(e => e.State is EntityState.Added or EntityState.Deleted)
+                        .ToList()
+                )
+                {
+                    aliasEntry.State =
+                        aliasEntry.State == EntityState.Added
+                            ? EntityState.Detached
+                            : EntityState.Unchanged;
+                }
             }
-            _logger.LogError(
-                ex,
-                "Error updating company {Ticker} - {Name} (CIK: {Cik})",
-                primaryTicker,
-                secCompany.Name,
-                secCompany.Cik
-            );
-            await ReportError(
-                "CompanySync.UpdateStock",
-                ex,
-                $"ticker: {primaryTicker}, cik: {secCompany.Cik}"
-            );
+            if (retiringObsolete)
+            {
+                _logger.LogError(
+                    ex,
+                    "Error removing obsolete company for ticker {Ticker}",
+                    primaryTicker
+                );
+                await ReportError("CompanySync.RetireObsolete", ex, $"ticker: {primaryTicker}");
+            }
+            else
+            {
+                _logger.LogError(
+                    ex,
+                    "Error updating company {Ticker} - {Name} (CIK: {Cik})",
+                    primaryTicker,
+                    secCompany.Name,
+                    secCompany.Cik
+                );
+                await ReportError(
+                    "CompanySync.UpdateStock",
+                    ex,
+                    $"ticker: {primaryTicker}, cik: {secCompany.Cik}"
+                );
+            }
+        }
+        finally
+        {
+            if (identityTransaction != null)
+                await identityTransaction.DisposeAsync();
         }
 
         if (listed)
@@ -1098,7 +1616,7 @@ public class CompanySyncService : ICompanySyncService
             state.DbContext.RemoveRange(stamps);
             await state.DbContext.SaveChangesAsync();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // A kept stamp only delays the other forms to the 24-hour reconciliation. The queued delete must
             // not ride the run's next save, which would fail it if this one landed and only its reply was lost.
@@ -1112,16 +1630,18 @@ public class CompanySyncService : ICompanySyncService
         }
     }
 
-    // Clears the way to assign primaryTicker to existingStock. Returns true when the
-    // ticker is free to take (no collision, or the obsolete holder was removed); false
-    // when the collision can't be resolved and the caller must skip the update.
-    private async Task<bool> TryClearPrimaryTickerCollision(
+    // Identifies any out-of-feed incumbent primary-ticker holder that must be retired inside the
+    // directory-write transaction before existingStock takes primaryTicker; returns false when an
+    // active SEC registrant or reference-covered listing blocks the update.
+    private bool TryFindCollidingObsoleteHolder(
         CompanyInfo secCompany,
         EquityIssuer existingStock,
         string primaryTicker,
-        StockSyncState state
+        StockSyncState state,
+        out EquityIssuer obsoleteHolder
     )
     {
+        obsoleteHolder = null;
         // Only a collision against another company's primary ticker blocks us; this stock's own
         // listing holds the ticker only while active, since a withdrawn listing keeps its symbol
         // after another issuer took the ticker over. Secondary-ticker overlap is allowed by the domain.
@@ -1133,12 +1653,8 @@ public class CompanySyncService : ICompanySyncService
         )
             return true;
 
-        // Resolve the holder over every row, not just SEC-feed-scoped
-        // ExistingStocks: the holder we need to displace is precisely the
-        // one whose own CIK dropped out of the feed, so a feed-scoped lookup
-        // would never find it and the obsolete-removal arm below would be
-        // unreachable. PrimaryTickerToStock exists for exactly this (see its
-        // construction comment) and is what ReplaceObsoleteStock uses.
+        // Resolve the holder over every row, not just SEC-feed-scoped ExistingStocks: the holder
+        // to displace is precisely the one whose own CIK dropped out of the feed.
         state.PrimaryTickerToStock.TryGetValue(primaryTicker, out EquityIssuer tickerHolder);
         if (
             tickerHolder != null
@@ -1156,40 +1672,17 @@ public class CompanySyncService : ICompanySyncService
                 return false;
             }
 
-            try
-            {
-                await RetireAndUntrack(tickerHolder, state);
-
-                _logger.LogInformation(
-                    "Retired obsolete company {Name} (CIK: {Cik}) holding ticker {Ticker} without deleting its history",
-                    tickerHolder.Name,
-                    tickerHolder.Cik,
-                    primaryTicker
-                );
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(
-                    ex,
-                    "Error removing obsolete company for ticker {Ticker}",
-                    primaryTicker
-                );
-                await ReportError("CompanySync.RetireObsolete", ex, $"ticker: {primaryTicker}");
-                return false;
-            }
-        }
-        else
-        {
-            _logger.LogWarning(
-                "Cannot update {OldTicker} to {NewTicker} (CIK: {Cik}) - ticker already in use by active company, skipping",
-                UsEquityDirectory.MainLine(existingStock)?.Ticker,
-                primaryTicker,
-                secCompany.Cik
-            );
-            return false;
+            obsoleteHolder = tickerHolder;
+            return true;
         }
 
-        return true;
+        _logger.LogWarning(
+            "Cannot update {OldTicker} to {NewTicker} (CIK: {Cik}) - ticker already in use by active company, skipping",
+            UsEquityDirectory.MainLine(existingStock)?.Ticker,
+            primaryTicker,
+            secCompany.Cik
+        );
+        return false;
     }
 
     private async Task ReplaceObsoleteStock(
@@ -1230,6 +1723,8 @@ public class CompanySyncService : ICompanySyncService
 
         if (state.SecCiks.Contains(CikNormalizer.Canonicalize(obsoleteStock.Cik)))
         {
+            if (IsSuppressed(state.SuppressedClaims, obsoleteStock.Id, primaryTicker))
+                return;
             // Both CIKs are active in SEC's feed — this is the legitimate parent/subsidiary
             // case (e.g. ATAI Life Sciences + AtaiBeckley sharing ATAI). Resolve which one
             // is the listed parent and attach the loser as a SecondaryCik on the winner
@@ -1249,38 +1744,104 @@ public class CompanySyncService : ICompanySyncService
             return;
         }
 
+        // Ask EDGAR outside the directory-write lock, then revalidate suppressions and retire +
+        // create atomically inside one transaction so a failed or suppressed replacement never
+        // strands the incumbent retired.
+        var website = await FetchWebsite(secCompany.Cik);
+        var expectedObsoleteCik = obsoleteStock.Cik;
+        var expectedObsoleteTicker = UsEquityDirectory.MainLine(obsoleteStock)?.Ticker;
+        var canonicalIncomingCik = CikNormalizer.Canonicalize(secCompany.Cik);
+        var loadingSuppressions = false;
+        IDbContextTransaction identityTransaction = null;
+        EquityDirectorySnapshot obsoleteSnapshot = null;
+        EquityIssuer candidateStock = null;
+
         try
         {
-            await RetireAndUntrack(obsoleteStock, state);
-
-            var website = await FetchWebsite(secCompany.Cik);
-            EquityIssuer newStock = await CreateCommonStock(
-                secCompany,
-                primaryTicker,
-                secondaryTickers,
-                state,
-                website
+            identityTransaction = await state.CommonStockRepository.BeginDirectoryIdentityWrite(
+                state.CancellationToken
             );
+            EquityIssuer lockedObsolete = await state.CommonStockRepository.GetForUpdate(
+                obsoleteStock.Id,
+                state.CancellationToken
+            );
+            if (_tickerSuppressions.Count > 0)
+            {
+                loadingSuppressions = true;
+                var suppressedUnderLock = await LoadSuppressedClaims(
+                    state.DbContext,
+                    state.CancellationToken
+                );
+                loadingSuppressions = false;
+                state.SuppressedClaims = suppressedUnderLock;
 
+                var existingIssuerIds = await FindIssuerIdsByCik(
+                    canonicalIncomingCik,
+                    secCompany.Cik,
+                    state
+                );
+                if (
+                    existingIssuerIds.Count > 0
+                    && suppressedUnderLock.Any(claim =>
+                        existingIssuerIds.Contains(claim.EquityIssuerId)
+                    )
+                )
+                {
+                    _logger.LogInformation(
+                        "Existing issuer for CIK {Cik} has a suppressed claim under the directory lock; deferring replacement of ticker {Ticker}",
+                        secCompany.Cik,
+                        primaryTicker
+                    );
+                    return;
+                }
+            }
+
+            if (lockedObsolete != null)
+            {
+                ValidateRetirableIncumbent(
+                    lockedObsolete,
+                    expectedObsoleteCik,
+                    expectedObsoleteTicker
+                );
+                obsoleteSnapshot = new EquityDirectorySnapshot(state.DbContext, lockedObsolete);
+                WithdrawObsoleteDirectoryClaims(lockedObsolete);
+                await state.CommonStockRepository.SaveChanges();
+            }
+
+            candidateStock = BuildCommonStock(secCompany, primaryTicker, secondaryTickers, website);
+            EquityIssuer newStock = await state.CommonStockManager.Create(candidateStock);
+            if (identityTransaction != null)
+                await identityTransaction.CommitAsync(state.CancellationToken);
+
+            UntrackRetiredStock(obsoleteStock, expectedObsoleteTicker, state);
             AddAndTrack(newStock, secCompany.Cik, primaryTicker, state);
 
             _logger.LogInformation(
                 "Replaced obsolete company {OldName} (CIK: {OldCik}) with {NewName} (CIK: {NewCik}) for ticker {Ticker}",
                 obsoleteStock.Name,
-                obsoleteStock.Cik,
+                expectedObsoleteCik,
                 secCompany.Name,
                 secCompany.Cik,
                 primaryTicker
             );
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!loadingSuppressions && ex is not OperationCanceledException)
         {
+            if (identityTransaction != null)
+                await identityTransaction.RollbackAsync();
+            obsoleteSnapshot?.Restore();
+            DetachFailedNewStock(state.DbContext, candidateStock);
             _logger.LogError(ex, "Error replacing company for ticker {Ticker}", primaryTicker);
             await ReportError(
                 "CompanySync.ReplaceStock",
                 ex,
                 $"ticker: {primaryTicker}, cik: {secCompany.Cik}"
             );
+        }
+        finally
+        {
+            if (identityTransaction != null)
+                await identityTransaction.DisposeAsync();
         }
     }
 
@@ -1370,11 +1931,14 @@ public class CompanySyncService : ICompanySyncService
             )?.HandoverOn
             ?? DateOnly.FromDateTime(DateTime.UtcNow);
         await using var identityTransaction =
-            await state.CommonStockRepository.BeginDirectoryIdentityWrite();
+            await state.CommonStockRepository.BeginDirectoryIdentityWrite(state.CancellationToken);
         // Directory lock, CUSIP lock, then the issuer row: the order SetCusip and the merge take them in,
         // so a fails-to-deliver write on this issuer can never hold the row while waiting for the CUSIP lock.
-        await state.CommonStockRepository.BeginCusipIdentityWrite();
-        var issuer = await state.CommonStockRepository.GetForUpdate(incumbent.Id);
+        await state.CommonStockRepository.BeginCusipIdentityWrite(state.CancellationToken);
+        var issuer = await state.CommonStockRepository.GetForUpdate(
+            incumbent.Id,
+            state.CancellationToken
+        );
         if (issuer == null)
         {
             _logger.LogWarning(
@@ -1385,8 +1949,87 @@ public class CompanySyncService : ICompanySyncService
             );
             return true;
         }
+        var suppressedForMerge = state.SuppressedClaims;
+        if (_tickerSuppressions.Count > 0)
+        {
+            suppressedForMerge = await LoadSuppressedClaims(
+                state.DbContext,
+                state.CancellationToken
+            );
+            state.SuppressedClaims = suppressedForMerge;
+            if (IsSuppressed(suppressedForMerge, issuer.Id, primaryTicker))
+            {
+                _logger.LogInformation(
+                    "Ticker {Ticker} is suppressed for incumbent {IssuerId} (CIK: {IncumbentCik}) under the directory lock; skipping successor adoption of CIK {Cik}",
+                    primaryTicker,
+                    issuer.Id,
+                    predecessorCik,
+                    secCompany.Cik
+                );
+                return true;
+            }
+            if (
+                canonicalSuccessor != null
+                && state.EligibleTickersByCik.TryGetValue(
+                    canonicalSuccessor,
+                    out var eligibleTickers
+                )
+            )
+            {
+                var unsuppressed = WithoutSuppressedTickers(
+                    issuer.Id,
+                    eligibleTickers,
+                    suppressedForMerge
+                );
+                var recomputedPrimary = ChoosePrimaryTicker(
+                    canonicalSuccessor,
+                    unsuppressed,
+                    state
+                );
+                if (
+                    !string.Equals(
+                        recomputedPrimary,
+                        primaryTicker,
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                )
+                {
+                    _logger.LogInformation(
+                        "Primary ticker selection for successor CIK {Cik} on incumbent {IssuerId} (CIK: {IncumbentCik}) changed under the directory lock; skipping successor adoption until the next cycle",
+                        secCompany.Cik,
+                        issuer.Id,
+                        predecessorCik
+                    );
+                    return true;
+                }
+                var recomputedSecondaries = unsuppressed
+                    .Where(ticker =>
+                        !string.Equals(ticker, primaryTicker, StringComparison.OrdinalIgnoreCase)
+                    )
+                    .ToList();
+                secondaryTickers = await WithoutYieldedTickers(
+                    secCompany,
+                    issuer.Id,
+                    recomputedSecondaries,
+                    state
+                );
+            }
+            else
+            {
+                secondaryTickers = WithoutSuppressedTickers(
+                    issuer.Id,
+                    secondaryTickers,
+                    suppressedForMerge
+                );
+            }
+        }
         var directorySnapshot = new EquityDirectorySnapshot(state.DbContext, issuer);
         var oldName = issuer.Name;
+        var activeUsListingsBefore = issuer
+            .Securities.SelectMany(security => security.Listings)
+            .Where(listing => listing.MarketCountryCode == "US" && listing.Active)
+            .Select(listing => listing.Id)
+            .ToHashSet();
         try
         {
             issuer.SecondaryCiks = issuer
@@ -1410,18 +2053,29 @@ public class CompanySyncService : ICompanySyncService
             UsEquityDirectory.ReplaceDirectorySymbols(
                 issuer,
                 primaryTicker,
-                MergeSecondaryTickers(
-                    primaryTicker,
-                    secondaryTickers,
-                    issuer
-                        .Securities.SelectMany(security => security.Listings)
-                        .Where(listing =>
-                            listing.MarketCountryCode == "US" && listing.IsReferenceListed
-                        )
-                        .Select(listing => listing.Ticker)
-                        .ToList()
+                WithoutSuppressedTickers(
+                    issuer.Id,
+                    MergeSecondaryTickers(
+                        primaryTicker,
+                        secondaryTickers,
+                        issuer
+                            .Securities.SelectMany(security => security.Listings)
+                            .Where(listing =>
+                                listing.MarketCountryCode == "US" && listing.IsReferenceListed
+                            )
+                            .Select(listing => listing.Ticker)
+                            .ToList()
+                    ),
+                    suppressedForMerge
                 ),
                 activate: true
+            );
+            await CleanUpDeactivatedDirectoryListings(
+                issuer,
+                activeUsListingsBefore,
+                suppressedForMerge,
+                state,
+                state.CancellationToken
             );
             // In the same write as the CIK move: once moved, the issuer never comes back through here.
             var released = await state.CommonStockManager.StagePredecessorIdentityRelease(
@@ -1442,9 +2096,9 @@ public class CompanySyncService : ICompanySyncService
             );
             await state.CommonStockManager.Update(issuer);
             if (identityTransaction != null)
-                await identityTransaction.CommitAsync();
+                await identityTransaction.CommitAsync(state.CancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             if (identityTransaction != null)
                 await identityTransaction.RollbackAsync();
@@ -1660,17 +2314,12 @@ public class CompanySyncService : ICompanySyncService
         StockSyncState state
     )
     {
-        EquityIssuer newStock = null;
+        EquityIssuer candidateStock = null;
         try
         {
             var website = await FetchWebsite(secCompany.Cik);
-            newStock = await CreateCommonStock(
-                secCompany,
-                primaryTicker,
-                secondaryTickers,
-                state,
-                website
-            );
+            candidateStock = BuildCommonStock(secCompany, primaryTicker, secondaryTickers, website);
+            EquityIssuer newStock = await state.CommonStockManager.Create(candidateStock);
 
             AddAndTrack(newStock, secCompany.Cik, primaryTicker, state);
             _logger.LogDebug(
@@ -1680,13 +2329,10 @@ public class CompanySyncService : ICompanySyncService
                 secCompany.Cik
             );
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Detach failed entity to prevent cascading DbContext errors
-            if (newStock != null)
-            {
-                state.DbContext.Entry(newStock).State = EntityState.Detached;
-            }
+            // Detach failed entity graph to prevent cascading DbContext errors.
+            DetachFailedNewStock(state.DbContext, candidateStock);
             _logger.LogError(
                 ex,
                 "Error creating company {Ticker} - {Name} (CIK: {Cik})",
@@ -1736,31 +2382,12 @@ public class CompanySyncService : ICompanySyncService
         StockSyncState state
     )
     {
+        bool incumbentWins;
         try
         {
-            var incumbentWins = await ShouldIncumbentWin(incoming, incumbent);
-
-            if (incumbentWins)
-            {
-                await AttachAsSubsidiary(incumbent, incoming, ticker, state);
-            }
-            else
-            {
-                // Authoritative signals say the incoming CIK is the rightful holder. We
-                // don't auto-swap (that would delete or rewrite the incumbent's history);
-                // surface a warning once and rely on operator intervention.
-                _logger.LogWarning(
-                    "Ticker {Ticker} appears to belong to incoming CIK {IncomingCik} ({IncomingName}) "
-                        + "rather than incumbent CIK {IncumbentCik} ({IncumbentName}). Manual review required.",
-                    ticker,
-                    incoming.Cik,
-                    incoming.Name,
-                    incumbent.Cik,
-                    incumbent.Name
-                );
-            }
+            incumbentWins = await ShouldIncumbentWin(incoming, incumbent);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(
                 ex,
@@ -1774,7 +2401,27 @@ public class CompanySyncService : ICompanySyncService
                 ex,
                 $"ticker: {ticker}, incoming: {incoming.Cik}, incumbent: {incumbent.Cik}"
             );
+            return;
         }
+
+        if (!incumbentWins)
+        {
+            // Authoritative signals say the incoming CIK is the rightful holder. We
+            // don't auto-swap (that would delete or rewrite the incumbent's history);
+            // surface a warning once and rely on operator intervention.
+            _logger.LogWarning(
+                "Ticker {Ticker} appears to belong to incoming CIK {IncomingCik} ({IncomingName}) "
+                    + "rather than incumbent CIK {IncumbentCik} ({IncumbentName}). Manual review required.",
+                ticker,
+                incoming.Cik,
+                incoming.Name,
+                incumbent.Cik,
+                incumbent.Name
+            );
+            return;
+        }
+
+        await AttachAsSubsidiary(incumbent, incoming, ticker, state);
     }
 
     private async Task AttachAsSubsidiary(
@@ -1795,31 +2442,102 @@ public class CompanySyncService : ICompanySyncService
         )
             return;
 
-        incumbent.SecondaryCiks = [.. incumbent.SecondaryCiks, incoming.Cik];
-        // Save directly via the repository — manager.Update would re-run the full
-        // uniqueness validation against the incumbent's own Ticker/CIK, which is
-        // an unnecessary round-trip for a SecondaryCiks-only mutation.
-        await state.CommonStockRepository.SaveChanges();
-        state.SecondaryCikToParent[canonicalIncomingCik] = incumbent;
-
-        // Same signal the operator attach publishes (root bus, after the commit):
-        // without it the financial-facts checkpoint is never reset, so the newly
-        // attached CIK's older facts are skipped until the primary next files.
-        await _bus.Publish(
-            new StockSecondaryCikAttached(
+        await using var transaction =
+            _tickerSuppressions.Count > 0
+                ? await state.CommonStockRepository.BeginDirectoryIdentityWrite(
+                    state.CancellationToken
+                )
+                : null;
+        if (_tickerSuppressions.Count > 0)
+        {
+            incumbent = await state.CommonStockRepository.GetForUpdate(
                 incumbent.Id,
-                UsEquityDirectory.MainLine(incumbent).Ticker,
-                incoming.Cik
+                state.CancellationToken
+            );
+            if (incumbent == null)
+                return;
+            var suppressedUnderLock = await LoadSuppressedClaims(
+                state.DbContext,
+                state.CancellationToken
+            );
+            state.SuppressedClaims = suppressedUnderLock;
+            var incomingIssuerIds = await FindIssuerIdsByCik(
+                canonicalIncomingCik,
+                incoming.Cik,
+                state
+            );
+            if (
+                IsSuppressed(suppressedUnderLock, incumbent.Id, ticker)
+                || incomingIssuerIds.Any(id => IsSuppressed(suppressedUnderLock, id, ticker))
+                || incumbent.SecondaryCiks.Any(cik =>
+                    CikNormalizer.Canonicalize(cik) == canonicalIncomingCik
+                )
             )
-        );
+                return;
+        }
 
-        _logger.LogInformation(
-            "Attached subsidiary CIK {Cik} ({Name}) to parent {Ticker} (CIK: {ParentCik})",
-            incoming.Cik,
-            incoming.Name,
-            ticker,
-            incumbent.Cik
-        );
+        var previousSecondaryCiks = incumbent.SecondaryCiks;
+        var snapshot =
+            state.DbContext != null
+                ? new EquityDirectorySnapshot(state.DbContext, incumbent)
+                : null;
+        var committed = false;
+        try
+        {
+            incumbent.SecondaryCiks = [.. previousSecondaryCiks, incoming.Cik];
+            // Save directly via the repository — manager.Update would re-run the full
+            // uniqueness validation against the incumbent's own Ticker/CIK, which is
+            // an unnecessary round-trip for a SecondaryCiks-only mutation.
+            await state.CommonStockRepository.SaveChanges();
+            if (transaction != null)
+                await transaction.CommitAsync(state.CancellationToken);
+            committed = true;
+            state.SecondaryCikToParent[canonicalIncomingCik] = incumbent;
+
+            // Same signal the operator attach publishes (root bus, after the commit):
+            // without it the financial-facts checkpoint is never reset, so the newly
+            // attached CIK's older facts are skipped until the primary next files.
+            await _bus.Publish(
+                new StockSecondaryCikAttached(
+                    incumbent.Id,
+                    UsEquityDirectory.MainLine(incumbent).Ticker,
+                    incoming.Cik
+                )
+            );
+
+            _logger.LogInformation(
+                "Attached subsidiary CIK {Cik} ({Name}) to parent {Ticker} (CIK: {ParentCik})",
+                incoming.Cik,
+                incoming.Name,
+                ticker,
+                incumbent.Cik
+            );
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (!committed && transaction != null)
+                await transaction.RollbackAsync();
+            _logger.LogError(
+                ex,
+                "Error resolving ticker collision for {Ticker} between CIKs {IncomingCik} and {IncumbentCik}",
+                ticker,
+                incoming.Cik,
+                incumbent.Cik
+            );
+            await ReportError(
+                "CompanySync.ResolveTickerCollision",
+                ex,
+                $"ticker: {ticker}, incoming: {incoming.Cik}, incumbent: {incumbent.Cik}"
+            );
+        }
+        finally
+        {
+            if (!committed)
+            {
+                incumbent.SecondaryCiks = previousSecondaryCiks;
+                snapshot?.Restore();
+            }
+        }
     }
 
     private async Task<bool> ShouldIncumbentWin(CompanyInfo incoming, EquityIssuer incumbent)
@@ -1931,11 +2649,10 @@ public class CompanySyncService : ICompanySyncService
 
     private const string TickerPlaceholderPrefix = "Company with tickers: ";
 
-    private static Task<EquityIssuer> CreateCommonStock(
+    private static EquityIssuer BuildCommonStock(
         CompanyInfo secCompany,
         string primaryTicker,
         List<string> secondaryTickers,
-        StockSyncState state,
         string website = null
     )
     {
@@ -1951,7 +2668,56 @@ public class CompanySyncService : ICompanySyncService
             secondaryTickers,
             activate: true
         );
-        return state.CommonStockManager.Create(issuer);
+        return issuer;
+    }
+
+    private static void DetachFailedNewStock(DbContext dbContext, EquityIssuer candidateStock)
+    {
+        if (dbContext == null || candidateStock == null)
+            return;
+        if (candidateStock.Presentation != null)
+            dbContext.Entry(candidateStock.Presentation).State = EntityState.Detached;
+        foreach (var security in candidateStock.Securities)
+        {
+            foreach (var listing in security.Listings)
+                dbContext.Entry(listing).State = EntityState.Detached;
+            dbContext.Entry(security).State = EntityState.Detached;
+        }
+        dbContext.Entry(candidateStock).State = EntityState.Detached;
+    }
+
+    private static async Task<HashSet<Guid>> FindIssuerIdsByCik(
+        string canonicalCik,
+        string rawCik,
+        StockSyncState state
+    )
+    {
+        if (canonicalCik == null || state.CommonStockRepository == null)
+            return [];
+        var padded10 = canonicalCik.PadLeft(10, '0');
+        var candidates = Enumerable
+            .Range(
+                canonicalCik.Length,
+                Math.Max(0, CikNormalizer.MaxLength - canonicalCik.Length + 1)
+            )
+            .Select(length => canonicalCik.PadLeft(length, '0'))
+            .Append(rawCik?.Trim())
+            .Where(cik => !string.IsNullOrEmpty(cik))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var trimmedRaw = rawCik?.Trim() ?? canonicalCik;
+        var ids = await state
+            .CommonStockRepository.GetIssuerRows()
+            .AsNoTracking()
+            .Where(issuer =>
+                issuer.Cik != null && candidates.Contains(issuer.Cik)
+                || issuer.SecondaryCiks.Contains(trimmedRaw)
+                || issuer.SecondaryCiks.Contains(canonicalCik)
+                || issuer.SecondaryCiks.Contains(padded10)
+            )
+            .Select(issuer => issuer.Id)
+            .ToListAsync(state.CancellationToken);
+        return ids.ToHashSet();
     }
 
     internal static List<string> MergeSecondaryTickers(
@@ -1997,96 +2763,76 @@ public class CompanySyncService : ICompanySyncService
         state.PrimaryTickerToStock[primaryTicker] = newStock;
     }
 
-    private static async Task RetireAndUntrack(EquityIssuer stock, StockSyncState state)
+    private static void ValidateRetirableIncumbent(
+        EquityIssuer lockedStock,
+        string expectedCik,
+        string expectedTicker
+    )
     {
-        if (state.DbContext.Database.IsRelational())
+        if (
+            !string.Equals(lockedStock.Cik, expectedCik, StringComparison.Ordinal)
+            || !string.Equals(
+                UsEquityDirectory.MainLine(lockedStock)?.Ticker,
+                expectedTicker,
+                StringComparison.Ordinal
+            )
+        )
         {
-            await using var transaction = await state.CommonStockRepository.CreateTransaction(
-                IsolationLevel.ReadCommitted
+            throw new DbUpdateConcurrencyException(
+                $"CommonStock {lockedStock.Id} changed before its obsolete-row retirement."
             );
-
-            // Retain the expected identity before the repository refreshes the locked graph.
-            var expectedCik = stock.Cik;
-            var expectedTicker = UsEquityDirectory.MainLine(stock).Ticker;
-            EquityIssuer lockedStock = await state.CommonStockRepository.GetForUpdate(stock.Id);
-            if (lockedStock != null)
-            {
-                if (
-                    !string.Equals(lockedStock.Cik, expectedCik, StringComparison.Ordinal)
-                    || !string.Equals(
-                        UsEquityDirectory.MainLine(lockedStock).Ticker,
-                        expectedTicker,
-                        StringComparison.Ordinal
-                    )
-                )
-                {
-                    throw new DbUpdateConcurrencyException(
-                        $"CommonStock {stock.Id} changed before its obsolete-row deletion."
-                    );
-                }
-
-                if (HasReferenceCoverage(lockedStock))
-                    throw new DbUpdateConcurrencyException(
-                        "The incumbent listing gained reference coverage before retirement."
-                    );
-
-                // A recycled ticker ends the live designation, not the old issuer's identity.
-                // Retain the row and every exact price/holding FK; the authoritative inactive
-                // directory fills DelistedOn before any historical backfill is attempted.
-                WithdrawObsoleteDirectoryClaims(lockedStock);
-                await state.CommonStockRepository.SaveChanges();
-            }
-
-            await transaction.CommitAsync();
         }
-        else
+
+        if (HasReferenceCoverage(lockedStock))
         {
-            WithdrawObsoleteDirectoryClaims(stock);
-            await state.CommonStockRepository.SaveChanges();
+            throw new DbUpdateConcurrencyException(
+                "The incumbent listing gained reference coverage before retirement."
+            );
         }
+    }
 
+    private static void UntrackRetiredStock(
+        EquityIssuer stock,
+        string retiredTicker,
+        StockSyncState state
+    )
+    {
         var canonicalCik = CikNormalizer.Canonicalize(stock.Cik);
         if (canonicalCik != null)
             state.ExistingCiks.Remove(canonicalCik);
-        state.ExistingPrimaryTickers.Remove(UsEquityDirectory.MainLine(stock).Ticker);
-        state.ExistingStocks.Remove(stock);
-        if (
-            state.PrimaryTickerToStock.TryGetValue(
-                UsEquityDirectory.MainLine(stock).Ticker,
-                out EquityIssuer mapped
+        var ticker = retiredTicker ?? UsEquityDirectory.MainLine(stock)?.Ticker;
+        if (ticker != null)
+        {
+            state.ExistingPrimaryTickers.Remove(ticker);
+            if (
+                state.PrimaryTickerToStock.TryGetValue(ticker, out EquityIssuer mapped)
+                && mapped.Id == stock.Id
             )
-            && mapped.Id == stock.Id
-        )
-            state.PrimaryTickerToStock.Remove(UsEquityDirectory.MainLine(stock).Ticker);
+                state.PrimaryTickerToStock.Remove(ticker);
+        }
+        state.ExistingStocks.Remove(stock);
     }
 
+    // A recycled ticker ends the live designation, not the old issuer's identity. Retain the row
+    // and every exact price/holding FK; the authoritative inactive directory fills DelistedOn
+    // before any historical backfill is attempted.
     private static void WithdrawObsoleteDirectoryClaims(EquityIssuer issuer)
     {
+        var mainLineId = UsEquityDirectory.MainLine(issuer)?.Id;
         foreach (
             var listing in issuer
                 .Securities.SelectMany(security => security.Listings)
                 .Where(listing =>
                     listing.MarketCountryCode == "US"
-                    && (
-                        listing.IsDirectoryListed
-                        || listing.Id == UsEquityDirectory.MainLine(issuer).Id
-                    )
+                    && (listing.IsDirectoryListed || listing.Id == mainLineId)
                 )
         )
         {
             listing.IsDirectoryListed = false;
             if (listing.IsReferenceListed)
                 continue;
-            listing.Active = false;
-            listing.PriceHistoryBackfilled = false;
-            listing.HistoricalPriceBackfillAttemptedAt = null;
+            DeactivateDirectoryClaim(listing);
         }
-    }
-
-    private static void InvalidateHistoricalPriceCompletion(EquityIssuer stock)
-    {
-        UsEquityDirectory.MainLine(stock).PriceHistoryBackfilled = false;
-        UsEquityDirectory.MainLine(stock).HistoricalPriceBackfillAttemptedAt = null;
     }
 
     private Task ReportError(string operation, Exception ex, string context) =>
@@ -2094,6 +2840,9 @@ public class CompanySyncService : ICompanySyncService
 
     private class StockSyncState
     {
+        public CancellationToken CancellationToken { get; init; } = CancellationToken.None;
+        public HashSet<(Guid EquityIssuerId, string Ticker)> SuppressedClaims { get; set; } = [];
+        public List<EquityIssuer> AllExistingStocks { get; init; } = [];
         public HashSet<string> SecCiks { get; init; }
         public List<EquityIssuer> ExistingStocks { get; init; }
         public List<EquityIssuer> DepartedRegistrants { get; init; } = [];
@@ -2115,6 +2864,10 @@ public class CompanySyncService : ICompanySyncService
 
         // Canonical CIK -> the issuer stored under it when the cycle began.
         public Dictionary<string, Guid> IssuerIdByCik { get; init; } = [];
+
+        // Canonical CIK -> symbols remaining after ended-fund-series filtering, before suppression.
+        public Dictionary<string, List<string>> EligibleTickersByCik { get; } =
+            new(StringComparer.Ordinal);
 
         // Exact dash-form ticker -> issuers whose active US listing held it when the cycle began.
         public Dictionary<string, HashSet<Guid>> UsClaimants { get; init; } = [];

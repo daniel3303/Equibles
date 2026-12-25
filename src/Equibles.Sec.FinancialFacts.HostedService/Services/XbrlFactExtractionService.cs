@@ -13,6 +13,7 @@ using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
@@ -42,6 +43,9 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 /// never processes a filing into Company Facts), and only for periods the
 /// fiscal calendar resolves; the next API import that emits the accession
 /// supersedes those rows (<see cref="FinancialFactSource.FilingXbrl"/>).
+/// Its cover-page share count is asked for on its own: Company Facts can carry
+/// a filing and omit that one figure, so the count fills, and is superseded,
+/// by whether the API states the count for the accession.
 /// <em>Filer-extension</em> concepts (<see cref="FactTaxonomy.Custom"/> — the
 /// company's own KPI tags like subscriber counts or ARR) never appear in the
 /// API at all, so they are persisted at every dimensionality, consolidated
@@ -110,7 +114,31 @@ public class XbrlFactExtractionService
     // Version 20: a cover's 12(b) title split across ix:continuation, trailing block text or untagged
     // continuation rows is read in full. The replay is every filing behind a stored 12(b) row whose title
     // stops at a split boundary (SplitTitleReplayVersion).
-    public const int CurrentVersion = 20;
+    // Version 21: a 10-Q/10-K cover's own share count is stored where Company Facts states none for the filing
+    // (IsCoverShareCount). The replay is every one filed since TargetedReplayFiledSince that has no consolidated
+    // cover count dated inside its filing window (CoverCountReplayVersion).
+    // Version 22: a European report's per-share figure filed with a scale of thousands or millions loses it once proven
+    // wrong and is withheld until then (PerShareScaleGate), and a decimal separator the declared format does not have
+    // is read as one. A text that fits its format in no single way gives no fact, and a European report's row an
+    // earlier read stored from it is withdrawn (UnreadableFigureGate). The replay is every European inline report: a
+    // stored figure does not tell whether its text fitted its format. A JSON report has no such text, so of those only
+    // the ones another report contradicts (PerShareScaleReplay).
+    // Version 23: a European report's per-share figure filed in pence or cents under a unit of pounds or euros is stored
+    // at a hundredth once two proofs agree. The replay is the European reports storing a hundred times what another one
+    // of the issuer states (PerShareScaleReplay).
+    public const int CurrentVersion = 23;
+
+    /// <summary>The version the reports holding the larger of two such figures were last re-read at.</summary>
+    public const int MinorUnitReplayVersion = 23;
+
+    /// <summary>
+    /// The version every European inline report, and the JSON ones <see cref="PerShareScaleReplay"/> picks, were last
+    /// re-read at.
+    /// </summary>
+    public const int PerShareScaleReplayVersion = 22;
+
+    /// <summary>The version the 10-Q/10-K filings without a stored cover-page share count were last re-read at.</summary>
+    public const int CoverCountReplayVersion = XbrlFilingRead.CoverCountVersion;
 
     /// <summary>The version the filings behind stored 12(b) rows with a split-truncated title were last re-read at.</summary>
     public const int SplitTitleReplayVersion = 20;
@@ -216,7 +244,7 @@ public class XbrlFactExtractionService
     /// so it is only revisited on a version bump, where the guard re-skips it
     /// before any content is loaded.
     /// </summary>
-    internal const long MaxParseableEnvelopeBytes = 50 * 1024 * 1024;
+    internal const long MaxParseableEnvelopeBytes = XbrlFilingRead.MaxParseableEnvelopeBytes;
 
     // Column limits the parsed values must fit (FinancialFact.Unit,
     // FinancialDimensionSetMember.Axis/Member). Facts that exceed them are skipped
@@ -243,6 +271,8 @@ public class XbrlFactExtractionService
     private readonly int _insertBatchSize;
     private readonly ILogger<XbrlFactExtractionService> _logger;
     private readonly BalanceSheetRefusalGate _refusalGate;
+    private readonly PerShareScaleGate _perShareScaleGate;
+    private readonly UnreadableFigureGate _unreadableFigureGate;
 
     public XbrlFactExtractionService(
         IServiceScopeFactory scopeFactory,
@@ -252,10 +282,18 @@ public class XbrlFactExtractionService
         ILogger<XbrlFactExtractionService> logger,
         FiscalCalendarEvidenceReader calendarReader = null,
         IOptions<FinancialFactsPersistenceOptions> persistenceOptions = null,
-        BalanceSheetRefusalGate refusalGate = null
+        BalanceSheetRefusalGate refusalGate = null,
+        PerShareScaleGate perShareScaleGate = null,
+        UnreadableFigureGate unreadableFigureGate = null
     )
     {
         _scopeFactory = scopeFactory;
+        _unreadableFigureGate =
+            unreadableFigureGate
+            ?? new UnreadableFigureGate(scopeFactory, NullLogger<UnreadableFigureGate>.Instance);
+        _perShareScaleGate =
+            perShareScaleGate
+            ?? new PerShareScaleGate(scopeFactory, NullLogger<PerShareScaleGate>.Instance);
         _refusalGate =
             refusalGate
             ?? new BalanceSheetRefusalGate(
@@ -327,6 +365,7 @@ public class XbrlFactExtractionService
         // Standalone (pre-inline) instances predate the 2019 cover-page
         // taxonomy, so only inline envelopes can carry 12(b) listings.
         List<ParsedXbrlFact> parsed;
+        List<UnreadableXbrlFigure> unreadable = [];
         if (document.XbrlType == XbrlType.StandaloneXbrl)
         {
             parsed = _standaloneParser.Parse(envelope);
@@ -348,12 +387,13 @@ public class XbrlFactExtractionService
         {
             if (document.DocumentType?.IsEsef() == true)
             {
-                parsed = EsefInlineXbrlParser.Parse(envelope);
+                var result = EsefInlineXbrlParser.ParseEnvelope(envelope);
+                (parsed, unreadable) = (result.Facts, result.UnreadableFigures);
             }
             else
             {
                 var result = _inlineParser.ParseEnvelope(envelope);
-                parsed = result.Facts;
+                (parsed, unreadable) = (result.Facts, result.UnreadableFigures);
                 // Before the numeric early-return: a filing whose numeric facts
                 // are all API-covered still states the 12(b) table.
                 await PersistCoverListings(
@@ -370,6 +410,10 @@ public class XbrlFactExtractionService
         {
             throw new InvalidOperationException("Unsupported captured XBRL representation.");
         }
+
+        LogUnreadableFigures(document, unreadable);
+        if (document.DocumentType?.IsEsef() == true)
+            await WithdrawUnreadable(document, unreadable, parsed, cancellationToken);
 
         List<ParsedXbrlFact> supersededPerShare = [];
         if (document.DocumentType?.IsEsef() == true)
@@ -398,7 +442,17 @@ public class XbrlFactExtractionService
                 CollapseToNaturalKey(periodicTotals, unanimousOnly: true),
                 cancellationToken
             );
-        var persistable = CollapseToNaturalKey(SelectPersistable(parsed, document, periodicFill));
+        var coverCounts = periodicTotals.Where(c => IsCoverShareCount(c.Taxonomy, c.Tag)).ToList();
+        if (
+            periodicFill
+            || coverCounts.Count > 0
+                && await CompanyFactsStatesCoverCount(document, cancellationToken)
+        )
+            coverCounts = [];
+        var persistable = CollapseToNaturalKey([
+            .. SelectPersistable(parsed, document, periodicFill),
+            .. coverCounts,
+        ]);
         if (persistable.Count == 0)
             return 0;
 
@@ -425,13 +479,15 @@ public class XbrlFactExtractionService
                 : await _calendarReader.Read(stock.Id, incomingAnnualPeriods, cancellationToken);
         var facts = new List<FinancialFact>();
         var consolidatedFills = new List<FinancialFact>();
+        var filedByFill = new Dictionary<FinancialFact, ParsedXbrlFact>();
         var dimensionsByKey = new Dictionary<string, List<ParsedXbrlDimension>>(
             StringComparer.Ordinal
         );
         var deferredCalendarFacts = 0;
         foreach (var candidate in persistable)
         {
-            if (calendar.RefusesCalendar(candidate.Fact.PeriodStart, candidate.Fact.PeriodEnd))
+            var (placedStart, placedEnd) = FiscalPlace(candidate, document, calendar);
+            if (calendar.RefusesCalendar(placedStart, placedEnd))
             {
                 deferredCalendarFacts++;
                 continue;
@@ -440,17 +496,30 @@ public class XbrlFactExtractionService
                 continue;
             var consolidatedFill =
                 candidate.Taxonomy != FactTaxonomy.Custom && candidate.DimensionsKey == "";
+            var domesticFill =
+                consolidatedFill && DomesticPeriodicForms.Contains(document.DocumentType);
             // The calendar-quarter guess mislabels every non-December filer; a domestic fill
             // states no fiscal period of its own, so an unresolved one is left to Company Facts.
-            if (
-                consolidatedFill
-                && periodicFill
-                && calendar.Resolve(candidate.Fact.PeriodStart, candidate.Fact.PeriodEnd) == null
-            )
+            if (domesticFill && calendar.Resolve(placedStart, placedEnd) == null)
                 continue;
-            var fact = BuildFact(document, stock, candidate, conceptId, calendar);
+            var fact = BuildFact(
+                document,
+                stock,
+                candidate,
+                conceptId,
+                ResolveFiscalIdentity(
+                    placedStart,
+                    placedEnd,
+                    stock.FiscalYearEndMonth,
+                    stock.FiscalYearEndDay,
+                    calendar
+                )
+            );
             if (consolidatedFill)
+            {
                 consolidatedFills.Add(fact);
+                filedByFill.Add(fact, candidate.Fact);
+            }
             else
                 facts.Add(fact);
             dimensionsByKey.TryAdd(candidate.DimensionsKey, candidate.Fact.Dimensions);
@@ -465,8 +534,19 @@ public class XbrlFactExtractionService
             consolidatedFills.Count > 0
                 ? await _refusalGate.Hold(stock.Id, cancellationToken)
                 : null;
-        if (consolidatedFills.Count > 0)
+        var hadFills = consolidatedFills.Count > 0;
+        var storedPerShare = hadFills
+            ? await _perShareScaleGate.StoredFigures(document, cancellationToken)
+            : null;
+        if (hadFills)
         {
+            consolidatedFills = await _perShareScaleGate.JudgeFills(
+                document,
+                parsed,
+                consolidatedFills.Select(fact => (fact, filedByFill[fact])).ToList(),
+                storedPerShare,
+                cancellationToken
+            );
             var verdict = await _refusalGate.JudgeFills(
                 stock.Id,
                 consolidatedFills,
@@ -487,12 +567,16 @@ public class XbrlFactExtractionService
             );
         }
 
+        if (hadFills)
+            await _perShareScaleGate.LiftProven(document, storedPerShare, cancellationToken);
+
         // The unit is part of the natural key, so the corrected rows land beside the ones an earlier read
         // stored under the filed currency; those go only once their replacement is stored.
         await RemoveSupersededPerShare(
             document,
             supersededPerShare,
-            facts.Concat(consolidatedFills),
+            // A withheld figure replaces its old row too: that row holds the same scaled value.
+            facts.Concat(filedByFill.Keys),
             conceptIds,
             cancellationToken
         );
@@ -500,20 +584,70 @@ public class XbrlFactExtractionService
         // Company Facts may have imported the accession while these fills were written; its
         // cleanup ran before they existed, so withdraw them here instead.
         var withdrawnFills = 0;
+        var coverConceptIds = conceptIds
+            .Where(concept => IsCoverShareCount(concept.Key.Item1, concept.Key.Item2))
+            .Select(concept => concept.Value)
+            .ToHashSet();
+        var filledCovers = consolidatedFills.Count(f =>
+            coverConceptIds.Contains(f.FinancialConceptId)
+        );
         if (
             periodicFill
-            && consolidatedFills.Count > 0
+            && consolidatedFills.Count > filledCovers
             && await HasCompanyFactsCoverage(document, cancellationToken)
         )
         {
-            await WithdrawPeriodicFills(document, cancellationToken);
-            withdrawnFills = consolidatedFills.Count;
+            await WithdrawPeriodicFills(document, coverCounts: false, cancellationToken);
+            withdrawnFills = consolidatedFills.Count - filledCovers;
+        }
+        if (filledCovers > 0 && await CompanyFactsStatesCoverCount(document, cancellationToken))
+        {
+            await WithdrawPeriodicFills(document, coverCounts: true, cancellationToken);
+            withdrawnFills += filledCovers;
         }
 
         var persistedCount = facts.Count + consolidatedFills.Count - withdrawnFills;
         if (deferredCalendarFacts > 0)
             throw new FiscalCalendarEvidencePendingException(persistedCount, deferredCalendarFacts);
         return persistedCount;
+    }
+
+    private void LogUnreadableFigures(
+        Document document,
+        IReadOnlyCollection<UnreadableXbrlFigure> unreadable
+    )
+    {
+        if (unreadable.Count == 0)
+            return;
+        _logger.LogWarning(
+            "Document {DocumentId} ({Accession}) states {Count} figure(s) whose text does not fit the declared number "
+                + "format; none was read. Formats and samples: {Samples}",
+            document.Id,
+            document.AccessionNumber,
+            unreadable.Count,
+            string.Join(
+                "; ",
+                unreadable
+                    .GroupBy(figure => figure.Fact.FiledFormat)
+                    .Select(format =>
+                        $"{format.Key} x{format.Count()}: \"{UnreadableFigureGate.Sample(format.First().Text)}\""
+                    )
+            )
+        );
+    }
+
+    private async Task WithdrawUnreadable(
+        Document document,
+        IReadOnlyCollection<UnreadableXbrlFigure> unreadable,
+        IReadOnlyCollection<ParsedXbrlFact> parsed,
+        CancellationToken cancellationToken
+    )
+    {
+        var figures = UnreadableFigureGate.Withdrawable(unreadable, parsed);
+        if (figures.Count == 0)
+            return;
+        await using var hold = await _refusalGate.Hold(document.EquityIssuerId, cancellationToken);
+        await _unreadableFigureGate.Withdraw(document, figures, cancellationToken);
     }
 
     /// <summary>
@@ -545,6 +679,37 @@ public class XbrlFactExtractionService
                 cancellationToken
             );
     }
+
+    /// <summary>
+    /// True when Company Facts has written the cover-page share count of the document's accession. It can carry the
+    /// filing's statements and omit that one figure.
+    /// </summary>
+    private async Task<bool> CompanyFactsStatesCoverCount(
+        Document document,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        return await ConsolidatedCoverCounts(dbContext.Set<FinancialFact>())
+            .AnyAsync(
+                f =>
+                    f.EquityIssuerId == document.EquityIssuerId
+                    && f.AccessionNumber == document.AccessionNumber
+                    && f.Source == FinancialFactSource.CompanyFacts,
+                cancellationToken
+            );
+    }
+
+    /// <summary>The stored cover-page share counts stated without a dimension, i.e. for the whole registrant.</summary>
+    internal static IQueryable<FinancialFact> ConsolidatedCoverCounts(
+        IQueryable<FinancialFact> facts
+    ) =>
+        facts.Where(f =>
+            f.DimensionsKey == ""
+            && f.FinancialConcept.Taxonomy == FactTaxonomy.Dei
+            && CoverShareCountTags.Contains(f.FinancialConcept.Tag)
+        );
 
     // The issuer's listing currencies are read only for a report that states a per-share figure in a
     // currency its money facts never use, which almost no report does.
@@ -645,7 +810,11 @@ public class XbrlFactExtractionService
         }
     }
 
-    private async Task WithdrawPeriodicFills(Document document, CancellationToken cancellationToken)
+    private async Task WithdrawPeriodicFills(
+        Document document,
+        bool coverCounts,
+        CancellationToken cancellationToken
+    )
     {
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
@@ -657,6 +826,10 @@ public class XbrlFactExtractionService
                 && f.DimensionsKey == ""
                 && f.Source == FinancialFactSource.FilingXbrl
                 && f.FinancialConcept.Taxonomy != FactTaxonomy.Custom
+                && (
+                    f.FinancialConcept.Taxonomy == FactTaxonomy.Dei
+                    && CoverShareCountTags.Contains(f.FinancialConcept.Tag)
+                ) == coverCounts
             )
             .ExecuteDeleteAsync(cancellationToken);
     }
@@ -737,7 +910,7 @@ public class XbrlFactExtractionService
         // Prefix spelling alone is not authority to create a standard financial fact.
         if (
             !Uri.TryCreate(fact.Namespace, UriKind.Absolute, out var conceptNamespace)
-            || conceptNamespace.Host != FinancialTaxonomyHost(fact.Taxonomy)
+            || conceptNamespace.Host != FinancialTaxonomyHost(fact, form)
         )
             return false;
 
@@ -776,13 +949,32 @@ public class XbrlFactExtractionService
             );
     }
 
-    private static string FinancialTaxonomyHost(string taxonomy) =>
-        taxonomy?.ToLowerInvariant() switch
+    // Of the SEC's cover-page taxonomy only the share count is a financial fact, and only a 10-Q/10-K cover states it
+    // beside statements in the same shares; a foreign annual report counts ordinary shares behind a listed receipt.
+    private static string FinancialTaxonomyHost(ParsedXbrlFact fact, DocumentType form) =>
+        fact.Taxonomy?.ToLowerInvariant() switch
         {
             "ifrs-full" => "xbrl.ifrs.org",
             "us-gaap" => "fasb.org",
+            "dei"
+                when DomesticPeriodicForms.Contains(form)
+                    && CoverShareCountTags.Contains(fact.Tag) => "xbrl.sec.gov",
             _ => null,
         };
+
+    /// <summary>The cover-page concepts <see cref="SharesOutstandingProvider"/> reads as the issuer's share count.</summary>
+    internal static readonly string[] CoverShareCountTags = FinancialConceptAliases.TryResolve(
+        "shares-outstanding",
+        out var shareCountConcepts
+    )
+        ? shareCountConcepts
+            .Where(concept => concept.Taxonomy == FactTaxonomy.Dei)
+            .Select(concept => concept.Tag)
+            .ToArray()
+        : [];
+
+    private static bool IsCoverShareCount(FactTaxonomy taxonomy, string tag) =>
+        taxonomy == FactTaxonomy.Dei && CoverShareCountTags.Contains(tag);
 
     /// <summary>
     /// Resolves a parsed fact's concept identity: standard-taxonomy prefixes
@@ -943,23 +1135,35 @@ public class XbrlFactExtractionService
         return (periodEnd.Year, period);
     }
 
+    // A cover page counts the shares as of a day after the period it reports. Where the calendar cannot place that day
+    // the count takes the report's own period, as Company Facts labels it.
+    private static (DateOnly Start, DateOnly End) FiscalPlace(
+        PersistableXbrlFact candidate,
+        Document document,
+        HistoricalFiscalCalendar calendar
+    )
+    {
+        var fact = candidate.Fact;
+        return
+            candidate.DimensionsKey == ""
+            && IsCoverShareCount(candidate.Taxonomy, candidate.Tag)
+            && (
+                calendar.RefusesCalendar(fact.PeriodStart, fact.PeriodEnd)
+                || calendar.Resolve(fact.PeriodStart, fact.PeriodEnd) == null
+            )
+            ? (document.ReportingForDate, document.ReportingForDate)
+            : (fact.PeriodStart, fact.PeriodEnd);
+    }
+
     private static FinancialFact BuildFact(
         Document document,
         EquityIssuer stock,
         PersistableXbrlFact candidate,
         Guid conceptId,
-        HistoricalFiscalCalendar calendar
+        (int Year, SecFiscalPeriod Period) fiscal
     )
     {
         var fact = candidate.Fact;
-        var (fiscalYear, fiscalPeriod) = ResolveFiscalIdentity(
-            fact.PeriodStart,
-            fact.PeriodEnd,
-            stock.FiscalYearEndMonth,
-            stock.FiscalYearEndDay,
-            calendar
-        );
-
         return new FinancialFact
         {
             EquityIssuerId = stock.Id,
@@ -971,8 +1175,8 @@ public class XbrlFactExtractionService
             PeriodEnd = fact.PeriodEnd,
             Value = fact.Value,
             Decimals = fact.Decimals,
-            FiscalYear = fiscalYear,
-            FiscalPeriod = fiscalPeriod,
+            FiscalYear = fiscal.Year,
+            FiscalPeriod = fiscal.Period,
             Form = document.DocumentType,
             FiledDate = document.ReportingDate,
             AccessionNumber = document.AccessionNumber,

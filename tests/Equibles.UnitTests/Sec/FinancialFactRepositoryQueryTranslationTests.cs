@@ -6,6 +6,7 @@ using Equibles.Media.Data;
 using Equibles.Sec.Data;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Microsoft.EntityFrameworkCore;
 
@@ -185,6 +186,79 @@ public class FinancialFactRepositoryQueryTranslationTests
             where.Should().Contain("CASE WHEN f.\"FinancialConceptId\" IN (");
             where.Should().Contain(" THEN f.\"Id\" NOT IN (");
         }
+    }
+
+    // Planning both checks costs a read more than reading, so a read of named lines carries only the checks that can
+    // withhold one of them. The full checks name DistributionCosts and the CASE, as pinned above.
+    [Theory]
+    [InlineData(FactTaxonomy.UsGaap, "Assets", false, false)]
+    [InlineData(FactTaxonomy.UsGaap, "CostOfRevenue", false, false)]
+    [InlineData(FactTaxonomy.IfrsFull, "CostOfSales", true, false)]
+    [InlineData(FactTaxonomy.UsGaap, "OperatingIncomeLoss", false, true)]
+    [InlineData(FactTaxonomy.IfrsFull, "ProfitLossFromOperatingActivities", false, true)]
+    public async Task GetConsolidated_OfANamedLine_CarriesOnlyTheChecksThatConcernIt(
+        FactTaxonomy taxonomy,
+        string tag,
+        bool costOfSales,
+        bool operatingIncome
+    )
+    {
+        var line = await Key(taxonomy, tag);
+        using var ctx = CreateContext();
+        var repository = new FinancialFactRepository(ctx);
+
+        foreach (
+            var sql in new[]
+            {
+                repository.GetConsolidatedByIssuerId(Stock.Id, [line]).ToQueryString(),
+                repository.GetConsolidatedByIssuerIds([Stock.Id], [line]).ToQueryString(),
+            }
+        )
+        {
+            var where = WhereClause(sql);
+            where.Should().Contain("f.\"FinancialConceptId\" = ANY (@lineIds)");
+            where.Contains("'DistributionCosts'").Should().Be(costOfSales);
+            where.Contains("CASE WHEN f.\"FinancialConceptId\" IN (").Should().Be(operatingIncome);
+            where
+                .Contains("SELECT")
+                .Should()
+                .Be(costOfSales || operatingIncome, "a line no check concerns reads one table");
+        }
+    }
+
+    // A caller whose lines are unknown must never lose a check.
+    [Fact]
+    public void GetConsolidated_WithoutALine_KeepsBothChecks()
+    {
+        using var ctx = CreateContext();
+        var repository = new FinancialFactRepository(ctx);
+
+        foreach (var lines in new ConceptKey[][] { null, [] })
+        {
+            var where = WhereClause(
+                repository.GetConsolidatedByIssuerId(Stock.Id, lines).ToQueryString()
+            );
+            where.Should().Contain("'DistributionCosts'");
+            where.Should().Contain("CASE WHEN f.\"FinancialConceptId\" IN (");
+        }
+    }
+
+    // Only a stored concept has a key.
+    private static async Task<ConceptKey> Key(FactTaxonomy taxonomy, string tag)
+    {
+        await using var db = new EquiblesFinancialDbContext(
+            new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
+                .UseInMemoryDatabase(Guid.NewGuid().ToString())
+                .Options,
+            new IModuleConfiguration[]
+            {
+                new CommonStocksModuleConfiguration(),
+                new FinancialFactsTestModuleConfiguration(),
+            }
+        );
+        db.Add(new FinancialConcept { Taxonomy = taxonomy, Tag = tag });
+        await db.SaveChangesAsync();
+        return (await new FinancialConceptRepository(db).Resolve([taxonomy], [tag])).Single();
     }
 
     // The predicate alone: the projection lists every column, stamp included.

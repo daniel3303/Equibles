@@ -1,10 +1,16 @@
+using System.Text.Json;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Mcp;
 using Equibles.Prices.Data.Models;
 using Equibles.Prices.Mcp.Tools;
 using Equibles.Prices.Repositories;
+using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
+using NSubstitute;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -269,6 +275,58 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
             .Contain("| XLON:BP | 2026-03-03 | 452.35 | — | — |");
     }
 
+    // Tokyo's judged closes carry the 52-week range over a split, never the day change. London's judgments were not
+    // checked against another source, so the same verdict changes nothing there.
+    [Theory]
+    [InlineData("6758", "XTKS", "JP", "JPY", "| 315.00 | 300.00 |", false)]
+    [InlineData("BP", "XLON", "GB", "GBP", "| 305.00\\* | 305.00\\* |", true)]
+    public async Task VenueSymbol_ClosesJudgedToRunThroughASplit_WidenTheRangeInACheckedMarketOnly(
+        string ticker,
+        string mic,
+        string country,
+        string currency,
+        string rangeCells,
+        bool splitLimited
+    )
+    {
+        var splitDate = new DateOnly(2026, 8, 4);
+        var issuer = SeedVenue(
+            ticker,
+            mic,
+            country,
+            "Venue company",
+            currency,
+            (new DateOnly(2025, 8, 12), 300m),
+            (splitDate.AddDays(-1), 315m),
+            (splitDate, 305m)
+        );
+        DbContext.Add(
+            new StockSplit
+            {
+                EquityIssuerId = issuer.Id,
+                EquityListingId = issuer.Presentation.Listing.Id,
+                PriceSeriesTicker = ticker,
+                EffectiveDate = splitDate,
+                Numerator = 5m,
+                Denominator = 1m,
+                Source = StockSplitSource.ChartFeed,
+                PriceHistoryEvidence = StockSplitPriceHistoryEvidence.Continuous,
+                PriceHistoryEvidenceFrom = new DateOnly(1900, 1, 1),
+                PriceHistoryEvidenceTo = splitDate,
+                PriceHistoryEvidenceTime = DateTime.UtcNow,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetLatestClosingPrices([$"{mic}:{ticker}"]);
+
+        result
+            .Should()
+            .Contain($"| {mic}:{ticker} | 2026-08-04 | 305.00 | — | — | 1,000 {rangeCells}")
+            .And.Contain("previous session falls before a recorded split");
+        result.Contains("latest recorded split").Should().Be(splitLimited);
+    }
+
     // A venue change spans one session only: an untraded session or a long gap leaves it blank.
     [Fact]
     public async Task VenueSymbol_ChangeNeverSpansAnUntradedSessionOrALongGap()
@@ -421,6 +479,131 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
                 "Note: XLON:ABCD is no longer listed on London Stock Exchange (XLON); its stored daily history is available from GetStockPrices."
             );
         latest.Should().NotContain("121.50");
+    }
+
+    // Called as a client calls it, the old symbol of a renumbered line reads the line that trades on and says so. The old
+    // line's bars are never joined to it, a range from before the replacement is not answered with the new line's gap, and
+    // the new symbol answers as it did before.
+    [Fact]
+    public async Task ReplacedVenueLine_ReadsTheSuccessorsOwnBarsAndSaysSo()
+    {
+        var issuer = SeedVenue(
+            "NEWS",
+            "XETR",
+            "DE",
+            "Renumbered AG",
+            "EUR",
+            (new DateOnly(2025, 3, 5), 131.25m)
+        );
+        var successor = issuer.Presentation.Listing;
+        successor.Security.Isin = "DE000A41YHG1";
+        var replaced = new EquityListing
+        {
+            Security = new EquitySecurity { Issuer = issuer, EquityIssuerId = issuer.Id },
+            Ticker = "OLDS",
+            MarketCountryCode = "DE",
+            MarketIdentifierCode = "XETR",
+            IdentityState = EquityIdentityState.Verified,
+            IdentitySourceUrl = "https://example.org/OLDS",
+            TradingCurrency = "EUR",
+            QuoteUnitMultiplier = 1m,
+            Active = false,
+        };
+        replaced.EquitySecurityId = replaced.Security.Id;
+        DbContext.Add(replaced);
+        DbContext.Add(
+            new EquityDailyStockPrice
+            {
+                Listing = replaced,
+                EquityListingId = replaced.Id,
+                Date = new DateOnly(2025, 3, 4),
+                Open = 121.5m,
+                High = 121.5m,
+                Low = 121.5m,
+                Close = 121.5m,
+                AdjustedClose = 121.5m,
+                Volume = 1_000,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        var before = await Call("XETR:NEWS", "2025-03-31");
+        (await Call("XETR:OLDS", "2025-03-31")).Should().Contain("not found");
+
+        DbContext.Add(
+            new EquityListingSuccession
+            {
+                MarketIdentifierCode = "XETR",
+                ReplacedIsin = "DE000A2YNT30",
+                Ticker = "OLDS",
+                EquityListingId = successor.Id,
+                SuccessorIsin = successor.Security.Isin,
+                EquityIssuerId = issuer.Id,
+                Evidence = EquityListingSuccessionEvidence.InstrumentRegister,
+                EvidenceSource = "test",
+                EffectiveOn = new DateOnly(2025, 3, 5),
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        (await Call("XETR:NEWS", "2025-03-31")).Should().Be(before);
+        foreach (var symbol in new[] { "XETR:OLDS", "olds.de" })
+        {
+            var old = await Call(symbol, "2025-03-31");
+            old.Should()
+                .StartWith(
+                    $"{symbol.ToUpperInvariant()} was replaced by XETR:NEWS on 2025-03-05, when its exchange gave the share a new ISIN."
+                );
+            old.Should().EndWith(before).And.Contain("131.25").And.NotContain("121.50");
+            (await Call(symbol, "2025-03-04"))
+                .Should()
+                .Contain("not found")
+                .And.Contain("XETR:NEWS on 2025-03-05")
+                .And.NotContain("131.25");
+        }
+        // A tool that writes is never moved to another symbol than the one it was given.
+        foreach (var (readOnly, reads) in new[] { (true, "XETR:NEWS"), (false, "XETR:OLDS") })
+        {
+            var echo = McpServerTool.Create(
+                (string ticker) => $"asked {ticker}",
+                new McpServerToolCreateOptions { ReadOnly = readOnly }
+            );
+            (await Call("XETR:OLDS", "2025-03-31", echo)).Should().EndWith($"asked {reads}");
+        }
+    }
+
+    // The tool with the decorator every registered tool gets.
+    private async Task<string> Call(string ticker, string endDate, McpServerTool inner = null)
+    {
+        var tool = new ReplacedListingTool(
+            inner
+                ?? McpServerTool.Create(
+                    typeof(StockPriceTools).GetMethod(nameof(StockPriceTools.GetStockPrices)),
+                    Sut()
+                ),
+            NullLogger<ReplacedListingTool>()
+        );
+        var arguments = new Dictionary<string, JsonElement>
+        {
+            ["ticker"] = JsonSerializer.SerializeToElement(ticker),
+            ["startDate"] = JsonSerializer.SerializeToElement("2025-03-01"),
+            ["endDate"] = JsonSerializer.SerializeToElement(endDate),
+        };
+        var request = new RequestContext<CallToolRequestParams>(
+            Substitute.For<McpServer>(),
+            new JsonRpcRequest { Method = RequestMethods.ToolsCall },
+            new CallToolRequestParams { Name = "GetStockPrices", Arguments = arguments }
+        )
+        {
+            Services = new ServiceCollection()
+                .AddSingleton(new EquityIssuerRepository(DbContext))
+                .BuildServiceProvider(),
+        };
+        var result = await tool.InvokeAsync(request);
+        arguments["ticker"]
+            .GetString()
+            .Should()
+            .Be(ticker, "what the caller sent is what is recorded");
+        return result.Content.OfType<TextContentBlock>().Single().Text;
     }
 
     // A bare ticker only one listing abroad uses (Xetra's SXR8) reads that listing, says so, and is not unknown.
