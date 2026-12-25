@@ -65,6 +65,17 @@ Built-in behavior:
 - Used when a dependency isn't ready yet (e.g. cold-start race where `CommonStock` hasn't been seeded).
 - The flag resets at the start of every cycle.
 
+### A cycle longer than the time between restarts
+
+A worker whose cycle has several parts passes them to `RunSteps(steps, stoppingToken)` as [`WorkerStep`](../../src/Equibles.Worker/Steps/WorkerStep.cs)s instead of calling them in a row. The [ledger](../../src/Equibles.Worker/Steps/WorkerStepLedger.cs) stores the round in the worker's `BackfillState` row, so a restart continues at the first declared step the round has not finished. A step that a release adds or moves therefore runs at its place in the open round, before the steps that read it.
+
+- Every round runs every step once, in the declared order. Each step decides for itself whether it has work.
+- `Requires` names the earlier steps whose finished output a step reads. When one of them did not finish in the same round, the step is left out of that round. Declare nothing for a step that only comes later.
+- Let a step's failure escape. It keeps its place and is tried three times, after one and five minutes; then it reaches the Errors page, the steps that do not read it still run, and the round closes as incomplete.
+- A step that works in pieces calls `SavePlace` after each stored piece and starts from `Place`; a piece must be safe to repeat. A long step without a place starts over at every restart and holds back the steps after it. `PlaceOutlivesRound` keeps the place for the next round.
+- The process that loaded the round last owns it. An older one finds its next write refused, stops the round and sleeps its `SleepInterval`.
+- `HoldingsScraperWorker` is the reference use.
+
 Subclass-specific extras (worth knowing because they show up in multiple workers):
 
 - `WaitForNextCycle(interval, stoppingToken)` — override hook to interrupt the sleep on an external signal.

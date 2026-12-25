@@ -10,6 +10,7 @@ using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.IntegrationTests.Worker;
 using Equibles.Messaging.Contracts.CommonStocks;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
@@ -189,6 +190,41 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
                 ("original", HoldingsImportFailureReason.PendingRecovery),
                 ("later", HoldingsImportFailureReason.StoredReplay),
             ]);
+    }
+
+    [Fact]
+    public async Task Scan_StoppedBeforeItsStepWasRecorded_QueuesFilingsAndReplayOnce()
+    {
+        await Seed();
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar.DownloadStream(Arg.Any<string>()).Returns(_ => Source("NEW"));
+        async Task<(List<HoldingsImportFailure>, List<ProcessedDataSet>)> Work()
+        {
+            await using var read = fixture.CreateDbContext();
+            return (
+                await read.Set<HoldingsImportFailure>().AsNoTracking().ToListAsync(),
+                await read.Set<ProcessedDataSet>().AsNoTracking().ToListAsync()
+            );
+        }
+        (List<HoldingsImportFailure> Filings, List<ProcessedDataSet> Markers) left = default;
+
+        await StoppedStep.RunTwice(
+            fixture,
+            async token =>
+            {
+                await using var db = fixture.CreateDbContext();
+                await Service(db, edgar).Scan(Floor, token);
+            },
+            async () => left = await Work()
+        );
+
+        left.Filings.Should().NotBeEmpty();
+        left.Markers.Should()
+            .Contain(row => row.FileName == ProcessedDataSet.RescanRealtimeReplayPendingFileName);
+        var (filings, markers) = await Work();
+        filings.Should().BeEquivalentTo(left.Filings);
+        markers.Should().BeEquivalentTo(left.Markers);
+        await edgar.Received(2).DownloadStream(Arg.Any<string>());
     }
 
     [Fact]
