@@ -18,7 +18,7 @@ public enum DelistedListingCusipSeedResult
 }
 
 [Service]
-public class EquityIdentityManager
+public partial class EquityIdentityManager
 {
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly IBus _bus;
@@ -34,13 +34,19 @@ public class EquityIdentityManager
     /// The stock row is locked before the listing row so company-sync reactivation and
     /// historical-identity finalization cannot interleave. The listing cutoff and request
     /// checkpoint are revalidated under those locks before any identity is written.
+    /// <paramref name="refuse"/> works as in <see cref="RecordListedTickerCusips"/>; a refused pair
+    /// is settled as ambiguous, so no later sweep offers it again.
     /// </summary>
     public async Task<DelistedListingCusipSeedResult> SeedDelistedListingCusip(
         Guid listingId,
         string cusip,
         DateOnly settlementDate,
         DateTime sweepStartedAt,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        Func<
+            IReadOnlyCollection<(string ListedTicker, string Cusip)>,
+            Task<IReadOnlySet<string>>
+        > refuse = null
     )
     {
         var normalizedCusip = cusip?.Trim().ToUpperInvariant();
@@ -158,6 +164,12 @@ public class EquityIdentityManager
                     UsEquityDirectory.MainLine(stock).Security.Cusip,
                     normalizedCusip,
                     StringComparison.OrdinalIgnoreCase
+                )
+            )
+            || (
+                refuse != null
+                && (await refuse([(listing.ListedTicker, normalizedCusip)])).Contains(
+                    normalizedCusip
                 )
             )
         )

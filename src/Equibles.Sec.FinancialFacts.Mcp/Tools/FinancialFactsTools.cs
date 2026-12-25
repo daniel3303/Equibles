@@ -411,6 +411,7 @@ public class FinancialFactsTools
                     conceptPriority,
                     hostNetIncome,
                     revenueTotals,
+                    filedFacts,
                     asOriginallyReported,
                     formFilter,
                     derived,
@@ -584,6 +585,7 @@ public class FinancialFactsTools
                             conceptPriority,
                             hostNetIncome,
                             revenueTotals,
+                            filedFacts,
                             false,
                             null,
                             new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
@@ -769,6 +771,7 @@ public class FinancialFactsTools
         IReadOnlyDictionary<Guid, int> conceptPriority,
         NetIncomeReading hostNetIncome,
         ComparableRevenueTotals revenueTotals,
+        List<FinancialFact> filedFacts,
         bool asOriginallyReported,
         DocumentType formFilter,
         HashSet<FinancialFact> derived,
@@ -797,6 +800,7 @@ public class FinancialFactsTools
                     FinancialConceptAliases.Canonical(concept)
                 ),
                 revenueTotals,
+                filedFacts,
                 derived,
                 asFirstFiled,
                 FinancialConceptAliases.Canonical(concept) == "operating-cash-flow"
@@ -931,6 +935,7 @@ public class FinancialFactsTools
         IReadOnlyDictionary<Guid, int> conceptPriority,
         bool nonNegative,
         ComparableRevenueTotals revenueTotals,
+        List<FinancialFact> filedFacts,
         HashSet<FinancialFact> derived,
         bool asFirstFiled,
         bool operatingCashFlow
@@ -960,7 +965,9 @@ public class FinancialFactsTools
             nonNegative,
             withQuarters,
             revenueTotals,
-            asFirstFiled
+            asFirstFiled,
+            // The figures another one stands for still show that a year was restated.
+            removed: revenueTotals.RemovedFrom(filedFacts)
         );
         derived.UnionWith(withFourth.Where(f => !shown.Contains(f)));
         return withFourth;

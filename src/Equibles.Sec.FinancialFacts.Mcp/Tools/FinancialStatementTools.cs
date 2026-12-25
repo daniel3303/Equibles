@@ -495,6 +495,18 @@ public class FinancialStatementTools
                 [stock.Id]
             )
             : RevenueTotals.None;
+        // The figures another one stands for still show that a year was restated.
+        var revenueConceptIds = statementLines
+            .Where(line => BankTopLine.IsRevenue(line.Concepts))
+            .SelectMany(line => line.Concepts)
+            .Select(c => conceptIdByKey.GetValueOrDefault((c.Taxonomy, c.Tag)))
+            .Where(id => id != Guid.Empty)
+            .ToHashSet();
+        List<FinancialFact> RemovedFrom(IEnumerable<FinancialFact> flows) =>
+            revenueTotals.RemovedFrom(
+                flows.Where(f => revenueConceptIds.Contains(f.FinancialConceptId)).ToList()
+            );
+        var removedRevenue = RemovedFrom(facts);
         facts = revenueTotals.Read(facts);
         // A foreign filer's owners' profit tagged with the opposite sign reads the sign its filing
         // proves, before a quarter is derived from it (OwnersProfitSign).
@@ -556,20 +568,12 @@ public class FinancialStatementTools
             if (deriveFourthQuarter)
             {
                 HashSet<Guid> asFirstFiledConceptIds =
-                    _asFirstFiledRevenueOptIn == null
-                        ? []
-                        : statementLines
-                            .Where(line => BankTopLine.IsRevenue(line.Concepts))
-                            .SelectMany(line => line.Concepts)
-                            .Select(c => conceptIdByKey.GetValueOrDefault((c.Taxonomy, c.Tag)))
-                            .Where(id => id != Guid.Empty)
-                            .ToHashSet();
+                    _asFirstFiledRevenueOptIn == null ? [] : revenueConceptIds;
+                var priorYear = await FlowsStamped(knownFacts, stock, selectedYear - 1, conceptIds);
                 facts = StatementFourthQuarter.Append(
                     facts,
                     allEvidence,
-                    revenueTotals.Read(
-                        await FlowsStamped(knownFacts, stock, selectedYear - 1, conceptIds)
-                    ),
+                    revenueTotals.Read(priorYear),
                     statementLines,
                     conceptIdByKey,
                     rejectNegativeConceptIds,
@@ -583,7 +587,8 @@ public class FinancialStatementTools
                             selectedYear + 1,
                             asFirstFiledConceptIds
                         ),
-                    refusedRevenue
+                    refusedRevenue,
+                    [.. removedRevenue, .. RemovedFrom(priorYear)]
                 );
             }
         }

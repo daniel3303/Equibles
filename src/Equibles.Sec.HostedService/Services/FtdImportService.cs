@@ -883,8 +883,7 @@ public class FtdImportService
             recorded += await stockManager.RecordListedTickerCusips(
                 stock,
                 candidates,
-                refuse: pairs =>
-                    RefuseReusedSymbolPairs(dbContext, stock.Id, pairs, cancellationToken),
+                refuse: pairs => RefusePairsOfOthers(dbContext, stock.Id, pairs, cancellationToken),
                 heldElsewhere: pairs => WarnHeldElsewhere(stock, pairs)
             );
         }
@@ -907,6 +906,51 @@ public class FtdImportService
                 stock.Name,
                 pair.HeldBy
             );
+    }
+
+    // The pairs that belong to someone else: an earlier user of a fund's symbol, and another security's
+    // number already judged not to be this company's, which a withdrawal takes away. Runs under the
+    // CUSIP identity lock.
+    private async Task<IReadOnlySet<string>> RefusePairsOfOthers(
+        EquiblesFinancialDbContext dbContext,
+        Guid issuerId,
+        IReadOnlyCollection<(string ListedTicker, string Cusip)> pairs,
+        CancellationToken cancellationToken
+    )
+    {
+        var refused = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        refused.UnionWith(
+            await RefuseWithdrawnPairs(dbContext, issuerId, pairs, cancellationToken)
+        );
+        refused.UnionWith(
+            await RefuseReusedSymbolPairs(dbContext, issuerId, pairs, cancellationToken)
+        );
+        return refused;
+    }
+
+    private static async Task<IReadOnlySet<string>> RefuseWithdrawnPairs(
+        EquiblesFinancialDbContext dbContext,
+        Guid issuerId,
+        IReadOnlyCollection<(string ListedTicker, string Cusip)> pairs,
+        CancellationToken cancellationToken
+    )
+    {
+        var cusips = pairs.Select(pair => pair.Cusip.ToUpperInvariant()).ToList();
+        var judged = await WithdrawnCusips
+            .Proven(dbContext)
+            .Where(verdict => verdict.EquityIssuerId == issuerId && cusips.Contains(verdict.Cusip))
+            .Select(verdict => new { verdict.ListedTicker, verdict.Cusip })
+            .ToListAsync(cancellationToken);
+        return pairs
+            .Where(pair =>
+                judged.Any(verdict =>
+                    string.Equals(verdict.Cusip, pair.Cusip, StringComparison.OrdinalIgnoreCase)
+                    && TickerNormalizer.ArchiveSymbol(verdict.ListedTicker)
+                        == TickerNormalizer.ArchiveSymbol(pair.ListedTicker)
+                )
+            )
+            .Select(pair => pair.Cusip)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     // The archive goes back years before a fund listed under its symbol, so a read of it offers the
@@ -1223,6 +1267,17 @@ public class FtdImportService
         using var scope = _scopeFactory.CreateScope();
         EquityIdentityManager stockManager =
             scope.ServiceProvider.GetRequiredService<EquityIdentityManager>();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var listingIds = latestByListing.Keys.ToList();
+        var owners = await dbContext
+            .Set<EquityListingRetirementEvidence>()
+            .Where(listing => listingIds.Contains(listing.Id))
+            .Select(listing => new { listing.Id, listing.EquityIssuerId })
+            .ToDictionaryAsync(
+                listing => listing.Id,
+                listing => listing.EquityIssuerId,
+                cancellationToken
+            );
         var seeded = 0;
         foreach (var candidate in latestByListing.OrderBy(candidate => candidate.Key))
         {
@@ -1231,7 +1286,14 @@ public class FtdImportService
                 candidate.Value.Cusip,
                 candidate.Value.SettlementDate,
                 sweepStartedAt,
-                cancellationToken
+                cancellationToken,
+                pairs =>
+                    RefuseWithdrawnPairs(
+                        dbContext,
+                        owners.GetValueOrDefault(candidate.Key),
+                        pairs,
+                        cancellationToken
+                    )
             );
             if (result == DelistedListingCusipSeedResult.ClaimedByAnotherStock)
             {
