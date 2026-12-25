@@ -990,7 +990,7 @@ public class EsefReportImportServiceTests
     public async Task Import_JsonWithoutNotes_StoresItsVisualReportText()
     {
         var harness = await Harness.Create(Issuer("FR"), jsonReport: JsonReport());
-        harness.Handler.OverstatedContentLength = 60_000_000;
+        harness.Handler.OverstatedContentLength = 200_000_000;
         harness.Handler.OverstatedPaths.Add(LatestFrenchReport);
         await harness.Service.Import(CancellationToken.None);
         harness.Saved.Should().BeEmpty();

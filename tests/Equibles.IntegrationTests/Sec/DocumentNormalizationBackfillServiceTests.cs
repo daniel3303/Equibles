@@ -1132,11 +1132,15 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
         _company.LegalEntityIdentifier = "969500N6BAT2PU986341";
         document.ReportingForDate = new DateOnly(2026, 4, 30);
         document.ReportingDate = new DateOnly(2026, 8, 31);
+        // Each word placed by its own class, id and style, as these reports print them: past the
+        // conversion limit too, so the text is written by the streaming reader.
+        const string word =
+            "<span class=\"t v0 s1 m0 x0 h1 y1\" id=\"id_aaaaaaaaaaaaaaaaaaaa\" style=\"left:87px;bottom:166px;transform:matrix(0.25,0,0,0.25,0,0)\"></span>";
         var layout = new StringBuilder(
             "<p>Printed paragraph</p><p style=\"display: none\">Not printed</p><div>"
         );
         while (layout.Length <= EsefReportEnvelope.MaximumEnvelopeBytes)
-            layout.Append("<span class=\"").Append('a', 200).Append("\"></span>");
+            layout.Append(word);
         var annual = System.IO.File.ReadAllText(
             Path.Combine(AppContext.BaseDirectory, "TestAssets/Esef/dila-tff-2026.xhtml")
         );
