@@ -37,18 +37,16 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
         await SaveAsync();
         var repository = new FinancialFactRepository(DbContext);
 
-        var single = await Incomes(repository.GetConsolidatedByIssuerId(seed.Issuer.Id));
-        var batch = await Incomes(repository.GetConsolidatedByIssuerIds([seed.Issuer.Id]));
+        var incomes = await Incomes(seed.Issuer);
         var withheld = await repository.GetWithheldConsolidatedIds(seed.Issuer.Id).ToListAsync();
 
-        var expected = new[]
-        {
-            (Vici2019, 2018, 757_954_000m),
-            (Vici2020, 2018, 757_954_000m),
-            (Vici2020, 2019, 842_499_000m),
-        };
-        single.Should().BeEquivalentTo(expected);
-        batch.Should().BeEquivalentTo(expected);
+        incomes
+            .Should()
+            .BeEquivalentTo([
+                (Vici2019, 2018, 757_954_000m),
+                (Vici2020, 2018, 757_954_000m),
+                (Vici2020, 2019, 842_499_000m),
+            ]);
         withheld.Should().HaveCount(3);
         // The segment cut leaves with its refused total for a reader that loads every dimension.
         var everything = await repository.GetByIssuerId(seed.Issuer.Id).ToListAsync();
@@ -75,9 +73,7 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
         );
         await SaveAsync();
 
-        var incomes = await Incomes(
-            new FinancialFactRepository(DbContext).GetConsolidatedByIssuerId(seed.Issuer.Id)
-        );
+        var incomes = await Incomes(seed.Issuer);
 
         incomes.Should().ContainSingle();
     }
@@ -92,9 +88,7 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
         seed.Year("andx-10k", 2018, revenue: 1_200, operatingCosts: 170, income: 190);
         await SaveAsync();
 
-        var incomes = await Incomes(
-            new FinancialFactRepository(DbContext).GetConsolidatedByIssuerId(seed.Issuer.Id)
-        );
+        var incomes = await Incomes(seed.Issuer);
 
         incomes.Should().HaveCount(2);
     }
@@ -109,11 +103,31 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
         seed.Year("no-revenue-10k", 2021, revenue: null, operatingExpenses: 9_868, income: 9_868);
         await SaveAsync();
 
-        var incomes = await Incomes(
-            new FinancialFactRepository(DbContext).GetConsolidatedByIssuerId(seed.Issuer.Id)
-        );
+        var incomes = await Incomes(seed.Issuer);
 
         incomes.Should().HaveCount(2);
+    }
+
+    // The issuer's operating incomes. The reads of one issuer and of several agree, and so do those that name only this
+    // line: they return none of the totals that prove a figure wrong, yet are judged by them.
+    private async Task<List<(string, int, decimal)>> Incomes(EquityIssuer issuer)
+    {
+        var facts = new FinancialFactRepository(DbContext);
+        var line = await new FinancialConceptRepository(DbContext).Resolve(
+            [FactTaxonomy.UsGaap],
+            ["OperatingIncomeLoss"]
+        );
+        var incomes = await Incomes(facts.GetConsolidatedByIssuerId(issuer.Id));
+        foreach (
+            var read in new[]
+            {
+                facts.GetConsolidatedByIssuerIds([issuer.Id]),
+                facts.GetConsolidatedByIssuerId(issuer.Id, line),
+                facts.GetConsolidatedByIssuerIds([issuer.Id], line),
+            }
+        )
+            (await Incomes(read)).Should().BeEquivalentTo(incomes);
+        return incomes;
     }
 
     private static async Task<List<(string, int, decimal)>> Incomes(IQueryable<FinancialFact> facts)

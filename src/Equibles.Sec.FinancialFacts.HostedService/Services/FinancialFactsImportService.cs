@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.Data.Extensions;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
@@ -255,11 +256,7 @@ public class FinancialFactsImportService
             && syncStatus.CalendarEvidenceFingerprint == calendar.Fingerprint
             && lastSeen.HasValue
             && lastSeen.Value >= maxFiled
-            && !await HasSupersededFilingFills(
-                stock,
-                parsed.Select(p => p.Accession).Distinct().ToList(),
-                cancellationToken
-            )
+            && !await HasSupersededFilingFills(stock, parsed, cancellationToken)
         )
         {
             // Nothing filed since the last successful sync — record the check
@@ -418,6 +415,8 @@ public class FinancialFactsImportService
     // ownership percentages (#3575/#2503). Takes the more-recently-filed of the single-class
     // consolidated fact (#3575) and the summed per-class facts (#2503), so a dual-class issuer
     // whose classless series ended years ago is not frozen on a stale consolidated value (#5158).
+    // No-ops when neither is on record or the value is unchanged. An unproven count clears the stored one with its cap:
+    // the number that stood before would pass for the company's current count.
     // On a co-registrant's titled common line, no proven count means the inherited pair must clear too.
     private async Task UpdateSharesOutstanding(
         EquityIssuer stock,
@@ -425,7 +424,9 @@ public class FinancialFactsImportService
         CancellationToken cancellationToken
     )
     {
-        if (stock.Presentation?.Listing is not { MarketCountryCode: "US", Active: true })
+        // A company whose home listing stands in for its silent US line still files here, and its cover
+        // page counts the ordinary share that listing trades.
+        if (UsEquityDirectory.MainLine(stock) is not { MarketCountryCode: "US", Active: true })
             return;
         // A registered non-common line cannot take the cover count, even when the issuer files alone.
         var registration = stock.Presentation.Listing.Security.RegistrationType;
@@ -437,7 +438,13 @@ public class FinancialFactsImportService
         using var scope = _scopeFactory.CreateScope();
         var sharesProvider = scope.ServiceProvider.GetRequiredService<ISharesOutstandingProvider>();
         var shares = await sharesProvider.GetCurrentSharesOutstanding(stock, cancellationToken);
-        if (shares == null && !coRegistrant)
+        var unproven =
+            shares == null
+                ? (
+                    await sharesProvider.GetCurrentSharesEvidence(stock, cancellationToken)
+                )?.Unproven
+                : null;
+        if (shares == null && unproven == null && !coRegistrant)
             return;
 
         EquityIssuerRepository stockRepository =
@@ -451,16 +458,24 @@ public class FinancialFactsImportService
         var security = tracked.Presentation.Listing.Security;
         if (security.HasNoShareCount(tracked))
             return;
-        if (shares == null)
+        if (shares == null && (unproven == null || tracked.FilesAsCoRegistrant == true))
         {
             if (
                 tracked.FilesAsCoRegistrant == true
                 && (security.SharesOutstanding != 0 || security.MarketCapitalization != 0)
             )
             {
+                var inherited = security.SharesOutstanding;
                 security.SharesOutstanding = 0;
                 security.MarketCapitalization = 0;
                 await stockRepository.SaveChanges();
+                await sharesProvider.LogNewCorrection(
+                    _logger,
+                    stock,
+                    inherited,
+                    0,
+                    cancellationToken
+                );
             }
             return;
         }
@@ -485,7 +500,7 @@ public class FinancialFactsImportService
         if (ListedSecurityClassifier.IsAmericanDepositary(security.RegistrationTitle))
             return;
 
-        if (security.SharesOutstanding == shares.Value)
+        if (security.SharesOutstanding == (shares ?? 0))
             return;
 
         // The FPI guard above can't see a DOMESTIC filer whose US listing is still an ADS (a
@@ -503,7 +518,10 @@ public class FinancialFactsImportService
         // base confirms it plausible.
         if (
             tracked.FilesAsCoRegistrant != true
-            && ShareBasisPlausibility.IsUnitMismatch(shares.Value, security.SharesOutstanding)
+            && ShareBasisPlausibility.IsUnitMismatch(
+                shares ?? (long)unproven.CoverShares,
+                security.SharesOutstanding
+            )
             && ShareBasisPlausibility.ImpliesPlausibleSharePrice(
                 security.MarketCapitalization,
                 security.SharesOutstanding
@@ -513,9 +531,17 @@ public class FinancialFactsImportService
 
         // Never leave a new share count paired with a market cap computed on the old share count;
         // withhold the inconsistent cap until restatement prices the new count on a valid close.
-        security.SharesOutstanding = shares.Value;
+        var stored = security.SharesOutstanding;
+        security.SharesOutstanding = shares ?? 0;
         security.MarketCapitalization = 0;
         await stockRepository.SaveChanges();
+        await sharesProvider.LogNewCorrection(
+            _logger,
+            stock,
+            stored,
+            shares ?? 0,
+            cancellationToken
+        );
     }
 
     private async Task PersistFacts(
@@ -572,11 +598,7 @@ public class FinancialFactsImportService
                 _insertBatchSize,
                 items => FlushFacts(items, cancellationToken)
             );
-            await DeleteSupersededFilingFills(
-                stock,
-                parsed.Select(p => p.Accession).Distinct().ToList(),
-                cancellationToken
-            );
+            await DeleteSupersededFilingFills(stock, parsed, cancellationToken);
         }
 
         _logger.LogInformation(
@@ -1014,24 +1036,32 @@ public class FinancialFactsImportService
 
     private async Task<bool> HasSupersededFilingFills(
         EquityIssuer stock,
-        List<string> emittedAccessions,
+        List<ParsedFact> emitted,
         CancellationToken cancellationToken
     )
     {
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        return await PeriodicFilingFills(dbContext, stock, emittedAccessions)
-            .AnyAsync(cancellationToken);
+        return await PeriodicFilingFills(dbContext, stock, emitted).AnyAsync(cancellationToken);
     }
 
     // The consolidated 10-Q/10-K filing-XBRL fills of the issuer on accessions Company Facts
-    // emits. The form list mirrors XbrlFactExtractionService.DomesticPeriodicForms.
+    // emits, and a cover-page share count only where it emits that count: it can carry a filing and
+    // omit its count. The form list mirrors XbrlFactExtractionService.DomesticPeriodicForms.
     private static IQueryable<FinancialFact> PeriodicFilingFills(
         EquiblesFinancialDbContext dbContext,
         EquityIssuer stock,
-        List<string> emittedAccessions
-    ) =>
-        dbContext
+        List<ParsedFact> emitted
+    )
+    {
+        var emittedAccessions = emitted.Select(p => p.Accession).Distinct().ToList();
+        var coverTags = XbrlFactExtractionService.CoverShareCountTags;
+        var emittedCoverAccessions = emitted
+            .Where(p => p.Taxonomy == FactTaxonomy.Dei && coverTags.Contains(p.Tag))
+            .Select(p => p.Accession)
+            .Distinct()
+            .ToList();
+        return dbContext
             .Set<FinancialFact>()
             .Where(f =>
                 f.EquityIssuerId == stock.Id
@@ -1045,21 +1075,28 @@ public class FinancialFactsImportService
                     || f.Form == DocumentType.TenKa
                 )
                 && emittedAccessions.Contains(f.AccessionNumber)
+                && (
+                    f.FinancialConcept.Taxonomy != FactTaxonomy.Dei
+                    || !coverTags.Contains(f.FinancialConcept.Tag)
+                    || emittedCoverAccessions.Contains(f.AccessionNumber)
+                )
             );
+    }
 
     // A 10-Q/10-K consolidated fill stands in for Company Facts only until the API carries its
     // accession. The upsert above re-stamped every fill the API re-emitted, so a fill still on an
-    // emitted accession is one the API does not state, and goes. Extension concepts and dimensional
-    // rows never reach the API, and foreign-form fills keep filling what it omits.
+    // emitted accession is one the API does not state, and goes; a cover-page share count goes only
+    // when the API states that filing's count. Extension concepts and dimensional rows never reach
+    // the API, and foreign-form fills keep filling what it omits.
     private async Task DeleteSupersededFilingFills(
         EquityIssuer stock,
-        List<string> emittedAccessions,
+        List<ParsedFact> emitted,
         CancellationToken cancellationToken
     )
     {
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        var deleted = await PeriodicFilingFills(dbContext, stock, emittedAccessions)
+        var deleted = await PeriodicFilingFills(dbContext, stock, emitted)
             .ExecuteDeleteAsync(cancellationToken);
         if (deleted > 0)
             _logger.LogInformation(

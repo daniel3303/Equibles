@@ -273,6 +273,49 @@ public class ShortInterestImportServiceOverTheCounterTests : ParadeDbMcpTestBase
         row.CurrentShortPosition.Should().Be(299_296);
     }
 
+    [Theory]
+    [InlineData(true, "TESTA")]
+    [InlineData(false, "TESTB")]
+    public async Task Import_CorrectionLeavesMarkedOrDifferentlyFiledRowsIntact(
+        bool marked,
+        string filedTicker
+    )
+    {
+        var us = Us("TESTX");
+        var line = OverTheCounter("TESTA");
+        var recent = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-14);
+        await Save();
+        Store(us, "TESTX", recent);
+        Store(line, filedTicker, recent);
+        await DbContext.SaveChangesAsync();
+        var original = await DbContext
+            .Set<ShortInterest>()
+            .SingleAsync(row => row.EquityListingId == line);
+        original.CurrentShortPosition = 15;
+        if (marked)
+            original.OtcExtensionId = Guid.NewGuid();
+        var marker = original.OtcExtensionId;
+        await Save();
+        var client = Stored();
+        client
+            .GetShortInterest(recent)
+            .Returns([Record("TESTX", 5, "NMS"), Record("TESTA", 30, "OTC")]);
+
+        await Import(client);
+
+        await client.Received(1).GetShortInterest(recent);
+        await using var verify = Fixture.CreateDbContext();
+        var after = await verify
+            .Set<ShortInterest>()
+            .SingleAsync(row => row.EquityListingId == line);
+        after.ListedTicker.Should().Be(filedTicker);
+        after.CurrentShortPosition.Should().Be(15);
+        after.OtcExtensionId.Should().Be(marker);
+        (await verify.Set<ShortInterest>().SingleAsync(row => row.EquityListingId == us))
+            .CurrentShortPosition.Should()
+            .Be(5);
+    }
+
     [Fact]
     public async Task Import_FilteredToALine_TracksThatLineAlone()
     {

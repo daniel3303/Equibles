@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.CorporateActions.Repositories;
@@ -97,7 +98,7 @@ public class StockCombinedQuarterService
 
     /// <summary>The day a company that no longer trades left its US listing; null while it trades.</summary>
     public static DateOnly? UsDelistingDate(EquityIssuer stock) =>
-        stock.Presentation?.Listing
+        UsEquityDirectory.MainLine(stock)
             is { MarketCountryCode: "US", Active: false, DelistedOn: { } on }
             ? on
             : null;
@@ -188,7 +189,7 @@ public class StockCombinedQuarterService
         if (asFiled == null || combined == null)
         {
             throw new InvalidOperationException(
-                $"Combined holdings activity is unavailable for {stock.Presentation.Listing.Ticker} on {anchor.ReportDate:yyyy-MM-dd}."
+                $"Combined holdings activity is unavailable for {UsEquityDirectory.MainLine(stock).Ticker} on {anchor.ReportDate:yyyy-MM-dd}."
             );
         }
 
@@ -200,14 +201,14 @@ public class StockCombinedQuarterService
             combined.ListingShares,
             listing => listing.CurrentShares,
             anchor.ReportDate,
-            stock.Presentation.Listing.Ticker,
+            UsEquityDirectory.MainLine(stock).Ticker,
             splits
         );
         var previousShares = MarketActivityShareRestater.RestateListingTotal(
             combined.ListingShares,
             listing => listing.PreviousShares,
             previousReportDate,
-            stock.Presentation.Listing.Ticker,
+            UsEquityDirectory.MainLine(stock).Ticker,
             splits
         );
 

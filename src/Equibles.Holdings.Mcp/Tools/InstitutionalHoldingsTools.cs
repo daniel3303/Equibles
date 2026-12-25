@@ -102,6 +102,7 @@ public class InstitutionalHoldingsTools
     private readonly MarketActivityShareRestater _marketActivityShareRestater;
     private readonly InstitutionPortfolioSummaryProvider _summaryProvider;
     private readonly HolderMixReader _holderMixReader;
+    private readonly QuarterFilersReader _quarterFilers;
     private readonly FundOwnershipReader _fundOwnershipReader;
     private readonly McpToolRunner _runner;
 
@@ -142,10 +143,12 @@ public class InstitutionalHoldingsTools
         HolderBeneficialOwnershipReader holderBeneficialOwnershipReader = null,
         IInstitutionLinkBuilder institutionLinkBuilder = null,
         IRetiredTickerSource retiredTickers = null,
-        FundSeriesRepository fundSeriesRepository = null
+        FundSeriesRepository fundSeriesRepository = null,
+        QuarterFilersReader quarterFilers = null
     )
     {
         _fundSeriesRepository = fundSeriesRepository;
+        _quarterFilers = quarterFilers ?? new QuarterFilersReader(holdingRepository);
         _retiredTickers = retiredTickers;
         _strategyStatements = strategyStatements?.FirstOrDefault();
         _holderSignalsReader = holderSignalsReader;
@@ -262,7 +265,7 @@ public class InstitutionalHoldingsTools
             // primary stock but would merge sibling ETF series, so ETFs stay exact/as-filed.
             var isPrimaryListing = string.Equals(
                 listedTicker,
-                stock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(stock).Ticker,
                 StringComparison.OrdinalIgnoreCase
             );
             var anchor =
@@ -311,13 +314,13 @@ public class InstitutionalHoldingsTools
                 .ToListAsync();
             foreach (var holding in holdings)
             {
-                var listing = holding.ListedTicker ?? stock.Presentation.Listing.Ticker;
+                var listing = holding.ListedTicker ?? UsEquityDirectory.MainLine(stock).Ticker;
                 holding.Shares = SplitAdjustment.AdjustShareCount(
                     holding.Shares,
                     holding.ReportDate,
                     ShareCountSplitScope.ForListedSeries(
                         splits,
-                        stock.Presentation.Listing.Ticker,
+                        UsEquityDirectory.MainLine(stock).Ticker,
                         listing
                     )
                 );
@@ -591,7 +594,7 @@ public class InstitutionalHoldingsTools
 
     private static string DelistedNote(EquityIssuer stock, DateOnly targetDate) =>
         StockCombinedQuarterService.UsDelistingDate(stock) is { } on
-            ? $"Note: {stock.Presentation.Listing.Ticker} was delisted on {FormatDate(on)}; showing "
+            ? $"Note: {UsEquityDirectory.MainLine(stock).Ticker} was delisted on {FormatDate(on)}; showing "
                 + $"{FormatDate(targetDate)}{(targetDate <= on ? ", its last 13F quarter before the delisting" : "")}. "
                 + "Pass reportDate to read another quarter."
             : null;
@@ -860,7 +863,7 @@ public class InstitutionalHoldingsTools
 
             var isPrimaryListing = string.Equals(
                 listedTicker,
-                stock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(stock).Ticker,
                 StringComparison.OrdinalIgnoreCase
             );
             var anchor =
@@ -877,7 +880,7 @@ public class InstitutionalHoldingsTools
                 if (combined == null)
                 {
                     throw new InvalidOperationException(
-                        $"Combined holdings activity is unavailable for {stock.Presentation.Listing.Ticker} on {anchor.ReportDate:yyyy-MM-dd}."
+                        $"Combined holdings activity is unavailable for {UsEquityDirectory.MainLine(stock).Ticker} on {anchor.ReportDate:yyyy-MM-dd}."
                     );
                 }
 
@@ -902,7 +905,8 @@ public class InstitutionalHoldingsTools
                 selected.Select(row => row.ReportDate).ToList(),
                 splits,
                 exactListingScope ? listedTicker : null,
-                anchor is { IsCombined: true } ? anchor.ReportDate : null
+                anchor is { IsCombined: true } ? anchor.ReportDate : null,
+                readFilers: _quarterFilers.Read
             );
             var withheld = await HoldingsComparisonCoverage.WithheldFilersByQuarter(
                 _holdingRepository,
@@ -1515,7 +1519,7 @@ public class InstitutionalHoldingsTools
                                     h.Id,
                                     h.EquityIssuerId,
                                     listedTicker,
-                                    h.Issuer?.Presentation?.Listing?.Ticker,
+                                    UsEquityDirectory.MainLine(h.Issuer)?.Ticker,
                                     PortfolioRowName(h, seriesNames),
                                     h.OptionType,
                                     h.ShareType,
@@ -1555,7 +1559,7 @@ public class InstitutionalHoldingsTools
     }
 
     private static string ListedTickerOf(InstitutionalHolding holding) =>
-        holding.ListedTicker ?? holding.Issuer?.Presentation?.Listing?.Ticker;
+        holding.ListedTicker ?? UsEquityDirectory.MainLine(holding.Issuer)?.Ticker;
 
     private static string PortfolioRowName(
         InstitutionalHolding holding,
@@ -1649,7 +1653,7 @@ public class InstitutionalHoldingsTools
                     targetDate,
                     ShareCountSplitScope.ForListedSeries(
                         SplitsFor(splitsByStock, h.EquityIssuerId),
-                        h.Issuer?.Presentation?.Listing?.Ticker,
+                        UsEquityDirectory.MainLine(h.Issuer)?.Ticker,
                         listedTicker
                     )
                 );
@@ -2050,7 +2054,8 @@ public class InstitutionalHoldingsTools
                     _holdingRepository,
                     activity,
                     targetDate,
-                    previousDate.Value
+                    previousDate.Value,
+                    readFilers: _quarterFilers.Read
                 )
                 : null;
 
@@ -2066,8 +2071,8 @@ public class InstitutionalHoldingsTools
                     asOf,
                     ShareCountSplitScope.ForListedSeries(
                         splits,
-                        stock.Presentation.Listing.Ticker,
-                        listedTicker ?? stock.Presentation.Listing.Ticker
+                        UsEquityDirectory.MainLine(stock).Ticker,
+                        listedTicker ?? UsEquityDirectory.MainLine(stock).Ticker
                     )
                 );
             long AdjustShares(long shares, DateOnly asOf, string listedTicker) =>
@@ -3091,7 +3096,7 @@ public class InstitutionalHoldingsTools
             targetDate == latest
                 ? null
                 : $"Note: the newest measured quarter is {FormatDate(latest)}.",
-            "Note: measured once the quarter's filing window closes, from each filer's own 13F; shares outstanding is the cover-page count dated on or before the quarter end, and a multi-class or foreign issuer, a count more than two quarters old or one below the 13F shares held shows no percentage."
+            "Note: measured once the quarter's filing window closes, from each filer's own 13F; shares outstanding is the issuer's reported count of common shares dated on or before the quarter end, and a multi-class or foreign issuer, a count more than two quarters old or one below the 13F shares held shows no percentage."
         );
         return notes == null ? result.ToString() : $"{result}\n{notes}";
     }
@@ -4866,7 +4871,7 @@ public class InstitutionalHoldingsTools
     )
     {
         stocks.TryGetValue(stockId, out EquityIssuer s);
-        return (s?.Presentation?.Listing?.Ticker ?? "—", s?.Name ?? "Unknown");
+        return (UsEquityDirectory.MainLine(s)?.Ticker ?? "—", s?.Name ?? "Unknown");
     }
 
     // Raw dollar values rendered in $millions with an explicit leading +/- sign.

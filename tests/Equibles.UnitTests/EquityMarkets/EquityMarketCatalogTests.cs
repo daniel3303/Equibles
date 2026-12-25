@@ -142,6 +142,29 @@ public class EquityMarketCatalogTests
         sundayMarket.IsRegularTradingDay(date).Should().Be(sundayToThursday);
     }
 
+    [Theory]
+    [InlineData("2021-12-26", true)]
+    [InlineData("2021-12-31", false)]
+    [InlineData("2022-01-02", false)]
+    [InlineData("2022-01-07", true)]
+    public void IsRegularTradingDay_UsesTheWeekThatAppliedOnTheDate(string date, bool expected)
+    {
+        var staged = EquityMarketCatalog.ByMarketIdentifierCode("XDFM");
+        var market = staged with
+        {
+            RegularTradingWeek = EquityTradingWeek.SundayToThursday,
+            RegularTradingWeekChanges =
+            [
+                new EquityTradingWeekChange(
+                    new DateOnly(2022, 1, 1),
+                    EquityTradingWeek.MondayToFriday
+                ),
+            ],
+        };
+
+        market.IsRegularTradingDay(DateOnly.Parse(date)).Should().Be(expected);
+    }
+
     [Fact]
     public void VenueCodes_PlaceEveryHomeVenueInExactlyOneMarketAndFileXetraBySegment()
     {

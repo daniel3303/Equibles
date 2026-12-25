@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Models.Taxonomies;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Configuration;
 using Equibles.CorporateActions.Data.Models;
+using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
 using Equibles.Errors.Data.Models;
 using Equibles.Errors.Repositories;
@@ -68,6 +69,7 @@ public class HolderIntelligenceRefreshServiceTests : IAsyncLifetime
         services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<FinancialFactRepository>();
         services.AddScoped<FinancialConceptRepository>();
+        services.AddScoped<StockSplitRepository>();
         services.AddScoped<SharesOutstandingAsOfReader>();
         services.AddScoped<ProcessedDataSetRepository>();
         services.AddScoped<FundScoreRepository>();
@@ -1964,7 +1966,8 @@ public class HolderIntelligenceRefreshServiceTests : IAsyncLifetime
             Options.Create(new HolderBenchmarkOptions()),
             new SharesOutstandingAsOfReader(
                 new FinancialFactRepository(dbContext),
-                new FinancialConceptRepository(dbContext)
+                new FinancialConceptRepository(dbContext),
+                new StockSplitRepository(dbContext)
             ),
             new FundScoreRepository(dbContext),
             new FundScoringStatus(new WorkerCycleRepository(dbContext)),
