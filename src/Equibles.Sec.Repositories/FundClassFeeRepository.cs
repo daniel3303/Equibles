@@ -17,11 +17,9 @@ public class FundClassFeeRepository : BaseRepository<FundClassFee>
     {
         var dated =
             from fee in GetAll()
-            where
-                classIds.Contains(fee.ClassId)
-                && fee.FilingDate <= asOf
-                && (fee.ProspectusDate == null || fee.ProspectusDate <= asOf)
-                && (fee.EffectiveDate == null || fee.EffectiveDate <= asOf)
+            where classIds.Contains(fee.ClassId) && fee.FilingDate <= asOf
+            where fee.ProspectusDate == null || fee.ProspectusDate <= asOf
+            where fee.EffectiveDate == null || fee.EffectiveDate <= asOf
             let prospectusOrFiling = fee.ProspectusDate ?? fee.FilingDate
             let baseDate = prospectusOrFiling > fee.FilingDate ? prospectusOrFiling : fee.FilingDate
             let effectiveOrBase = fee.EffectiveDate ?? baseDate
@@ -32,27 +30,29 @@ public class FundClassFeeRepository : BaseRepository<FundClassFee>
                 ActiveFrom = effectiveOrBase > baseDate ? effectiveOrBase : baseDate,
             };
         return dated
+            .Where(row => row.Fee.SetAside == null)
             .Where(row =>
-                row.Fee.SetAside == null
-                && !dated.Any(later =>
-                    later.Fee.ClassId == row.Fee.ClassId
-                    && (
+                !dated
+                    .Where(later => later.Fee.ClassId == row.Fee.ClassId)
+                    .Any(later =>
                         later.ProspectusOrFiling > row.ProspectusOrFiling
                         || later.ProspectusOrFiling == row.ProspectusOrFiling
-                            && (
-                                later.Fee.FilingDate > row.Fee.FilingDate
-                                || later.Fee.FilingDate == row.Fee.FilingDate
-                                    && (
-                                        later.ActiveFrom > row.ActiveFrom
-                                        || later.ActiveFrom == row.ActiveFrom
-                                            && string.Compare(
-                                                later.Fee.AccessionNumber,
-                                                row.Fee.AccessionNumber
-                                            ) > 0
-                                    )
-                            )
+                            && later.Fee.FilingDate > row.Fee.FilingDate
                     )
-                )
+            )
+            .Where(row =>
+                !dated
+                    .Where(later =>
+                        later.Fee.ClassId == row.Fee.ClassId
+                        && later.ProspectusOrFiling == row.ProspectusOrFiling
+                        && later.Fee.FilingDate == row.Fee.FilingDate
+                    )
+                    .Any(later =>
+                        later.ActiveFrom > row.ActiveFrom
+                        || later.ActiveFrom == row.ActiveFrom
+                            && string.Compare(later.Fee.AccessionNumber, row.Fee.AccessionNumber)
+                                > 0
+                    )
             )
             .Select(row => row.Fee);
     }

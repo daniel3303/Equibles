@@ -15,7 +15,7 @@ internal sealed class ProspectusDataSetTable : IDisposable
     private readonly Dictionary<string, int> _columns = new(StringComparer.OrdinalIgnoreCase);
     private readonly int _columnCount;
 
-    private ProspectusDataSetTable(string name, StreamReader reader)
+    private ProspectusDataSetTable(string name, StreamReader reader, string[] requiredColumns)
     {
         _name = name;
         _reader = reader;
@@ -23,6 +23,11 @@ internal sealed class ProspectusDataSetTable : IDisposable
         _columnCount = names.Length;
         for (var index = 0; index < names.Length; index++)
             _columns.TryAdd(names[index].Trim(), index);
+        var missing = requiredColumns.Where(column => !_columns.ContainsKey(column)).ToList();
+        if (missing.Count > 0)
+            throw new InvalidDataException(
+                $"Prospectus data set table {name} lacks column(s) {string.Join(", ", missing)}."
+            );
     }
 
     /// <summary>Opens a table and fails when a column it needs is missing, so a format change is loud.</summary>
@@ -36,14 +41,21 @@ internal sealed class ProspectusDataSetTable : IDisposable
             archive.Entries.FirstOrDefault(entry =>
                 entry.Name.Equals(name + ".tsv", StringComparison.OrdinalIgnoreCase)
             ) ?? throw new InvalidDataException($"The prospectus data set has no {name} table.");
-        var table = new ProspectusDataSetTable(name, new StreamReader(entry.Open(), Encoding.UTF8));
-        var missing = requiredColumns.Where(column => !table._columns.ContainsKey(column)).ToList();
-        if (missing.Count == 0)
-            return table;
-        table.Dispose();
-        throw new InvalidDataException(
-            $"Prospectus data set table {name} lacks column(s) {string.Join(", ", missing)}."
-        );
+        var stream = entry.Open();
+        StreamReader reader = null;
+        try
+        {
+            reader = new StreamReader(stream, Encoding.UTF8);
+            return new ProspectusDataSetTable(name, reader, requiredColumns);
+        }
+        catch
+        {
+            if (reader != null)
+                reader.Dispose();
+            else
+                stream.Dispose();
+            throw;
+        }
     }
 
     internal IEnumerable<string[]> Rows()

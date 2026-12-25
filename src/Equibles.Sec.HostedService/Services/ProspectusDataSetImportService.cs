@@ -139,14 +139,24 @@ public class ProspectusDataSetImportService
                 .ToDictionaryAsync(row => row.FileName, cancellationToken);
         }
 
-        return inWindow.FirstOrDefault(link =>
-            !attempted.Contains(link.FileName)
-            && (
-                !ledger.TryGetValue(link.FileName, out var row)
-                || row.ParserVersion < ParserVersion
-                    && (row.LastFailureAt == null || row.LastFailureAt < now - FailureRetryDelay)
-            )
-        );
+        var retryBefore = now - FailureRetryDelay;
+        return inWindow.FirstOrDefault(link => IsDue(link, attempted, ledger, retryBefore));
+    }
+
+    private static bool IsDue(
+        ProspectusDataSetLink link,
+        HashSet<string> attempted,
+        Dictionary<string, ProspectusDataSetImport> ledger,
+        DateTime retryBefore
+    )
+    {
+        if (attempted.Contains(link.FileName))
+            return false;
+        if (!ledger.TryGetValue(link.FileName, out var row))
+            return true;
+        if (row.ParserVersion >= ParserVersion)
+            return false;
+        return row.LastFailureAt == null || row.LastFailureAt < retryBefore;
     }
 
     private async Task RecordFailure(
@@ -248,10 +258,10 @@ public class ProspectusDataSetImportService
                         row.FileName != link.FileName
                         && row.ParserVersion >= ParserVersion
                         && row.UnattributedCount > 0
-                        && (
-                            row.PeriodEnd > link.PeriodEnd
-                            || row.PeriodEnd == link.PeriodEnd && row.PeriodStart < link.PeriodStart
-                        )
+                    )
+                    .Where(row =>
+                        row.PeriodEnd > link.PeriodEnd
+                        || row.PeriodEnd == link.PeriodEnd && row.PeriodStart < link.PeriodStart
                     )
                     .ExecuteUpdateAsync(
                         setters => setters.SetProperty(row => row.ParserVersion, 0),
@@ -354,7 +364,13 @@ public class ProspectusDataSetImportService
                 File.Delete(tempPath);
             }
             catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
-            { }
+            {
+                _logger.LogDebug(
+                    cleanup,
+                    "Could not delete temporary prospectus archive {Path}",
+                    tempPath
+                );
+            }
         }
     }
 
@@ -437,19 +453,22 @@ public class ProspectusDataSetImportService
                 ActiveFrom = effectiveOrBase > baseDate ? effectiveOrBase : baseDate,
             };
         var conflictingIds = await comparable
+            .Where(row => classIds.Contains(row.Fee.ClassId))
             .Where(row =>
-                classIds.Contains(row.Fee.ClassId)
-                && comparable.Any(other =>
-                    other.Fee.Id != row.Fee.Id
-                    && other.Fee.ClassId == row.Fee.ClassId
-                    && other.Fee.FilingDate == row.Fee.FilingDate
-                    && other.Fee.ProspectusDate == row.Fee.ProspectusDate
-                    && other.ActiveFrom <= row.ActiveFrom
-                    && (
+                comparable
+                    .Where(other =>
+                        other.Fee.Id != row.Fee.Id
+                        && other.Fee.ClassId == row.Fee.ClassId
+                        && other.ActiveFrom <= row.ActiveFrom
+                    )
+                    .Where(other =>
+                        other.Fee.FilingDate == row.Fee.FilingDate
+                        && other.Fee.ProspectusDate == row.Fee.ProspectusDate
+                    )
+                    .Any(other =>
                         other.Fee.TotalExpenses != row.Fee.TotalExpenses
                         || other.Fee.NetExpenses != row.Fee.NetExpenses
                     )
-                )
             )
             .Select(row => row.Fee.Id)
             .ToListAsync(cancellationToken);

@@ -72,9 +72,8 @@ public static partial class ProspectusDataSetParser
         var tables = ReadFeeTables(archive, filings);
         ReadDates(archive, filings);
 
-        foreach (var table in tables.Values)
+        foreach (var fee in tables.Values.Select(table => ToFee(table, header, recorded)))
         {
-            var fee = ToFee(table, header, recorded);
             if (fee == null)
                 data.UnattributedCount++;
             else

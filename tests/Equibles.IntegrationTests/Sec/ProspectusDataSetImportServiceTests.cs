@@ -34,11 +34,12 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
     private readonly ISecEdgarClient _edgar = Substitute.For<ISecEdgarClient>();
     private readonly TimeProvider _time = Substitute.For<TimeProvider>();
     private readonly List<string> _catalog = [];
+    private DateTimeOffset _now = new(2026, 12, 23, 12, 0, 0, TimeSpan.Zero);
 
     public ProspectusDataSetImportServiceTests(ParadeDbFixture fixture)
     {
         _fixture = fixture;
-        _time.GetUtcNow().Returns(new DateTimeOffset(2026, 12, 23, 12, 0, 0, TimeSpan.Zero));
+        _time.GetUtcNow().Returns(_ => _now);
         _edgar
             .DownloadStream(ProspectusDataSetCatalog.PageUrl)
             .Returns(_ =>
@@ -257,13 +258,15 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
     [Fact]
     public async Task ImportPending_AMissingArchive_WaitsADay_WithoutBlockingTheNext()
     {
-        List("2026-10_rr1.zip", Archive("2026-10"));
-        List("2026-11_rr1.zip", Archive("2026-11"));
+        _catalog.Add("2026-10_rr1.zip");
         _edgar
             .DownloadStream(Folder + "2026-10_rr1.zip")
-            .Returns<Stream>(_ =>
-                throw new HttpRequestException("gone", null, HttpStatusCode.NotFound)
+            .Returns(_ =>
+                Task.FromException<Stream>(
+                    new HttpRequestException("gone", null, HttpStatusCode.NotFound)
+                )
             );
+        List("2026-11_rr1.zip", Archive("2026-11"));
 
         await Sut().ImportPending(2, CancellationToken.None);
         await Sut().ImportPending(2, CancellationToken.None);
@@ -290,22 +293,25 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
                 .Replace("\t0.0091\t", "\t0.0125\t")
                 .Replace("\t-0.0135\t", "\t-0.0101\t");
 
-        List("2025q3_rr1.zip", Archive("2025q4", EarlierQuarterProof));
-        List("2025q4_rr1.zip", Archive("2025q4"));
+        var q3Unavailable = true;
+        var q3 = Archive("2025q4", EarlierQuarterProof);
+        _catalog.Add("2025q3_rr1.zip");
         _edgar
             .DownloadStream(Folder + "2025q3_rr1.zip")
-            .Returns<Stream>(_ =>
-                throw new HttpRequestException("unavailable", null, HttpStatusCode.NotFound)
+            .Returns(_ =>
+                q3Unavailable
+                    ? Task.FromException<Stream>(
+                        new HttpRequestException("unavailable", null, HttpStatusCode.NotFound)
+                    )
+                    : Task.FromResult<Stream>(new MemoryStream(q3))
             );
+        List("2025q4_rr1.zip", Archive("2025q4"));
 
         await Sut().ImportPending(2, CancellationToken.None);
         (await Newest("C000212343", Today)).Should().BeNull();
 
-        _time.GetUtcNow().Returns(new DateTimeOffset(2026, 12, 24, 13, 0, 0, TimeSpan.Zero));
-        var q3 = Archive("2025q4", EarlierQuarterProof);
-        _edgar
-            .DownloadStream(Folder + "2025q3_rr1.zip")
-            .Returns(_ => Task.FromResult<Stream>(new MemoryStream(q3)));
+        _now = new DateTimeOffset(2026, 12, 24, 13, 0, 0, TimeSpan.Zero);
+        q3Unavailable = false;
 
         (await Sut().ImportPending(2, CancellationToken.None)).Should().BeFalse();
 
