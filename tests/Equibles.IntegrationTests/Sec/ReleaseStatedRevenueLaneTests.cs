@@ -101,11 +101,45 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
             );
     }
 
-    // The 2025 report goes back to the first figure, so both tools work the quarter out without the option.
+    // One tag states the year alike throughout, so the tool works the quarter out without the option too. The
+    // other tag's year moved in the 2025 report and moved back in the 2026 one.
     [Theory]
     [InlineData(318_660, 228_465, "$90,195,000", true)]
     [InlineData(56_454, 40_086, "$16,368,000", false)]
-    public async Task AQuarterShownAtTheSameFigureWithoutTheOption_IsOnlyLabelledUnlessTheReleaseContradictsIt(
+    public async Task GetFinancialFact_TheQuarterIsShownAtTheSameFigureAnyway_OnlyAContradictingReleaseTakesItAway(
+        int year,
+        int threeQuarters,
+        string quarter,
+        bool staysOnceLookedUp
+    )
+    {
+        var stock = await SeedRestatedYear(year, threeQuarters, _sales);
+        AddYear(stock, 2023, year, new(2026, 3, 13));
+        AddQuarters(stock, threeQuarters, _sales);
+        AddYear(stock, 2023, year, new(2024, 3, 4), _sales);
+        AddYear(stock, 2023, year, new(2026, 3, 13), _sales);
+        await SeedRelease(stock, YearEndReleases.XponentialRevenue);
+        (await Facts(false).GetFinancialFact("XPOF", "revenue"))
+            .Should()
+            .Contain($"{quarter} (derived)");
+
+        (await Facts(true).GetFinancialFact("XPOF", "revenue"))
+            .Should()
+            .Contain($"{quarter} (derived, as first filed)");
+
+        (await LookUp(stock)).Should().Be(1);
+        (await Facts(true).GetFinancialFact("XPOF", "revenue"))
+            .Contains(quarter)
+            .Should()
+            .Be(staysOnceLookedUp);
+    }
+
+    // Omnicell's fiscal 2016: its first revenue tag is restated and its second one, which the statement falls
+    // back on, still states the year as first filed.
+    [Theory]
+    [InlineData(318_660, 228_465, "$90,195,000", true)]
+    [InlineData(56_454, 40_086, "$16,368,000", false)]
+    public async Task GetFinancialStatement_TheQuarterIsShownAtTheSameFigureAnyway_OnlyAContradictingReleaseTakesItAway(
         int year,
         int threeQuarters,
         string quarter,
@@ -113,50 +147,27 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
     )
     {
         var stock = await SeedRestatedYear(year, threeQuarters);
-        AddYear(stock, 2023, year, new(2026, 3, 13));
-        AddYear(stock, 2025, year, new(2026, 3, 13));
+        AddQuarters(stock, threeQuarters, _sales);
+        AddYear(stock, 2023, year, new(2024, 3, 4), _sales);
         await SeedRelease(stock, YearEndReleases.XponentialRevenue);
-        (await Facts(false).GetFinancialFact("XPOF", "revenue"))
-            .Should()
-            .Contain($"{quarter} (derived)");
         (await Statement(false)).Should().Contain($"{quarter} | USD | Derived quarter |");
 
-        (await Facts(true).GetFinancialFact("XPOF", "revenue"))
-            .Should()
-            .Contain($"{quarter} (derived, as first filed)");
         (await Statement(true)).Should().Contain($"{quarter} | USD | Derived quarter (as first");
 
         (await LookUp(stock)).Should().Be(1);
-
-        (await Facts(true).GetFinancialFact("XPOF", "revenue"))
-            .Contains(quarter)
-            .Should()
-            .Be(staysOnceLookedUp);
         (await Statement(true)).Contains(quarter).Should().Be(staysOnceLookedUp);
     }
 
-    // Omnicell's fiscal 2016: its first revenue tag is restated and its second one, which the statement falls
-    // back on, still states the year as first filed.
-    [Theory]
-    [InlineData(228_465, true)]
-    [InlineData(228_565, false)]
-    public async Task GetFinancialStatement_AnotherTagStatesTheYearAsFirstFiled_KeepsOnlyItsFigure(
-        int otherTagsThreeQuarters,
-        bool stays
-    )
+    [Fact]
+    public async Task GetFinancialStatement_AnotherTagShowsAnotherFigure_TheUncheckedQuarterIsBlank()
     {
         var stock = await SeedRestatedYear(318_660, 228_465);
-        AddQuarters(stock, otherTagsThreeQuarters, _sales);
+        AddQuarters(stock, 228_565, _sales);
         AddYear(stock, 2023, 318_660, new(2024, 3, 4), _sales);
         await DbContext.SaveChangesAsync();
-        (await Statement(false))
-            .Should()
-            .Contain($"${318_660 - otherTagsThreeQuarters:N0},000 | USD | Derived quarter |");
+        (await Statement(false)).Should().Contain("$90,095,000 | USD | Derived quarter |");
 
-        var statement = await Statement(true);
-
-        statement.Contains("$90,195,000 | USD | Derived quarter (as first").Should().Be(stays);
-        statement.Contains("| Revenue |").Should().Be(stays);
+        (await Statement(true)).Should().NotContain("| Revenue |");
     }
 
     [Fact]
@@ -288,7 +299,11 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
         ).GetFinancialStatement("XPOF", "income", 2023, "Q4");
 
     // The 2024 report lowers 2023 by 1M. The quarters, in thousands, are as filed.
-    private async Task<EquityIssuer> SeedRestatedYear(int year, int threeQuarters)
+    private async Task<EquityIssuer> SeedRestatedYear(
+        int year,
+        int threeQuarters,
+        FinancialConcept restatedUnder = null
+    )
     {
         var stock = EquityIssuerSeed.Create(
             Id: Guid.NewGuid(),
@@ -299,8 +314,8 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
         DbContext.Set<EquityIssuer>().Add(stock);
         AddQuarters(stock, threeQuarters);
         AddYear(stock, 2023, year, new(2024, 3, 4));
-        AddYear(stock, 2023, year - 1_000m, new(2025, 3, 14));
-        AddYear(stock, 2024, year, new(2025, 3, 14));
+        AddYear(stock, 2023, year - 1_000m, new(2025, 3, 14), restatedUnder);
+        AddYear(stock, 2024, year, new(2025, 3, 14), restatedUnder);
         await DbContext.SaveChangesAsync();
         return stock;
     }
