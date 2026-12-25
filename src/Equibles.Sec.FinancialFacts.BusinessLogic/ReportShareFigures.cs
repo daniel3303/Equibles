@@ -24,6 +24,10 @@ internal sealed class ReportShareFigures
         "TreasuryStockNumberOfSharesHeld",
     ];
 
+    // Where a report cuts its own shares, or the outstanding ones, by the group company that holds them.
+    private const string LegalEntityAxis = "dei:LegalEntityAxis";
+    private const string OwnerAxis = "srt:OwnershipAxis";
+
     private static readonly string[] BasicAverages =
     [
         "WeightedAverageNumberOfSharesOutstandingBasic",
@@ -93,6 +97,16 @@ internal sealed class ReportShareFigures
     public decimal? HeldByTheCompany(string shareClass = AllClasses) =>
         OnSheet(OwnShares, shareClass);
 
+    /// <summary>The blocks of the company's shares that its report states a company of the group to hold.</summary>
+    public IReadOnlyCollection<decimal> GroupHeldBlocks =>
+        Stated(OwnShares)
+            .Where(figure => IsCutOnlyBy(figure, LegalEntityAxis))
+            .Concat(Stated([Outstanding]).Where(figure => IsCutOnlyBy(figure, OwnerAxis)))
+            .Where(figure => figure.PeriodEnd == SheetDate && figure.Value > 0)
+            .Select(figure => figure.Value)
+            .Distinct()
+            .ToList();
+
     /// <summary>The basic average of the shortest period of about a quarter or more that ends on the sheet's day.</summary>
     public decimal? BasicAverage(string shareClass = AllClasses)
     {
@@ -141,6 +155,9 @@ internal sealed class ReportShareFigures
         Stated(tags)
             .Where(figure => counts?.Invoke(figure) != false)
             .Max(figure => (DateOnly?)figure.PeriodEnd);
+
+    private static bool IsCutOnlyBy(ReportFigure figure, string axis) =>
+        figure.Pairs is [var pair] && pair.Axis == axis;
 
     // All classes, the one class a figure is stated for, or null where it is cut any other way.
     private static string ClassOf(ReportFigure figure) =>

@@ -45,6 +45,12 @@ internal sealed class RecordedShareReport
     public RecordedShareReport Own(decimal shares, string shareClass = null) =>
         OnSheet("TreasuryStockCommonShares", shares, OnClass(shareClass));
 
+    public RecordedShareReport HeldBy(string groupCompany, decimal shares) =>
+        OnSheet("TreasuryStockCommonShares", shares, [("dei:LegalEntityAxis", groupCompany)]);
+
+    public RecordedShareReport OwnedBy(string holder, decimal shares) =>
+        OnSheet("CommonStockSharesOutstanding", shares, [("srt:OwnershipAxis", holder)]);
+
     public RecordedShareReport Average(decimal shares, string shareClass = null) =>
         Add(
             "WeightedAverageNumberOfSharesOutstandingBasic",

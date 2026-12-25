@@ -5,6 +5,9 @@ public enum ShareCountCorrectionReason
 {
     /// <summary>The cover page repeats the issued shares, so it counts the company's own shares too.</summary>
     OwnShares = 1,
+
+    /// <summary>The cover page counts the shares that a company of the group holds.</summary>
+    GroupHeldShares,
 }
 
 /// <summary>

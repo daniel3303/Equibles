@@ -9,7 +9,7 @@ internal static class OutsideOwnersShareCount
 {
     private delegate ShareCountCorrection Proof(ShareReportHistory history, decimal count);
 
-    private static readonly Proof[] Proofs = [CountsOwnShares];
+    private static readonly Proof[] Proofs = [CountsOwnShares, CountsGroupHeldShares];
 
     // Below this share of the count nothing is corrected: grants and sales between the sheet and the cover move as much.
     private const decimal SmallestShare = 0.01m;
@@ -187,6 +187,81 @@ internal static class OutsideOwnersShareCount
         bool SheetCallsIssuedOutstanding,
         bool IsAtIssued
     );
+
+    // ---- Shares held inside the group -------------------------------------------------------------------------------
+
+    private const decimal SmallestBlock = 0.02m;
+
+    // How far a block may lie from the gap it explains: grants and sales between the sheet and the cover.
+    private const decimal LowestBlock = 0.9m;
+    private const decimal HighestBlock = 1.1m;
+
+    // A block stated in the last annual report still stands while the gap of every later report repeats it.
+    private const decimal RepeatedBlockTolerance = 0.01m;
+
+    private const decimal AverageTolerance = 0.25m;
+
+    // A company of the group can hold shares of its parent. The cover page counts them and the balance sheet, which
+    // consolidates that company, does not, so the block the report states is the gap between the two.
+    // A subsidiary that files the same report as a co-registrant stores the same figures, and nothing here tells it
+    // from the parent whose cover page this is: it must not get the parent's corrected count as its own.
+    private static ShareCountCorrection CountsGroupHeldShares(
+        ShareReportHistory history,
+        decimal count
+    )
+    {
+        var current = history.Current;
+        if (
+            history.NewestStating(report => report.GroupHeldBlocks.Count > 0) is not { } source
+            || GapToSheet(history, current) is not { } gap
+            || current.BasicAverage() is not { } average
+        )
+            return null;
+        bool Explains(decimal shares, decimal distance) =>
+            distance != 0 && shares / distance is >= LowestBlock and <= HighestBlock;
+
+        var blocks = source.GroupHeldBlocks.Where(shares => Explains(shares, gap)).ToList();
+        if (
+            blocks is not [var block]
+            || block < SmallestBlock * count
+            || Math.Abs(average - (count - block)) > AverageTolerance * block
+        )
+            return null;
+        var isRepeated =
+            source == current
+                ? history.Previous is { } previous
+                    && GapToSheet(history, previous) is { } before
+                    && Explains(block, before)
+                : history
+                    .Since(source)
+                    .Select(report => GapToSheet(history, report))
+                    .OfType<decimal>()
+                    .All(known => Math.Abs(known - block) <= RepeatedBlockTolerance * block);
+        return isRepeated
+            ? new ShareCountCorrection(
+                ShareCountCorrectionReason.GroupHeldShares,
+                count,
+                block,
+                count - block,
+                BasicAverage: average
+            )
+            : null;
+    }
+
+    // What the cover page of a report counts beyond its balance sheet, or null where either is not stated.
+    private static decimal? GapToSheet(ShareReportHistory history, ReportShareFigures report)
+    {
+        var cover = history.CoverOf(report);
+        if (cover.Count == 0)
+            return null;
+        var stated = report.OutstandingShares() ?? report.IssuedShares();
+        if (stated == null)
+        {
+            var classes = cover.Keys.Select(report.OutstandingShares).ToList();
+            stated = classes.Contains(null) ? null : classes.Sum();
+        }
+        return Total(cover) - stated;
+    }
 
     private static decimal Total(IReadOnlyDictionary<string, decimal> cover) => cover.Values.Sum();
 }

@@ -221,6 +221,100 @@ public class OutsideOwnersShareCountTests
             .Should()
             .BeNull();
 
+    [Fact]
+    public void Of_ReportStatesTheBlockASubsidiaryHolds_TakesItOff() =>
+        // Astrana Health: a medical group it consolidates holds the block. The other member adds own shares to it.
+        Correct(
+                TenQ("2026-11-06", "2026-09-30")
+                    .Cover(55_800_063)
+                    .Issued(49_320_378)
+                    .Own(10_724_258)
+                    .HeldBy("asth:AlliedPacificOfCaliforniaIPAMember", 6_132_802)
+                    .HeldBy("asth:CompanyAndAPCMember", 10_724_258)
+                    .Average(49_230_686),
+                TenQ("2026-08-10", "2026-06-30")
+                    .Cover(55_737_168)
+                    .Issued(49_226_943)
+                    .Own(10_695_758)
+                    .HeldBy("asth:AlliedPacificOfCaliforniaIPAMember", 6_132_802)
+                    .HeldBy("asth:CompanyAndAPCMember", 10_695_758)
+                    .Average(49_115_835)
+            )
+            .Should()
+            .Be(
+                new ShareCountCorrection(
+                    ShareCountCorrectionReason.GroupHeldShares,
+                    CoverShares: 55_800_063,
+                    MovedShares: 6_132_802,
+                    Shares: 49_667_261,
+                    BasicAverage: 49_230_686
+                )
+            );
+
+    [Fact]
+    public void Of_LastAnnualReportStatesTheBlockAndEveryGapRepeatsIt_TakesItOff() =>
+        // PG&E: its utility company holds the block, which only the annual report states.
+        Corrected(
+                TenQ("2026-07-23", "2026-06-30")
+                    .Cover(2_680_110_496)
+                    .Outstanding(2_202_366_726)
+                    .Average(2_202_000_000),
+                TenQ("2026-04-23", "2026-03-31")
+                    .Cover(2_679_968_318)
+                    .Outstanding(2_202_224_728)
+                    .Average(2_199_000_000),
+                TenK("2026-02-12", "2025-12-31")
+                    .Cover(2_675_711_544)
+                    .Outstanding(2_197_942_874)
+                    .OwnedBy("pcg:PacificGasElectricCoMember", 477_743_590)
+                    .Average(2_197_000_000)
+            )
+            .Should()
+            .Be(2_202_366_906);
+
+    [Fact]
+    public void Of_ANewerAnnualReportNoLongerStatesTheBlock_KeepsTheCount() =>
+        // PG&E a year before: the block is known only from the annual report before the last.
+        Corrected(
+                TenQ("2025-04-24", "2025-03-31")
+                    .Cover(2_675_428_603)
+                    .Outstanding(2_197_685_013)
+                    .Average(2_195_000_000),
+                TenK("2025-02-13", "2024-12-31")
+                    .Cover(2_671_320_389)
+                    .Outstanding(2_193_573_536)
+                    .Average(2_141_000_000),
+                TenK("2024-02-22", "2023-12-31")
+                    .Cover(2_611_366_666)
+                    .Outstanding(2_133_597_758)
+                    .OwnedBy("pcg:PacificGasElectricCoMember", 477_743_590)
+                    .Average(2_064_000_000)
+            )
+            .Should()
+            .BeNull();
+
+    [Fact]
+    public void Of_CoverLeavesTheSubsidiarysBlockOutAlready_KeepsTheCount() =>
+        // Maiden Holdings: its reinsurance company holds 44M shares, and the cover page counts none of them.
+        Corrected(
+                TenQ("2024-11-12", "2024-09-30")
+                    .Cover(99_320_805)
+                    .Issued(150_298_798)
+                    .Outstanding(99_422_608)
+                    .Own(50_876_190)
+                    .HeldBy("mhld:MaidenReinsuranceMember", 44_367_323)
+                    .Average(99_724_474),
+                TenQ("2024-08-08", "2024-06-30")
+                    .Cover(99_774_352)
+                    .Issued(150_298_798)
+                    .Outstanding(99_811_336)
+                    .Own(50_487_462)
+                    .HeldBy("mhld:MaidenReinsuranceMember", 43_978_595)
+                    .Average(100_159_973)
+            )
+            .Should()
+            .BeNull();
+
     private static decimal? Corrected(params RecordedShareReport[] reports) =>
         Correct(reports)?.Shares;
 

@@ -9,6 +9,10 @@ internal sealed class ShareReportHistory
     // A quarter, and the days by which a late or changed fiscal period can stretch it.
     private const int MaximumDaysBetweenReports = 200;
 
+    // A year of quarterly reports, and the days by which it can stretch.
+    private const int ReportsInAYear = 4;
+    private const int MaximumDaysInAYear = 380;
+
     private readonly IReadOnlySet<string> _notCommon;
 
     private ShareReportHistory(
@@ -54,6 +58,28 @@ internal sealed class ShareReportHistory
             ? new ShareReportHistory(sheets, notCommon)
             : null;
     }
+
+    /// <summary>
+    /// The newest report that states a figure many companies give only once a year: this one, or else the last annual
+    /// report. An annual report without the figure ends the search, so an older statement never outlives it.
+    /// </summary>
+    public ReportShareFigures NewestStating(Func<ReportShareFigures, bool> states)
+    {
+        foreach (var report in Reports.Take(1 + ReportsInAYear))
+        {
+            if (DaysSince(report) > MaximumDaysInAYear)
+                return null;
+            if (states(report))
+                return report == Current || report.IsAnnual ? report : null;
+            if (report.IsAnnual)
+                return null;
+        }
+        return null;
+    }
+
+    /// <summary>The reports after <paramref name="source"/> and that one itself.</summary>
+    public IEnumerable<ReportShareFigures> Since(ReportShareFigures source) =>
+        Reports.TakeWhile(report => report.SheetDate >= source.SheetDate);
 
     public IReadOnlyDictionary<string, decimal> CoverOf(ReportShareFigures report) =>
         report.Cover(_notCommon);
