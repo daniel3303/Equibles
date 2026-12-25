@@ -64,6 +64,24 @@ public class CommonStockManagerSetCusipRecordsAliasTests
         alias.EquityIssuerId.Should().Be(stock.Id);
     }
 
+    // The number belonged to the silent US line, not to the home listing that presents the company.
+    [Fact]
+    public async Task SetCusip_OnAHomePresentedCompany_RecordsTheAliasOnTheUsSecurity()
+    {
+        var (sut, db, stock) = await Arrange("11259V106");
+        Equibles.TestSupport.EquityIssuerSeed.PresentAtHome(stock, "BBU");
+        await db.SaveChangesAsync();
+
+        await sut.SetCusip(stock, "113006100");
+
+        var alias = await db.Set<EquityIssuerCusipAlias>().SingleAsync();
+        alias.Cusip.Should().Be("11259V106");
+        alias
+            .EquitySecurityId.Should()
+            .Be(stock.Presentation.PreviousListing.EquitySecurityId)
+            .And.NotBe(stock.Presentation.Listing.EquitySecurityId);
+    }
+
     [Fact]
     public async Task SetCusip_FirstTimeSeedingFromNull_RecordsNoAlias()
     {

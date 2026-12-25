@@ -725,7 +725,7 @@ public class RagSearchTools
             return (null, null, null, null, null, McpToolExecutor.StockNotFound(ticker));
         EquityIssuer stock = await _commonStockRepository.GetUsByTicker(normalizedTicker);
         if (stock != null)
-            return (stock, null, stock.Presentation.Listing.Ticker, null, null, null);
+            return (stock, null, EquityListingSymbol.Display(stock), null, null, null);
 
         var retired = await _retiredTickers.AfterMiss(ticker, retiredRead);
         if (retired?.Refusal != null)

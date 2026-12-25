@@ -129,6 +129,55 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
         evidence.Source.Should().Be(SharesOutstandingSourceKind.PeriodicCover);
     }
 
+    // The cover page repeats the issued shares, and the holder's filing quotes the same number.
+    [Fact]
+    public async Task GetCurrentSharesEvidence_PeriodicCountIsCorrected_KeepsItAgainst13DA()
+    {
+        var stock = SeedIssuer();
+        foreach (
+            var (sheet, filed, accession) in new[]
+            {
+                (new DateOnly(2026, 6, 30), new DateOnly(2026, 8, 3), "0001193125-26-300001"),
+                (new DateOnly(2026, 9, 30), new DateOnly(2026, 11, 2), "0001193125-26-400001"),
+            }
+        )
+        {
+            SeedCoverFact(stock, 100_000_000, filed.AddDays(-4), filed, accession: accession);
+            SeedSheetFact(stock, "CommonStockSharesIssued", 100_000_000, sheet, filed, accession);
+            SeedSheetFact(stock, "TreasuryStockCommonShares", 20_000_000, sheet, filed, accession);
+            SeedSheetFact(
+                stock,
+                "WeightedAverageNumberOfSharesOutstandingBasic",
+                80_000_000,
+                sheet,
+                filed,
+                accession,
+                days: 91
+            );
+        }
+        Seed8K(
+            stock,
+            "0001193125-26-493784",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            "2.01,3.02"
+        );
+        Seed13DG(
+            "0000902664-26-004833",
+            "798528",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            100_000_000
+        );
+        await DbContext.SaveChangesAsync();
+
+        var evidence = await BuildSut().GetCurrentSharesEvidence(stock);
+
+        evidence.Shares.Should().Be(80_000_000);
+        evidence.Source.Should().Be(SharesOutstandingSourceKind.PeriodicCover);
+        evidence.Correction.Reason.Should().Be(ShareCountCorrectionReason.OwnShares);
+    }
+
     [Fact]
     public async Task GetCurrentSharesEvidence_WithoutCorroboratingClosing8K_Rejects13DA()
     {
@@ -869,6 +918,39 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
                 DimensionsKey = "",
             }
         );
+
+    private void SeedSheetFact(
+        EquityIssuer stock,
+        string tag,
+        long shares,
+        DateOnly asOf,
+        DateOnly filed,
+        string accession,
+        int days = 0
+    )
+    {
+        var concept =
+            DbContext.Set<FinancialConcept>().Local.FirstOrDefault(known => known.Tag == tag)
+            ?? DbContext
+                .Add(new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = tag })
+                .Entity;
+        DbContext.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = stock.Id,
+                FinancialConceptId = concept.Id,
+                Unit = "shares",
+                PeriodType = days == 0 ? FactPeriodType.Instant : FactPeriodType.Duration,
+                PeriodStart = asOf.AddDays(-days),
+                PeriodEnd = asOf,
+                Value = shares,
+                Form = DocumentType.TenQ,
+                FiledDate = filed,
+                AccessionNumber = accession,
+                DimensionsKey = "",
+            }
+        );
+    }
 
     private void Seed8K(
         EquityIssuer stock,

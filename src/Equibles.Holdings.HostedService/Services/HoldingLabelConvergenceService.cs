@@ -196,7 +196,7 @@ public class HoldingLabelConvergenceService
                         .Count(listing => listing.MarketCountryCode == "US") > 1
                     || issuer.Securities.Any(security =>
                         security.Cusip != null
-                        && security.Id != issuer.Presentation.Listing.EquitySecurityId
+                        && security.Id != UsEquityDirectory.MainLine(issuer).EquitySecurityId
                     )
                 )
             )
@@ -205,14 +205,14 @@ public class HoldingLabelConvergenceService
             {
                 Id = issuer.Id,
                 Cik = issuer.Cik,
-                PresentationTicker = issuer.Presentation.Listing.Ticker,
+                PresentationTicker = UsEquityDirectory.MainLine(issuer).Ticker,
                 PresentationIdentified =
-                    issuer.Presentation.Listing.Security.Cusip != null
+                    UsEquityDirectory.MainLine(issuer).Security.Cusip != null
                     || dbContext
                         .Set<EquityListingCusipEvidence>()
                         .Any(evidence =>
                             evidence.EquityIssuerId == issuer.Id
-                            && evidence.ListedTicker == issuer.Presentation.Listing.Ticker
+                            && evidence.ListedTicker == UsEquityDirectory.MainLine(issuer).Ticker
                         ),
                 LiveTickers = issuer
                     .Securities.SelectMany(security => security.Listings)
@@ -230,7 +230,7 @@ public class HoldingLabelConvergenceService
                     .ToList(),
                 RetiredSiblingTickers = issuer
                     .Securities.Where(security =>
-                        security.Id != issuer.Presentation.Listing.EquitySecurityId
+                        security.Id != UsEquityDirectory.MainLine(issuer).EquitySecurityId
                     )
                     .SelectMany(security => security.Listings)
                     .Where(listing =>

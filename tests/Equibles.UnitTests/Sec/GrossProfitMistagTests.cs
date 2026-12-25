@@ -141,4 +141,45 @@ public class GrossProfitMistagTests
             FiscalYear = fiscalYear,
             FiscalPeriod = period,
         };
+
+    // Revenue as first filed is on another basis than the restated cost beside it: their difference is
+    // no gross profit.
+    [Theory]
+    [InlineData(false, 104_000_000L)]
+    [InlineData(true, null)]
+    public void Replacement_RevenueAsFirstFiled_KeepsTheTaggedFigure(
+        bool asFirstFiled,
+        long? expected
+    )
+    {
+        var ids = new Dictionary<(FactTaxonomy Taxonomy, string Tag), Guid>();
+        var facts = new Dictionary<Guid, FinancialFact>();
+        FinancialFact Add(string tag, decimal value)
+        {
+            var fact = new FinancialFact
+            {
+                FinancialConceptId = ids[(FactTaxonomy.UsGaap, tag)] = Guid.NewGuid(),
+                Unit = "USD",
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = new(2016, 10, 1),
+                PeriodEnd = new(2016, 12, 31),
+                FiledDate = new(2017, 2, 20),
+                Value = value,
+                AsFirstFiled = asFirstFiled && tag == "Revenues",
+            };
+            return facts[fact.FinancialConceptId] = fact;
+        }
+        var grossProfit = Add("GrossProfit", 35_478_000m);
+        Add("OperatingIncomeLoss", 35_478_000m);
+        Add("Revenues", 150_000_000m);
+        Add("CostOfRevenue", 46_000_000m);
+
+        StatementLineFacts
+            .MistaggedGrossProfitReplacement(grossProfit, ids, facts)
+            ?.Value.Should()
+            .Be(expected);
+        (StatementLineFacts.MistaggedGrossProfitReplacement(grossProfit, ids, facts) == null)
+            .Should()
+            .Be(expected == null);
+    }
 }
