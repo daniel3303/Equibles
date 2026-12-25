@@ -123,6 +123,7 @@ public static class PerShareCurrency
             FiledFormat = fact.FiledFormat,
             FiledFormatIsRegistered = fact.FiledFormatIsRegistered,
             LoneGroup = fact.LoneGroup,
+            PrintedUnit = fact.PrintedUnit,
             EarlierReadValue = fact.EarlierReadValue,
         };
 }

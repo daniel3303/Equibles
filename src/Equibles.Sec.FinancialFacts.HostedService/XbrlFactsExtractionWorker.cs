@@ -102,7 +102,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         {
             Logger.LogWarning(
                 ex,
-                "Scan for European JSON reports with misfiled per-share figures failed; will retry next cycle."
+                "Scan for European reports whose per-share figures contradict each other failed; will retry next cycle."
             );
             await ErrorReporter.Report(
                 ErrorSource,
@@ -446,8 +446,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     && f.AccessionNumber == d.AccessionNumber
                 )
             )
-            // Every European inline report, and the JSON ones whose per-share figures another report contradicts, once
-            // each. They take their turn by date like everything else, so a new filing waits for one batch at most.
+            // Every European inline report, once. They take their turn by date like everything else, so a new filing waits
+            // for one batch at most.
             || (
                 d.XbrlFactsVersion < XbrlFactExtractionService.PerShareScaleReplayVersion
                 && (
@@ -455,14 +455,21 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     || d.XbrlFactsAttemptVersion
                         < XbrlFactExtractionService.PerShareScaleReplayVersion
                 )
+                && (d.XbrlType == null || d.XbrlType == XbrlType.InlineIxbrl)
                 && (
-                    (d.XbrlType == null || d.XbrlType == XbrlType.InlineIxbrl)
-                        && (
-                            d.DocumentType == DocumentType.EsefAnnualReport
-                            || d.DocumentType == DocumentType.EsefReport
-                        )
-                    || perShareScale.Contains(d.Id)
+                    d.DocumentType == DocumentType.EsefAnnualReport
+                    || d.DocumentType == DocumentType.EsefReport
                 )
+            )
+            // The European reports whose per-share figures another report of the company contradicts, once each: the list
+            // already leaves out what its own version read.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.MinorUnitReplayVersion
+                && (
+                    d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                    || d.XbrlFactsAttemptVersion < XbrlFactExtractionService.MinorUnitReplayVersion
+                )
+                && perShareScale.Contains(d.Id)
             )
             || checkpoints.Any(s =>
                 s.EquityIssuerId == d.EquityIssuerId
