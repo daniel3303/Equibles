@@ -40,11 +40,14 @@ public static class FinancialFactSeriesShaper
         var preferredSpan = candidates
             .Where(f =>
                 f.PeriodType != FactPeriodType.Duration
-                || (
-                    fiscalPeriod == SecFiscalPeriod.FullYear
-                        ? Span(f) >= FiscalPeriodSpanDays.MinAnnual
-                        : Span(f) <= FiscalPeriodSpanDays.MaxQuarter
-                )
+                || fiscalPeriod switch
+                {
+                    SecFiscalPeriod.FullYear => Span(f) >= FiscalPeriodSpanDays.MinAnnual,
+                    SecFiscalPeriod.H1 or SecFiscalPeriod.H2 => Span(f)
+                        is >= FiscalPeriodSpanDays.MinHalfYear
+                            and <= FiscalPeriodSpanDays.MaxHalfYear,
+                    _ => Span(f) <= FiscalPeriodSpanDays.MaxQuarter,
+                }
             )
             .ToList();
         if (preferredSpan.Count > 0)

@@ -71,16 +71,17 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             .BeEquivalentTo([(FirstAnnual, 1_362_935_000m), (SecondAnnual, 1_362_935_000m)]);
     }
 
-    // The annual report's costs leave out the cost of sales, so without its statement nothing settles
-    // the year, and the quarters inside it keep the tag the year keeps.
+    // The annual report's costs leave out the cost of sales, so without its statement nothing settles the
+    // year. The quarters its later reports prove stand by themselves.
     [Fact]
-    public async Task Load_TheAnnualStatementIsNotStored_LeavesTheWholeYear()
+    public async Task Load_TheAnnualStatementIsNotStored_ProvesTheQuartersAlone()
     {
         var issuer = await Seed(withStatements: false);
 
         var totals = await Load(new FinancialFactRepository(DbContext), issuer);
 
-        totals.Claims.Should().BeEmpty();
+        totals.Claims.Should().HaveCount(5);
+        totals.Claims.Should().NotContain(claim => claim.Filing.End == YearEnd);
     }
 
     [Fact]
@@ -175,6 +176,73 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             .BeEquivalentTo([year, fourth]);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetRevenueBreakdown_AnotherFigureWinsTheYear_TakesTheProvenTotalOfItsExactSpanOnly(
+        bool sameFiling
+    )
+    {
+        var issuer = await Seed();
+        var filed = new DateOnly(2026, 3, 26);
+        Member(issuer, SecondAnnual, filed, "le:DomesticMember", 1_000_000);
+        Member(issuer, SecondAnnual, filed, "le:OverseasMember", 154_442);
+        await DbContext.SaveChangesAsync();
+
+        var breakdown = Breakdown();
+        (await breakdown.GetRevenueBreakdown("LE")).Should().Contain("1,362,935");
+
+        // The new fact wins the display pick. A different span cannot borrow the proven total; another
+        // filing of the same span, which proves nothing itself, gives way to it.
+        var documents = await DbContext
+            .Set<ReportedFinancialStatement>()
+            .ToDictionaryAsync(s => s.AccessionNumber, s => s.DocumentId);
+        foreach (
+            var fact in await DbContext
+                .Set<FinancialFact>()
+                .Where(f => f.AccessionNumber == SecondAnnual)
+                .ToListAsync()
+        )
+            fact.DocumentId = documents[SecondAnnual];
+        DbContext.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = issuer.Id,
+                // Any other report stands for the filing whose figure gives way.
+                DocumentId = documents[FirstAnnual],
+                FinancialConcept = Concept("Revenues"),
+                Unit = "USD",
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = sameFiling ? Start.AddDays(1) : Start,
+                PeriodEnd = YearEnd,
+                Value = 1_175_000_000m,
+                FiscalYear = 2024,
+                FiscalPeriod = SecFiscalPeriod.FullYear,
+                Form = DocumentType.TenK,
+                FiledDate = sameFiling ? filed : filed.AddDays(1),
+                AccessionNumber = sameFiling ? SecondAnnual : "0001193125-26-126211",
+                DimensionsKey = "",
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        var (shown, hidden) = sameFiling ? ("1,175,000", "1,362,935") : ("1,362,935", "1,175,000");
+        var answer = await breakdown.GetRevenueBreakdown("LE");
+        answer.Should().Contain(shown).And.NotContain(hidden);
+        // The figure is cited to the filing it is read from.
+        var (cited, other) = sameFiling
+            ? (documents[FirstAnnual], documents[SecondAnnual])
+            : (documents[SecondAnnual], documents[FirstAnnual]);
+        answer
+            .Split('\n')
+            .SkipWhile(line => !line.Contains(shown))
+            .Skip(1)
+            .First()
+            .Should()
+            .Contain(cited.ToString())
+            .And.NotContain(other.ToString());
+    }
+
     // A host that builds the comparison itself passes the opt-in too, so leaving it out keeps the part.
     [Theory]
     [InlineData(Host.Bare, 1_154_442)]
@@ -235,15 +303,127 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         tab.Lines.Should().NotContain(line => line.Value == 1_154_442_000m);
     }
 
-    // The year keeps today's tag whole, its fourth quarter included.
+    // The year keeps today's tag, and no fourth quarter is worked out from a part and three totals.
     [Fact]
-    public async Task GetFinancialFact_HeldYear_KeepsTheYearAndItsFourthQuarter()
+    public async Task GetFinancialFact_OnlyTheQuartersAreProven_WorksOutNoFourthQuarter()
     {
         await Seed(withStatements: false);
 
         var latest = await Sut().GetFinancialFact("LE", "revenue");
 
-        latest.Should().Contain("1,154,442").And.Contain("381,853");
+        latest.Should().Contain("1,154,442").And.Contain("318,628");
+        latest.Should().NotContain("381,853");
+    }
+
+    // CannaPowder's shape, invented figures: the year's own report states the total without proving it, and
+    // the next report proves it. Every surface shows that total, the year's statement included.
+    [Fact]
+    public async Task Load_OnlyALaterReportProvesTheYear_ShowsItsTotalOnEverySurface()
+    {
+        const string contract = "RevenueFromContractWithCustomerExcludingAssessedTax";
+        var issuer = AddIssuer();
+        Annual(issuer, "0000000001-25-000001", 2024, ("Revenues", 20_000));
+        Figures(
+            issuer,
+            ("0000000001-26-000001", new(2026, 3, 1), SecFiscalPeriod.FullYear),
+            new(2024, 1, 1),
+            new(2024, 12, 31),
+            ("Revenues", 20_000),
+            (contract, 100_000),
+            ("GrossProfit", 40_000),
+            ("CostOfRevenue", 60_000)
+        );
+        await DbContext.SaveChangesAsync();
+        // The later report stamps its comparative into its own year.
+        foreach (
+            var fact in DbContext
+                .Set<FinancialFact>()
+                .Local.Where(f => f.AccessionNumber == "0000000001-26-000001")
+        )
+            fact.FiscalYear = 2025;
+        await DbContext.SaveChangesAsync();
+
+        var series = await Sut().GetFinancialFact("LE", "revenue");
+        var statement = await Statements().GetFinancialStatement("LE", year: 2024, period: "FY");
+        var compared = await Sut().CompareFinancialFact("LE", "revenue", 2024);
+        var original = await Sut().GetFinancialFact("LE", "revenue", asOriginallyReported: true);
+
+        series.Should().Contain("100,000");
+        statement.Should().Contain("100,000").And.NotContain("20,000,000");
+        compared.Should().Contain("100,000");
+        original.Should().Contain("20,000");
+    }
+
+    // Renmin Tianli: the report on 2015 restates 2014 without a business it left (38.5 million, from 43.8),
+    // while the 2015 quarters beside it still hold that business. The year less them is no quarter, and the
+    // restatement shows only in the figures of 2014 the proven total takes the place of.
+    [Theory]
+    [InlineData(Host.Bare)]
+    [InlineData(Host.OptedIn)]
+    public async Task Tools_TheYearBeforeIsRestated_WorkOutNoFourthQuarter(Host host)
+    {
+        const string annual = "0001193805-16-002823";
+        var issuer = AddIssuer();
+        Annual(
+            issuer,
+            "0001193805-15-000391",
+            2014,
+            ("Revenues", 42_265.741m),
+            ("SalesRevenueNet", 43_752.242m),
+            ("GrossProfit", 8_108.298m),
+            ("CostOfGoodsSold", 35_643.944m),
+            ("OperatingExpenses", 4_605.091m),
+            ("OperatingIncomeLoss", 3_503.207m)
+        );
+        Figures(
+            issuer,
+            (annual, new(2016, 3, 1), SecFiscalPeriod.FullYear),
+            new(2014, 1, 1),
+            new(2014, 12, 31),
+            ("Revenues", 38_533.474m),
+            ("GrossProfit", 5_607.015m),
+            ("CostOfGoodsSold", 32_926.459m),
+            ("OperatingExpenses", 3_764.095m),
+            ("OperatingIncomeLoss", 1_842.920m)
+        );
+        Annual(
+            issuer,
+            annual,
+            2015,
+            ("Revenues", 37_367.956m),
+            ("GrossProfit", 8_696.988m),
+            ("CostOfGoodsSold", 28_670.968m)
+        );
+        (string Accession, SecFiscalPeriod Period, DateOnly End, decimal Thousands)[] quarters =
+        [
+            ("0001193805-15-000732", SecFiscalPeriod.Q1, new(2015, 3, 31), 11_349.836m),
+            ("0001193805-15-001362", SecFiscalPeriod.Q2, new(2015, 6, 30), 10_635.970m),
+            ("0001193805-15-001884", SecFiscalPeriod.Q3, new(2015, 9, 30), 9_456.786m),
+        ];
+        foreach (var (accession, period, end, thousands) in quarters)
+            Figures(
+                issuer,
+                (accession, end.AddDays(45), period),
+                new(2015, end.Month - 2, 1),
+                end,
+                ("Revenues", thousands)
+            );
+        await DbContext.SaveChangesAsync();
+
+        using var captured = McpResultCapture.Begin();
+        var series = await Sut(host).GetFinancialFact("LE", "revenue");
+        await Statements(host).GetFinancialStatement("LE", year: 2015, period: "Q4");
+
+        series.Should().Contain("38,533").And.Contain("37,367");
+        captured
+            .Get<FinancialFactHistoryCapture>()
+            .Rows.Should()
+            .NotContain(row => row.PeriodStart == new DateOnly(2015, 10, 1));
+        captured
+            .Results.OfType<FinancialStatementCapture>()
+            .SelectMany(statement => statement.Lines)
+            .Should()
+            .NotContain(line => line.Concept == "Revenues");
     }
 
     // Materion's first quarters: 2018 states the total beside a part, 2017 only the part, which its own
@@ -357,7 +537,7 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                 (2022, 110_000_000m, null)
             );
         // As many as the same answer took before it named the reason.
-        queries.Count.Should().Be(12);
+        queries.Count.Should().Be(10);
     }
 
     // Lichen's 2024 report adds up to the same tag that names a part a year later.
@@ -512,10 +692,10 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         totals.Claims.Should().ContainSingle().Which.Filing.IssuerId.Should().Be(parent.Id);
     }
 
-    // A filing after the day is no evidence on that day's reading. Andersons' figures, with the filings of
-    // 2017's first quarter in an invented order: the part's tag first, the total's tag a year later.
+    // A filing after the day is no evidence on that day's reading, and another filing's tag is none at all.
+    // Andersons' figures, with the filings of 2017's first quarter in an invented order.
     [Fact]
-    public async Task Load_TheRestatementIsFiledLater_IsNoEvidenceBeforeIt()
+    public async Task Load_AnotherFilingStatesTheFigureUnderTheTotalsTag_IsNoEvidence()
     {
         var issuer = AddIssuer();
         Figures(
@@ -544,32 +724,9 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         );
         await DbContext.SaveChangesAsync();
 
-        foreach (
-            var (day, comparable) in new[]
-            {
-                (new DateOnly(2018, 12, 31), false),
-                (new(2019, 12, 31), true),
-            }
-        )
-        {
-            var repository = new FinancialFactRepository(DbContext).KnownOn(day);
-            var totals = await Load(repository, issuer);
-            var known = (await Read(totals, issuer)).Where(f => f.FiledDate <= day).ToList();
-            var part = await repository
-                .GetConsolidatedByIssuerIds([issuer.Id])
-                .Where(f => f.Value == 852_016_000 && f.FinancialConcept.Tag == "Revenues")
-                .SingleAsync();
+        var totals = await Load(new FinancialFactRepository(DbContext), issuer);
 
-            totals
-                .Comparable([known.Single(f => f.Value == 887_879_000), part])
-                .Should()
-                .Be(comparable);
-            totals
-                .AsOriginallyReported()
-                .Comparable([known.Single(f => f.Value == 887_879_000), part])
-                .Should()
-                .BeFalse();
-        }
+        totals.Comparable(await Read(totals, issuer)).Should().BeFalse();
     }
 
     // The members belong to the part's tag. The later report names every one of them, which only the
@@ -825,6 +982,7 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             new EquityIssuerRepository(DbContext),
             ErrorManager,
             NullLogger<RevenueBreakdownTools>(),
+            documents: new DocumentRepository(DbContext),
             annualFactsReader: AnnualReader(host),
             revenueTotalsOptIn: OptInOf(host)
         );

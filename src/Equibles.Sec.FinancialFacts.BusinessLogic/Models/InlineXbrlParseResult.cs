@@ -9,6 +9,9 @@ public class InlineXbrlParseResult
 {
     public List<ParsedFiscalYearEnd> FiscalYearEnds { get; set; } = [];
     public List<ParsedXbrlFact> Facts { get; set; } = [];
+
+    /// <summary>The figures whose text does not fit its declared format in any single reading.</summary>
+    public List<UnreadableXbrlFigure> UnreadableFigures { get; set; } = [];
     public List<ParsedSecurityListing> CoverListings { get; set; } = [];
 
     /// <summary>The registrants the cover names.</summary>

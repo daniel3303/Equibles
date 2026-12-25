@@ -13,7 +13,7 @@ public static class BareCommonTitle
     /// The extraction version from which a cover title is read to its end. A row an earlier version stored may
     /// hold only the first part of a longer title.
     /// </summary>
-    public const int ReadInFullVersion = 21;
+    public const int ReadInFullVersion = 24;
 
     /// <summary>
     /// True when the whole title is that word, in any case. "Class A Common" or "Common (…)" leaves open what

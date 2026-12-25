@@ -188,16 +188,15 @@ public static class DepreciationTotalFacts
             .Concat(PresentedDepreciationParts.DepreciationTags)
             .Concat(PresentedDepreciationParts.AmortizationTags)
             .ToList();
-        var tagById = await financialConceptRepository
-            .GetAll()
-            .Where(c => c.Taxonomy == FactTaxonomy.UsGaap && tags.Contains(c.Tag))
-            .ToDictionaryAsync(c => c.Id, c => c.Tag, cancellationToken);
-        var conceptIds = tagById.Keys.ToList();
+        var lines = await financialConceptRepository.Resolve(
+            [FactTaxonomy.UsGaap],
+            tags,
+            cancellationToken
+        );
+        var tagById = lines.ToDictionary(c => c.Id, c => c.Tag);
         var facts = await financialFactRepository
-            .GetConsolidatedByIssuerIds(issuerIds)
-            .Where(f =>
-                conceptIds.Contains(f.FinancialConceptId) && f.PeriodType == FactPeriodType.Duration
-            )
+            .GetConsolidatedByIssuerIds(issuerIds, lines)
+            .Where(f => f.PeriodType == FactPeriodType.Duration)
             // Read only: a sum is a copy, and a reader of many issuers would hold every fact.
             .AsNoTracking()
             .ToListAsync(cancellationToken);
@@ -208,7 +207,11 @@ public static class DepreciationTotalFacts
                 var byRole = issuer.ToLookup(f =>
                     totalTags.Contains(tagById[f.FinancialConceptId])
                 );
-                return (Parts: byRole[false].ToList(), Totals: byRole[true].ToList());
+                return (
+                    IssuerId: issuer.Key,
+                    Parts: byRole[false].ToList(),
+                    Totals: byRole[true].ToList()
+                );
             })
             .ToList();
         var accessions = issuers
@@ -219,22 +222,20 @@ public static class DepreciationTotalFacts
             .ToList();
         if (accessions.Count == 0)
             return [];
-        var statements = (
-            await AnchoredStandInFacts.LoadStatements(
-                financialFactRepository,
-                issuerIds,
-                ReportedStatementKind.CashFlow,
-                accessions,
-                cancellationToken
-            )
-        ).ToLookup(s => s.AccessionNumber, s => (s.Payload, s.Scale));
+        var statements = await AnchoredStandInFacts.LoadStatements(
+            financialFactRepository,
+            issuerIds,
+            ReportedStatementKind.CashFlow,
+            accessions,
+            cancellationToken
+        );
         return issuers
             .SelectMany(issuer =>
                 PresentedDepreciationParts.Sums(
                     issuer.Parts,
                     issuer.Totals,
                     tagById,
-                    accession => statements[accession]
+                    accession => statements[(issuer.IssuerId, accession)]
                 )
             )
             .ToList();

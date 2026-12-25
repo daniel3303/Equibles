@@ -227,15 +227,17 @@ public static class AnchoredStandInFacts
         return disproved;
     }
 
-    // The issuers' consolidated facts from the oldest period end the caller reads, or all of them without one. Only the
-    // drops may read them so: they compare the figures of one date, while a stand-in reads across an issuer's filings.
+    // The issuers' consolidated facts of the lines, from the oldest period end the caller reads or all of them without
+    // one. Only the drops may read them so: they compare the figures of one date, while a stand-in reads across an
+    // issuer's filings.
     private static IQueryable<FinancialFact> FactsSince(
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<Guid> issuerIds,
-        DateOnly? since
+        DateOnly? since,
+        IReadOnlyCollection<ConceptKey> lines
     )
     {
-        var facts = financialFactRepository.GetConsolidatedByIssuerIds(issuerIds);
+        var facts = financialFactRepository.GetConsolidatedByIssuerIds(issuerIds, lines);
         return since is { } oldest ? facts.Where(f => f.PeriodEnd >= oldest) : facts;
     }
 
@@ -320,14 +322,12 @@ public static class AnchoredStandInFacts
             cancellationToken
         );
         var tagById = concepts.ToDictionary(c => c.Id, c => c.Tag);
-        var lineIds = concepts.Where(c => line.Tags.Contains(c.Tag)).Select(c => c.Id).ToList();
-        if (lineIds.Count == 0)
+        var lines = concepts.Where(c => line.Tags.Contains(c.Tag)).ToList();
+        if (lines.Count == 0)
             return [];
         var candidateQuery = financialFactRepository
-            .GetConsolidatedByIssuerIds(issuerIds)
-            .Where(f =>
-                lineIds.Contains(f.FinancialConceptId) && f.PeriodType == standIn.PeriodType
-            );
+            .GetConsolidatedByIssuerIds(issuerIds, lines)
+            .Where(f => f.PeriodType == standIn.PeriodType);
         if (stamps != null)
         {
             var years = stamps.FiscalYears.ToList();
@@ -343,17 +343,15 @@ public static class AnchoredStandInFacts
         if (candidates.Count == 0)
             return [];
 
-        var familyIds = (
-            await FamilyConcepts(standIn.Alias, financialConceptRepository, cancellationToken)
-        )
-            .Select(c => c.Id)
-            .ToList();
+        var family = await FamilyConcepts(
+            standIn.Alias,
+            financialConceptRepository,
+            cancellationToken
+        );
         var stated = (
             await financialFactRepository
-                .GetConsolidatedByIssuerIds(issuerIds)
-                .Where(f =>
-                    familyIds.Contains(f.FinancialConceptId) && f.PeriodType == standIn.PeriodType
-                )
+                .GetConsolidatedByIssuerIds(issuerIds, family)
+                .Where(f => f.PeriodType == standIn.PeriodType)
                 .Select(f => new
                 {
                     f.Id,
@@ -383,19 +381,17 @@ public static class AnchoredStandInFacts
 
         // A filing presents a tag as the line when one of its statements of the kind does and none holds it
         // otherwise, and a figure is the line's where that statement shows it.
-        var statementsByAccession = (
-            await LoadStatements(
-                financialFactRepository,
-                issuerIds,
-                line.Kind,
-                open.Select(f => f.AccessionNumber).Distinct().ToList(),
-                cancellationToken
-            )
-        ).ToLookup(statement => statement.AccessionNumber);
+        var filingStatements = await LoadStatements(
+            financialFactRepository,
+            issuerIds,
+            line.Kind,
+            open.Select(f => f.AccessionNumber).Distinct().ToList(),
+            cancellationToken
+        );
         var presented = open.Where(f =>
             {
                 var tag = tagById[f.FinancialConceptId];
-                var statements = statementsByAccession[f.AccessionNumber]
+                var statements = filingStatements[(f.EquityIssuerId, f.AccessionNumber)]
                     .Select(statement =>
                         (statement, Presence: line.PresenceOf(statement.Payload, tag))
                     )
@@ -407,15 +403,13 @@ public static class AnchoredStandInFacts
                     );
             })
             .ToList();
-        var refusingIds = concepts
+        var refusingLines = concepts
             .Where(c => line.RefusingEqualTags.Contains(c.Tag) || leaseTags.Contains(c.Tag))
-            .Select(c => c.Id)
             .ToList();
-        if (presented.Count == 0 || refusingIds.Count == 0)
+        if (presented.Count == 0 || refusingLines.Count == 0)
             return presented;
         var refusing = await financialFactRepository
-            .GetConsolidatedByIssuerIds(issuerIds)
-            .Where(f => refusingIds.Contains(f.FinancialConceptId))
+            .GetConsolidatedByIssuerIds(issuerIds, refusingLines)
             .Select(f => new FinancialFact
             {
                 EquityIssuerId = f.EquityIssuerId,
@@ -431,7 +425,7 @@ public static class AnchoredStandInFacts
         );
         return PresentedLine.WithoutEqualFigures(
             presented.Where(f =>
-                !statementsByAccession[f.AccessionNumber]
+                !filingStatements[(f.EquityIssuerId, f.AccessionNumber)]
                     .Any(statement =>
                         line.HoldsLeasesAlone(
                             statement.Payload,
@@ -444,7 +438,7 @@ public static class AnchoredStandInFacts
             ),
             refusing.Where(f => line.RefusingEqualTags.Contains(tagById[f.FinancialConceptId])),
             f =>
-                statementsByAccession[f.AccessionNumber]
+                filingStatements[(f.EquityIssuerId, f.AccessionNumber)]
                     .Max(statement => PresentedLine.PrintedUnit(statement.Payload, statement.Scale))
         );
     }
@@ -466,22 +460,18 @@ public static class AnchoredStandInFacts
     {
         if (issuerIds.Count == 0)
             return [];
-        var reclassifiedIds = (
-            await financialConceptRepository.Resolve(
-                [FactTaxonomy.UsGaap],
-                [standIn.ReclassifiedTag],
-                cancellationToken
-            )
-        )
-            .Select(c => c.Id)
-            .ToList();
-        if (reclassifiedIds.Count == 0)
+        var reclassifiedLines = await financialConceptRepository.Resolve(
+            [FactTaxonomy.UsGaap],
+            [standIn.ReclassifiedTag],
+            cancellationToken
+        );
+        if (reclassifiedLines.Count == 0)
             return [];
         // Filers tag the reclassified amount over the period that ends on the balance sheet date, so its end is the
         // date whatever its period type.
         var reclassified = (
-            await FactsSince(financialFactRepository, issuerIds, since)
-                .Where(f => reclassifiedIds.Contains(f.FinancialConceptId) && f.Value > 0m)
+            await FactsSince(financialFactRepository, issuerIds, since, reclassifiedLines)
+                .Where(f => f.Value > 0m)
                 .Select(f => new
                 {
                     f.EquityIssuerId,
@@ -495,19 +485,16 @@ public static class AnchoredStandInFacts
         if (dates.Count == 0)
             return [];
 
-        var tagById = (
+        var family = (
             await FamilyConcepts(standIn.Alias, financialConceptRepository, cancellationToken)
         )
             .Where(c => c.Taxonomy == FactTaxonomy.UsGaap)
-            .ToDictionary(c => c.Id, c => c.Tag);
-        var familyIds = tagById.Keys.ToList();
+            .ToList();
+        var tagById = family.ToDictionary(c => c.Id, c => c.Tag);
         var issuers = dates.Select(d => d.EquityIssuerId).Distinct().ToList();
         var facts = (
-            await FactsSince(financialFactRepository, issuers, since)
-                .Where(f =>
-                    familyIds.Contains(f.FinancialConceptId)
-                    && f.PeriodType == FactPeriodType.Instant
-                )
+            await FactsSince(financialFactRepository, issuers, since, family)
+                .Where(f => f.PeriodType == FactPeriodType.Instant)
                 .AsNoTracking()
                 .ToListAsync(cancellationToken)
         )
@@ -523,15 +510,13 @@ public static class AnchoredStandInFacts
         }
         if (facts.Count == 0)
             return [];
-        var balanceSheets = (
-            await LoadStatements(
-                financialFactRepository,
-                issuers,
-                ReportedStatementKind.BalanceSheet,
-                facts.Select(f => f.AccessionNumber).Distinct().ToList(),
-                cancellationToken
-            )
-        ).ToLookup(statement => statement.AccessionNumber);
+        var balanceSheets = await LoadStatements(
+            financialFactRepository,
+            issuers,
+            ReportedStatementKind.BalanceSheet,
+            facts.Select(f => f.AccessionNumber).Distinct().ToList(),
+            cancellationToken
+        );
 
         var dropped = AnchoredStandIn.UnpresentedOnReclassification(
             facts,
@@ -545,14 +530,14 @@ public static class AnchoredStandInFacts
     // Whether a figure's own filing presents it on one of its balance sheets, or null where none of them was read.
     private static bool? Presents(
         ILookup<
-            string,
-            (string AccessionNumber, ReportedStatementPayload Payload, long Scale)
+            (Guid IssuerId, string AccessionNumber),
+            (ReportedStatementPayload Payload, long Scale)
         > balanceSheets,
         IReadOnlyDictionary<Guid, string> tagById,
         FinancialFact fact
     ) =>
-        fact.AccessionNumber != null && balanceSheets.Contains(fact.AccessionNumber)
-            ? balanceSheets[fact.AccessionNumber]
+        balanceSheets.Contains((fact.EquityIssuerId, fact.AccessionNumber))
+            ? balanceSheets[(fact.EquityIssuerId, fact.AccessionNumber)]
                 .Any(statement =>
                     PresentedLine.Shows(
                         statement.Payload,
@@ -587,7 +572,6 @@ public static class AnchoredStandInFacts
             financialConceptRepository,
             cancellationToken
         );
-        var familyIds = family.Select(c => c.Id).ToList();
         var tagById = family
             .Where(c => c.Taxonomy == FactTaxonomy.UsGaap)
             .ToDictionary(c => c.Id, c => c.Tag);
@@ -602,18 +586,13 @@ public static class AnchoredStandInFacts
         );
         foreach (var concept in concepts.Where(c => lineTags.Contains(c.Tag)))
             tagById.TryAdd(concept.Id, concept.Tag);
-        var readIds = familyIds
-            .Concat(concepts.Where(c => lineTags.Contains(c.Tag)).Select(c => c.Id))
-            .Distinct()
-            .ToList();
+        var readLines = family.Union(concepts.Where(c => lineTags.Contains(c.Tag))).ToList();
 
         // Read index-only: the figures alone pick the suspects. A definition that judges only the sign reads only the
         // figures below zero, all of them, since dropping one outside the asked periods changes none of theirs.
         var signOnly = standIn.PairedReclassification == null && !standIn.DropsUnpresentedParts;
-        var read = FactsSince(financialFactRepository, issuerIds, since)
-            .Where(f =>
-                readIds.Contains(f.FinancialConceptId) && f.PeriodType == FactPeriodType.Instant
-            );
+        var read = FactsSince(financialFactRepository, issuerIds, since, readLines)
+            .Where(f => f.PeriodType == FactPeriodType.Instant);
         if (signOnly)
             read = read.Where(f => f.Value < 0m);
         var rows = await read.Select(f => new
@@ -638,7 +617,7 @@ public static class AnchoredStandInFacts
                 .ToHashSet();
             rows = rows.Where(f => asked.Contains((f.EquityIssuerId, f.PeriodEnd))).ToList();
         }
-        var familySet = familyIds.ToHashSet();
+        var familySet = family.Select(c => c.Id).ToHashSet();
         var aliasRows = rows.Where(f => familySet.Contains(f.FinancialConceptId)).ToList();
         if (aliasRows.Count == 0)
             return [];
@@ -693,10 +672,8 @@ public static class AnchoredStandInFacts
             .Select(f => (f.EquityIssuerId, f.PeriodEnd))
             .ToHashSet();
         var loaded = (
-            await FactsSince(financialFactRepository, issuers, since)
-                .Where(f =>
-                    readIds.Contains(f.FinancialConceptId) && f.PeriodType == FactPeriodType.Instant
-                )
+            await FactsSince(financialFactRepository, issuers, since, readLines)
+                .Where(f => f.PeriodType == FactPeriodType.Instant)
                 .AsNoTracking()
                 .ToListAsync(cancellationToken)
         )
@@ -715,28 +692,21 @@ public static class AnchoredStandInFacts
                 .Select(f => f.AccessionNumber)
                 .Distinct()
                 .ToList();
-            var balanceSheets = (
-                await LoadStatements(
-                    financialFactRepository,
-                    issuers,
-                    ReportedStatementKind.BalanceSheet,
-                    sheetFilings,
-                    cancellationToken
-                )
-            ).ToLookup(statement => statement.AccessionNumber);
+            var balanceSheets = await LoadStatements(
+                financialFactRepository,
+                issuers,
+                ReportedStatementKind.BalanceSheet,
+                sheetFilings,
+                cancellationToken
+            );
             var leaseRank = concepts
                 .Where(c => leaseTags.Contains(c.Tag))
                 .ToDictionary(c => c.Id, c => leaseTags.ToList().IndexOf(c.Tag));
-            var refusingIds = concepts
-                .Where(c => refusingTags.Contains(c.Tag))
-                .Select(c => c.Id)
+            var otherLines = concepts
+                .Where(c => leaseTags.Contains(c.Tag) || refusingTags.Contains(c.Tag))
                 .ToList();
-            var otherIds = leaseRank.Keys.Concat(refusingIds).Distinct().ToList();
-            var others = await FactsSince(financialFactRepository, issuers, since)
-                .Where(f =>
-                    otherIds.Contains(f.FinancialConceptId)
-                    && f.PeriodType == FactPeriodType.Instant
-                )
+            var others = await FactsSince(financialFactRepository, issuers, since, otherLines)
+                .Where(f => f.PeriodType == FactPeriodType.Instant)
                 .Select(f => new
                 {
                     f.EquityIssuerId,
@@ -767,7 +737,9 @@ public static class AnchoredStandInFacts
                 f => (f.EquityIssuerId, f.PeriodEnd, f.Unit, otherTagById[f.FinancialConceptId]),
                 f => f.Value
             );
-            var lines = loaded.ToLookup(f => (f.AccessionNumber, f.PeriodEnd, f.Unit));
+            var lines = loaded.ToLookup(f =>
+                (f.EquityIssuerId, f.AccessionNumber, f.PeriodEnd, f.Unit)
+            );
             var lineOf = new Dictionary<AnchoredStandIn.FactKey, PresentedDebtLine>();
             PresentedDebtLine LineOf(FinancialFact fact)
             {
@@ -775,8 +747,10 @@ public static class AnchoredStandInFacts
                 if (!lineOf.TryGetValue(key, out var line))
                     lineOf[key] = line = DebtLineOf(
                         standIn,
-                        balanceSheets[fact.AccessionNumber ?? ""],
-                        lines[(fact.AccessionNumber, fact.PeriodEnd, fact.Unit)],
+                        balanceSheets[(fact.EquityIssuerId, fact.AccessionNumber)],
+                        lines[
+                            (fact.EquityIssuerId, fact.AccessionNumber, fact.PeriodEnd, fact.Unit)
+                        ],
                         tagById,
                         operatingLeases[(fact.EquityIssuerId, fact.PeriodEnd, fact.Unit)],
                         tag => leasesByTag[(fact.EquityIssuerId, fact.PeriodEnd, fact.Unit, tag)]
@@ -893,19 +867,17 @@ public static class AnchoredStandInFacts
         );
         if (vacated.Count == 0)
             return ([], _ => true);
-        var balanceSheets = (
-            await LoadStatements(
-                financialFactRepository,
-                issuers,
-                ReportedStatementKind.BalanceSheet,
-                vacated.SelectMany(date => date.AccessionNumbers).Distinct().ToList(),
-                cancellationToken
-            )
-        ).ToLookup(statement => statement.AccessionNumber);
+        var balanceSheets = await LoadStatements(
+            financialFactRepository,
+            issuers,
+            ReportedStatementKind.BalanceSheet,
+            vacated.SelectMany(date => date.AccessionNumbers).Distinct().ToList(),
+            cancellationToken
+        );
         // Statements that disagree on a date's debt prove nothing.
         (decimal Value, decimal Precision)? PresentedDebtOf(FinancialFact fact)
         {
-            var presented = balanceSheets[fact.AccessionNumber ?? ""]
+            var presented = balanceSheets[(fact.EquityIssuerId, fact.AccessionNumber)]
                 .Select(sheet =>
                     PresentedLine.DebtOn(
                         sheet.Payload,
@@ -937,11 +909,7 @@ public static class AnchoredStandInFacts
     // (PresentedLine.HoldsLeasesAlone). Statements that disagree give none.
     private static PresentedDebtLine DebtLineOf(
         AnchoredStandIn standIn,
-        IEnumerable<(
-            string AccessionNumber,
-            ReportedStatementPayload Payload,
-            long Scale
-        )> balanceSheets,
+        IEnumerable<(ReportedStatementPayload Payload, long Scale)> balanceSheets,
         IEnumerable<FinancialFact> filingFacts,
         IReadOnlyDictionary<Guid, string> tagById,
         IEnumerable<decimal> operatingLeases,
@@ -1011,9 +979,13 @@ public static class AnchoredStandInFacts
             : new PresentedDebtLine(tag, shown[0], combined, unit);
     }
 
-    // The primary statements of one kind the filings hold, parsed, with their money scale.
+    // The primary statements of one kind the filings hold, parsed, with their money scale. One filing can be stored under
+    // a company and its subsidiary, so a figure is judged on its own issuer's statements alone.
     internal static async Task<
-        List<(string AccessionNumber, ReportedStatementPayload Payload, long Scale)>
+        ILookup<
+            (Guid IssuerId, string AccessionNumber),
+            (ReportedStatementPayload Payload, long Scale)
+        >
     > LoadStatements(
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<Guid> issuerIds,
@@ -1025,6 +997,7 @@ public static class AnchoredStandInFacts
         var issuers = issuerIds.ToList();
         var statements = await financialFactRepository
             .GetReportedStatements()
+            .OfTheCompany()
             .Where(s =>
                 issuers.Contains(s.EquityIssuerId)
                 && s.Kind == kind
@@ -1033,6 +1006,7 @@ public static class AnchoredStandInFacts
             )
             .Select(s => new
             {
+                s.EquityIssuerId,
                 s.AccessionNumber,
                 s.Payload,
                 s.Scale,
@@ -1040,18 +1014,14 @@ public static class AnchoredStandInFacts
             .ToListAsync(cancellationToken);
         return statements
             .Where(s => !string.IsNullOrEmpty(s.Payload))
-            .Select(s =>
-                (
-                    s.AccessionNumber,
-                    JsonSerializer.Deserialize<ReportedStatementPayload>(s.Payload),
-                    s.Scale
-                )
-            )
-            .ToList();
+            .ToLookup(
+                s => (s.EquityIssuerId, s.AccessionNumber),
+                s => (JsonSerializer.Deserialize<ReportedStatementPayload>(s.Payload), s.Scale)
+            );
     }
 
     // The stored concepts of the alias's own chain.
-    private static async Task<List<(Guid Id, FactTaxonomy Taxonomy, string Tag)>> FamilyConcepts(
+    private static async Task<List<ConceptKey>> FamilyConcepts(
         string alias,
         FinancialConceptRepository financialConceptRepository,
         CancellationToken cancellationToken
@@ -1064,10 +1034,7 @@ public static class AnchoredStandInFacts
             family.Select(r => r.Tag).Distinct().ToList(),
             cancellationToken
         );
-        return concepts
-            .Where(c => pairs.Contains((c.Taxonomy, c.Tag)))
-            .Select(c => (c.Id, c.Taxonomy, c.Tag))
-            .ToList();
+        return concepts.Where(c => pairs.Contains((c.Taxonomy, c.Tag))).ToList();
     }
 
     // The sums of the standard lines each report states the balance in by type (ReportedParts.Sums), with what the
@@ -1147,15 +1114,13 @@ public static class AnchoredStandInFacts
             readTags.Union(anchorTags).ToList(),
             cancellationToken
         );
-        var tagById = ifrsConcepts
-            .Where(c => readTags.Contains(c.Tag))
-            .ToDictionary(c => c.Id, c => c.Tag);
+        var readLines = ifrsConcepts.Where(c => readTags.Contains(c.Tag)).ToList();
+        var tagById = readLines.ToDictionary(c => c.Id, c => c.Tag);
         if (!tagById.Values.Any(parts.IfrsTags.Contains))
             return [];
-        var readIds = tagById.Keys.ToList();
         var facts = await financialFactRepository
-            .GetConsolidatedByIssuerIds(issuerIds)
-            .Where(f => f.DocumentId != null && readIds.Contains(f.FinancialConceptId))
+            .GetConsolidatedByIssuerIds(issuerIds, readLines)
+            .Where(f => f.DocumentId != null)
             // Read only: a stand-in is a copy, and a reader of many issuers in one scope would hold every fact.
             .AsNoTracking()
             .ToListAsync(cancellationToken);

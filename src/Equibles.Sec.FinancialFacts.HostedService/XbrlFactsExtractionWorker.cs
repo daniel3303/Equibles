@@ -33,6 +33,10 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     // the capture backfill's ceiling.
     private readonly XbrlFactsExtractionOptions _options;
 
+    // Scanned once per process: every report in it leaves the due query for good once this version has read it. Null
+    // until a scan succeeds.
+    private List<Guid> _perShareScaleReplay;
+
     protected override string WorkerName => "XBRL facts extraction";
     protected override TimeSpan SleepInterval { get; }
     protected override ErrorSource ErrorSource => ErrorSource.FinancialFactsScraper;
@@ -58,6 +62,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
 
     protected override async Task DoWork(CancellationToken stoppingToken)
     {
+        await ScanPerShareScaleReplay(stoppingToken);
         await DrainDocuments(stoppingToken);
         await JudgeDueBalanceSheets(stoppingToken);
     }
@@ -72,7 +77,41 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         var gate = scope.ServiceProvider.GetRequiredService<BalanceSheetRefusalGate>();
         if ((await gate.IssuersDue(1, [], stoppingToken)).Count > 0)
             return null;
+        await ScanPerShareScaleReplay(stoppingToken);
+        if (_perShareScaleReplay is { Count: > 0 })
+            return null;
         return await base.ReadLastCycleCompletion(stoppingToken);
+    }
+
+    // A scan of every European report's stored figures: one that fails is tried again next cycle and never keeps this
+    // one from reading the other due documents.
+    private async Task ScanPerShareScaleReplay(CancellationToken stoppingToken)
+    {
+        if (_perShareScaleReplay != null)
+            return;
+        try
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            _perShareScaleReplay = await PerShareScaleReplay.Due(
+                scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
+                scope.ServiceProvider.GetRequiredService<DocumentRepository>().GetLiveDocuments(),
+                stoppingToken
+            );
+        }
+        catch (Exception ex)
+            when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+        {
+            Logger.LogWarning(
+                ex,
+                "Scan for European reports whose per-share figures contradict each other failed; will retry next cycle."
+            );
+            await ErrorReporter.Report(
+                ErrorSource,
+                "XbrlFactsExtraction.PerShareScaleReplay",
+                ex,
+                string.Empty
+            );
+        }
     }
 
     // Issuers with stored filing-XBRL balance sheets an older evaluator judged, or none did, are judged again
@@ -141,7 +180,13 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
             var checkpoints = db.Set<FinancialFactsSyncStatus>();
             var registrations = db.Set<IssuerSecurityRegistration>();
-            var batch = await SelectDueDocuments(documentRepository, checkpoints, registrations)
+            var batch = await SelectDueDocuments(
+                    documentRepository,
+                    checkpoints,
+                    registrations,
+                    db.Set<FinancialFact>(),
+                    _perShareScaleReplay
+                )
                 .OrderByDescending(d => d.ReportingDate)
                 .Take(batchSize)
                 .ToListAsync(stoppingToken);
@@ -163,12 +208,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             {
                 stoppingToken.ThrowIfCancellationRequested();
                 fingerprints.TryGetValue(document.EquityIssuerId, out var fingerprint);
-                if (document.XbrlCalendarEvidenceFingerprint != fingerprint)
-                {
-                    document.XbrlFactsAttempts = 0;
-                    document.XbrlFactsVersion = 0;
-                }
-                document.XbrlCalendarEvidenceFingerprint = fingerprint;
+                XbrlFactExtractionService.BeginAttempt(document, fingerprint);
                 try
                 {
                     extracted += await extractionService.Extract(document, stoppingToken);
@@ -242,22 +282,30 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     internal static IQueryable<Document> SelectDueDocuments(
         DocumentRepository documents,
         IQueryable<FinancialFactsSyncStatus> checkpoints,
-        IQueryable<IssuerSecurityRegistration> registrations
+        IQueryable<IssuerSecurityRegistration> registrations,
+        IQueryable<FinancialFact> facts,
+        IReadOnlyCollection<Guid> perShareScaleReplay = null
     ) =>
         SelectDueDocuments(
             documents.GetLiveDocuments().Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
             checkpoints,
-            registrations
+            registrations,
+            facts,
+            perShareScaleReplay
         );
 
     internal static IQueryable<Document> SelectDueDocuments(
         IQueryable<Document> documents,
         IQueryable<FinancialFactsSyncStatus> checkpoints,
-        IQueryable<IssuerSecurityRegistration> registrations
+        IQueryable<IssuerSecurityRegistration> registrations,
+        IQueryable<FinancialFact> facts,
+        IReadOnlyCollection<Guid> perShareScaleReplay = null
     )
     {
+        var perShareScale = perShareScaleReplay?.ToList() ?? [];
         var filedSince = XbrlFactExtractionService.TargetedReplayFiledSince;
         var coverNameFiledSince = XbrlFactExtractionService.CoverNameReplayFiledSince;
+        var coverCounts = XbrlFactExtractionService.ConsolidatedCoverCounts(facts);
         return documents.Where(d =>
             (
                 d.XbrlFactsVersion < XbrlFactExtractionService.TargetedReplayFloor
@@ -312,10 +360,15 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 )
             )
             // Every captured periodic financial report re-reads once so its stored facts take the
-            // reported precision; Form 8-K / 8-K/A stays out.
+            // reported precision and the facts it states at several precisions are filled; Form
+            // 8-K / 8-K/A stays out. One an earlier version gave up on is read too, once: this version
+            // stamps its own attempt, which an older container beside it leaves alone.
             || (
                 d.XbrlFactsVersion < XbrlFactExtractionService.PrecisionReplayVersion
-                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && (
+                    d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                    || d.XbrlFactsAttemptVersion < XbrlFactExtractionService.PrecisionReplayVersion
+                )
                 && (
                     d.DocumentType == DocumentType.TenK
                     || d.DocumentType == DocumentType.TenKa
@@ -344,6 +397,32 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     && r.Title.ToLower().Contains("right")
                 )
             )
+            // The filing behind a stored 12(b) row whose title stops at a split boundary, stands as bare
+            // "Depositary Shares", or leaves an unclosed parenthesis re-reads once to recover the full title.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.SplitTitleReplayVersion
+                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && d.AccessionNumber != null
+                && registrations.Any(r =>
+                    r.AccessionNumber != null
+                    && r.AccessionNumber == d.AccessionNumber
+                    && r.EquityIssuerId == d.EquityIssuerId
+                    && (
+                        r.Title.EndsWith(" of")
+                        || r.Title.EndsWith(" Of")
+                        || r.Title.EndsWith(" due")
+                        || r.Title.EndsWith(" Due")
+                        || r.Title.EndsWith(",")
+                        || r.Title.EndsWith(" per")
+                        || r.Title.EndsWith(" per sha")
+                        || r.Title.EndsWith(" Rate")
+                        || r.Title.EndsWith(" rate")
+                        || r.Title.ToLower() == "depositary shares"
+                        || r.Title.ToLower() == "depositary share"
+                        || (r.Title.Contains("(") && !r.Title.Contains(")"))
+                    )
+                )
+            )
             // The filing behind a stored 12(b) row titled just "Common" re-reads once: the word is a share only
             // when nothing follows it, and an earlier version may have stored the start of a longer title.
             || (
@@ -356,6 +435,55 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     && r.EquityIssuerId == d.EquityIssuerId
                     && r.Title.Trim().ToLower() == "common"
                 )
+            )
+            // A recent 10-Q/10-K with no consolidated cover count re-reads once, one an earlier version gave up on
+            // included. A usable count is dated inside its filing window, and stating that window lets the provider
+            // reach it through the issuer, concept and period index instead of reading every count of the issuer.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.CoverCountReplayVersion
+                && (
+                    d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                    || d.XbrlFactsAttemptVersion < XbrlFactExtractionService.CoverCountReplayVersion
+                )
+                && d.ReportingDate >= filedSince
+                // XbrlFactExtractionService.DomesticPeriodicForms, spelled out for EF.
+                && (
+                    d.DocumentType == DocumentType.TenQ
+                    || d.DocumentType == DocumentType.TenQa
+                    || d.DocumentType == DocumentType.TenK
+                    || d.DocumentType == DocumentType.TenKa
+                )
+                && !coverCounts.Any(f =>
+                    f.EquityIssuerId == d.EquityIssuerId
+                    && f.PeriodEnd >= d.ReportingForDate
+                    && f.PeriodEnd <= d.ReportingDate
+                    && f.AccessionNumber == d.AccessionNumber
+                )
+            )
+            // Every European inline report, once. They take their turn by date like everything else, so a new filing waits
+            // for one batch at most.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.PerShareScaleReplayVersion
+                && (
+                    d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                    || d.XbrlFactsAttemptVersion
+                        < XbrlFactExtractionService.PerShareScaleReplayVersion
+                )
+                && (d.XbrlType == null || d.XbrlType == XbrlType.InlineIxbrl)
+                && (
+                    d.DocumentType == DocumentType.EsefAnnualReport
+                    || d.DocumentType == DocumentType.EsefReport
+                )
+            )
+            // The European reports whose per-share figures another report of the company contradicts, once each: the list
+            // already leaves out what its own version read.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.MinorUnitReplayVersion
+                && (
+                    d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                    || d.XbrlFactsAttemptVersion < XbrlFactExtractionService.MinorUnitReplayVersion
+                )
+                && perShareScale.Contains(d.Id)
             )
             || checkpoints.Any(s =>
                 s.EquityIssuerId == d.EquityIssuerId

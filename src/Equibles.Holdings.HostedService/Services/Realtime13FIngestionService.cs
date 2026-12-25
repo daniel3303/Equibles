@@ -4,6 +4,7 @@ using System.Xml;
 using Equibles.Core.AutoWiring;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.HostedService.Extensions;
 using Equibles.Holdings.HostedService.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.Integrations.Sec.Contracts;
@@ -511,7 +512,7 @@ public class Realtime13FIngestionService
         }
         if (filing.PeriodOfReport < minReportDate)
             return new EntryImport(EntryImportOutcome.Skipped, true);
-        var form = filing.IsAmendment ? "13F-HR/A" : "13F-HR";
+        var form = IsAmendmentForm(filing) ? "13F-HR/A" : "13F-HR";
         if (!HoldingsCorpusCoverage.IsCalendarQuarterEnd(filing.PeriodOfReport))
         {
             // Form 13F reports as of a calendar quarter end; storing any other period publishes a
@@ -662,7 +663,7 @@ public class Realtime13FIngestionService
         // the missing-BlackRock gap). Treat it as transient so the sweep retries
         // and holds the watermark back. Amendments legitimately remove holdings,
         // so they are exempt.
-        if (!filing.IsAmendment && importResult.InsertedHoldings == 0)
+        if (!IsAmendmentForm(filing) && importResult.InsertedHoldings == 0)
         {
             _logger.LogWarning(
                 "13F-HR {Accession} (CIK {Cik}) imported as complete but inserted no holdings; not recording so a later cycle retries",
@@ -710,6 +711,11 @@ public class Realtime13FIngestionService
 
     internal static bool IsSourceConfirmedZeroOriginal(Parsed13FFiling filing) =>
         Filing13FZeroPositionEvidence.IsOriginal(filing);
+
+    private static bool IsAmendmentForm(Parsed13FFiling filing) =>
+        filing.FormType.ToHoldingsFilingType() == FilingType.Form13F
+            ? filing.FormType.IsAmendmentFormType()
+            : filing.IsAmendment;
 
     internal static bool IsNewHoldingsAmendment(Parsed13FFiling filing) =>
         filing.IsAmendment
@@ -1061,8 +1067,27 @@ public class Realtime13FIngestionService
             // against a malformed row with no accession number here.
             foreach (var entry in indexEntries)
             {
-                if (!string.IsNullOrEmpty(entry.AccessionNumber))
-                    byAccession[entry.AccessionNumber] = entry;
+                if (string.IsNullOrEmpty(entry.AccessionNumber))
+                    continue;
+                if (
+                    byAccession.TryGetValue(entry.AccessionNumber, out var existing)
+                    && entry.StatedFilingDate == null
+                    && existing.StatedFilingDate is { } stated
+                    && entry.DateFiled >= stated
+                )
+                {
+                    byAccession[entry.AccessionNumber] = new EdgarDailyIndexEntry
+                    {
+                        FormType = entry.FormType,
+                        CompanyName = entry.CompanyName,
+                        Cik = entry.Cik,
+                        DateFiled = entry.DateFiled,
+                        StatedFilingDate = stated,
+                        AccessionNumber = entry.AccessionNumber,
+                    };
+                    continue;
+                }
+                byAccession[entry.AccessionNumber] = entry;
             }
         }
 
@@ -1197,6 +1222,9 @@ public class Realtime13FIngestionService
             entry.Cik,
             entry.DateFiled
         );
+        if (entry.FormType.ToHoldingsFilingType() == FilingType.Form13F)
+            filing.FormType = entry.FormType;
+        filing.StatedFilingDate = entry.StatedFilingDate;
 
         filing.Holdings = await ResolveHoldings(entry, artifacts, cancellationToken);
         if (filing.Holdings.Count == 0 && submission?.ArtifactNames != null)
@@ -1215,7 +1243,7 @@ public class Realtime13FIngestionService
         // artifact or the table failed to parse — never feed an empty original
         // through (it would be a no-op at best, masking a real gap). Skip it and
         // let the authoritative quarterly bulk import reconcile it later.
-        if (filing.Holdings.Count == 0 && !filing.IsAmendment)
+        if (filing.Holdings.Count == 0 && !IsAmendmentForm(filing))
         {
             if (submission?.OriginalFallback != null)
             {

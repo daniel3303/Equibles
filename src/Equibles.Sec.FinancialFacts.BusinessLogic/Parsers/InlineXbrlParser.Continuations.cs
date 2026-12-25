@@ -13,9 +13,6 @@ public partial class InlineXbrlParser
     // A fact may run on through this many continuation fragments before it is given up on.
     private const int MaxContinuationHops = 64;
 
-    private const string CellSelector = "td, th";
-    private const string BlockSelector = "p, div, li";
-
     /// <summary>
     /// Follows a fact's <c>continuedAt</c> references. A chain that cannot be followed to its end leaves only
     /// part of the value, so it yields nothing rather than the fragments found so far.
@@ -91,6 +88,24 @@ public partial class InlineXbrlParser
         }
     }
 
+    private static string JoinTitleFragments(List<IElement> fragments)
+    {
+        if (fragments.Count == 1)
+            return CollapseWhitespace(TextWithoutExcluded(fragments[0]));
+
+        var builder = new StringBuilder();
+        IElement previousBlock = null;
+        for (var i = 0; i < fragments.Count; i++)
+        {
+            var currentBlock = FindNearestEnclosingBlock(fragments[i]);
+            if (i > 0 && currentBlock != previousBlock)
+                builder.Append(' ');
+            builder.Append(TextWithoutExcluded(fragments[i]));
+            previousBlock = currentBlock;
+        }
+        return CollapseWhitespace(builder.ToString());
+    }
+
     // Some covers tag only the first word of a title and leave the rest as plain text in the same cell:
     // "<ix:nonNumeric>Common</ix:nonNumeric> Stock, par value $0.0001 per share". Every other title is
     // classified by the words it holds; "Common" alone is a share only because nothing else is there, so
@@ -100,7 +115,11 @@ public partial class InlineXbrlParser
     {
         if (!BareCommonTitle.Is(title) || IsInsideHidden(titleElement))
             return title;
-        var container = titleElement.Closest(CellSelector) ?? titleElement.Closest(BlockSelector);
+        var cell = FindEnclosingTableCell(titleElement);
+        var container =
+            cell != null && !HasOtherFactElement(cell, titleElement)
+                ? cell
+                : FindNearestEnclosingBlock(titleElement);
         if (container == null)
             return title;
 
@@ -124,7 +143,9 @@ public partial class InlineXbrlParser
                 else if (ReferenceEquals(element, titleElement))
                     isPastTitle = true;
                 else if (
-                    IsNamed(element, ExcludeLocalName) || IsNamed(element, ContinuationLocalName)
+                    IsNamed(element, ExcludeLocalName)
+                    || IsNamed(element, ContinuationLocalName)
+                    || IsNamed(element, "sup")
                 )
                     continue;
                 else if (
@@ -145,6 +166,15 @@ public partial class InlineXbrlParser
             return true;
         }
     }
+
+    private static bool HasOtherFactElement(IElement container, IElement titleElement) =>
+        container
+            .QuerySelectorAll("*")
+            .Any(element =>
+                element != titleElement
+                && !element.Contains(titleElement)
+                && (IsNamed(element, NonNumericLocalName) || IsNamed(element, NonFractionLocalName))
+            );
 
     private static bool IsNamed(IElement element, string localName) =>
         string.Equals(element.LocalName, localName, StringComparison.OrdinalIgnoreCase);

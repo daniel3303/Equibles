@@ -109,6 +109,12 @@ public class FinraScraperWorker : BaseScraperWorker
 
         await RunOffExchangeVolumeImport(stoppingToken);
         await RefreshListingSymbols(stoppingToken);
+        if (_options.DailyListEnabled)
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            var service = scope.ServiceProvider.GetRequiredService<FinraDailyListImportService>();
+            await service.Import(stoppingToken);
+        }
     }
 
     // What the poll is still waiting on, for the log line. shortInterestOutstanding implies a

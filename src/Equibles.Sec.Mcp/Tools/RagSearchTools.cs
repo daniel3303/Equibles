@@ -18,6 +18,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
 using Equibles.Sec.Mcp.Contracts;
 using Equibles.Sec.Repositories;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 
@@ -139,6 +140,11 @@ public class RagSearchTools
 
             if (!TryParseDocumentTypes(documentTypes, out var parsedTypes, out var typeError))
                 return typeError;
+
+            // Their text is never cut into passages, so an empty search would read as "none exist".
+            var unsearchable = parsedTypes?.FirstOrDefault(type => type.DatedByFirstSeen);
+            if (unsearchable != null)
+                return $"documentTypes '{unsearchable.Value}' is not in filing search. List those reports with ListFilings documentType '{unsearchable.Value}', then read one with ReadDocumentLines or SearchDocument searchMode 'exact'.";
 
             if (!TryParseTickers(excludeTickers, out var parsedTickers, out var tickerError))
                 return tickerError;
@@ -293,17 +299,23 @@ public class RagSearchTools
                 {
                     // Zero matches on a bad ID must not read as "this filing says nothing
                     // about the topic" — tell the caller the ID itself is wrong.
-                    var document = await _documentRepository.Get(documentId);
+                    var document = await _documentRepository
+                        .GetAllIncludingFirstSeen()
+                        .FirstOrDefaultAsync(d => d.Id == documentId);
                     if (document == null)
                     {
                         AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, documentId.ToString());
                         return $"Document {documentId} not found — obtain a valid document ID from ListFilings.";
                     }
 
+                    // Its passages are not indexed, so the empty search says nothing about its text.
+                    if (document.DocumentType.DatedByFirstSeen)
+                        return $"This document ({document.DocumentType} {document.DatedLabel}) is not in the semantic index. Pass searchMode 'exact' with one short literal term, or read it with ReadDocumentLines.";
+
                     AnswerOutcome.Mark(AnswerOutcome.NoData, documentId.ToString());
                     AnswerOutcome.MarkQuery(query);
 
-                    return $"No matching excerpts found in this document ({document.DocumentType} filed {McpFormat.Invariant(document.ReportingDate, "yyyy-MM-dd")}). Try searchMode 'exact' for literal-term matches.";
+                    return $"No matching excerpts found in this document ({document.DocumentType} {document.DatedLabel}). Try searchMode 'exact' for literal-term matches.";
                 }
 
                 var context = await _ragManager.BuildContext(
@@ -469,7 +481,10 @@ public class RagSearchTools
             if (offset > McpLimit.MaxOffset)
                 return $"Page {page} starts beyond the maximum supported offset of {McpFormat.WholeNumber(McpLimit.MaxOffset)} — lower page or narrow the filing filters.";
 
-            if (venue != null && _listingFilingSource != null)
+            // Dated by the day they were first stored, so they are listed apart and never among filings.
+            var firstSeen = parsedType?.DatedByFirstSeen == true;
+            var bounded = startDate.HasValue || endDate.HasValue;
+            if (venue != null && _listingFilingSource != null && !firstSeen)
             {
                 if (
                     normalizedQuery != null
@@ -477,7 +492,7 @@ public class RagSearchTools
                     || await _listingFilingSource.CoversListing(venue)
                 )
                 {
-                    return await _listingFilingSource.Read(
+                    var listed = await _listingFilingSource.Read(
                         new ListingFilingQuery(
                             stock,
                             venue,
@@ -493,6 +508,7 @@ public class RagSearchTools
                             recordedLineNotice
                         )
                     );
+                    return parsedType == null ? listed + await FirstSeenNote(filer) : listed;
                 }
             }
             else if (normalizedQuery != null || normalizedRegime != null)
@@ -524,7 +540,8 @@ public class RagSearchTools
                     startDate,
                     endDate,
                     parsedType,
-                    normalizedItemNumber
+                    normalizedItemNumber,
+                    includeFirstSeen: firstSeen
                 );
                 documents = await _secDocumentService.GetRecentDocuments(
                     filer,
@@ -533,7 +550,8 @@ public class RagSearchTools
                     maxItems,
                     page,
                     parsedType,
-                    normalizedItemNumber
+                    normalizedItemNumber,
+                    includeFirstSeen: firstSeen
                 );
             }
             catch (ApplicationException ex)
@@ -545,17 +563,14 @@ public class RagSearchTools
             {
                 // Distinguish "the filters excluded everything" from "nothing is
                 // ingested for this company" — the ticker itself is already known good.
-                var hasFilters =
-                    startDate.HasValue
-                    || endDate.HasValue
-                    || parsedType != null
-                    || normalizedItemNumber != null;
+                var hasFilters = bounded || parsedType != null || normalizedItemNumber != null;
                 if (!hasFilters)
                 {
                     AnswerOutcome.Mark(AnswerOutcome.NoData, filer);
                     if (stock == null)
                         return "No filings are stored.";
-                    var empty = $"No documents found for ticker {filer}";
+                    var empty =
+                        $"No documents found for ticker {filer}" + await FirstSeenNote(filer);
                     if (venue == null && _listingFilingSource != null)
                     {
                         var elsewhere = await _listingFilingSource.ListingsElsewhere(stock);
@@ -567,7 +582,8 @@ public class RagSearchTools
 
                 var scope = stock == null ? "the market-wide corpus" : filer;
                 var unfiltered = await _secDocumentService.CountDocuments(filer);
-                return $"No documents match the given filters for {scope} — {McpFormat.WholeNumber(unfiltered)} document(s) exist without them. Relax documentType/itemNumber/startDate/endDate.";
+                return $"No documents match the given filters for {scope} — {McpFormat.WholeNumber(unfiltered)} document(s) exist without them. Relax documentType/itemNumber/startDate/endDate."
+                    + (firstSeen && bounded ? $" {PeriodBounds}" : "");
             }
 
             var totalPages = (totalCount + maxItems - 1) / maxItems;
@@ -588,7 +604,7 @@ public class RagSearchTools
                 stock == null
                     ? $"Market-wide filings — page {page} of {McpFormat.WholeNumber(totalPages)} ({McpFormat.WholeNumber(totalCount)} documents):"
                     : $"Financial documents for {MarkdownTable.EscapeCell(stock.Name)} ({MarkdownTable.EscapeCell(filer)}) — page {page} of {McpFormat.WholeNumber(totalPages)} ({McpFormat.WholeNumber(totalCount)} documents):",
-                "Ticker | Company | ID | Type | Filed | Reporting For | Items | Lines | Accession | Accepted (UTC)"
+                $"Ticker | Company | ID | Type | {(firstSeen ? "First seen" : "Filed")} | Reporting For | Items | Lines | Accession | Accepted (UTC)"
                     + (withSummary ? " | Summary" : "")
                     + (withLink ? " | Link" : ""),
                 "-------|---------|----|------|-------|---------------|-------|-------|-----------|---------------"
@@ -617,8 +633,30 @@ public class RagSearchTools
                 }
             );
 
-            return result.ToString();
+            return firstSeen
+                ? result
+                    + "\n_First seen is the day we first stored each file. The company's own site states no publication date, so it is not one. The list runs by the period covered, latest first."
+                    + (bounded ? $" {PeriodBounds}" : "")
+                    + "_"
+                : result + (stock == null ? "" : await FirstSeenNote(filer));
         }
+    }
+
+    private const string PeriodBounds =
+        "startDate and endDate were applied to the period covered, not to the first-seen day.";
+
+    // A filer's reports that no list dates among its filings are named once, with how to ask for them.
+    private async Task<string> FirstSeenNote(string filer)
+    {
+        var count = await _secDocumentService.CountFirstSeen(filer);
+        if (count == 0)
+            return "";
+        var types = DocumentType
+            .GetAll()
+            .Where(type => type.DatedByFirstSeen)
+            .Select(type => $"'{type.Value}'")
+            .Order(StringComparer.Ordinal);
+        return $"\n\n_{McpFormat.WholeNumber(count)} report(s) whose source states no publication date are listed apart: pass documentType {string.Join(" or ", types)}._";
     }
 
     private static DocumentType ParseDocumentType(string documentType)
@@ -725,7 +763,7 @@ public class RagSearchTools
             return (null, null, null, null, null, McpToolExecutor.StockNotFound(ticker));
         EquityIssuer stock = await _commonStockRepository.GetUsByTicker(normalizedTicker);
         if (stock != null)
-            return (stock, null, stock.Presentation.Listing.Ticker, null, null, null);
+            return (stock, null, EquityListingSymbol.Display(stock), null, null, null);
 
         var retired = await _retiredTickers.AfterMiss(ticker, retiredRead);
         if (retired?.Refusal != null)

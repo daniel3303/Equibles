@@ -1302,4 +1302,134 @@ public class CashDividendCaptureManagerTests
         (await db.Set<CashDividend>().AnyAsync()).Should().BeFalse();
         (await db.Set<EquityListing>().SingleAsync()).TradingCurrency.Should().BeNull();
     }
+
+    // Admits the payments of the given ex-dates.
+    private static CashDividendAdmission Admit(params DateOnly[] exDates) =>
+        (_, stated, _) =>
+            Task.FromResult<IReadOnlyCollection<CapturedDividend>>(
+                stated.Where(payment => exDates.Contains(payment.ExDate)).ToList()
+            );
+
+    [Fact]
+    public async Task CaptureForListing_WithAnAdmission_WritesOnlyTheAdmittedPayments()
+    {
+        await using var db = NewDb();
+        var listing = (await AddStock(db)).Presentation.Listing;
+        var (first, second) = (new DateOnly(2026, 3, 2), new DateOnly(2026, 6, 1));
+
+        var changes = await NewManager(db)
+            .CaptureForListing(
+                listing.Security.EquityIssuerId,
+                listing.Id,
+                listing.Ticker,
+                [Dividend(first, 0.2m), Dividend(second, 0.3m)],
+                admission: Admit(second)
+            );
+
+        changes.Should().Be(1);
+        (await db.Set<CashDividend>().SingleAsync()).ExDate.Should().Be(second);
+    }
+
+    [Fact]
+    public async Task CaptureForListing_Admission_SeesTheHeldRowsAndTheAcceptedPaymentsOnce()
+    {
+        await using var db = NewDb();
+        var listing = (await AddStock(db)).Presentation.Listing;
+        var issuerId = listing.Security.EquityIssuerId;
+        var (held, stated) = (new DateOnly(2026, 3, 2), new DateOnly(2026, 6, 1));
+        await NewManager(db)
+            .CaptureForListing(issuerId, listing.Id, listing.Ticker, [Dividend(held, 0.2m)]);
+        var inOtherCurrency = Dividend(new DateOnly(2026, 9, 1), 0.4m);
+        inOtherCurrency.Currency = "EUR";
+        var calls =
+            new List<(IEnumerable<CashDividend> Held, IEnumerable<CapturedDividend> Stated)>();
+
+        var changes = await NewManager(db)
+            .CaptureForListing(
+                issuerId,
+                listing.Id,
+                listing.Ticker,
+                [Dividend(stated, 0.3m), Dividend(stated, 0.1m), inOtherCurrency],
+                admission: (rows, payments, _) =>
+                {
+                    calls.Add((rows.ToList(), payments.ToList()));
+                    // A payment the capture did not accept is ignored.
+                    return Task.FromResult<IReadOnlyCollection<CapturedDividend>>([
+                        inOtherCurrency,
+                    ]);
+                }
+            );
+
+        changes.Should().Be(0);
+        var call = calls.Should().ContainSingle().Subject;
+        call.Held.Should().ContainSingle().Which.ExDate.Should().Be(held);
+        var payment = call.Stated.Should().ContainSingle().Subject;
+        (payment.ExDate, payment.AmountPerShare).Should().Be((stated, 0.4m));
+        (await db.Set<CashDividend>().SingleAsync()).AmountPerShare.Should().Be(0.2m);
+    }
+
+    [Fact]
+    public async Task CaptureForListing_ListingUnderAnotherTicker_NeverAsksTheAdmission()
+    {
+        await using var db = NewDb();
+        var listing = (await AddStock(db)).Presentation.Listing;
+        var asked = false;
+
+        await NewManager(db)
+            .CaptureForListing(
+                listing.Security.EquityIssuerId,
+                listing.Id,
+                "MSFT",
+                [Dividend(new DateOnly(2026, 3, 2), 0.2m)],
+                admission: (_, stated, _) =>
+                {
+                    asked = true;
+                    return Task.FromResult(stated);
+                }
+            );
+
+        asked.Should().BeFalse();
+        (await db.Set<CashDividend>().AnyAsync()).Should().BeFalse();
+    }
+
+    // The converted row's own payment is stated, so its neighbour is added beside it and never moves it.
+    [Theory]
+    [InlineData(true, 2)]
+    [InlineData(false, 1)]
+    public async Task CaptureForListing_AdmittedPaymentNearAConvertedRow_LeavesItToARefusedPaymentOfItsDay(
+        bool ownDayStated,
+        int rows
+    )
+    {
+        await using var db = NewDb();
+        var listing = (await AddStock(db)).Presentation.Listing;
+        var issuerId = listing.Security.EquityIssuerId;
+        var (converted, neighbour) = (new DateOnly(2026, 3, 5), new DateOnly(2026, 3, 2));
+        await NewManager(db)
+            .CaptureForListing(
+                issuerId,
+                listing.Id,
+                listing.Ticker,
+                [Converted(converted, 30m, 0.01m)]
+            );
+        List<CapturedDividend> stated = [Dividend(neighbour, 0.2m)];
+        if (ownDayStated)
+            stated.Add(Dividend(converted, 0.31m));
+
+        await NewManager(db)
+            .CaptureForListing(
+                issuerId,
+                listing.Id,
+                listing.Ticker,
+                stated,
+                admission: Admit(neighbour)
+            );
+
+        var stored = await db.Set<CashDividend>().OrderBy(row => row.ExDate).ToListAsync();
+        stored.Should().HaveCount(rows);
+        stored[0].ExDate.Should().Be(neighbour);
+        stored[0].ConvertedFromCurrency.Should().BeNull();
+        if (ownDayStated)
+            stored[1].ConvertedFromCurrency.Should().NotBeNull();
+    }
 }
