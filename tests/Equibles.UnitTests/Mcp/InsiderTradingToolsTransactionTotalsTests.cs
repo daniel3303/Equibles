@@ -24,10 +24,11 @@ namespace Equibles.UnitTests.Mcp;
 
 /// <summary>
 /// The totals GetInsiderTransactions states above its rows: a day's prints per insider, side and
-/// security with holdings combined, and each insider's value over every matching transaction.
+/// security with holdings combined, each insider's value and each type's count over every matching transaction.
 /// </summary>
 public class InsiderTradingToolsTransactionTotalsTests
 {
+    private const string TypesHeading = "Each type over every matching transaction";
     private const string DaysHeading = "Days with several prints";
     private const string InsidersHeading = "Each insider over all matching dates";
     private static readonly DateOnly Day = new(2026, 9, 21);
@@ -217,6 +218,9 @@ public class InsiderTradingToolsTransactionTotalsTests
                 "- Ann Director, Sell: 2 prints, $7,000",
                 "- Bob Officer, Sell: 2 prints, $4,200"
             );
+        Lines(answer, TypesHeading)
+            .Should()
+            .Equal("- Sell: 4 transactions, 2 insiders, value per insider below");
         answer.Should().NotContain("$11,200");
     }
 
@@ -305,10 +309,73 @@ public class InsiderTradingToolsTransactionTotalsTests
         answer.Should().Contain("Showing transactions 1-4 of 4");
         Lines(answer, DaysHeading).Should().BeEmpty();
         Lines(answer, InsidersHeading).Should().Equal("- Ann Director, Sell: 1 print, $1,000");
+        Lines(answer, TypesHeading)
+            .Should()
+            .Equal(
+                "- Sell: 1 transaction, 1 insider, value per insider below",
+                "- Tax Payment: 2 transactions, 1 insider, $14,000",
+                "- Sell, derivative securities: 1 transaction, 1 insider, $1,500"
+            );
     }
 
     [Fact]
-    public async Task GetInsiderTransactions_NoBuyOrSell_StatesNoTotals()
+    public async Task GetInsiderTransactions_EveryOtherType_StatesItsTransactionsInsidersAndPricedValue()
+    {
+        var implausible = Print(_bob, 100, 9_000m, code: TransactionCode.Award);
+        implausible.IsPriceValid = false;
+        var option = Print(_ann, 500, 0m, code: TransactionCode.Conversion);
+        option.SecurityKind = InsiderSecurityKind.Derivative;
+
+        var answer = await Ask([
+            Print(_ann, 100, 10.10m, code: TransactionCode.TaxPayment),
+            Print(_ann, 100, 10.20m, Day.AddDays(-40), TransactionCode.TaxPayment),
+            Print(_bob, 200, 10.30m, code: TransactionCode.TaxPayment),
+            Print(_ann, 100, 20m, code: TransactionCode.Award),
+            Print(_bob, 100, 0m, code: TransactionCode.Award),
+            implausible,
+            Print(_ann, 500, 4m, code: TransactionCode.Conversion),
+            option,
+            Print(_bob, 900, 0m, code: TransactionCode.Gift),
+        ]);
+
+        Lines(answer, TypesHeading)
+            .Should()
+            .Equal(
+                "- Award: 3 transactions, 2 insiders, $2,000 for the 1 with a valid price",
+                "- Tax Payment: 3 transactions, 2 insiders, $4,090",
+                "- Exercise/Conversion: 1 transaction, 1 insider, $2,000",
+                "- Exercise/Conversion, derivative securities: 1 transaction, 1 insider, none with a valid price",
+                "- Gift: 1 transaction, 1 insider, none with a valid price"
+            );
+        answer.Should().NotContain(InsidersHeading).And.NotContain("Buy and Sell totals");
+    }
+
+    [Fact]
+    public async Task GetInsiderTransactions_OtherTypesPastThePage_AreCountedInFull()
+    {
+        var payments = Enumerable
+            .Range(0, 40)
+            .Select(i =>
+                Print(
+                    i % 2 == 0 ? _ann : _bob,
+                    100,
+                    10m,
+                    Day.AddDays(-i),
+                    TransactionCode.TaxPayment
+                )
+            )
+            .ToList();
+
+        var answer = await Ask(payments, maxResults: 5);
+
+        answer.Should().Contain("Showing transactions 1-5 of 40");
+        Lines(answer, TypesHeading)
+            .Should()
+            .Equal("- Tax Payment: 40 transactions, 2 insiders, $40,000");
+    }
+
+    [Fact]
+    public async Task GetInsiderTransactions_NoBuyOrSell_StatesNoTotalsPerInsider()
     {
         var answer = await Ask([Print(_ann, 700, 10m, code: TransactionCode.TaxPayment)]);
 

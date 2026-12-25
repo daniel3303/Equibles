@@ -1,4 +1,5 @@
 using System.Globalization;
+using Equibles.Sec.Data.Helpers;
 
 namespace Equibles.Sec.Data.Models;
 
@@ -143,18 +144,25 @@ public sealed class NportContract
     // An index's name is enough; a security's issue says which of the issuer's lines it is.
     private static string Reference(NportDerivative row)
     {
-        var name = row.ReferenceName ?? row.ReferenceDescription ?? row.IndexIdentifier;
+        var name = row.ReferenceName ?? row.ReferenceDescription;
         if (
             name == null
             || row.ReferenceTitle?.Contains(name, StringComparison.OrdinalIgnoreCase) == true
         )
-            return row.ReferenceTitle;
+            return row.ReferenceTitle ?? Identifier(row);
         return
             row.ReferenceTitle == null
             || name.Contains(row.ReferenceTitle, StringComparison.OrdinalIgnoreCase)
             ? name
             : $"{name} ({row.ReferenceTitle})";
     }
+
+    private static string Identifier(NportDerivative row) =>
+        row.IndexIdentifier
+        ?? row.ReferenceTicker
+        ?? row.ReferenceIsin
+        ?? (NportCusip.IsFiled(row.ReferenceCusip) ? row.ReferenceCusip.Trim() : null)
+        ?? row.ReferenceOtherIdentifier;
 
     private static string Underlying(NportDerivative row) =>
         (row.Title ?? Reference(row)) is { } reference

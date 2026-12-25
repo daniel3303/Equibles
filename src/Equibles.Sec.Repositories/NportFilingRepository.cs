@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
 using Equibles.Sec.Data.Models;
@@ -44,8 +45,8 @@ public class NportFilingRepository : BaseRepository<NportFiling>
     }
 
     /// <summary>
-    /// The derivative contracts among the holdings, by holding id. A basket's components stay out:
-    /// one contract can list a thousand of them.
+    /// The derivative contracts among the holdings, by holding id. Basket components and extra
+    /// reference identifiers stay out: one contract can list a thousand of them.
     /// </summary>
     public async Task<IReadOnlyDictionary<Guid, NportContract>> GetContracts(
         IReadOnlyCollection<Guid> holdingIds,
@@ -77,7 +78,10 @@ public class NportFilingRepository : BaseRepository<NportFiling>
     ) =>
         (
             await rows.AsNoTracking()
-                .Where(row => row.Part != NportDerivativePart.Component)
+                .Where(row =>
+                    row.Part != NportDerivativePart.Component
+                    && row.Part != NportDerivativePart.Identifier
+                )
                 .ToListAsync(cancellationToken)
         )
             .GroupBy(row => row.NportHoldingId)
@@ -195,7 +199,7 @@ public class NportFilingRepository : BaseRepository<NportFiling>
     public IQueryable<string> GetCusipIdentity(EquityIssuer stock, string listedTicker)
     {
         var isPrimary =
-            stock.Presentation?.Listing is { MarketCountryCode: "US" } primary
+            UsEquityDirectory.MainLine(stock) is { MarketCountryCode: "US" } primary
             && string.Equals(listedTicker, primary.Ticker, StringComparison.OrdinalIgnoreCase);
         var native = DbContext
             .Set<EquitySecurity>()

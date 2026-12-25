@@ -161,6 +161,13 @@ public class FundPortfolioSnapshotTests(ParadeDbFixture fixture) : ParadeDbMcpTe
                         Part = NportDerivativePart.Component,
                         ReferenceName = "Listed component",
                     },
+                    new NportDerivative
+                    {
+                        Ordinal = 2,
+                        Part = NportDerivativePart.Identifier,
+                        ReferenceOtherIdentifier = "BBG000C6K6G9",
+                        ReferenceOtherDescription = "FIGI",
+                    },
                 ],
             }
         );
@@ -190,7 +197,8 @@ public class FundPortfolioSnapshotTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             .And.Contain("| EUR 5,000.00 |")
             .And.Contain(NportContract.UnreadName)
             .And.Contain(NportContract.NotionalNote)
-            .And.NotContain("Listed component");
+            .And.NotContain("Listed component")
+            .And.NotContain("BBG000C6K6G9");
         (await tools.GetFundProfile(series.Slug, maxResults: 1))
             .Should()
             .NotContain("Notional", "a page without a contract keeps its columns");

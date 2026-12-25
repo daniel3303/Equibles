@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 
 namespace Equibles.Holdings.BusinessLogic.Ownership;
@@ -69,12 +70,12 @@ public static class Schedule13DGStatus
         eventDate < today.AddMonths(-UnconfirmedMonths);
 
     /// <summary>
-    /// True when the issuer's presentation line trades in the US. A stake filed on a class or unit
+    /// True when the issuer's main US line is live, whichever listing presents the issuer. A stake filed on a class or unit
     /// that was since renamed or converted follows the issuer, so an inactive secondary listing
     /// alone never retires it.
     /// </summary>
     public static bool IsListed(EquityIssuer issuer) =>
-        issuer?.Presentation?.Listing is { MarketCountryCode: "US", Active: true };
+        UsEquityDirectory.MainLine(issuer) is { MarketCountryCode: "US", Active: true };
 
     /// <summary>The statuses a default view keeps: a stake still held at or above the threshold.</summary>
     public static bool IsHeld(Schedule13DGStakeStatus status) =>

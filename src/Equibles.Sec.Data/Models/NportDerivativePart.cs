@@ -17,4 +17,7 @@ public enum NportDerivativePart
 
     /// <summary>A further notional amount of a contract that states more than one.</summary>
     Notional,
+
+    /// <summary>A further other-identifier of a reference or component that states more than one.</summary>
+    Identifier,
 }

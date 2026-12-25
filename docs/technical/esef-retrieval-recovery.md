@@ -1,6 +1,6 @@
 # ESEF retrieval recovery
 
-- Keep original XHTML and XBRL envelopes unchanged; compaction applies only to the retrieval copy.
+- Keep original XHTML unchanged. An annual report whose figures copy passes the 50 MiB envelope limit is stored as a copy without page layout (`EsefSlimReport`), always beside its original; that copy is never shown as the page and never read for text. Every other envelope stays as captured, and compaction applies only to the retrieval copy.
 - Before the existing 16 Mi-character conversion limit, oversized valid XHTML may shed a fixed set of layout declarations unused by normalization.
 - Drop a leading byte-order mark before preparing the retrieval copy: UTF-8 decoding keeps it, and an XML reader refuses text that opens with one, so compaction and the streamed reader both refused such a report.
 - Omit XHTML scripts only when directly inside the root XHTML head or body; viewer payloads are already excluded from Markdown.
@@ -8,7 +8,7 @@
 - Preserve all other text, elements, namespaces, table spans, all other attributes except the layout metadata below, and all remaining styles, including emphasis, alignment, visibility, color and text decoration.
 - Flat numeric `rgb(...)` and `rgba(...)` values permit declaration splitting; preserve all other complex CSS attributes in full.
 - Markup still past the limit never reaches the document conversion: `EsefStreamedText` writes its text while reading it forward, holding only the current line or table row, so memory does not grow with the report. It writes lines, headings, table captions and rows, and a drawing's words, skips the head, scripts and styles (a drawing's too), hidden elements and `ix:header`, and gives no text for markup an XML reader refuses or for text past the same limit; those stay empty by design.
-- A retained original whose envelope is past the 50 MiB limit cannot be proven again, so the backfill reads the envelope proven and stored at import instead; the envelope limit stays.
+- A retained original past the envelope limit is proven through its figures copy without layout, and its text is read from the original itself, never from the stored envelope.
 - On `span` and `div`, unused nonempty class values become one neutral class; spans with such classes may clear their redundant id value. Preserve class-driven lists, math, footnotes, line blocks and code-language conventions.
 - Keep nonempty class metadata: the Markdown reader uses its presence to preserve paragraph boundaries. Preserve anchor ids, classless-span ids, namespaced attributes and all other elements.
 - Never return a text prefix or raise the conversion or retained-envelope limits; past them, stream instead.
@@ -24,7 +24,7 @@
 - Both cohorts require a retained envelope and fewer than five failed attempts; parked attempts remain visible and are not silently reset. Migrations `EsefEmptyReportAttemptsReset` and `EsefRebuildFailuresAttemptsReset` each gave reports below generation 7 their attempts back once, since their failures (the heading step's memory on nested spans, readable reports rebuilt empty) are fixed there.
 - Annual inline reports prefer their retained original over older extraction copies that may omit stylesheets; general inline and JSON reports use their retained extraction envelope.
 - Recheck original gzip bytes against the stored hash, physical length and expanded length; reject invalid originals instead of falling back to a lower-fidelity copy.
-- Original annual reports must prove the stored LEI, annual period and publication cutoff through the shared envelope parser; preserve the existing 300 MiB original and 50 MiB compacted-envelope limits.
+- Original annual reports must prove the stored LEI, annual period and publication cutoff through the shared envelope parser; preserve the existing 300 MiB original and 50 MiB envelope limits.
 - Apply the existing strict inline annual proof, including declared reporting dates and nonconflicting facts with valid units; trailing-year figures never override a declared interim period.
 - Keep namespace canonicalization in the financial validation copy; retrieval preserves source prefixes, QName values and processing instructions so CSS selectors and external-style guards retain their meaning.
 - Source selection changes only derived text; original pointers, files and tagged facts remain unchanged.

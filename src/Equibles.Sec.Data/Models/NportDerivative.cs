@@ -6,7 +6,8 @@ namespace Equibles.Sec.Data.Models;
 /// <summary>
 /// What a Form NPORT-P holding states about the derivative contract it is (Item C.11). A holding
 /// has one <see cref="NportDerivativePart.Contract"/> row, and further rows only where the report
-/// states a nested underlying derivative, basket components, or a second counterparty or notional.
+/// states a nested underlying derivative, basket components, or a second counterparty, notional or
+/// other reference identifier.
 ///
 /// Every column is what the report states, null where it states nothing: an FX contract states the
 /// two amounts exchanged and no notional, and an option states shares or a principal amount.
@@ -82,6 +83,18 @@ public class NportDerivative
     [MaxLength(64)]
     public string ReferenceTicker { get; set; }
 
+    /// <summary>
+    /// Another identifier the report gives the reference instrument or component. Free text even
+    /// where it looks like a CUSIP, so it stays with <see cref="ReferenceOtherDescription"/> and
+    /// never fills <see cref="ReferenceCusip"/>.
+    /// </summary>
+    [MaxLength(256)]
+    public string ReferenceOtherIdentifier { get; set; }
+
+    /// <summary>The kind of identifier in <see cref="ReferenceOtherIdentifier"/>, e.g. "Internal".</summary>
+    [MaxLength(256)]
+    public string ReferenceOtherDescription { get; set; }
+
     /// <summary>The filed notional, signed as filed; filers differ on signing a short contract.</summary>
     public decimal? NotionalAmount { get; set; }
 
@@ -148,6 +161,12 @@ public class NportDerivative
     /// <summary>The spread over the index received, as filed; filers differ on its unit.</summary>
     public decimal? ReceiveFloatingSpread { get; set; }
 
+    /// <summary>The swap receive leg's stated amount, signed as filed.</summary>
+    public decimal? ReceiveAmount { get; set; }
+
+    [MaxLength(8)]
+    public string ReceiveCurrency { get; set; }
+
     [MaxLength(512)]
     public string ReceiveDescription { get; set; }
 
@@ -164,8 +183,26 @@ public class NportDerivative
     /// <summary>The spread over the index paid, as filed; filers differ on its unit.</summary>
     public decimal? PayFloatingSpread { get; set; }
 
+    /// <summary>The swap pay leg's stated amount, signed as filed.</summary>
+    public decimal? PayAmount { get; set; }
+
+    [MaxLength(8)]
+    public string PayCurrency { get; set; }
+
     [MaxLength(512)]
     public string PayDescription { get; set; }
+
+    /// <summary>The upfront payment stated on a swap, signed as filed.</summary>
+    public decimal? UpfrontPaymentAmount { get; set; }
+
+    [MaxLength(8)]
+    public string UpfrontPaymentCurrency { get; set; }
+
+    /// <summary>The upfront receipt stated on a swap, signed as filed.</summary>
+    public decimal? UpfrontReceiptAmount { get; set; }
+
+    [MaxLength(8)]
+    public string UpfrontReceiptCurrency { get; set; }
 
     /// <summary>A basket component's stated value.</summary>
     public decimal? ComponentValue { get; set; }

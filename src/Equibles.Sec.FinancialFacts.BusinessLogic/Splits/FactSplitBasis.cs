@@ -107,7 +107,7 @@ public static class FactSplitBasis
 
     /// <summary>
     /// Restates a fact by the issuer's share-count events seen from one exact listing
-    /// (<see cref="ShareCountSplitScope"/>). Splits that cannot be attributed after the basis date
+    /// (<see cref="FactSplitScope"/>). Splits that cannot be attributed after the basis date
     /// keep the filed value, marked unresolved.
     /// </summary>
     public static FactSplitRestatement Restate(
@@ -129,14 +129,16 @@ public static class FactSplitBasis
         if (kind == FactSplitKind.None)
             return new FactSplitRestatement(value, kind, Adjusted: false, Unresolved: false);
         var basisDate = BasisDate(kind, periodEnd, filedDate);
-        if (ShareCountSplitScope.HasUnresolvedBasis(splits, listingId, basisDate))
+        if (FactSplitScope.HasUnresolvedBasis(kind, splits, listingId, basisDate))
             return new FactSplitRestatement(value, kind, Adjusted: false, Unresolved: true);
         return Apply(
             value,
             kind,
-            SplitAdjustment.ShareCountFactor(
+            // Every row still in scope counts: ShareCountFactor would drop again a row the share
+            // counts contradict but restated per-share figures prove.
+            SplitAdjustment.PriceSeriesFactor(
                 basisDate,
-                ShareCountSplitScope.ForListing(splits, listingId)
+                FactSplitScope.ForListing(kind, splits, listingId)
             )
         );
     }

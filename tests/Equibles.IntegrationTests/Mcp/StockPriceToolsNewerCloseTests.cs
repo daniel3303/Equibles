@@ -25,7 +25,11 @@ public class StockPriceToolsNewerCloseTests : ParadeDbMcpTestBase
     public StockPriceToolsNewerCloseTests(ParadeDbFixture fixture)
         : base(fixture) { }
 
-    private StockPriceTools Sut(INewerCloseSource source, DailyBarHold hold = null) =>
+    private StockPriceTools Sut(
+        INewerCloseSource source,
+        DailyBarHold hold = null,
+        ICloseSessionGapSource closeGaps = null
+    ) =>
         new(
             new EquityDailyStockPriceRepository(DbContext),
             new EquityIssuerRepository(DbContext),
@@ -33,7 +37,8 @@ public class StockPriceToolsNewerCloseTests : ParadeDbMcpTestBase
             ErrorManager,
             NullLogger<StockPriceTools>(),
             hold == null ? [] : [new FixedRelease(hold)],
-            newerCloses: source == null ? [] : [source]
+            newerCloses: source == null ? [] : [source],
+            closeGaps: closeGaps == null ? [] : [closeGaps]
         );
 
     private sealed class FixedRelease(DailyBarHold hold) : IDailyBarRelease
@@ -67,6 +72,23 @@ public class StockPriceToolsNewerCloseTests : ParadeDbMcpTestBase
             DailyBarHold hold,
             CancellationToken cancellationToken = default
         ) => throw failure;
+    }
+
+    private sealed class FixedGapSource(DateOnly missing) : ICloseSessionGapSource
+    {
+        public List<LatestCloseSessions> Listings { get; } = [];
+
+        public Task<IReadOnlyDictionary<Guid, DateOnly>> GetMissingSessions(
+            IReadOnlyCollection<LatestCloseSessions> listings,
+            DailyBarHold hold,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Listings.AddRange(listings);
+            return Task.FromResult<IReadOnlyDictionary<Guid, DateOnly>>(
+                listings.ToDictionary(listing => listing.ListingId, _ => missing)
+            );
+        }
     }
 
     private async Task<Guid> Seed(long volume = 1_000)
@@ -122,6 +144,34 @@ public class StockPriceToolsNewerCloseTests : ParadeDbMcpTestBase
         (await Sut(source).GetStockPrices("XLON:ABCD", "2026-04-01", "2026-04-30"))
             .Should()
             .NotContain("2026-04-09");
+    }
+
+    [Fact]
+    public async Task AReportedMissingSessionWithholdsTheMoveAndKeepsTheCloseDate()
+    {
+        var listingId = await Seed();
+        var source = new FixedGapSource(NextDay);
+
+        var answer = await Sut(null, closeGaps: source).GetLatestClosingPrices(["XLON:ABCD"]);
+
+        answer.Should().Contain("| XLON:ABCD | 2026-04-08 | 450.00 | — | — |");
+        answer.Should().Contain("Sessions with no verified close: XLON:ABCD on 2026-04-09.");
+        source
+            .Listings.Should()
+            .Equal(new LatestCloseSessions(listingId, "XLON", BarDay, BarDay.AddDays(-1)));
+    }
+
+    [Fact]
+    public async Task AHeldSessionDoesNotAppearAsAMissingClose()
+    {
+        await Seed();
+        var source = new FixedGapSource(NextDay);
+        var hold = new DailyBarHold(NextDay, "Held while settling");
+
+        var answer = await Sut(null, hold, source).GetLatestClosingPrices(["XLON:ABCD"]);
+
+        answer.Should().Contain("| XLON:ABCD | 2026-04-08 | 450.00 | +10.00 | +2.27% |");
+        answer.Should().NotContain("Sessions with no verified close");
     }
 
     [Fact]

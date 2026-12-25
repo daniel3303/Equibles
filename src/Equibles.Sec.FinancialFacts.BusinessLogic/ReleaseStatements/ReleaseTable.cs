@@ -10,6 +10,11 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.ReleaseStatements;
 public sealed partial class ReleaseTable
 {
     private const int MinTableLines = 4;
+    private const int MaxTitleLines = 5;
+    private const int MaxTitleLength = 120;
+
+    /// <summary>The short lines right above the table, which name whose figures it holds and on what basis.</summary>
+    public IReadOnlyList<string> Titles { get; private init; } = [];
 
     public List<string[]> HeaderRows { get; } = [];
     public List<ReleaseTableRow> Rows { get; } = [];
@@ -29,6 +34,7 @@ public sealed partial class ReleaseTable
     {
         var tables = new List<ReleaseTable>();
         var block = new List<(int Line, string[] Cells)>();
+        var above = new List<string>();
         var lines = text.Split('\n');
         for (var i = 0; i <= lines.Length; i++)
         {
@@ -48,16 +54,30 @@ public sealed partial class ReleaseTable
             }
 
             Close();
+            if (!string.IsNullOrWhiteSpace(line))
+                above.Add(Clean(line));
         }
 
         return tables;
 
         void Close()
         {
+            if (block.Count == 0)
+                return;
             if (block.Count >= MinTableLines)
-                tables.Add(FromBlock(block));
+                tables.Add(FromBlock(block, Titles()));
             block.Clear();
+            above.Clear();
         }
+
+        List<string> Titles() =>
+            [
+                .. above
+                    .AsEnumerable()
+                    .Reverse()
+                    .TakeWhile(title => title.Length <= MaxTitleLength)
+                    .Take(MaxTitleLines),
+            ];
     }
 
     private static string[] CellsOf(string line) => line.Trim().Trim('|').Split('|');
@@ -79,9 +99,12 @@ public sealed partial class ReleaseTable
             : -1;
     }
 
-    private static ReleaseTable FromBlock(List<(int Line, string[] Cells)> block)
+    private static ReleaseTable FromBlock(
+        List<(int Line, string[] Cells)> block,
+        IReadOnlyList<string> titles
+    )
     {
-        var table = new ReleaseTable();
+        var table = new ReleaseTable { Titles = titles };
         var headings = new List<string>();
         foreach (var (line, cells) in block)
         {

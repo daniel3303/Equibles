@@ -1,5 +1,6 @@
 using System.Data;
 using System.Text;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.Extensions;
 using Equibles.Integrations.Sec;
@@ -204,7 +205,7 @@ public class DocumentPersistenceService : IDocumentPersistenceService
             new DocumentSaved(
                 document.Id,
                 company.Id,
-                company.Presentation?.Listing?.Ticker,
+                UsEquityDirectory.MainLine(company)?.Ticker,
                 documentType.Value,
                 reportingDate,
                 reportingForDate,

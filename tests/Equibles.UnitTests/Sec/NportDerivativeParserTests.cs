@@ -149,6 +149,40 @@ public class NportDerivativeParserTests
     }
 
     [Fact]
+    public void ForeignBondFutures_KeepReferenceOtherIdentifierWithoutInferringCusip()
+    {
+        var german = Holding(MacroFund, "EURO-SCHATZ FUT DEC24 DUZ4").Derivatives.Single();
+        german.Category.Should().Be("FUT");
+        german.PayoffProfile.Should().Be("Long");
+        german.ReferenceName.Should().Be("GERMANY FEDERAL REPUBLIC OF");
+        german
+            .ReferenceTitle.Should()
+            .Be("EURO-SCHATZ FUT UNDERLYING GENERIC IV FOR FUTURES TRADING");
+        german.ReferenceOtherIdentifier.Should().Be("093992HT5");
+        german.ReferenceOtherDescription.Should().Be("Internal");
+        german.ReferenceCusip.Should().BeNull();
+        german.ReferenceIsin.Should().BeNull();
+        german.ReferenceTicker.Should().BeNull();
+        german.NotionalAmount.Should().Be(5143572.12m);
+        german.NotionalCurrency.Should().Be("EUR");
+
+        var japanese = Holding(MacroFund, "10YR MINI JGB FUT DEC24 BJZ4").Derivatives.Single();
+        japanese.Category.Should().Be("FUT");
+        japanese.PayoffProfile.Should().Be("Short");
+        japanese.ReferenceName.Should().Be("JAPAN GOVERNMENT OF");
+        japanese
+            .ReferenceTitle.Should()
+            .Be("JPN 10Y BOND FUT UNDERLYING GENERIC IV FOR FUTURES TRADING");
+        japanese.ReferenceOtherIdentifier.Should().Be("473999MK3");
+        japanese.ReferenceOtherDescription.Should().Be("Internal");
+        japanese.ReferenceCusip.Should().BeNull();
+        japanese.ReferenceIsin.Should().BeNull();
+        japanese.ReferenceTicker.Should().BeNull();
+        japanese.NotionalAmount.Should().Be(-2887547.76m);
+        japanese.NotionalCurrency.Should().Be("JPY");
+    }
+
+    [Fact]
     public void FxForward_StatesTwoAmountsAndNoNotional()
     {
         var forward = Holding(MacroFund, "FX Forward: BRL/USD settle 2025-01-03")
@@ -232,11 +266,26 @@ public class NportDerivativeParserTests
         swap.ReferenceIsin.Should().Be("US46138G5080");
         swap.ReferenceTicker.Should().Be("BKLN");
         swap.NotionalAmount.Should().Be(-20474000m);
+        swap.ReceiveType.Should().Be("Floating");
+        swap.ReceiveFloatingIndex.Should().Be("OBFR01");
+        swap.ReceiveFloatingSpread.Should().Be(37.5m);
+        swap.ReceiveAmount.Should().Be(2206.64m);
+        swap.ReceiveCurrency.Should().Be("USD");
+        swap.PayType.Should().Be("Other");
+        swap.PayDescription.Should().Be("UNREALIZED GAIN/LOSS AND INCOME/EXPENSE FROM UNDERLYING");
+        swap.PayAmount.Should().BeNull();
+        swap.PayCurrency.Should().BeNull();
+        swap.UpfrontPaymentAmount.Should().Be(0m);
+        swap.UpfrontPaymentCurrency.Should().Be("USD");
+        swap.UpfrontReceiptAmount.Should().Be(0m);
+        swap.UpfrontReceiptCurrency.Should().Be("USD");
 
         var warrant = Holding(file, "Careismatic Brands Warrants").Derivatives.Single();
         warrant.Category.Should().Be("WAR");
         warrant.CounterpartyLei.Should().BeNull();
         warrant.ReferenceCusip.Should().BeNull("the filer states N/A");
+        warrant.ReferenceOtherIdentifier.Should().Be("Careismatic");
+        warrant.ReferenceOtherDescription.Should().Be("User Defined");
         warrant.StrikePrice.Should().Be(0m);
         warrant.UnrealizedAppreciation.Should().Be(0m, "a filed zero is not an absent amount");
 
@@ -244,7 +293,18 @@ public class NportDerivativeParserTests
         credit.ReferenceName.Should().BeNull();
         credit.NotionalAmount.Should().Be(10000000m);
         credit.NotionalCurrency.Should().Be("EUR");
+        credit.ReceiveType.Should().Be("Fixed");
+        credit.ReceiveFixedRate.Should().Be(0m);
+        credit.ReceiveAmount.Should().Be(0m);
+        credit.ReceiveCurrency.Should().Be("EUR");
+        credit.PayType.Should().Be("Fixed");
         credit.PayFixedRate.Should().Be(5m);
+        credit.PayAmount.Should().Be(-13888.89m);
+        credit.PayCurrency.Should().Be("EUR");
+        credit.UpfrontPaymentAmount.Should().Be(0m);
+        credit.UpfrontPaymentCurrency.Should().Be("EUR");
+        credit.UpfrontReceiptAmount.Should().Be(932800m);
+        credit.UpfrontReceiptCurrency.Should().Be("EUR");
     }
 
     // No recording has an "OTH" contract with a list of notionals or two counterparties, so this
@@ -260,6 +320,16 @@ public class NportDerivativeParserTests
                     <othDeriv derivCat="OTH" othDesc="Variance swap">
                       <counterparties><counterpartyName>First Bank</counterpartyName><counterpartyLei>N/A</counterpartyLei></counterparties>
                       <counterparties><counterpartyName>Second Bank</counterpartyName><counterpartyLei>N/A</counterpartyLei></counterparties>
+                      <descRefInstrmnt>
+                        <otherRefInst>
+                          <issuerName>Foreign Issuer</issuerName>
+                          <issueTitle>Series A</issueTitle>
+                          <identifiers>
+                            <other otherDesc="SEDOL" value="B1YW440"/>
+                            <other otherDesc="FIGI" value="BBG000C6K6G9"/>
+                          </identifiers>
+                        </otherRefInst>
+                      </descRefInstrmnt>
                       <terminationDt>N/A</terminationDt>
                       <notionalAmts><notionalAmt amt="10.5" curCd="USD"/><notionalAmt amt="7" curCd="EUR"/></notionalAmts>
                       <delta>XXXX</delta><unrealizedAppr>N/A</unrealizedAppr>
@@ -271,12 +341,22 @@ public class NportDerivativeParserTests
         );
 
         var rows = filing.Holdings.Single().Derivatives;
-        rows.Select(r => (r.Part, r.CounterpartyName, r.NotionalAmount, r.NotionalCurrency))
+        rows.Select(r =>
+                (
+                    r.Part,
+                    r.CounterpartyName,
+                    r.NotionalAmount,
+                    r.NotionalCurrency,
+                    r.ReferenceOtherIdentifier,
+                    r.ReferenceOtherDescription
+                )
+            )
             .Should()
             .Equal(
-                (NportDerivativePart.Contract, "First Bank", 10.5m, "USD"),
-                (NportDerivativePart.Counterparty, "Second Bank", null, null),
-                (NportDerivativePart.Notional, null, 7m, "EUR")
+                (NportDerivativePart.Contract, "First Bank", 10.5m, "USD", "B1YW440", "SEDOL"),
+                (NportDerivativePart.Counterparty, "Second Bank", null, null, null, null),
+                (NportDerivativePart.Notional, null, 7m, "EUR", null, null),
+                (NportDerivativePart.Identifier, null, null, null, "BBG000C6K6G9", "FIGI")
             );
         rows[0].Description.Should().Be("Variance swap");
         rows[0].ExpirationDate.Should().BeNull();
@@ -366,6 +446,78 @@ public class NportDerivativeParserTests
 
         contract.Name.Should().Be("Variance swap, notionals USD 10.5 and EUR 7");
         contract.Notional.Should().BeNull();
+    }
+
+    [Fact]
+    public void ContractWithExtraReferenceIdentifiers_IgnoresOverflowRowsAndFallsBackToPrimaryIdentifier()
+    {
+        var filing = Parse(
+            XElement.Parse(
+                """
+                <edgarSubmission><formData><genInfo/><invstOrSecs>
+                  <invstOrSec><name>N/A</name><valUSD>5</valUSD><derivativeInfo>
+                    <swapDeriv derivCat="SWP">
+                      <descRefInstrmnt>
+                        <otherRefInst>
+                          <issuerName>N/A</issuerName>
+                          <issueTitle>N/A</issueTitle>
+                          <identifiers>
+                            <cusip value="000000000"/>
+                            <other otherDesc="SEDOL" value="B1YW440"/>
+                            <other otherDesc="FIGI" value="BBG000C6K6G9"/>
+                          </identifiers>
+                        </otherRefInst>
+                      </descRefInstrmnt>
+                      <notionalAmt>2500</notionalAmt><curCd>EUR</curCd>
+                    </swapDeriv>
+                  </derivativeInfo></invstOrSec>
+                  <invstOrSec><name>N/A</name><valUSD>10</valUSD><derivativeInfo>
+                    <swapDeriv derivCat="SWP">
+                      <descRefInstrmnt>
+                        <indexBasketInfo>
+                          <indexName>Custom Basket</indexName>
+                          <components>
+                            <component>
+                              <othIndName>Foreign Line</othIndName>
+                              <identifiers>
+                                <other otherDesc="SEDOL" value="B1YW440"/>
+                                <other otherDesc="FIGI" value="BBG000C6K6G9"/>
+                              </identifiers>
+                            </component>
+                          </components>
+                        </indexBasketInfo>
+                      </descRefInstrmnt>
+                      <notionalAmt>5000</notionalAmt><curCd>USD</curCd>
+                    </swapDeriv>
+                  </derivativeInfo></invstOrSec>
+                </invstOrSecs></formData></edgarSubmission>
+                """
+            )
+        );
+
+        var unlabelled = filing.Holdings[0].Derivatives;
+        unlabelled
+            .Select(r => r.Part)
+            .Should()
+            .Equal(NportDerivativePart.Contract, NportDerivativePart.Identifier);
+        var first = NportContract.Read(unlabelled);
+        first.Name.Should().Be("Swap on B1YW440");
+        first.Notional.Should().Be(2500m);
+        first.NotionalCurrency.Should().Be("EUR");
+
+        var basket = filing.Holdings[1].Derivatives;
+        basket
+            .Select(r => r.Part)
+            .Should()
+            .Equal(
+                NportDerivativePart.Contract,
+                NportDerivativePart.Component,
+                NportDerivativePart.Identifier
+            );
+        var second = NportContract.Read(basket);
+        second.Name.Should().Be("Swap on Custom Basket");
+        second.Notional.Should().Be(5000m);
+        second.NotionalCurrency.Should().Be("USD");
     }
 
     // An index swap files its return leg as "Floating" with no index, or as "Other": neither is a

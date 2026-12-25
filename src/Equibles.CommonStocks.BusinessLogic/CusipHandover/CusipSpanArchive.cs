@@ -20,6 +20,9 @@ public sealed class CusipSpanArchive
         }
     }
 
+    /// <summary>Every number the archive pairs with a symbol.</summary>
+    public IReadOnlyCollection<string> Cusips => _byCusip.Keys;
+
     public IReadOnlyList<CusipSpan> OfCusip(string cusip) =>
         cusip != null && _byCusip.TryGetValue(cusip, out var spans) ? spans : [];
 
