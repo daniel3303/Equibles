@@ -1,7 +1,9 @@
 using Equibles.CommonStocks.BusinessLogic.Directory;
 using Equibles.CommonStocks.BusinessLogic.Merge;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Data;
 using Equibles.Holdings.BusinessLogic;
@@ -716,6 +718,41 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         alias.LastSettledOn.Should().Be(new DateOnly(2019, 12, 31));
         alias.ProofKind.Should().Be(CusipHandoverProof.OwnRecord);
         alias.RuleVersion.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task AReplacedLinesClaimFollowsItsCompanyAndStillNamesTheSuccessor()
+    {
+        await using var services = Services();
+        var (retired, survivor, listingId) = await SeedDuplicate(services);
+        var on = new DateOnly(2026, 11, 24);
+        DbContext.Add(
+            new EquityListingSuccession
+            {
+                MarketIdentifierCode = "XHKG",
+                ReplacedIsin = "KYG017191068",
+                Ticker = "01688",
+                EquityListingId = listingId,
+                SuccessorIsin = "KYG017191142",
+                EquityIssuerId = retired,
+                Evidence = EquityListingSuccessionEvidence.ExchangeNotice,
+                EvidenceSource = VenueSource,
+                EffectiveOn = on,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        var evidence = await Evidence();
+
+        var report = await Manager().Merge(Request(retired, survivor.Id, evidence.Id));
+
+        report.Refusals.Should().BeEmpty();
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<EquityListingSuccession>().SingleAsync())
+            .EquityIssuerId.Should()
+            .Be(survivor.Id);
+        (await new EquityIssuerRepository(DbContext).FindReplacedListing("XHKG:01688"))
+            .Should()
+            .Be(new ReplacedListing("XHKG:01688", "XHKG:09988", on));
     }
 
     [Fact]

@@ -678,6 +678,20 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
         DbContext.Set<EquityListingTickerAlias>();
 
     /// <summary>
+    /// The lines an exchange replaced with a new ISIN under another symbol. Only symbol resolution
+    /// reads them (<see cref="Extensions.ListingSymbolResolutionExtensions"/>): they are no recorded
+    /// symbol of the listing they name, so an import, a price or an identity read never joins them.
+    /// </summary>
+    public IQueryable<EquityListingSuccession> GetListingSuccessions() =>
+        DbContext.Set<EquityListingSuccession>();
+
+    public void AddListingSuccession(EquityListingSuccession succession) =>
+        DbContext.Set<EquityListingSuccession>().Add(succession);
+
+    public void RemoveListingSuccession(EquityListingSuccession succession) =>
+        DbContext.Set<EquityListingSuccession>().Remove(succession);
+
+    /// <summary>
     /// Another issuer's U.S. listings that hold a retired listing's symbol: active, retired without
     /// a known date, or retired on or after the retired listing's own delisting date. A price feed
     /// serves a bare U.S. symbol as its current holder's series, so while such a claim exists no fetch of
