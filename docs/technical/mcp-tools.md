@@ -65,7 +65,7 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 `RagSearchTools` (BM25 lexical ranking is always available; embeddings add semantic ranking; exact mode does literal matching):
 
 - `SearchDocuments` — hybrid BM25 and semantic search across indexed SEC documents, optionally scoped by `ticker` (a bare ticker is the US listing; `MIC:TICKER`, such as `XPAR:AIR`, reads that listing's issuer); without embeddings it retains ranked BM25 results. `match: phrase` returns only excerpts containing the exact phrase.
-- `SearchDocument` — semantic or exact literal search inside a specific document.
+- `SearchDocument` — semantic or exact literal search inside a specific document. A host that registers a `PassageWordCounts` list, as `Equibles.Mcp.Server` and `Equibles.Web` do, ranks that document's own passages in memory by the BM25 index's word splitting and formula, with the list saying how common each word is. Query syntax, a text over 500 characters, a document over 2,000 passages and a failed read go to the index, as every search does in a host without a list.
 - `ListFilings` — list stored filings newest first, market-wide or for one company (a bare ticker or `MIC:TICKER`, whose list includes its ESEF reports and any filing registers the host's `IListingFilingSource` covers for it), with date, document-type, exact 8-K item-number, and register `query`/`regime` filters. When the host registers an `IDocumentExcerptLinkBuilder`, rows add a Link column with each filing's public page.
 
 `FailToDeliverTools`:
