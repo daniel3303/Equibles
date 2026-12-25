@@ -8978,6 +8978,210 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("NCenServiceProvider");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.Data.Models.NportDerivative", b =>
+                {
+                    b.Property<Guid>("NportHoldingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Ordinal")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Category")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<string>("ComponentCurrency")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<decimal?>("ComponentValue")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("CounterpartyLei")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("CounterpartyName")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<DateOnly?>("ExpirationDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("IndexIdentifier")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<decimal?>("NotionalAmount")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("NotionalCurrency")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<string>("Part")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<decimal?>("PayAmount")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("PayCurrency")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<string>("PayDescription")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<decimal?>("PayFixedRate")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("PayFloatingIndex")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<decimal?>("PayFloatingSpread")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("PayType")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("PayoffProfile")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<decimal?>("PrincipalAmount")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("PrincipalCurrency")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<decimal?>("PurchasedAmount")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("PurchasedCurrency")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<string>("PutOrCall")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<decimal?>("ReceiveAmount")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("ReceiveCurrency")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<string>("ReceiveDescription")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<decimal?>("ReceiveFixedRate")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("ReceiveFloatingIndex")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<decimal?>("ReceiveFloatingSpread")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("ReceiveType")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("ReferenceCusip")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("ReferenceDescription")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("ReferenceIsin")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("ReferenceName")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("ReferenceOtherDescription")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("ReferenceOtherIdentifier")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("ReferenceTicker")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("ReferenceTitle")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<int>("SchedulePosition")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal?>("ShareCount")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("SoldAmount")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("SoldCurrency")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<string>("StrikeCurrency")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<decimal?>("StrikePrice")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("Title")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<decimal?>("UnrealizedAppreciation")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("UpfrontPaymentAmount")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("UpfrontPaymentCurrency")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<decimal?>("UpfrontReceiptAmount")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("UpfrontReceiptCurrency")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<string>("WrittenOrPurchased")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.HasKey("NportHoldingId", "Ordinal");
+
+                    b.ToTable("NportDerivative");
+                });
+
             modelBuilder.Entity("Equibles.Sec.Data.Models.NportFiling", b =>
                 {
                     b.Property<Guid>("Id")
@@ -11574,6 +11778,17 @@ namespace Equibles.Migrations.Migrations
                     b.Navigation("NCenFiling");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.Data.Models.NportDerivative", b =>
+                {
+                    b.HasOne("Equibles.Sec.Data.Models.NportHolding", "NportHolding")
+                        .WithMany("Derivatives")
+                        .HasForeignKey("NportHoldingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("NportHolding");
+                });
+
             modelBuilder.Entity("Equibles.Sec.Data.Models.NportFiling", b =>
                 {
                     b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", "Issuer")
@@ -12055,6 +12270,11 @@ namespace Equibles.Migrations.Migrations
             modelBuilder.Entity("Equibles.Sec.Data.Models.NportFiling", b =>
                 {
                     b.Navigation("Holdings");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.Data.Models.NportHolding", b =>
+                {
+                    b.Navigation("Derivatives");
                 });
 
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.FinancialConcept", b =>
