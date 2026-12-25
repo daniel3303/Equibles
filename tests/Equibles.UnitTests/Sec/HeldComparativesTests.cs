@@ -5,7 +5,7 @@ using Equibles.Sec.FinancialFacts.Data.Enums;
 namespace Equibles.UnitTests.Sec;
 
 // Figures and SEC's fiscal labels as filed.
-public class RetaggedComparativesTests
+public class HeldComparativesTests
 {
     private const string Contracts = "RevenueFromContractWithCustomerExcludingAssessedTax";
 
@@ -19,14 +19,17 @@ public class RetaggedComparativesTests
         string start,
         string end,
         int filingYear,
-        SecFiscalPeriod filingPeriod = SecFiscalPeriod.FullYear
+        SecFiscalPeriod filingPeriod = SecFiscalPeriod.FullYear,
+        decimal value = 0m,
+        string unit = "USD"
     ) =>
         new(
             FactTaxonomy.UsGaap,
             tag,
-            "USD",
+            unit,
             Day(start),
             Day(end),
+            value,
             accession,
             Day(filed),
             filingPeriod == SecFiscalPeriod.FullYear,
@@ -51,7 +54,7 @@ public class RetaggedComparativesTests
             Figure(later, "2024-02-26", "Revenues", "2023-01-01", "2023-12-31", 2023),
         ];
 
-        RetaggedComparatives
+        HeldComparatives
             .Find(figures, YearEnd(12, 31))
             .Should()
             .Equal(
@@ -82,7 +85,7 @@ public class RetaggedComparativesTests
             Figure(later, "2023-02-28", "Revenues", "2022-07-20", "2022-12-31", 2022),
         ];
 
-        RetaggedComparatives
+        HeldComparatives
             .Find(figures, YearEnd(12, 31))
             .Should()
             .Equal(
@@ -113,7 +116,7 @@ public class RetaggedComparativesTests
             Figure(later, "2014-05-29", "SalesRevenueNet", "2013-04-01", "2014-03-31", 2013),
         ];
 
-        RetaggedComparatives
+        HeldComparatives
             .Find(figures, YearEnd(3, 31))
             .Should()
             .Equal(
@@ -145,7 +148,7 @@ public class RetaggedComparativesTests
             Figure(later, "2017-03-21", "NetIncomeLoss", "2016-01-01", "2016-12-31", 2016),
         ];
 
-        RetaggedComparatives.Find(figures, YearEnd(12, 31)).Should().BeEmpty();
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().BeEmpty();
     }
 
     // The ODP Corporation's 10-K for 2022 repeats 2020 under the label its own report has, so readers
@@ -176,7 +179,7 @@ public class RetaggedComparativesTests
             Figure(later, "2023-03-01", continuing, "2021-12-26", "2022-12-31", 2022),
         ];
 
-        RetaggedComparatives.Find(figures, YearEnd(12, 31)).Should().BeEmpty();
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().BeEmpty();
     }
 
     // EMCORE closed September 2019 with $109.6 million of assets; the lease standard opened the next
@@ -219,7 +222,7 @@ public class RetaggedComparativesTests
             ),
         ];
 
-        RetaggedComparatives
+        HeldComparatives
             .Find(figures, YearEnd(9, 30))
             .Should()
             .Equal(
@@ -263,7 +266,7 @@ public class RetaggedComparativesTests
             ),
         ];
 
-        RetaggedComparatives
+        HeldComparatives
             .Find(figures, YearEnd(12, 31))
             .Should()
             .Equal(
@@ -293,7 +296,7 @@ public class RetaggedComparativesTests
             Figure(later, "2019-03-19", "NetIncomeLoss", "2018-02-04", "2019-02-02", 2018),
         ];
 
-        RetaggedComparatives
+        HeldComparatives
             .Find(figures, YearEnd(1, 28))
             .Should()
             .Equal(
@@ -328,7 +331,7 @@ public class RetaggedComparativesTests
             ]
         );
 
-        RetaggedComparatives
+        HeldComparatives
             .Find(figures, calendar)
             .Should()
             .Equal(
@@ -338,4 +341,203 @@ public class RetaggedComparativesTests
                 }
             );
     }
+
+    // CYREN's 10-K for 2019 states 2017's closing equity with a digit too many: $471.01 million for
+    // the $47.101 million of every report before it, exactly ten times.
+    [Fact]
+    public void Find_BalanceRestatedExactlyTenfold_StaysWithItsReport()
+    {
+        const string equity = "StockholdersEquity";
+        const string later = "0001213900-20-008016";
+        FiledFigure[] figures =
+        [
+            Year("0001213900-18-005079", "2018-04-27", "NetIncomeLoss", 2017, -15_648_000m, 2017),
+            Balance("0001213900-18-005079", "2018-04-27", equity, 2017, 47_101_000m, 2017),
+            Balance("0001213900-19-005130", "2019-03-28", equity, 2017, 47_101_000m, 2018),
+            Year(later, "2020-03-30", "NetIncomeLoss", 2018, -19_414_000m, 2019),
+            Balance(later, "2020-03-30", equity, 2017, 471_010_000m, 2019),
+            Year(later, "2020-03-30", "NetIncomeLoss", 2019, -18_018_000m, 2019),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().Equal(Held(4, 2019));
+    }
+
+    [Theory]
+    [InlineData(99, false)]
+    [InlineData(100, true)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    [InlineData(-10, true)]
+    [InlineData(0, true)]
+    [InlineData(10, false)]
+    public void Find_LaterFigureOfTheSameTag_IsHeldOnlyOnATenfoldMoveASignChangeOrZero(
+        int restated,
+        bool held
+    )
+    {
+        const string later = "0000000001-20-000001";
+        FiledFigure[] figures =
+        [
+            Year("0000000001-19-000001", "2019-02-20", "OperatingIncomeLoss", 2018, 10m, 2018),
+            Year(later, "2020-02-20", "OperatingIncomeLoss", 2018, restated, 2019),
+            Year(later, "2020-02-20", "OperatingIncomeLoss", 2019, 33m, 2019),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Count.Should().Be(held ? 1 : 0);
+    }
+
+    // The amendment is what readers show for the year, so the later comparative that repeats it moves
+    // nothing, however far it is from the first report.
+    [Fact]
+    public void Find_LaterReportRepeatsTheAmendedFigure_IsNotHeldBack()
+    {
+        const string later = "0000000001-20-000001";
+        FiledFigure[] figures =
+        [
+            Year("0000000001-19-000001", "2019-02-20", "NetIncomeLoss", 2018, 5m, 2018),
+            Year("0000000001-19-000002", "2019-06-20", "NetIncomeLoss", 2018, -70m, 2018),
+            Year(later, "2020-02-20", "NetIncomeLoss", 2018, -70m, 2019),
+            Year(later, "2020-02-20", "NetIncomeLoss", 2019, 33m, 2019),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().BeEmpty();
+    }
+
+    // Green Giant's 10-K for the year to September 2020 tags $3,702,172 to the year before and to the
+    // one before that, which its own report and the next one gave as $5,242,917.
+    [Fact]
+    public void Find_FigureTaggedToTwoYears_StaysWithItsReport()
+    {
+        const string later = "0001104659-21-003878";
+        FiledFigure Income(string accession, string filed, int year, decimal value, int report) =>
+            Figure(
+                accession,
+                filed,
+                "NetIncomeLoss",
+                $"{year - 1}-10-01",
+                $"{year}-09-30",
+                report,
+                value: value
+            );
+        FiledFigure[] figures =
+        [
+            Income("0001144204-19-001277", "2019-01-10", 2018, 5_242_917m, 2018),
+            Income("0001104659-20-003927", "2020-01-14", 2018, 5_242_917m, 2019),
+            Income("0001104659-20-003927", "2020-01-14", 2019, 3_702_172m, 2019),
+            Income(later, "2021-01-13", 2018, 3_702_172m, 2020),
+            Income(later, "2021-01-13", 2019, 3_702_172m, 2020),
+            Income(later, "2021-01-13", 2020, 981_438m, 2020),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(9, 30)).Should().Equal(Held(3, 2020));
+    }
+
+    // Energen's 10-K for 2014 restates capital expenditure of 2012 and 2013 without its gas utility, and
+    // the two restated years differ by 0.13%.
+    [Fact]
+    public void Find_TwoRestatedYearsNearlyAlike_AreNotHeldBack()
+    {
+        const string spending = "PaymentsToAcquirePropertyPlantAndEquipment";
+        const string later = "0000277595-15-000009";
+        FiledFigure[] figures =
+        [
+            Year("0000277595-13-000012", "2013-02-28", spending, 2012, 1_184_300_000m, 2012),
+            Year("0000277595-14-000012", "2014-03-03", spending, 2013, 1_195_402_000m, 2013),
+            Year(later, "2015-03-02", spending, 2012, 1_107_911_000m, 2014),
+            Year(later, "2015-03-02", spending, 2013, 1_109_365_000m, 2014),
+            Year(later, "2015-03-02", "NetIncomeLoss", 2014, 568_032_000m, 2014),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().BeEmpty();
+    }
+
+    // Limestone Bancorp's 10-K for 2016 follows a one-for-five reverse split: it states 2014's weighted
+    // shares as 2,448,178 for 12,240,889 and the loss a share as five times the first one, a move no
+    // size limit catches. Its net loss is no per-share figure and takes its own year.
+    [Fact]
+    public void Find_LaterReportRestatesTheShareCount_HoldsEveryPerShareFigureOfThatYearAlone()
+    {
+        const string own = "0001193125-15-111775";
+        const string later = "0001437749-17-003431";
+        const string shares = "WeightedAverageNumberOfSharesOutstandingBasic";
+        FiledFigure[] figures =
+        [
+            Year(own, "2015-03-30", shares, 2014, 12_240_889m, 2014, "shares"),
+            Year(own, "2015-03-30", "EarningsPerShareBasic", 2014, 1.59m, 2014, "USD/shares"),
+            Year(own, "2015-03-30", "EarningsPerShareDiluted", 2014, 1.59m, 2014, "USD/shares"),
+            Year(own, "2015-03-30", "NetIncomeLoss", 2014, -11_155_000m, 2014),
+            Year(later, "2017-02-28", shares, 2014, 2_448_178m, 2016, "shares"),
+            Year(later, "2017-02-28", "EarningsPerShareBasic", 2014, 7.94m, 2016, "USD/shares"),
+            Year(later, "2017-02-28", "EarningsPerShareDiluted", 2014, 7.94m, 2016, "USD/shares"),
+            Year(later, "2017-02-28", "NetIncomeLoss", 2014, -11_155_000m, 2016),
+            Year(later, "2017-02-28", "NetIncomeLoss", 2016, -2_753_000m, 2016),
+        ];
+
+        HeldComparatives
+            .Find(figures, YearEnd(12, 31))
+            .Should()
+            .Equal(
+                new Dictionary<int, (int, SecFiscalPeriod)>
+                {
+                    [4] = (2016, SecFiscalPeriod.FullYear),
+                    [5] = (2016, SecFiscalPeriod.FullYear),
+                    [6] = (2016, SecFiscalPeriod.FullYear),
+                }
+            );
+    }
+
+    // Without a share count on both sides nothing says the basis moved, so the figure is a restatement.
+    [Fact]
+    public void Find_PerShareFigureWithoutAShareCount_IsNotHeldBack()
+    {
+        const string later = "0001437749-17-003431";
+        FiledFigure[] figures =
+        [
+            Year(
+                "0001193125-15-111775",
+                "2015-03-30",
+                "EarningsPerShareDiluted",
+                2014,
+                1.59m,
+                2014,
+                "USD/shares"
+            ),
+            Year(later, "2017-02-28", "EarningsPerShareDiluted", 2014, 7.94m, 2016, "USD/shares"),
+            Year(later, "2017-02-28", "NetIncomeLoss", 2016, -2_753_000m, 2016),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().BeEmpty();
+    }
+
+    private static FiledFigure Year(
+        string accession,
+        string filed,
+        string tag,
+        int year,
+        decimal value,
+        int filingYear,
+        string unit = "USD"
+    ) =>
+        Figure(
+            accession,
+            filed,
+            tag,
+            $"{year}-01-01",
+            $"{year}-12-31",
+            filingYear,
+            value: value,
+            unit: unit
+        );
+
+    private static FiledFigure Balance(
+        string accession,
+        string filed,
+        string tag,
+        int year,
+        decimal value,
+        int filingYear
+    ) => Figure(accession, filed, tag, $"{year}-12-31", $"{year}-12-31", filingYear, value: value);
+
+    private static Dictionary<int, (int, SecFiscalPeriod)> Held(int index, int year) =>
+        new() { [index] = (year, SecFiscalPeriod.FullYear) };
 }

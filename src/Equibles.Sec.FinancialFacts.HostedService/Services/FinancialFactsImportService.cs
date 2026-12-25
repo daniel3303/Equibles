@@ -224,7 +224,7 @@ public class FinancialFactsImportService
         // Only where the year end is this import's own reading: a recorded one placed the facts
         // before, so nothing is new to its years.
         if (stock.FiscalYearEndFromReports || calendar.HasEras)
-            HoldBackRetaggedComparatives(parsed, calendar);
+            HoldBackComparatives(parsed, calendar);
 
         if (parsed.Count == 0)
         {
@@ -578,12 +578,12 @@ public class FinancialFactsImportService
         );
     }
 
-    private static void HoldBackRetaggedComparatives(
+    private static void HoldBackComparatives(
         List<ParsedFact> parsed,
         HistoricalFiscalCalendar calendar
     )
     {
-        var held = RetaggedComparatives.Find(
+        var held = HeldComparatives.Find(
             [
                 .. parsed.Select(fact => new FiledFigure(
                     fact.Taxonomy,
@@ -591,6 +591,7 @@ public class FinancialFactsImportService
                     fact.Unit,
                     fact.PeriodStart,
                     fact.PeriodEnd,
+                    fact.Value,
                     fact.Accession,
                     fact.Filed,
                     fact.Form is "10-K" or "10-K/A" or "20-F" or "20-F/A" or "40-F" or "40-F/A",
