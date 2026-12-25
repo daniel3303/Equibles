@@ -24,6 +24,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     [InlineData("EsefAnnualReport", null, false, true)]
     [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, false, false)]
     [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, true, true)]
+    [InlineData("EsefAnnualReport", XbrlType.InlineIxbrl, true, true)]
     [InlineData("TenK", XbrlType.InlineIxbrl, false, false)]
     [InlineData("TwentyF", XbrlType.InlineIxbrl, false, false)]
     public void SelectDueDocuments_PerShareScaleReplay_ReadsEuropeanReportsOnce(
@@ -41,7 +42,10 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         report.XbrlType = type;
 
         Due(report, picked).Should().Be(due);
+        // Read at that version, a report is due again only when another one states a hundredth of its figure.
         report.XbrlFactsVersion = XbrlFactExtractionService.PerShareScaleReplayVersion;
+        Due(report, picked).Should().Be(picked);
+        report.XbrlFactsVersion = XbrlFactExtractionService.MinorUnitReplayVersion;
         Due(report, picked).Should().BeFalse();
     }
 

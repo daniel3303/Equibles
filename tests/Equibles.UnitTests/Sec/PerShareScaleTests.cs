@@ -127,7 +127,7 @@ public class PerShareScaleTests
             .Equal(
                 (PerShareScaleProof.SameLine, true, 2.29m),
                 (PerShareScaleProof.OtherFiling, true, 1.47m),
-                (PerShareScaleProof.None, false, 2.27m)
+                (PerShareScaleProof.None, false, 2270m)
             );
     }
 
@@ -622,6 +622,219 @@ public class PerShareScaleTests
                 (2590m, 259_000m)
             );
     }
+
+    // Zotefoams' FY2020 report files 14.87 pence under a unit of pounds, and its FY2021 report 0.1487.
+    [Theory]
+    [InlineData(
+        "0.1487",
+        PrintedPerShareUnit.Minor,
+        null,
+        PerShareUnitProof.OtherFilingAndPrintedUnit
+    )]
+    [InlineData(
+        "0.1487",
+        PrintedPerShareUnit.None,
+        100,
+        PerShareUnitProof.OtherFilingAndOwnProduct
+    )]
+    // Never one proof alone: a share consolidation leaves the same pair, and most correct figures are printed in pence.
+    [InlineData("0.1487", PrintedPerShareUnit.None, null, PerShareUnitProof.None)]
+    [InlineData(null, PrintedPerShareUnit.Minor, 100, PerShareUnitProof.None)]
+    // The page or the profit says the larger figure is the right one.
+    [InlineData("0.1487", PrintedPerShareUnit.Main, 100, PerShareUnitProof.None)]
+    [InlineData("0.1487", PrintedPerShareUnit.Minor, 1, PerShareUnitProof.None)]
+    // Only the same digits.
+    [InlineData("0.149", PrintedPerShareUnit.Minor, null, PerShareUnitProof.None)]
+    [InlineData("-0.1487", PrintedPerShareUnit.Minor, null, PerShareUnitProof.None)]
+    public void Judge_FigureInPence_TakesTwoProofs(
+        string other,
+        PrintedPerShareUnit printed,
+        int? ownRatio,
+        PerShareUnitProof expected
+    )
+    {
+        PerShareScaleWitness[] witnesses =
+            other == null ? [] : [Witness(decimal.Parse(other, CultureInfo.InvariantCulture))];
+
+        var verdict = PerShareScale
+            .Judge([InPence(14.87m, printed, ownRatio, witnesses)], [])
+            .Single();
+
+        verdict.Unit.Should().Be(expected);
+        verdict.Proof.Should().Be(PerShareScaleProof.LeftAsFiled, "nothing is withheld for a unit");
+        verdict.IsCorrected.Should().Be(expected != PerShareUnitProof.None);
+        verdict.Corrected.Should().Be(verdict.IsCorrected ? 0.1487m : 14.87m);
+    }
+
+    // Vistry's FY2022 report files 114.6 pence at a scale of thousands. The report before it states 114.6, which proves the
+    // scale and says nothing about the unit: only a report in pounds does, and that one is invented here.
+    [Theory]
+    [InlineData(false, false, PrintedPerShareUnit.Minor, null, "114.6")]
+    [InlineData(true, false, PrintedPerShareUnit.Minor, null, "1.146")]
+    [InlineData(true, false, PrintedPerShareUnit.None, 100_000, "1.146")]
+    [InlineData(true, false, PrintedPerShareUnit.None, null, "114.6")]
+    [InlineData(true, false, PrintedPerShareUnit.Main, 100_000, "114.6")]
+    // The profit agrees with the figure once its scale is gone.
+    [InlineData(true, false, PrintedPerShareUnit.Minor, 1000, "114.6")]
+    // The other report's own figure is stored in pounds by then; what it filed still proves the scale.
+    [InlineData(true, true, PrintedPerShareUnit.Minor, null, "1.146")]
+    public void Judge_CorrectedScale_IsNoProofOfTheUnit(
+        bool inPounds,
+        bool otherIsCorrected,
+        PrintedPerShareUnit printed,
+        int? ownRatio,
+        string expected
+    )
+    {
+        var other = otherIsCorrected
+            ? Witness(1.146m) with
+            {
+                BeforeUnit = 114.6m,
+            }
+            : Witness(114.6m);
+        var candidate = Candidate(
+            114_600m,
+            2023,
+            witnesses: inPounds ? [other, Witness(1.146m)] : [other]
+        ) with
+        {
+            PrintedUnit = printed,
+            OwnRatio = ownRatio,
+        };
+
+        var verdict = PerShareScale.Judge([candidate], []).Single();
+
+        verdict.Proof.Should().Be(PerShareScaleProof.OtherFiling);
+        verdict.Corrected.Should().Be(decimal.Parse(expected, CultureInfo.InvariantCulture));
+        (verdict.Unit != PerShareUnitProof.None).Should().Be(expected == "1.146");
+    }
+
+    // A figure withheld for its scale has no value to judge the unit of.
+    [Fact]
+    public void Judge_UnprovenScale_IsNotJudgedForItsUnit()
+    {
+        var candidate = Candidate(114_600m, 2023, witnesses: Witness(1.146m)) with
+        {
+            PrintedUnit = PrintedPerShareUnit.Minor,
+        };
+
+        PerShareScale.Judge([candidate], []).Single().IsCorrected.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Judge_FigureInPence_NeedsATaggedReportAndNoSplitBetween()
+    {
+        var candidate = InPence(36.9m, witnesses: Witness(0.369m));
+        var untagged = candidate with
+        {
+            Witnesses = [Witness(0.369m) with { IsTaggedReport = false }],
+        };
+        var consolidated = candidate with
+        {
+            WeightedShares = 1_000_000m,
+            Witnesses = [Witness(0.369m) with { WeightedShares = 100_000_000m }],
+        };
+
+        PerShareScale.Judge([candidate], []).Single().IsCorrected.Should().BeTrue();
+        PerShareScale.Judge([untagged], []).Single().IsCorrected.Should().BeFalse();
+        PerShareScale.Judge([consolidated], []).Single().IsCorrected.Should().BeFalse();
+        PerShareScale
+            .Judge([candidate], [new DateOnly(2025, 2, 1)])
+            .Single()
+            .IsCorrected.Should()
+            .BeFalse();
+    }
+
+    // One year proven says nothing about the other: a report can restate only one of them.
+    [Fact]
+    public void Judge_FigureInPence_DoesNotProveTheSameLineOfTheOtherYear()
+    {
+        PerShareScale
+            .Judge([InPence(36.9m, witnesses: Witness(0.369m)), InPence(16.9m)], [])
+            .Select(verdict => verdict.IsCorrected)
+            .Should()
+            .Equal(true, false);
+    }
+
+    // LSL's FY2024 report files 16.9 and 16.8 pence; the next one states 0.170 and 0.168, so only diluted has its exact
+    // digits. Both change or neither does.
+    [Theory]
+    [InlineData("16.9", PrintedPerShareUnit.Minor, null, "0.169", "0.168")]
+    [InlineData("16.9", PrintedPerShareUnit.None, 100, "0.169", "0.168")]
+    // The report does not say of the basic figure that it is in pence.
+    [InlineData("16.9", PrintedPerShareUnit.None, null, "16.9", "16.8")]
+    [InlineData("16.9", PrintedPerShareUnit.Main, null, "16.9", "16.8")]
+    [InlineData("16.9", PrintedPerShareUnit.Minor, 1, "16.9", "16.8")]
+    // Filed in pounds beside diluted pence, it is right already.
+    [InlineData("0.169", PrintedPerShareUnit.None, null, "0.169", "0.168")]
+    // A loss beside a profit is no pair.
+    [InlineData("-16.9", PrintedPerShareUnit.None, null, "-16.9", "0.168")]
+    public void Judge_OnlyDilutedHasBothProofs_BasicGoesWithItOrBothStay(
+        string filed,
+        PrintedPerShareUnit printed,
+        int? ownRatio,
+        string expectedBasic,
+        string expectedDiluted
+    )
+    {
+        var basic = InPence(decimal.Parse(filed, CultureInfo.InvariantCulture), printed, ownRatio);
+        var diluted = InPence(16.8m, witnesses: Witness(0.168m)) with
+        {
+            Tag = EsefPerShareReport.DilutedEps,
+        };
+
+        foreach (var filing in new[] { new[] { basic, diluted }, [diluted, basic] })
+            PerShareScale
+                .Judge(filing, [])
+                .ToDictionary(verdict => verdict.Candidate.Tag, verdict => verdict.Corrected)
+                .Should()
+                .BeEquivalentTo(
+                    new Dictionary<string, decimal>
+                    {
+                        [basic.Tag] = decimal.Parse(expectedBasic, CultureInfo.InvariantCulture),
+                        [diluted.Tag] = decimal.Parse(
+                            expectedDiluted,
+                            CultureInfo.InvariantCulture
+                        ),
+                    }
+                );
+    }
+
+    // Another year or another line family is no pair.
+    [Fact]
+    public void Judge_DilutedOfAnotherYearOrFamily_LeavesTheProvenBasicAlone()
+    {
+        var basic = InPence(16.9m, witnesses: Witness(0.169m));
+        var otherYear = InPence(16.8m, PrintedPerShareUnit.None) with
+        {
+            Tag = EsefPerShareReport.DilutedEps,
+            PeriodStart = basic.PeriodStart.AddYears(-1),
+            PeriodEnd = basic.PeriodEnd.AddYears(-1),
+        };
+        var otherFamily = InPence(16.8m, PrintedPerShareUnit.None) with
+        {
+            Tag = "DilutedEarningsLossPerShareFromContinuingOperations",
+        };
+
+        PerShareScale
+            .Judge([basic, otherYear, otherFamily], [])
+            .Select(verdict => verdict.Corrected)
+            .Should()
+            .Equal(0.169m, 16.8m, 16.8m);
+    }
+
+    private static PerShareScaleCandidate InPence(
+        decimal value,
+        PrintedPerShareUnit printed = PrintedPerShareUnit.Minor,
+        decimal? ownRatio = null,
+        params PerShareScaleWitness[] witnesses
+    ) =>
+        Candidate(value, 2024, scale: 0, witnesses: witnesses) with
+        {
+            Fault = PerShareScaleFault.MinorUnit,
+            PrintedUnit = printed,
+            OwnRatio = ownRatio,
+        };
 
     private static List<ParsedXbrlFact> Excerpt(string name) =>
         EsefInlineXbrlParser.Parse(

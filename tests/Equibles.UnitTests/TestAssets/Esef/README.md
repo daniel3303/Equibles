@@ -146,3 +146,19 @@ they reference and the namespace declarations those need; everything else is lef
 | `revenio-2022-fi-per-share-excerpt.xhtml` | [Revenio FY2022, Finnish](https://filings.xbrl.org/743700I27E0FWSXLKK04/2022-12-31/ESEF/FI/1/reveniogroup-2022-12-31-fi/reports/reveniogroup-2022-12-31-fi.xhtml) | `d5a8fdf839744d04a46b7879b235bbdb63612b491a351cea19c5e421a1877c5f` | The same report with 0,818 as comma-decimal |
 | `gvs-2021-per-share-excerpt.xhtml` | GVS FY2021, edition `81560013EACB40B52D17-20211231-IT` of the same index, from the stored copy | `e780a1d442723adb8a99214d38fcf33e388ffbf42fda792facf17fb8c94f99e6` | A right EPS printed in thousands: 0,00039 and 0,00057 with a scale of 3 and two stated decimals |
 | `hydratec-2025-per-share-excerpt.xhtml` | [Hydratec FY2025](https://filings.xbrl.org/724500V8D4IPLZ5TWT46/2025-12-31/ESEF/NL/0/724500V8D4IPLZ5TWT46-2025-12-31-1-nl/reports/724500V8D4IPLZ5TWT46-2025-12-31-1-nl.xhtml) | `6c4f23113184050cc8fbdb5ced3b8f5a37620454571b3e707c1ae4c8e9675100` | A right EPS beside a share count printed in full with a scale of 3 |
+
+## Per-share figures printed in pence or cents
+
+Excerpts of annual reports downloaded on 2026-12-24 (UTC). Each is one unbroken piece of the income statement's markup,
+from a few printed lines above the first tagged earnings per share to the last one, with the contexts and units it
+references. The page layout is what they are here for, so nothing inside that piece is changed; tags opened before or
+closed after it stand around it without their attributes. SHA-256 is of the report as downloaded, for Rainbow of the page inside the downloaded zip.
+
+| Fixture | Report | Original SHA-256 | What it states |
+|---|---|---|---|
+| `lsl-2024-per-share-excerpt.xhtml` | [LSL Property Services FY2024](https://filings.xbrl.org/213800T4VM5VR3C7S706/2024-12-31/ESEF/GB/0/213800T4VM5VR3C7S706-2024-12-31/reports/213800T4VM5VR3C7S706-2024-12-31.xhtml) | `281c44223ead1224e8261bec9fea71624b9ccd3160e0d3fd7465cbfef2378004` | 16.9 and 36.9 under "expressed in pence per share" |
+| `rainbow-2025-per-share-excerpt.xhtml` | [Rainbow Rare Earths FY2025](https://data.fca.org.uk/artefacts/NSM/Portal/NI-000132326/NI-000132326_213800HONYSAXTG6KS11-2025-06-30.zip) | `993f96a35b842931bfe182a087c34f63abe991aec4c3455ce38b88917a877257` | 0.49 and 0.67 under "Loss per share (cents)" |
+| `zotefoams-2020-per-share-excerpt.xhtml` | [Zotefoams FY2020](https://filings.xbrl.org/213800B6P256B5XN8D32/2020-12-31/ESEF/GB/0/213800B6P256B5XN8D32-2020-12-31/reports/213800B6P256B5XN8D32-2020-12-31-T01.html) | `c84d2f713b8680a72622a95e0010d32701dc062b667c6648f9a0e4a892bdf4af` | 14.87 and 17.10 in rows named "Basic (p)" and "Diluted (p)" |
+| `hansard-2022-per-share-excerpt.xhtml` | [Hansard Global FY2022](https://filings.xbrl.org/213800ZJ9F2EA3Q24K05/2022-06-30/ESEF/GB/0/213800ZJ9F2EA3Q24K05-2022-06-30/reports/213800ZJ9F2EA3Q24K05-2022-06-30-T01.html) | `2154680c3253160ccc1294d2c98f7d34cd57dbfe98f9c7378961275af6a1d3d2` | 2.6 and 3.6 under a column named "(p)" |
+| `dunelm-2022-per-share-excerpt.xhtml` | [Dunelm FY2022](https://filings.xbrl.org/213800WCOWEI3T5DUV19/2022-07-02/ESEF/GB/0/213800WCOWEI3T5DUV19-2022-07-02/reports/213800WCOWEI3T5DUV19-2022-07-02-T01.xhtml) | `54e953a02c2106be30a4b41ef616c47fa5cea0d83709e4815a0676a8f6344236` | 84.5 and 63.7, each followed by "p" |
+| `akzo-2021-per-share-excerpt.xhtml` | [Akzo Nobel FY2021](https://filings.xbrl.org/724500XYIJUGXAA5QD70/2021-12-31/ESEF/NL/0/724500XYIJUGXAA5QD70-2021-12-31-en/reports/724500XYIJUGXAA5QD70-2021-12-31-en.xhtml) | `548b954f28daef475af0f8830ba89da5fce96ffc0736cd9e6898a7b743aef204` | 4.48 and 3.29 under "Earnings per share, in €" |

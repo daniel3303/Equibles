@@ -97,6 +97,9 @@ public class ParsedXbrlFact
     /// <summary>Whether the text's only separator could be a decimal one its declared format reads as grouping.</summary>
     public LoneGroupSeparator LoneGroup { get; init; }
 
+    /// <summary>The unit the page prints a per-share figure <c>PerShareScale</c> judges in; none for every other fact.</summary>
+    public PrintedPerShareUnit PrintedUnit { get; init; }
+
     /// <summary>
     /// What an earlier read made of a text whose decimal separator its declared format does not have (<c>1,16</c>
     /// filed as dot-decimal read 116). Null when the text fits its format. Rows stored by such a read still hold it.
