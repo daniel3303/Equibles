@@ -811,9 +811,8 @@ public class FinancialStatementTools
             if (firstFiled == null || selectedPeriod != SecFiscalPeriod.Q4)
                 return today;
             var withFirstFiled = new Dictionary<Guid, FinancialFact>(latestByConcept);
-            foreach (var quarter in revenueAsFirstFiled)
-                if (quarter.PeriodEnd == statementEnd)
-                    withFirstFiled[quarter.FinancialConceptId] = quarter;
+            foreach (var quarter in revenueAsFirstFiled.Where(f => f.PeriodEnd == statementEnd))
+                withFirstFiled[quarter.FinancialConceptId] = quarter;
             var asked = PickRevenue(line, withFirstFiled, bankRevenue.WithFirstFiled);
             return
                 asked.Fact is { AsFirstFiled: true } && firstFiled.TakesOver(asked.Fact, today.Fact)
