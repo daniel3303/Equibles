@@ -655,7 +655,13 @@ public static class EquityMarketCatalog
             "EUR",
             ".VS",
             "Europe/Vilnius"
-        ),
+        ) with
+        {
+            AwaitsPrices = false,
+            SessionOpen = new(10, 0),
+            SessionClose = new(15, 55),
+            ClosingAuctionEnd = new(16, 0),
+        },
         RegisterMarket(
             "tallinn",
             "Nasdaq Tallinn",
