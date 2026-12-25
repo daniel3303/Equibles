@@ -4,7 +4,6 @@ using Equibles.CorporateActions.Repositories;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
-using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Microsoft.EntityFrameworkCore;
 using CoverCount = Equibles.Sec.FinancialFacts.BusinessLogic.OutsideOwnersShareCountReader.CoverCount;
@@ -34,6 +33,9 @@ public sealed class NewerReportShareCountReader(
     // 2026 sheet omits is 1.3% of its cover's shares, and BlackRock's exchangeable units, at 4.7%, pass the wider one.
     private const decimal ClassSumTolerance = 0.01m;
 
+    // Own shares below this part of the count move it no more than grants and sales do.
+    private const decimal SmallestOwnShares = 0.01m;
+
     // A count typed at another scale stands this far off without any filing having issued the shares.
     private const decimal OtherScaleFactor = 5m;
 
@@ -49,14 +51,21 @@ public sealed class NewerReportShareCountReader(
         var counts = new Dictionary<Question, SheetCount>();
         var keys = await concepts.Resolve(
             [FactTaxonomy.Dei, FactTaxonomy.UsGaap],
-            FinancialConceptAliases.TryResolve("shares-outstanding", out var references)
-                ? references.Select(reference => reference.Tag).ToList()
-                : [],
+            [
+                ReportShareFigures.CoverCount,
+                ReportShareFigures.Outstanding,
+                ReportShareFigures.Issued,
+                .. ReportShareFigures.OwnShares,
+            ],
             cancellationToken
         );
+        List<Guid> Of(params string[] tags) =>
+            keys.Where(key => tags.Contains(key.Tag)).Select(key => key.Id).ToList();
         var tags = new ShareConcepts(
-            keys.Where(key => key.Taxonomy == FactTaxonomy.Dei).Select(key => key.Id).ToList(),
-            keys.Where(key => key.Taxonomy == FactTaxonomy.UsGaap).Select(key => key.Id).ToList()
+            Of(ReportShareFigures.CoverCount),
+            Of(ReportShareFigures.Outstanding),
+            Of(ReportShareFigures.Issued),
+            Of(ReportShareFigures.OwnShares)
         );
         if (tags.Sheet.Count == 0)
             return counts;
@@ -159,7 +168,7 @@ public sealed class NewerReportShareCountReader(
             .ThenBy(report => report.AccessionNumber, StringComparer.Ordinal)
             .FirstOrDefault();
 
-    // Every cover-page and balance-sheet count of the later reports and of the filings whose cover they may replace.
+    // Every share count of the later reports and of the filings whose cover they may replace.
     private Task<FiledShareCounts> ReadFilings(
         List<(Question Question, LaterFiling Filing)> pairs,
         ShareConcepts tags,
@@ -173,7 +182,7 @@ public sealed class NewerReportShareCountReader(
             )
             .Distinct()
             .ToList();
-        var conceptIds = tags.Cover.Concat(tags.Sheet).ToList();
+        List<Guid> conceptIds = [.. tags.Cover, .. tags.Sheet, .. tags.Issued, .. tags.OwnShares];
         return FiledShareCounts.Read(
             facts,
             facts
@@ -223,6 +232,8 @@ public sealed class NewerReportShareCountReader(
             return null;
 
         var replaced = ReplacedCover.Of(cover, filed, tags, notCommon);
+        if (CountsOwnSharesTheCoverLeftOut(sheet, own, replaced, tags, splits))
+            return null;
         var completed = CompletedFromItsCover(sheet, stated, left);
         var total =
             completed ?? (CountsTheSameShares(replaced, sheet, splits) ? sheet.Total : null);
@@ -275,6 +286,43 @@ public sealed class NewerReportShareCountReader(
         // Shares issued between the earlier sheet and its cover page are in the newer sheet too.
         return SameMeasure(earlier.Total, cover.Shares)
             || (earlier.Total < cover.Shares && restatedSheet >= restatedCover);
+    }
+
+    // Whether the sheet calls its issued shares outstanding after a cover page that left the company's own ones out. Where
+    // the company retired them the two are rightly one number, and the issued shares fell by as many.
+    private static bool CountsOwnSharesTheCoverLeftOut(
+        BalanceSheetShareCount sheet,
+        FiledShareCounts filing,
+        ReplacedCover replaced,
+        ShareConcepts tags,
+        IReadOnlyList<StockSplit> splits
+    )
+    {
+        decimal? Stated(FiledShareCounts of, List<Guid> concept, DateOnly day) =>
+            of
+                .Totals.FirstOrDefault(fact =>
+                    concept.Contains(fact.FinancialConceptId) && fact.PeriodEnd == day
+                )
+                ?.Value;
+
+        var cover = replaced.Count;
+        var before = replaced
+            .Filing.Totals.Where(fact =>
+                tags.OwnShares.Contains(fact.FinancialConceptId) && fact.PeriodEnd <= cover.AsOf
+            )
+            .MaxBy(fact => fact.PeriodEnd);
+        if (
+            before == null
+            || before.Value < SmallestOwnShares * cover.Shares
+            || Stated(replaced.Filing, tags.Issued, before.PeriodEnd) is not { } issuedBefore
+            || Stated(filing, tags.Issued, sheet.AsOf) is not { } issued
+        )
+            return false;
+        var held = Restated(before.Value, before.PeriodEnd, splits);
+        return Math.Abs(cover.Shares - (issuedBefore - before.Value)) <= 0.1m * before.Value
+            && Math.Abs(sheet.Total - issued) <= 0.01m * held
+            && Restated(issued, sheet.AsOf, splits)
+                > Restated(issuedBefore, before.PeriodEnd, splits) - 0.5m * held;
     }
 
     private static bool SameMeasure(
@@ -343,7 +391,12 @@ public sealed class NewerReportShareCountReader(
     /// <param name="SumsClasses">Whether the company has more than one class of common stock in the count.</param>
     public sealed record SheetCount(CoverCount Count, string AccessionNumber, bool SumsClasses);
 
-    private sealed record ShareConcepts(List<Guid> Cover, List<Guid> Sheet);
+    private sealed record ShareConcepts(
+        List<Guid> Cover,
+        List<Guid> Sheet,
+        List<Guid> Issued,
+        List<Guid> OwnShares
+    );
 
     private sealed record LaterFiling(
         ShareReport Report,
@@ -351,12 +404,13 @@ public sealed class NewerReportShareCountReader(
         DateOnly SheetDate
     );
 
-    // The count a later sheet may replace, with the classes it sums (none where the cover page states a total) and the
-    // balance-sheet count of the same filing.
+    // The count a later sheet may replace, with the classes it sums (none where the cover page states a total), the
+    // balance-sheet count of the same filing and every share count in it.
     private sealed record ReplacedCover(
         CoverCount Count,
         IReadOnlyCollection<string> Classes,
-        BalanceSheetShareCount Sheet
+        BalanceSheetShareCount Sheet,
+        FiledShareCounts Filing
     )
     {
         public static ReplacedCover Of(
@@ -387,15 +441,14 @@ public sealed class NewerReportShareCountReader(
                             .Select(fact => (covers.MemberOf(fact), fact.Value)),
                         notCommon.In(count.Report)
                     );
+            var filing = filed.Where(fact => fact.AccessionNumber == accession);
             return new ReplacedCover(
                 count,
                 classes.Select(line => line.Member).ToList(),
                 BalanceSheetShareCount.Of(
-                    filed.Where(fact =>
-                        fact.AccessionNumber == accession
-                        && tags.Sheet.Contains(fact.FinancialConceptId)
-                    )
-                )
+                    filing.Where(fact => tags.Sheet.Contains(fact.FinancialConceptId))
+                ),
+                filing
             );
         }
     }

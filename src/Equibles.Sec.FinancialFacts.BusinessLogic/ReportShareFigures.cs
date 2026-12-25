@@ -13,11 +13,11 @@ internal sealed class ReportShareFigures
     internal const string AllClasses = "";
 
     private const string SharesUnit = "shares";
-    private const string CoverCount = "EntityCommonStockSharesOutstanding";
-    private const string Issued = "CommonStockSharesIssued";
-    private const string Outstanding = "CommonStockSharesOutstanding";
+    internal const string CoverCount = "EntityCommonStockSharesOutstanding";
+    internal const string Issued = "CommonStockSharesIssued";
+    internal const string Outstanding = "CommonStockSharesOutstanding";
 
-    private static readonly string[] OwnShares =
+    internal static readonly string[] OwnShares =
     [
         "TreasuryStockCommonShares",
         "TreasuryStockShares",
