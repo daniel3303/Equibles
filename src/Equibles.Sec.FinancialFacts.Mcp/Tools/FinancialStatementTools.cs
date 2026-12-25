@@ -287,7 +287,8 @@ public class FinancialStatementTools
                             concepts,
                             comparable,
                             stock.Id,
-                            firstFiled
+                            firstFiled,
+                            stock.FiscalYearsFromReports
                         );
                     }
                     else

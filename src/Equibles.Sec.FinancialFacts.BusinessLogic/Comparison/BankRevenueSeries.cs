@@ -19,6 +19,7 @@ public static class BankRevenueSeries
     /// <param name="concepts">The stored concepts of the caller's lines, those of the revenue alias among them.</param>
     /// <param name="totals">The issuer's proven revenue totals, as the fact series reads them.</param>
     /// <param name="firstFiled">As <see cref="FourthQuarterProof.Read"/> takes it.</param>
+    /// <param name="yearsFromReports">As <see cref="FlowFactRows.Pick"/> takes it.</param>
     public static async Task<List<FinancialFact>> Load(
         StatementFactRepository financialFactRepository,
         BankTopLineFacts.Components bank,
@@ -26,6 +27,7 @@ public static class BankRevenueSeries
         ComparableRevenueTotals totals,
         Guid issuerId,
         FirstFiledReleaseChecks firstFiled,
+        bool yearsFromReports,
         CancellationToken cancellationToken = default
     )
     {
@@ -56,7 +58,8 @@ public static class BankRevenueSeries
                 totals,
                 revenue,
                 new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
-                firstFiled
+                firstFiled,
+                yearsFromReports
             )
             .Where(row => row.FinancialConceptId == BankTopLine.ConceptId)
             .ToList();
