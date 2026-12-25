@@ -196,9 +196,9 @@ public class FinancialStatementCostSignTests : ParadeDbMcpTestBase
         var thirdQuarter = await StatementSut()
             .GetFinancialStatement("VALE", statement: "income", year: 2023, period: "Q3");
 
-        secondQuarter.Should().Contain("| Cost of Revenue | 150 | USD | Derived quarter |");
+        secondQuarter.Should().Contain("| Cost of Revenue | $150 | USD | Derived quarter |");
         secondQuarter.Should().NotContain(CostSign.NegatedNote);
-        thirdQuarter.Should().Contain("| Cost of Revenue | 200 | USD | Reported |");
+        thirdQuarter.Should().Contain("| Cost of Revenue | $200 | USD | Reported |");
         thirdQuarter.Should().Contain(CostSign.NegatedNote);
     }
 
@@ -300,7 +300,7 @@ public class FinancialStatementCostSignTests : ParadeDbMcpTestBase
         var fourthQuarter = await StatementSut()
             .GetFinancialStatement("VALE", statement: "income", year: 2023, period: "Q4");
 
-        fourthQuarter.Should().Contain("| Cost of Revenue | 200 | USD | Reported |");
+        fourthQuarter.Should().Contain("| Cost of Revenue | $200 | USD | Reported |");
         fourthQuarter.Should().Contain(CostSign.NegatedNote);
     }
 
@@ -389,7 +389,7 @@ public class FinancialStatementCostSignTests : ParadeDbMcpTestBase
         var statement = await StatementSut()
             .GetFinancialStatement("ACME", statement: "income", year: 2023, period: "FY");
 
-        statement.Should().Contain("| Revenue | 10,000,000 | USD |");
+        statement.Should().Contain("| Revenue | $10,000,000 | USD |");
         statement.Should().NotContain("Cost of Revenue");
         statement.Should().NotContain("4,000,000");
         statement.Should().NotContain("5,000,000");

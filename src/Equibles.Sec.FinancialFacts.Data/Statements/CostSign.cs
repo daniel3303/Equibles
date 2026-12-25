@@ -116,25 +116,20 @@ public static class CostSign
             .Select(Period)
             .Where(period => !stated.Contains(period))
             .ToHashSet();
+        bool IsWithheldPeriodOrConcept(FinancialFact fact) =>
+            withheld.Contains(Period(fact))
+            || (
+                fact.DimensionsKey == ""
+                && withheldConcepts.Contains((Period(fact), fact.FinancialConceptId))
+            );
+        bool IsWithheld(FinancialFact fact) =>
+            Leaves(fact) || (OwnersProfitSign.IsSpan(fact) && IsWithheldPeriodOrConcept(fact));
+
         var negated = new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
         var credits = new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
         var read = new List<FinancialFact>();
-        foreach (var fact in lineFacts)
+        foreach (var fact in lineFacts.Where(fact => !IsWithheld(fact)))
         {
-            if (
-                Leaves(fact)
-                || (
-                    OwnersProfitSign.IsSpan(fact)
-                    && (
-                        withheld.Contains(Period(fact))
-                        || (
-                            fact.DimensionsKey == ""
-                            && withheldConcepts.Contains((Period(fact), fact.FinancialConceptId))
-                        )
-                    )
-                )
-            )
-                continue;
             var sign = signs.GetValueOrDefault(fact, Sign.Unproven);
             if (sign == Sign.AsTagged)
                 credits.Add(fact);
@@ -230,7 +225,8 @@ public static class CostSign
             asTagged |= Math.Abs(revenue - cost.Value - grossProfit) <= rounding;
             opposite |= Math.Abs(revenue + cost.Value - grossProfit) <= rounding;
         }
-        if (asTagged == opposite || (opposite && exactAsTagged) || (asTagged && exactOpposite))
+        var conflictsWithExact = (opposite && exactAsTagged) || (asTagged && exactOpposite);
+        if (asTagged == opposite || conflictsWithExact)
             return Sign.Unproven;
         return opposite ? Sign.Opposite : Sign.AsTagged;
     }

@@ -472,8 +472,12 @@ public class CostSignTests
                 rejectNegative: false,
                 stated: [q1, h1, negatedQ3, annual]
             )
-            .Single(StatementQuarterDerivation.IsDerived);
+            .Single(fact =>
+                fact.FiscalPeriod == SecFiscalPeriod.Q4
+                && StatementQuarterDerivation.IsDerived(fact)
+            );
 
+        derivedFromNegated.Value.Should().Be(350m);
         reading.IncludesNegated(derivedQ2).Should().BeFalse();
         reading.IncludesNegated(promotedQ4).Should().BeTrue();
         reading.IncludesNegated(derivedFromNegated).Should().BeTrue();
