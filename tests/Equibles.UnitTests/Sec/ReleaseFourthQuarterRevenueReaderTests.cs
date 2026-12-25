@@ -140,6 +140,11 @@ public class ReleaseFourthQuarterRevenueReaderTests
     [InlineData("| Europe segment: | | |", "| Net sales | 90,000 | 350,000 |")]
     [InlineData("| Discontinued operations: | | |", "| Net sales | 90,000 | 350,000 |")]
     [InlineData(
+        "| Composition of Core Earnings: | | |",
+        "| Revenues: | | |",
+        "| Total revenues | 90,000 | 350,000 |"
+    )]
+    [InlineData(
         "| Stores | 900 | 900 |",
         "| Europe segment: | | |",
         "| Net sales | 90,000 | 350,000 |"
@@ -174,6 +179,19 @@ public class ReleaseFourthQuarterRevenueReaderTests
             .ReadRevenue(Release(rows), new(2024, 2, 29))
             .Should()
             .BeEquivalentTo(new { Quarter = 90_000m, Year = 350_000m });
+    }
+
+    /// <summary>Fidelity National Financial prints its insurer's own statement after the tables it is a part of.</summary>
+    [Theory]
+    [InlineData("F&G - An Operating Segment of FNF\n\nCondensed Statements of Operations", false)]
+    [InlineData("Condensed Statements of Operations", true)]
+    public void ReadRevenue_TheTitleNamesASegment_ReadsNone(string title, bool read)
+    {
+        var release = $"{title}\n\n{Release("| Total revenues | 1,694 | 3,962 |")}";
+
+        (ReleaseFourthQuarterReader.ReadRevenue(release, new(2024, 2, 29)) != null)
+            .Should()
+            .Be(read);
     }
 
     /// <summary>Liberty Global furnishes its Belgian subsidiary's release, in euros, beside its own.</summary>

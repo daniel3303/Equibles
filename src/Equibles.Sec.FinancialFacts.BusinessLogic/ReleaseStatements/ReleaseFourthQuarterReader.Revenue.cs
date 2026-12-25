@@ -47,9 +47,9 @@ public static partial class ReleaseFourthQuarterReader
     )]
     private static partial Regex HarmlessAsidePattern();
 
-    // A heading that makes "Net sales" the sales of a part, or at other exchange rates.
+    // A heading that makes "Net sales" the sales of a part, at other exchange rates, or of a company's own measure.
     [GeneratedRegex(
-        @"\bsegments?\b|constant[\s\-\u2010-\u2015]+currenc|\bdiscontinued\b",
+        @"\bsegments?\b|constant[\s\-\u2010-\u2015]+currenc|\bdiscontinued\b|\bcore\s+(earnings|income|results)\b",
         RegexOptions.IgnoreCase
     )]
     private static partial Regex OtherBasisPattern();

@@ -273,7 +273,7 @@ public static partial class ReleaseFourthQuarterReader
     /// <summary>One table's lines over the latest fiscal period its columns end on.</summary>
     private sealed record Statement(DateOnly End, bool HasQuarter, bool HasYear, List<Row> Rows)
     {
-        /// <summary>The header texts over the columns read and over the labels.</summary>
+        /// <summary>The table's titles, and the header texts over the columns read and over the labels.</summary>
         public List<string> Headers { get; init; } = [];
 
         public static Statement Read(ReleaseTable table, ReleaseTable next, DateOnly releaseFiled)
@@ -349,6 +349,7 @@ public static partial class ReleaseFourthQuarterReader
             {
                 Headers =
                 [
+                    .. table.Titles,
                     .. table.HeaderRows.SelectMany(cells =>
                         cells.Take(headers[0].Column).Select(ReleaseTable.Clean)
                     ),
