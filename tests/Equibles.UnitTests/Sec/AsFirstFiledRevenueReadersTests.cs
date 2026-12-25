@@ -247,10 +247,9 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             .Be(shown);
     }
 
-    // A bank without a revenue tag: the series reads the sum of its two parts as one line, while the
-    // statement works out each part on its own and never as first filed.
+    // A bank without a revenue tag: both readers take the sum of its two parts as one line.
     [Fact]
-    public async Task ABanksSummedTopLine_IsReadAsFirstFiledInTheSeriesAlone()
+    public async Task ABanksSummedTopLine_IsReadAsFirstFiledInBothReaders()
     {
         var issuer = Issuer("BANK");
         _db.Add(_revenue);
@@ -261,13 +260,26 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             Year(issuer, part, 50m, 2023, "2024-02-14");
             Year(issuer, part, 45m, 2023, "2025-02-14");
         }
+        Fact(
+            issuer,
+            Concept("NetIncomeLoss"),
+            5m,
+            "2023-10-01",
+            "2023-12-31",
+            SecFiscalPeriod.Q4,
+            "2024-02-14",
+            DocumentType.TenK
+        );
         await _db.SaveChangesAsync();
 
         (await Facts(optedIn: true).GetFinancialFact("BANK", "revenue")).Should().Contain(Marked);
         (await Facts(optedIn: false).GetFinancialFact("BANK", "revenue"))
             .Should()
             .NotContain("| 2023 | Q4 |");
-        (await RevenueLine("BANK", optedIn: true)).Should().BeNull();
+        (await RevenueLine("BANK", optedIn: false)).Should().BeNull();
+        (await RevenueLine("BANK", optedIn: true))
+            .Should()
+            .Match<FinancialFactCaptureRow>(row => row.Value == 30_000_000m && row.AsFirstFiled);
     }
 
     // Another line restated later: the note must not call the revenue line a latest restatement.

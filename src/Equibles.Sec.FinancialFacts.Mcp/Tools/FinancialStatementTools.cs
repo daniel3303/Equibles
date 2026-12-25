@@ -14,6 +14,7 @@ using Equibles.Errors.Data.Models;
 using Equibles.Mcp;
 using Equibles.Mcp.Helpers;
 using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 using Equibles.Sec.FinancialFacts.BusinessLogic.ReleaseStatements;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 using Equibles.Sec.FinancialFacts.Data;
@@ -260,6 +261,23 @@ public class FinancialStatementTools
                         ? await AnnualFactRows.Read(_annualFactsReader, [stock])
                         : AnnualFactRows.Empty;
 
+                // A bank's revenue is its own tag or its bank sum by its whole history, so the line takes the
+                // figure the fact series shows for the period (BankRevenueSeries).
+                var bankRevenue = statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts))
+                    ? await BankRevenueSeries.Load(
+                        knownFacts,
+                        _financialConceptRepository,
+                        _annualFactsReader is null or { ReadsLaterReports: true }
+                            ? _reportedStatementRepository
+                                ?.GetAll()
+                                .Where(s => knownOn == null || s.FiledDate <= knownOn)
+                            : null,
+                        _revenueTotalsOptIn,
+                        stock.Id,
+                        _asFirstFiledRevenueOptIn != null
+                    )
+                    : [];
+
                 // An exact year and period render as asked. Otherwise the newest period that renders
                 // wins: a Q2 bucket can hold only six-month running totals, which a quarterly
                 // statement cannot present, and offering it would hide the filer's latest year.
@@ -280,6 +298,7 @@ public class FinancialStatementTools
                         candidate.FiscalPeriod,
                         operatingCostsClaimant,
                         halfYears,
+                        bankRevenue,
                         requestedPeriod == SecFiscalPeriod.Q4,
                         annual
                     );
@@ -361,6 +380,7 @@ public class FinancialStatementTools
         SecFiscalPeriod selectedPeriod,
         string operatingCostsClaimant,
         HalfYearReporting halfYears,
+        IReadOnlyCollection<FinancialFact> bankRevenue,
         bool explicitFourthQuarter = false,
         AnnualFactRows annual = null
     )
@@ -725,6 +745,34 @@ public class FinancialStatementTools
                 return (Line: line, Concept: concept, Fact: fact);
             })
             .ToList();
+        // The series can hold no row for a period the statement does show; the period's own lines then stand. So
+        // does a quarter the filing states through its parts beside one the series reads as first filed.
+        var statementEnd = LatestDurationEnd(latestByConcept);
+        if (
+            bankRevenue.FirstOrDefault(row =>
+                row.FiscalYear == selectedYear
+                && row.FiscalPeriod == selectedPeriod
+                && row.PeriodEnd == statementEnd
+            ) is
+            { } seriesRow
+        )
+            selected = selected.ConvertAll(row =>
+                BankTopLine.IsRevenue(row.Line.Concepts)
+                && !(
+                    seriesRow.AsFirstFiled
+                    && row is { Concept: null, Fact: { } sum }
+                    && !StatementQuarterDerivation.IsDerived(sum)
+                )
+                    ? (
+                        row.Line,
+                        row.Line.Concepts.FirstOrDefault(concept =>
+                            conceptIdByKey.GetValueOrDefault((concept.Taxonomy, concept.Tag))
+                            == seriesRow.FinancialConceptId
+                        ),
+                        seriesRow
+                    )
+                    : row
+            );
         // A fiscal year's line a host states is its figure for the period the statement is anchored to, or no
         // figure: a line it withholds stays empty, never refilled from another concept or a dimensional fact.
         if (selectedPeriod == SecFiscalPeriod.FullYear && !annual.IsEmpty)
@@ -1434,11 +1482,7 @@ public class FinancialStatementTools
         AnnualFactRows annual
     )
     {
-        // The anchor is the latest duration end (StatementLineFacts.AnchorToLatestPeriodEnd).
-        var anchor = latestByConcept
-            .Values.Where(f => f.PeriodType == FactPeriodType.Duration)
-            .Select(f => (DateOnly?)f.PeriodEnd)
-            .Max();
+        var anchor = LatestDurationEnd(latestByConcept);
         return selected
             .Select(row =>
             {
@@ -1455,6 +1499,15 @@ public class FinancialStatementTools
             })
             .ToList();
     }
+
+    // The period end a flow statement is anchored to (StatementLineFacts.AnchorToLatestPeriodEnd).
+    private static DateOnly? LatestDurationEnd(
+        IReadOnlyDictionary<Guid, FinancialFact> latestByConcept
+    ) =>
+        latestByConcept
+            .Values.Where(f => f.PeriodType == FactPeriodType.Duration)
+            .Select(f => (DateOnly?)f.PeriodEnd)
+            .Max();
 
     // An issuer with no consolidated facts at all; GetFinancialFact says it in the same words.
     internal static string NoStructuredFacts(EquityIssuer stock) =>

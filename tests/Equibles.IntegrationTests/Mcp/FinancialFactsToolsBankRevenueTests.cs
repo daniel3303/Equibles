@@ -86,6 +86,44 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             );
     }
 
+    // One filing's figures in thousands, in the order of the concepts.
+    private void AddFiling(
+        EquityIssuer stock,
+        FinancialConcept[] concepts,
+        int year,
+        SecFiscalPeriod stamp,
+        int firstMonth,
+        int lastMonth,
+        string filed,
+        params int[] thousands
+    )
+    {
+        foreach (var (concept, value) in concepts.Zip(thousands))
+            DbContext
+                .Set<FinancialFact>()
+                .Add(
+                    new FinancialFact
+                    {
+                        Id = Guid.NewGuid(),
+                        EquityIssuerId = stock.Id,
+                        FinancialConceptId = concept.Id,
+                        Unit = "USD",
+                        PeriodType = FactPeriodType.Duration,
+                        PeriodStart = new DateOnly(year, firstMonth, 1),
+                        PeriodEnd = new DateOnly(year, lastMonth, 1).AddMonths(1).AddDays(-1),
+                        Value = value * 1_000m,
+                        FiscalYear = year,
+                        FiscalPeriod = stamp,
+                        Form =
+                            stamp == SecFiscalPeriod.FullYear
+                                ? DocumentType.TenK
+                                : DocumentType.TenQ,
+                        FiledDate = DateOnly.Parse(filed),
+                        AccessionNumber = $"{stock.Id:N}-{filed}"[^20..],
+                    }
+                );
+    }
+
     private async Task SeedZions(bool tagsRevenues = true)
     {
         var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
@@ -179,6 +217,188 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
 
         result.Should().Contain("CAPX");
         result.Should().NotContain("$120,000,000");
+    }
+
+    // Flagstar's fiscal 2019: its contract revenue is one line of its fees, and only the bank sum's own year
+    // and quarters give the fourth quarter. The year is as a later report restates it, in round millions.
+    [Theory]
+    [InlineData("Q1", 266_110)]
+    [InlineData("Q3", 260_301)]
+    [InlineData("Q4", 259_302)]
+    [InlineData("FY", 1_041_000)]
+    public async Task GetFinancialStatement_ABanksPeriod_ShowsTheFigureTheFactSeriesShows(
+        string period,
+        int thousands
+    )
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "FBC",
+            Name: "Flagstar Bancorp",
+            Cik: "0001033012"
+        );
+        DbContext.Set<EquityIssuer>().Add(stock);
+        FinancialConcept[] concepts =
+        [
+            Concept("InterestIncomeExpenseNet"),
+            Concept("NoninterestIncome"),
+            Concept("RevenueFromContractWithCustomerExcludingAssessedTax"),
+        ];
+        AddFiling(
+            stock,
+            concepts,
+            2019,
+            SecFiscalPeriod.Q1,
+            1,
+            3,
+            "2019-05-10",
+            241_325,
+            24_785,
+            7_228
+        );
+        AddFiling(
+            stock,
+            concepts,
+            2019,
+            SecFiscalPeriod.Q2,
+            4,
+            6,
+            "2019-08-09",
+            237_690,
+            17_597,
+            7_487
+        );
+        AddFiling(
+            stock,
+            concepts,
+            2019,
+            SecFiscalPeriod.Q3,
+            7,
+            9,
+            "2019-11-12",
+            235_915,
+            24_386,
+            7_580
+        );
+        AddFiling(
+            stock,
+            concepts,
+            2019,
+            SecFiscalPeriod.FullYear,
+            1,
+            12,
+            "2020-02-28",
+            957_400,
+            84_230,
+            29_297
+        );
+        AddFiling(
+            stock,
+            concepts,
+            2019,
+            SecFiscalPeriod.FullYear,
+            1,
+            12,
+            "2022-02-25",
+            957_000,
+            84_000,
+            29_000
+        );
+        await DbContext.SaveChangesAsync();
+        var shown = $"${thousands:N0},000";
+
+        var series = await FactsSut().GetFinancialFact("FBC", "revenue");
+        var statement = await StatementSut()
+            .GetFinancialStatement("FBC", statement: "income", year: 2019, period: period);
+
+        series
+            .Split('\n')
+            .Single(row => row.Contains($"| 2019 | {period} |"))
+            .Should()
+            .Contain(shown);
+        statement
+            .Split('\n')
+            .Single(line => line.StartsWith("| Revenue |"))
+            .Should()
+            .Contain($"| {shown} |");
+    }
+
+    // Northern Trust's fiscal 2021: its year is tagged Revenues and its quarters contract revenue, so the series
+    // works out no fourth quarter and the statement keeps the sum its own components give.
+    [Fact]
+    public async Task GetFinancialStatement_ThePeriodIsNotInTheSeries_KeepsItsOwnComponents()
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "NTRS",
+            Name: "Northern Trust Corporation",
+            Cik: "0000073124"
+        );
+        DbContext.Set<EquityIssuer>().Add(stock);
+        FinancialConcept[] concepts =
+        [
+            Concept("InterestIncomeExpenseNet"),
+            Concept("NoninterestIncome"),
+            Concept("RevenueFromContractWithCustomerExcludingAssessedTax"),
+            Concept("Revenues"),
+        ];
+        AddFiling(
+            stock,
+            concepts,
+            2021,
+            SecFiscalPeriod.Q1,
+            1,
+            3,
+            "2021-04-27",
+            340_100,
+            1_243_300,
+            1_063_700
+        );
+        AddFiling(
+            stock,
+            concepts,
+            2021,
+            SecFiscalPeriod.Q2,
+            4,
+            6,
+            "2021-07-27",
+            335_600,
+            1_244_700,
+            1_075_400
+        );
+        AddFiling(
+            stock,
+            concepts,
+            2021,
+            SecFiscalPeriod.Q3,
+            7,
+            9,
+            "2021-10-26",
+            346_400,
+            1_287_400,
+            1_111_000
+        );
+        AddFiling(
+            stock,
+            concepts,
+            2021,
+            SecFiscalPeriod.FullYear,
+            1,
+            12,
+            "2022-02-28",
+            1_382_700,
+            5_081_800,
+            4_361_100,
+            6_464_500
+        );
+        await DbContext.SaveChangesAsync();
+
+        var series = await FactsSut().GetFinancialFact("NTRS", "revenue");
+        var statement = await StatementSut()
+            .GetFinancialStatement("NTRS", statement: "income", year: 2021, period: "Q4");
+
+        series.Should().NotContain("| Q4 |");
+        statement.Should().Contain("| Revenue | $1,667,000,000 | USD | Derived quarter |");
     }
 
     [Fact]
