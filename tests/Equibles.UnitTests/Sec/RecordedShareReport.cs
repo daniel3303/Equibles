@@ -33,6 +33,13 @@ internal sealed class RecordedShareReport
     public static RecordedShareReport TenQ(string filed, string sheet) =>
         new(DocumentType.TenQ, filed, sheet);
 
+    /// <summary>An amendment that repeats its report's cover page and nothing else.</summary>
+    public static RecordedShareReport TenKa(string filed, string sheet) =>
+        new(DocumentType.TenKa, filed, sheet);
+
+    /// <summary>The day the cover page states its count for.</summary>
+    public DateOnly CoverDate => _cover;
+
     public RecordedShareReport Cover(decimal shares, string shareClass = null) =>
         Add("EntityCommonStockSharesOutstanding", shares, _cover, _cover, OnClass(shareClass));
 

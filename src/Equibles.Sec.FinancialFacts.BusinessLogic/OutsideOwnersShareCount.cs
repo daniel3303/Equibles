@@ -355,7 +355,32 @@ internal static class OutsideOwnersShareCount
 
     // A cover page may name one class of a company that has more, or state its count as if it were the only one. The
     // sheet shows which class it is, and the average has to count the others as well before they are added.
-    private static ShareCountCorrection LeavesAClassOut(ShareReportHistory history, decimal count)
+    private static ShareCountCorrection LeavesAClassOut(
+        ShareReportHistory history,
+        decimal count
+    ) =>
+        ClassesLeftOut(history, count) is { MayBeTheCountedOne: false } leftOut
+            ? new ShareCountCorrection(
+                ShareCountCorrectionReason.ClassLeftOut,
+                count,
+                leftOut.Shares,
+                count + leftOut.Shares,
+                BasicAverage: leftOut.Average
+            )
+            : null;
+
+    /// <summary>The classes of common stock that every figure of the report shows its cover page to leave out.</summary>
+    /// <param name="MayBeTheCountedOne">
+    /// Set where a cover page that names no class counts one of two about as large, so that either may be the missing one.
+    /// </param>
+    internal sealed record LeftOutClasses(
+        IReadOnlyCollection<string> Classes,
+        decimal Shares,
+        decimal? Average,
+        bool MayBeTheCountedOne
+    );
+
+    internal static LeftOutClasses ClassesLeftOut(ShareReportHistory history, decimal count)
     {
         var report = history.Current;
         var sheet = report.OutstandingByCommonClass();
@@ -375,10 +400,6 @@ internal static class OutsideOwnersShareCount
             leftOut.Count == 0
             || !counted.Keys.All(sheet.ContainsKey)
             || leftOut.Exists(line => report.CoverCountsNoneOf(line.Key))
-            || (
-                namesNoClass
-                && leftOut.Exists(line => Math.Abs(line.Value - count) < OtherClassDistance * count)
-            )
         )
             return null;
         var shares = leftOut.Sum(line => line.Value);
@@ -394,12 +415,14 @@ internal static class OutsideOwnersShareCount
             ? (total - count) / shares is >= LowestLeftOutPosition and <= HighestLeftOutPosition
             : EveryClassHasItsAverage(sheet, report.BasicAverageByClass());
         return averageCountsAll
-            ? new ShareCountCorrection(
-                ShareCountCorrectionReason.ClassLeftOut,
-                count,
+            ? new LeftOutClasses(
+                leftOut.ConvertAll(line => line.Key),
                 shares,
-                count + shares,
-                BasicAverage: average
+                average,
+                MayBeTheCountedOne: namesNoClass
+                    && leftOut.Exists(line =>
+                        Math.Abs(line.Value - count) < OtherClassDistance * count
+                    )
             )
             : null;
     }
