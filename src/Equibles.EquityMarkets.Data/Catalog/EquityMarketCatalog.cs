@@ -628,7 +628,13 @@ public static class EquityMarketCatalog
             "EUR",
             ".AT",
             "Europe/Athens"
-        ),
+        ) with
+        {
+            AwaitsPrices = false,
+            SessionOpen = new(10, 30),
+            SessionClose = new(17, 0),
+            ClosingAuctionEnd = new(17, 9),
+        },
         RegisterMarket(
             "bucharest",
             "Bucharest Stock Exchange",
