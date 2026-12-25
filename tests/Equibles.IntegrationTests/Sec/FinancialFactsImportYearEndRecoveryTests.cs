@@ -208,7 +208,13 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
             .Select(fact => (fact.FiscalYear, fact.Value))
             .Distinct()
             .Should()
-            .BeEquivalentTo([(2014, -21_010_000m), (2015, -21_543_000m), (2016, -10_655_000m)]);
+            .BeEquivalentTo([
+                (2014, -21_010_000m),
+                (2015, -21_543_000m),
+                // The next report repeats fiscal 2015 unchanged, under its own year.
+                (2016, -21_543_000m),
+                (2016, -10_655_000m),
+            ]);
         facts
             .Where(fact => fact.AccessionNumber == quarterly)
             .Should()
@@ -294,15 +300,18 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
                 Form = "10-K",
                 Filed = DateOnly.Parse(filed),
             };
-        // Destination Maternity's reports around its move from September to January, as filed.
+        // Charles & Colvard's reports around its move from December to June, as filed.
         await Import(
             stock,
             NetIncome([
-                Year("2012-10-01", "2013-09-30", "0001564590-13-001431", 2013, "2013-12-13"),
-                Year("2013-10-01", "2014-09-30", "0001564590-14-006193", 2014, "2014-12-12"),
-                Year("2013-10-01", "2014-09-30", "0001564590-16-016192", 2015, "2016-04-14"),
-                Year("2015-02-01", "2016-01-30", "0001564590-16-016192", 2015, "2016-04-14"),
-                Year("2016-01-31", "2017-01-28", "0001564590-17-006478", 2016, "2017-04-13"),
+                Year("2015-01-01", "2015-12-31", "0001140361-17-011269", 2016, "2017-03-10"),
+                Year("2016-01-01", "2016-12-31", "0001140361-17-011269", 2016, "2017-03-10"),
+                Year("2016-01-01", "2016-12-31", "0001140361-18-012655", 2017, "2018-03-09"),
+                Year("2017-01-01", "2017-12-31", "0001140361-18-012655", 2017, "2018-03-09"),
+                Year("2017-01-01", "2017-12-31", "0001140361-19-016211", 2019, "2019-09-06"),
+                Year("2018-07-01", "2019-06-30", "0001140361-19-016211", 2019, "2019-09-06"),
+                Year("2018-07-01", "2019-06-30", "0001140361-20-019768", 2020, "2020-09-04"),
+                Year("2019-07-01", "2020-06-30", "0001140361-20-019768", 2020, "2020-09-04"),
             ])
         );
 
@@ -311,15 +320,15 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
 
         stock.FiscalYearEndMonth.Should().BeNull();
         calendar
-            .Resolve(new DateOnly(2012, 10, 1), new DateOnly(2013, 9, 30))
+            .Resolve(new DateOnly(2016, 1, 1), new DateOnly(2016, 12, 31))
             .Should()
-            .Be((2013, SecFiscalPeriod.FullYear));
+            .Be((2016, SecFiscalPeriod.FullYear));
         calendar
-            .Resolve(new DateOnly(2016, 1, 31), new DateOnly(2017, 1, 28))
+            .Resolve(new DateOnly(2019, 7, 1), new DateOnly(2020, 6, 30))
             .Should()
-            .Be((2017, SecFiscalPeriod.FullYear));
+            .Be((2020, SecFiscalPeriod.FullYear));
         calendar
-            .Resolve(new DateOnly(2016, 1, 31), new DateOnly(2016, 4, 30))
+            .Resolve(new DateOnly(2019, 7, 1), new DateOnly(2019, 9, 30))
             .Should()
             .BeNull("a quarter keeps its filing's label");
     }
