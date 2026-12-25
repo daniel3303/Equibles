@@ -431,9 +431,42 @@ public class FinancialFactsImportService
 
         // Never leave a new share count paired with a market cap computed on the old share count;
         // withhold the inconsistent cap until restatement prices the new count on a valid close.
+        var stored = tracked.Presentation.Listing.Security.SharesOutstanding;
         tracked.Presentation.Listing.Security.SharesOutstanding = shares.Value;
         tracked.Presentation.Listing.Security.MarketCapitalization = 0;
         await stockRepository.SaveChanges();
+        LogNewCorrection(
+            stock,
+            stored,
+            await sharesProvider.GetNewlyCorrectedShares(stock, stored, cancellationToken)
+        );
+    }
+
+    // A corrected count moves the market cap without a change the company filed, so the first one under each reason
+    // leaves the figures that prove it.
+    private void LogNewCorrection(
+        EquityIssuer stock,
+        long sharesBefore,
+        CurrentSharesOutstanding count
+    )
+    {
+        if (count?.Correction is not { } correction)
+            return;
+        _logger.LogWarning(
+            "Share count of {Ticker} (CIK {Cik}) corrected for {Reason} by filing {Accession}: {SharesBefore} before, "
+                + "{SharesAfter} after; cover page {CoverShares}, moved {MovedShares}, issued {IssuedShares}, basic "
+                + "average {BasicAverage}",
+            stock.Presentation?.Listing?.Ticker,
+            stock.Cik,
+            correction.Reason,
+            count.AccessionNumber,
+            sharesBefore,
+            count.Shares,
+            correction.CoverShares,
+            correction.MovedShares,
+            correction.IssuedShares,
+            correction.BasicAverage
+        );
     }
 
     private async Task PersistFacts(

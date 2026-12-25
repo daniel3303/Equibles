@@ -77,6 +77,51 @@ public class SharesOutstandingProviderOutsideOwnersTests
         (await reader.Read(new DateOnly(2026, 9, 30)))[stock.Id].Shares.Should().Be(25_907_567);
     }
 
+    // Security National Financial's cover pages repeat the issued shares every quarter.
+    [Theory]
+    [InlineData(27_377_289, true)] // August's cover page as it stands
+    [InlineData(26_038_589, false)] // the same without the own shares
+    public async Task GetNewlyCorrectedShares_AnswersOnlyUntilTheStoredCountWasCorrectedTheSameWay(
+        long stored,
+        bool isNew
+    )
+    {
+        const string classA = "us-gaap:CommonClassAMember";
+        const string classC = "us-gaap:CommonClassCMember";
+        await using var db = NewDb();
+        var stock = Seed(
+            db,
+            TenQ("2026-11-09", "2026-09-30")
+                .Cover(23_611_549, classA)
+                .Cover(3_787_680, classC)
+                .Issued(23_589_478, classA)
+                .Issued(3_787_811, classC)
+                .Own(1_199_042, classA)
+                .Own(117_184, classC)
+                .Average(26_058_994),
+            TenQ("2026-08-10", "2026-06-30")
+                .Cover(23_588_157, classA)
+                .Cover(3_789_132, classC)
+                .Issued(23_583_948, classA)
+                .Issued(3_789_130, classC)
+                .Own(1_221_516, classA)
+                .Own(117_184, classC)
+                .Average(26_040_005),
+            TenQ("2026-05-11", "2026-03-31")
+                .Cover(22_450_787, classA)
+                .Cover(3_587_099, classC)
+                .Issued(22_432_763, classA)
+                .Issued(3_587_237, classC)
+                .Own(1_137_578, classA)
+                .Own(104_604, classC)
+                .Average(24_818_596)
+        );
+
+        var corrected = await Provider(db).GetNewlyCorrectedShares(stock, stored);
+
+        (corrected?.Shares).Should().Be(isNew ? 26_083_003L : (long?)null);
+    }
+
     // The ownership page keeps its count while the version stands, so the proof has to change it.
     [Fact]
     public async Task ReadOwnershipInputsVersion_TheReportComesToProveTheCorrection_Changes()

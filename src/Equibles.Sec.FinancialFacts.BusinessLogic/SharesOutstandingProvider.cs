@@ -476,6 +476,31 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         return evidence;
     }
 
+    public async Task<CurrentSharesOutstanding> GetNewlyCorrectedShares(
+        EquityIssuer stock,
+        long storedShares,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var current = await GetCurrentSharesEvidence(stock, cancellationToken);
+        if (current?.Correction == null)
+            return null;
+        // What this provider answered before the report came in tells how the stored count was made.
+        var before = await new SharesOutstandingProvider(
+            _financialFactRepository.KnownOn(current.Filed.AddDays(-1)),
+            _financialConceptRepository,
+            _stockSplitRepository,
+            _timeProvider,
+            _beneficialOwnershipFilingRepository,
+            _documentRepository,
+            _equityIssuerRepository
+        ).GetCurrentSharesEvidence(stock, cancellationToken);
+        return
+            before?.Correction?.Reason == current.Correction.Reason && before.Shares == storedShares
+            ? null
+            : current;
+    }
+
     public async Task<Dictionary<Guid, CurrentSharesOutstanding>> GetPostClosingShareCounts(
         IReadOnlyCollection<Guid> issuerIds,
         CancellationToken cancellationToken = default

@@ -44,6 +44,8 @@ public interface ISharesOutstandingProvider
     /// collapse by both the issuer's previous cover-page count and the same filing's
     /// balance-sheet count — in which case EDGAR abstains and the caller's fallback source (the
     /// price feed's listed-security count) stands.
+    /// A cover-page count its own report proves not to be the common stock of outside owners is corrected
+    /// (<see cref="ShareCountCorrectionReason"/>).
     /// The count is restated onto today's split basis: a captured primary-series split effective
     /// after the fact's as-of date rescales it (a 1-for-30 reverse split divides it by 30), so
     /// the months between a split and the issuer's next cover page do not serve a stale-basis
@@ -63,6 +65,17 @@ public interface ISharesOutstandingProvider
     /// </summary>
     Task<CurrentSharesOutstanding> GetCurrentSharesEvidence(
         EquityIssuer stock,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// The current count when it departs from its cover page (<see cref="CurrentSharesOutstanding.Correction"/>) for a
+    /// reason the stored count was not corrected for: storing it moves the count without a change the company filed.
+    /// Null for every other count, also for the next report's under the same reason.
+    /// </summary>
+    Task<CurrentSharesOutstanding> GetNewlyCorrectedShares(
+        EquityIssuer stock,
+        long storedShares,
         CancellationToken cancellationToken = default
     );
 
