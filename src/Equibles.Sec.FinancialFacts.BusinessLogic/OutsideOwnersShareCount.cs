@@ -1,0 +1,192 @@
+namespace Equibles.Sec.FinancialFacts.BusinessLogic;
+
+/// <summary>
+/// The common stock held by a company's outside owners, where the report behind a cover page proves that its count
+/// is another one. The proof is always an identity between figures the company filed; its basic average, which never
+/// counts such shares, only says on which side of the identity the outside owners stand and sets no number itself.
+/// </summary>
+internal static class OutsideOwnersShareCount
+{
+    private delegate ShareCountCorrection Proof(ShareReportHistory history, decimal count);
+
+    private static readonly Proof[] Proofs = [CountsOwnShares];
+
+    // Below this share of the count nothing is corrected: grants and sales between the sheet and the cover move as much.
+    private const decimal SmallestShare = 0.01m;
+
+    /// <param name="history">The report that states <paramref name="count"/>, with the earlier ones.</param>
+    /// <param name="count">The common stock counted on the cover page.</param>
+    /// <returns>Null where the count stands, or where it cannot be shown which count is right.</returns>
+    public static ShareCountCorrection Of(ShareReportHistory history, decimal count)
+    {
+        if (count <= 0 || Total(history.CoverOf(history.Current)) != count)
+            return null;
+        var proven = Proofs.Select(proof => proof(history, count)).OfType<ShareCountCorrection>();
+        // Two proofs at once explain one gap twice, so one of them misreads the report.
+        return proven.Take(2).ToList() is [var only] ? only : null;
+    }
+
+    // ---- Own shares -------------------------------------------------------------------------------------------------
+
+    // How far the cover page may lie from the issued shares, in own shares: grants after the sheet's day.
+    private const decimal IssuedTolerance = 0.05m;
+    private const decimal IssuedToleranceInTotal = 0.02m;
+
+    // A cover page that repeats the issued shares never lies below them but by rounding.
+    private const decimal BelowIssuedTolerance = 0.005m;
+
+    private const decimal SheetTolerance = 0.01m;
+
+    // How long a cover page that left the own shares out shows how the company counts.
+    private const int NetCoverDays = 740;
+
+    // A cover page that repeats the issued shares counts those the company bought back, when the average of the quarter
+    // stands where the count without them does, in this report and in the one before.
+    private static ShareCountCorrection CountsOwnShares(ShareReportHistory history, decimal count)
+    {
+        var current = history.Current;
+        if (
+            OwnSharesIn(current, history.CoverOf(current)) is not { SheetAgrees: true } own
+            || own.Shares < SmallestShare * count
+            || current.BasicAverage() is not { } average
+        )
+            return null;
+
+        // Where the sheet calls the issued shares outstanding, only the average speaks against it. New shares pull the
+        // average down as well, so a wide band needs a filed net count behind it.
+        var (lowest, highest) = own.SheetCallsIssuedOutstanding
+            ? (0.9m, 1.1m)
+            : (0.6m, HasStatedNetCount(history, own) ? 1.75m : 1.25m);
+        bool IsNet(decimal cover, decimal shares, decimal quarter) =>
+            (cover - quarter) / shares is var position && position >= lowest && position <= highest;
+
+        if (!IsNet(count, own.Shares, average) || history.Previous is not { } previous)
+            return null;
+        var previousCover = history.CoverOf(previous);
+        var repeatsIssued =
+            OwnSharesIn(previous, previousCover) is { SheetAgrees: true } before
+            && previous.BasicAverage() is { } quarter
+            && IsNet(Total(previousCover), before.Shares, quarter);
+        // After a net cover page, a count at the issued shares is the other count, not as many shares sold.
+        var turnedToIssued =
+            !own.SheetCallsIssuedOutstanding
+            && own.IsAtIssued
+            && StatesNetCount(previous, previousCover);
+        return repeatsIssued || turnedToIssued
+            ? new ShareCountCorrection(
+                ShareCountCorrectionReason.OwnShares,
+                count,
+                own.Shares,
+                count - own.Shares,
+                own.Issued,
+                average
+            )
+            : null;
+    }
+
+    private static bool HasStatedNetCount(ShareReportHistory history, OwnSharesOnCover own) =>
+        own.SheetStatesNetCount
+        || history
+            .Reports.Skip(1)
+            .Any(report =>
+                history.DaysSince(report) <= NetCoverDays
+                && StatesNetCount(report, history.CoverOf(report))
+            );
+
+    // The own shares inside a cover page's count, over the classes whose count repeats the issued shares.
+    private static OwnSharesOnCover OwnSharesIn(
+        ReportShareFigures report,
+        IReadOnlyDictionary<string, decimal> cover
+    )
+    {
+        var lines = new List<OwnSharesLine>();
+        foreach (var (shareClass, count) in cover)
+        {
+            // A cover page may name the only class where the sheet states it without one.
+            var level =
+                cover.Count == 1
+                && report.IssuedShares(shareClass) == null
+                && report.HeldByTheCompany(shareClass) == null
+                    ? ReportShareFigures.AllClasses
+                    : shareClass;
+            if (
+                report.IssuedShares(level) is { } issued
+                && report.HeldByTheCompany(level) is { } held
+                && held > 0
+                && held < issued
+                && Math.Abs(count - issued) <= IssuedTolerance * held
+                && issued - count <= BelowIssuedTolerance * held
+            )
+                lines.Add(new(count, issued, held, report.OutstandingShares(level)));
+        }
+        if (lines.Count == 0)
+            return null;
+        var shares = lines.Sum(line => line.Held);
+        var distance = Math.Abs(lines.Sum(line => line.Count - line.Issued)) / shares;
+        return distance > IssuedToleranceInTotal
+            ? null
+            : new OwnSharesOnCover(
+                shares,
+                lines.Sum(line => line.Issued),
+                SheetAgrees: lines.TrueForAll(line =>
+                    line.Outstanding == null || line.OutstandingIsNet || line.OutstandingIsIssued
+                ),
+                SheetStatesNetCount: lines.TrueForAll(line => line.OutstandingIsNet),
+                SheetCallsIssuedOutstanding: lines.Exists(line =>
+                    line.OutstandingIsIssued && !line.OutstandingIsNet
+                ),
+                IsAtIssued: distance <= SheetTolerance
+                    && lines.TrueForAll(line => line.CountReachesIssued)
+            );
+    }
+
+    private static bool StatesNetCount(
+        ReportShareFigures report,
+        IReadOnlyDictionary<string, decimal> cover
+    )
+    {
+        decimal net = 0;
+        decimal held = 0;
+        foreach (var shareClass in cover.Keys)
+        {
+            var level =
+                report.IssuedShares(shareClass) == null
+                    ? ReportShareFigures.AllClasses
+                    : shareClass;
+            if (report.IssuedShares(level) is not > 0 || report.HeldByTheCompany(level) is not > 0)
+                return false;
+            net += report.IssuedShares(level).Value - report.HeldByTheCompany(level).Value;
+            held += report.HeldByTheCompany(level).Value;
+        }
+        return held > 0 && Math.Abs(Total(cover) - net) <= 0.1m * held;
+    }
+
+    private sealed record OwnSharesLine(
+        decimal Count,
+        decimal Issued,
+        decimal Held,
+        decimal? Outstanding
+    )
+    {
+        public bool OutstandingIsNet =>
+            Outstanding is { } stated
+            && Math.Abs(stated - (Issued - Held)) <= SheetTolerance * Held;
+
+        public bool OutstandingIsIssued =>
+            Outstanding is { } stated && Math.Abs(stated - Issued) <= SheetTolerance * Held;
+
+        // A sheet in thousands may round the issued shares up past the cover page's exact count.
+        public bool CountReachesIssued => Count >= Issued - (Issued % 1_000 == 0 ? 500 : 0);
+    }
+
+    private sealed record OwnSharesOnCover(
+        decimal Shares,
+        decimal Issued,
+        bool SheetAgrees,
+        bool SheetStatesNetCount,
+        bool SheetCallsIssuedOutstanding,
+        bool IsAtIssued
+    );
+
+    private static decimal Total(IReadOnlyDictionary<string, decimal> cover) => cover.Values.Sum();
+}

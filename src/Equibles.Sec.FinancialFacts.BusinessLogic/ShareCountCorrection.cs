@@ -1,0 +1,27 @@
+namespace Equibles.Sec.FinancialFacts.BusinessLogic;
+
+/// <summary>Why a company's shares outstanding differ from the count on its report's cover page.</summary>
+public enum ShareCountCorrectionReason
+{
+    /// <summary>The cover page repeats the issued shares, so it counts the company's own shares too.</summary>
+    OwnShares = 1,
+}
+
+/// <summary>
+/// The count of a cover page and what its report proves it holds beyond, or lacks of, the common stock of outside
+/// owners. Every count is on the split basis of the cover page.
+/// </summary>
+/// <param name="Reason">Which proof changed the count.</param>
+/// <param name="CoverShares">The common stock the cover page counts.</param>
+/// <param name="MovedShares">The shares taken off, or added.</param>
+/// <param name="Shares">The common stock held by outside owners.</param>
+/// <param name="IssuedShares">The issued shares the proof compared the cover page with, if any.</param>
+/// <param name="BasicAverage">The basic average of the quarter that picked the count, if one did.</param>
+public sealed record ShareCountCorrection(
+    ShareCountCorrectionReason Reason,
+    decimal CoverShares,
+    decimal MovedShares,
+    decimal Shares,
+    decimal? IssuedShares = null,
+    decimal? BasicAverage = null
+);

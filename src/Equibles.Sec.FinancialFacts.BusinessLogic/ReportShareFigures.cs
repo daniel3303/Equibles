@@ -1,0 +1,164 @@
+using System.Globalization;
+using Equibles.Sec.Data.Models;
+
+namespace Equibles.Sec.FinancialFacts.BusinessLogic;
+
+/// <summary>
+/// What one 10-Q or 10-K states about its company's shares: the cover page's count and, at the day of its balance
+/// sheet, the issued, outstanding and own shares and the basic average, in total or by share class.
+/// </summary>
+internal sealed class ReportShareFigures
+{
+    /// <summary>The level of a figure stated for all classes together.</summary>
+    internal const string AllClasses = "";
+
+    private const string SharesUnit = "shares";
+    private const string CoverCount = "EntityCommonStockSharesOutstanding";
+    private const string Issued = "CommonStockSharesIssued";
+    private const string Outstanding = "CommonStockSharesOutstanding";
+
+    private static readonly string[] OwnShares =
+    [
+        "TreasuryStockCommonShares",
+        "TreasuryStockShares",
+        "TreasuryStockNumberOfSharesHeld",
+    ];
+
+    private static readonly string[] BasicAverages =
+    [
+        "WeightedAverageNumberOfSharesOutstandingBasic",
+        "WeightedAverageNumberOfShareOutstandingBasicAndDiluted",
+    ];
+
+    // Shorter spans are the stub periods of a merger or a new company.
+    private const int ShortestAverageDays = 59;
+
+    // How far apart two figures for one count may lie and still be the same one, once rounded.
+    private const decimal RoundingTolerance = 0.005m;
+
+    internal static readonly string[] Concepts =
+    [
+        CoverCount,
+        Issued,
+        Outstanding,
+        .. OwnShares,
+        .. BasicAverages,
+    ];
+
+    private readonly IReadOnlyCollection<ReportFigure> _figures;
+
+    public ReportShareFigures(ShareReport report, IReadOnlyCollection<ReportFigure> figures)
+    {
+        Report = report;
+        _figures = figures.Where(figure => figure.PeriodEnd <= report.FiledDate).ToList();
+        SheetDate = Latest(BasicAverages) ?? Latest([Issued, Outstanding]) ?? DateOnly.MinValue;
+        HasSheet = Stated([Issued, Outstanding]).Any(figure => figure.PeriodEnd == SheetDate);
+        CoverDate = Latest([CoverCount], figure => figure.Value > 0 && ClassOf(figure) != null);
+    }
+
+    public ShareReport Report { get; }
+
+    /// <summary>The end of the newest average, which is the day of the report's own balance sheet.</summary>
+    public DateOnly SheetDate { get; }
+
+    public bool HasSheet { get; }
+
+    public DateOnly? CoverDate { get; }
+
+    public bool IsAnnual => Report.Form == DocumentType.TenK || Report.Form == DocumentType.TenKa;
+
+    /// <summary>
+    /// The cover page's counts by class, or its one count for all, without <paramref name="notCommon"/>.
+    /// </summary>
+    public IReadOnlyDictionary<string, decimal> Cover(IReadOnlySet<string> notCommon)
+    {
+        var counts = Stated([CoverCount])
+            .Where(figure =>
+                figure.PeriodEnd == CoverDate && figure.Value > 0 && ClassOf(figure) != null
+            )
+            .GroupBy(ClassOf, StringComparer.Ordinal)
+            .ToDictionary(level => level.Key, level => level.First().Value, StringComparer.Ordinal);
+        return counts.TryGetValue(AllClasses, out var total)
+            ? new Dictionary<string, decimal> { [AllClasses] = total }
+            : counts
+                .Where(count => !notCommon.Contains(count.Key))
+                .ToDictionary(StringComparer.Ordinal);
+    }
+
+    public decimal? IssuedShares(string shareClass = AllClasses) => OnSheet([Issued], shareClass);
+
+    public decimal? OutstandingShares(string shareClass = AllClasses) =>
+        OnSheet([Outstanding], shareClass);
+
+    public decimal? HeldByTheCompany(string shareClass = AllClasses) =>
+        OnSheet(OwnShares, shareClass);
+
+    /// <summary>The basic average of the shortest period of about a quarter or more that ends on the sheet's day.</summary>
+    public decimal? BasicAverage(string shareClass = AllClasses)
+    {
+        foreach (var tag in BasicAverages)
+        {
+            var newest = Stated([tag])
+                .Where(figure =>
+                    figure.PeriodEnd == SheetDate
+                    && figure.Value > 0
+                    && figure.PeriodEnd.DayNumber - figure.PeriodStart.DayNumber
+                        >= ShortestAverageDays
+                    && ClassOf(figure) == shareClass
+                )
+                .GroupBy(figure => figure.PeriodStart)
+                .MaxBy(period => period.Key);
+            if (newest != null)
+                return MostExact(newest.Select(figure => figure.Value));
+        }
+        return null;
+    }
+
+    // The first of the concepts stated on the sheet's day, or null where it states two different figures.
+    private decimal? OnSheet(string[] tags, string shareClass)
+    {
+        foreach (var tag in tags)
+        {
+            var values = Stated([tag])
+                .Where(figure => figure.PeriodEnd == SheetDate && ClassOf(figure) == shareClass)
+                .Select(figure => figure.Value)
+                .Distinct()
+                .ToList();
+            if (values.Count == 0)
+                continue;
+            var largest = values.Max();
+            return values.Count == 1 || values.Min() >= largest * (1 - RoundingTolerance)
+                ? MostExact(values)
+                : null;
+        }
+        return null;
+    }
+
+    private IEnumerable<ReportFigure> Stated(string[] tags) =>
+        _figures.Where(figure => figure.Unit == SharesUnit && tags.Contains(figure.Tag));
+
+    private DateOnly? Latest(string[] tags, Func<ReportFigure, bool> counts = null) =>
+        Stated(tags)
+            .Where(figure => counts?.Invoke(figure) != false)
+            .Max(figure => (DateOnly?)figure.PeriodEnd);
+
+    // All classes, the one class a figure is stated for, or null where it is cut any other way.
+    private static string ClassOf(ReportFigure figure) =>
+        figure.Pairs switch
+        {
+            [] => AllClasses,
+            [var pair]
+                when SharesOutstandingProvider.ClassOfStockAxes.Contains(pair.Axis)
+                    && !ShareClassTotal.ExcludedMembers.Contains(pair.Member) => pair.Member,
+            _ => null,
+        };
+
+    // The figure with the most digits before its trailing zeros: a note may repeat the sheet's count in thousands.
+    private static decimal MostExact(IEnumerable<decimal> values) =>
+        values
+            .OrderByDescending(value =>
+                value.ToString("F0", CultureInfo.InvariantCulture).TrimEnd('0').Length
+            )
+            .ThenByDescending(value => value)
+            .First();
+}

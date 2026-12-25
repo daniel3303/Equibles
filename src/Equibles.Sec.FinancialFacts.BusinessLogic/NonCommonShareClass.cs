@@ -178,6 +178,10 @@ internal sealed record ReportFigure(
     IReadOnlyList<(string Axis, string Member)> Pairs
 )
 {
+    public string Unit { get; init; }
+    public DateOnly PeriodStart { get; init; }
+    public DateOnly PeriodEnd { get; init; }
+
     public bool Names(string member) => Pairs.Any(pair => pair.Member == member);
 
     public bool Names(string member, string[] axes) =>

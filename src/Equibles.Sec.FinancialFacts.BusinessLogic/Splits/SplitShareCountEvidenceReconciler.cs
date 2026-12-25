@@ -58,7 +58,7 @@ public class SplitShareCountEvidenceReconciler
                 .AsNoTracking()
                 .Where(split => batch.Contains(split.EquityIssuerId))
                 .ToListAsync(cancellationToken);
-            var counts = await CoverPageCounts(batch, conceptIds, cancellationToken);
+            var counts = await CoverPageCounts(batch, splits, conceptIds, cancellationToken);
             var perShareFigures = await _perShareReader.Read(
                 batch,
                 perShareConceptIds,
@@ -94,9 +94,12 @@ public class SplitShareCountEvidenceReconciler
     // Each filing's cover-page count: its consolidated fact, or, when it states none, the sum of
     // its common classes on one class-of-stock axis, each class once. Multi-class issuers state
     // only the per-class counts; without their sum a spin-off factor at such an issuer has no
-    // witness and restates its share counts as if it were a split.
+    // witness and restates its share counts as if it were a split. A count next to a split is corrected
+    // where its report proves that it is not the common stock of outside owners: a cover page that turns
+    // to another count beside a split would hide the split's own ratio.
     private async Task<ILookup<Guid, ShareCountObservation>> CoverPageCounts(
         Guid[] issuerIds,
+        IReadOnlyCollection<StockSplit> splits,
         List<Guid> conceptIds,
         CancellationToken cancellationToken
     )
@@ -109,6 +112,7 @@ public class SplitShareCountEvidenceReconciler
                 fact.EquityIssuerId,
                 fact.PeriodEnd,
                 fact.FiledDate,
+                fact.Form,
                 fact.AccessionNumber,
                 fact.Value,
             })
@@ -159,7 +163,13 @@ public class SplitShareCountEvidenceReconciler
         var statedTotals = consolidated
             .Select(fact => (fact.EquityIssuerId, fact.AccessionNumber, fact.PeriodEnd))
             .ToHashSet();
-        var classSums = new List<(Guid EquityIssuerId, ShareCountObservation Count)>();
+        var counts = consolidated
+            .Select(fact => new OutsideOwnersShareCountReader.CoverCount(
+                new ShareReport(fact.EquityIssuerId, fact.FiledDate, fact.Form),
+                fact.PeriodEnd,
+                fact.Value
+            ))
+            .ToList();
         foreach (
             var filing in perClass.GroupBy(fact =>
                 (fact.EquityIssuerId, fact.AccessionNumber, fact.Axis)
@@ -167,9 +177,8 @@ public class SplitShareCountEvidenceReconciler
         )
         {
             var first = filing.First();
-            var left = notCommon.In(
-                new ShareReport(first.EquityIssuerId, first.FiledDate, first.Form)
-            );
+            var report = new ShareReport(first.EquityIssuerId, first.FiledDate, first.Form);
+            var left = notCommon.In(report);
             var common = filing.Where(fact => !left.Contains(fact.Member)).ToList();
             if (common.Count == 0)
                 continue;
@@ -192,22 +201,48 @@ public class SplitShareCountEvidenceReconciler
                 is not { } total
             )
                 continue;
-            classSums.Add(
-                (
-                    filing.Key.EquityIssuerId,
-                    new ShareCountObservation(asOf, current.Max(fact => fact.FiledDate), total)
-                )
-            );
+            counts.Add(new(report, asOf, total));
         }
-        return consolidated
-            .Select(fact =>
-                (
-                    fact.EquityIssuerId,
-                    Count: new ShareCountObservation(fact.PeriodEnd, fact.FiledDate, fact.Value)
-                )
+        var corrections = await new OutsideOwnersShareCountReader(
+            _factRepository,
+            _conceptRepository
+        ).Read(NextToASplit(counts, splits), cancellationToken);
+        return counts.ToLookup(
+            count => count.Report.IssuerId,
+            count => new ShareCountObservation(
+                count.AsOf,
+                count.Report.FiledDate,
+                corrections.TryGetValue(count, out var correction)
+                    ? correction.Shares
+                    : count.Shares
             )
-            .Concat(classSums)
-            .ToLookup(entry => entry.EquityIssuerId, entry => entry.Count);
+        );
+    }
+
+    // The counts the verdicts compare: the last one stated and filed before a split, the first one stated after it.
+    private static IEnumerable<OutsideOwnersShareCountReader.CoverCount> NextToASplit(
+        List<OutsideOwnersShareCountReader.CoverCount> counts,
+        IReadOnlyCollection<StockSplit> splits
+    )
+    {
+        var countsOf = counts
+            .Where(count => count.Shares > 0)
+            .ToLookup(count => count.Report.IssuerId);
+        foreach (var split in splits)
+        {
+            var before = countsOf[split.EquityIssuerId]
+                .Where(count =>
+                    count.AsOf < split.EffectiveDate && count.Report.FiledDate < split.EffectiveDate
+                )
+                .MaxBy(count => (count.AsOf, count.Report.FiledDate));
+            var after = countsOf[split.EquityIssuerId]
+                .Where(count => count.AsOf >= split.EffectiveDate)
+                .MinBy(count => (count.AsOf, -count.Report.FiledDate.DayNumber));
+            if (before != null)
+                yield return before;
+            if (after != null)
+                yield return after;
+        }
     }
 
     // The rows whose evidence of either kind changed.

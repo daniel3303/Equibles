@@ -137,7 +137,10 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         string AccessionNumber,
         SharesOutstandingSourceKind Source = SharesOutstandingSourceKind.PeriodicCover,
         SharesFact SupersededPeriodic = null
-    );
+    )
+    {
+        public ShareCountCorrection Correction { get; init; }
+    }
 
     /// <summary>
     /// A compact fingerprint of the inputs to the ownership share count and share-class test.
@@ -150,7 +153,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         CancellationToken cancellationToken
     )
     {
-        var (version, covers, notCommon) = await ReadShareCountInputsVersion(
+        var (version, covers, newest, notCommon) = await ReadShareCountInputsVersion(
             stock,
             cancellationToken
         );
@@ -159,8 +162,27 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
             version = Convert.ToHexString(
                 SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { version, leftOut }))
             );
-        // The weighted averages decide the count only where a cover page is doubted, so the probe
-        // stays at one statement on the facts everywhere else.
+        // So does the correction of a cover page.
+        var corrections = await new OutsideOwnersShareCountReader(
+            _financialFactRepository,
+            _financialConceptRepository
+        ).Read(newest, cancellationToken);
+        if (corrections.Count > 0)
+            version = Convert.ToHexString(
+                SHA256.HashData(
+                    JsonSerializer.SerializeToUtf8Bytes(
+                        new
+                        {
+                            version,
+                            corrected = corrections
+                                .OrderBy(entry => entry.Key.AsOf)
+                                .ThenBy(entry => entry.Key.Report.FiledDate)
+                                .Select(entry => entry.Value),
+                        }
+                    )
+                )
+            );
+        // The weighted averages decide the scale only where a cover page is doubted.
         var scale = await new CoverPageShareScaleReader(
             _financialFactRepository,
             _financialConceptRepository
@@ -193,6 +215,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
     private async Task<(
         string Version,
         List<FiledShareStatement> Covers,
+        List<OutsideOwnersShareCountReader.CoverCount> NewestCovers,
         NonCommonShareClasses NotCommon
     )> ReadShareCountInputsVersion(EquityIssuer stock, CancellationToken cancellationToken)
     {
@@ -273,6 +296,21 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
             _financialConceptRepository
         ).ReadNotCommon(coverPages, cancellationToken);
         var covers = CoverPageShareScaleReader.OnePerFiling(coverPages, notCommon);
+        // An amended report gives way to a cover page stated for a later day, so the newest in either order can be
+        // the current one.
+        var newestCovers = new[]
+        {
+            covers.MaxBy(cover => (cover.FiledDate, cover.AsOf)),
+            covers.MaxBy(cover => (cover.AsOf, cover.FiledDate)),
+        }
+            .OfType<FiledShareStatement>()
+            .Select(cover => new OutsideOwnersShareCountReader.CoverCount(
+                coverPages.First(page => page.AccessionNumber == cover.AccessionNumber).Report,
+                cover.AsOf,
+                cover.Shares
+            ))
+            .Distinct()
+            .ToList();
 
         if (_beneficialOwnershipFilingRepository != null && _documentRepository != null)
         {
@@ -329,6 +367,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                             )
                         ),
                         covers,
+                        newestCovers,
                         notCommon
                     );
                 }
@@ -338,6 +377,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         return (
             Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(facts))),
             covers,
+            newestCovers,
             notCommon
         );
     }
@@ -427,7 +467,11 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
             fact.Filed,
             fact.Source,
             supersededRestated
-        );
+        )
+        {
+            AccessionNumber = fact.AccessionNumber,
+            Correction = fact.Correction,
+        };
         _currentEvidenceByStock[cacheKey] = evidence;
         return evidence;
     }
@@ -727,6 +771,8 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                 // price feed's listed-security count) stands and nothing propagates a contested figure.
                 periodicFact = collapse.Collapsed ? collapse.Correction : consolidated;
             }
+            if (ReferenceEquals(periodicFact, cover))
+                periodicFact = await HeldByOutsideOwners(stock, cover, cancellationToken);
         }
         else
         {
@@ -754,6 +800,31 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
             cancellationToken
         );
         return postClosing ?? periodicFact;
+    }
+
+    // The cover page's count without the shares its report proves outside owners do not hold.
+    private async Task<SharesFact> HeldByOutsideOwners(
+        EquityIssuer stock,
+        SharesFact cover,
+        CancellationToken cancellationToken
+    )
+    {
+        var count = new OutsideOwnersShareCountReader.CoverCount(
+            new ShareReport(stock.Id, cover.Filed, cover.Form),
+            cover.AsOf,
+            cover.Shares
+        );
+        var corrections = await new OutsideOwnersShareCountReader(
+            _financialFactRepository,
+            _financialConceptRepository
+        ).Read([count], cancellationToken);
+        return corrections.TryGetValue(count, out var correction)
+            ? cover with
+            {
+                Shares = (long)correction.Shares,
+                Correction = correction,
+            }
+            : cover;
     }
 
     // The cover-page count at the scale the issuer's other filed counts prove, or null, as for a

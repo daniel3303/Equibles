@@ -12,7 +12,8 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 /// Every issuer's dei:EntityCommonStockSharesOutstanding cover-page count as of a past date, in
 /// one read: the count stated for the latest date on or before it, no older than
 /// <see cref="MaximumAgeDays"/>. Where the latest date carries per-class counts on a class-of-stock
-/// axis, their sum is the entity total and is flagged as such.
+/// axis, their sum is the entity total and is flagged as such. A count whose report proves that it is not
+/// the common stock of outside owners is corrected (<see cref="OutsideOwnersShareCount"/>).
 /// </summary>
 /// <remarks>
 /// The as-of rule is the fact's own date (its PeriodEnd, the instant the cover page states), never
@@ -138,9 +139,22 @@ public class SharesOutstandingAsOfReader
         );
 
         var counts = new Dictionary<Guid, SharesOutstandingAsOf>();
+        var covers = new List<OutsideOwnersShareCountReader.CoverCount>();
         foreach (var issuer in facts.GroupBy(fact => fact.IssuerId))
-            if (Pick(issuer.ToList(), classMembers, notCommon) is { } count)
+            if (Pick(issuer.ToList(), classMembers, notCommon) is var (report, count))
+            {
                 counts[issuer.Key] = count;
+                covers.Add(new(report, count.AsOf, count.Shares));
+            }
+        var corrections = await new OutsideOwnersShareCountReader(
+            _financialFactRepository,
+            _financialConceptRepository
+        ).Read(covers, cancellationToken);
+        foreach (var (cover, correction) in corrections)
+            counts[cover.Report.IssuerId] = counts[cover.Report.IssuerId] with
+            {
+                Shares = (long)correction.Shares,
+            };
         return counts;
     }
 
@@ -148,8 +162,9 @@ public class SharesOutstandingAsOfReader
     /// The latest-dated count: the consolidated fact of the latest filing for that date, or, when
     /// per-class counts are stated for a later date, their <see cref="ShareClassTotal"/> from one
     /// filing and one axis. A consolidated count for the same date is the entity figure itself.
+    /// Null when nothing is stated; else the count with the report that states it.
     /// </summary>
-    internal static SharesOutstandingAsOf Pick(
+    internal static (ShareReport Report, SharesOutstandingAsOf Count)? Pick(
         IReadOnlyList<FactRow> facts,
         IReadOnlyDictionary<Guid, (string Axis, string Member)> classMembers,
         NonCommonShareClasses notCommon = null
@@ -197,20 +212,26 @@ public class SharesOutstandingAsOfReader
                 )
                 : null;
             if (total > 0 && total <= long.MaxValue)
-                return new SharesOutstandingAsOf(
-                    (long)total,
-                    latestClass.PeriodEnd,
-                    true,
-                    ForeignAnnualForms.Contains(latestClass.Form)
+                return (
+                    latestClass.Report,
+                    new SharesOutstandingAsOf(
+                        (long)total,
+                        latestClass.PeriodEnd,
+                        true,
+                        ForeignAnnualForms.Contains(latestClass.Form)
+                    )
                 );
         }
         if (consolidated == null || consolidated.Value > long.MaxValue)
             return null;
-        return new SharesOutstandingAsOf(
-            (long)consolidated.Value,
-            consolidated.PeriodEnd,
-            false,
-            ForeignAnnualForms.Contains(consolidated.Form)
+        return (
+            consolidated.Report,
+            new SharesOutstandingAsOf(
+                (long)consolidated.Value,
+                consolidated.PeriodEnd,
+                false,
+                ForeignAnnualForms.Contains(consolidated.Form)
+            )
         );
     }
 
