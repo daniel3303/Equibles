@@ -821,7 +821,18 @@ public class StockOwnershipReader
             cancellationToken
         );
         if (shares is not > 0)
-            return (null, "no shares outstanding count is on record");
+        {
+            var evidence = await _sharesOutstandingProvider.GetCurrentSharesEvidence(
+                scope.Stock,
+                cancellationToken
+            );
+            return (
+                null,
+                evidence?.Unproven == null
+                    ? "no shares outstanding count is on record"
+                    : "the issuer's latest report does not state a reliable count of its common shares"
+            );
+        }
         if (await _sharesOutstandingProvider.IsForeignPrivateIssuer(scope.Stock, cancellationToken))
             return (
                 null,

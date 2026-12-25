@@ -201,6 +201,59 @@ public class CertifiedSplitBasisTests
         window.Start.Should().Be(Newer);
     }
 
+    // Judged closes carry a history over a split only where the judgments themselves were checked.
+    [Theory]
+    [InlineData("JP", false)]
+    [InlineData("CA", false)]
+    [InlineData("KR", true)]
+    [InlineData("US", true)]
+    [InlineData(null, true)]
+    public void VenueWindow_ContinuousSplit_IsCrossedOnlyInACheckedMarket(
+        string country,
+        bool splitLimited
+    )
+    {
+        var window = VenueWindow(country, Split(Newer, from: Start));
+
+        window.IsSplitLimited.Should().Be(splitLimited);
+        window.Start.Should().Be(splitLimited ? Newer : Start);
+    }
+
+    // The worker's mark opens a US chart; nobody checks it against the closes on another exchange.
+    [Fact]
+    public void VenueWindow_SplitMarkedRestatedWithoutEvidence_StartsAtTheSplit()
+    {
+        var split = Split(Newer, from: Start);
+        split.PriceAdjustmentAppliedTime = Newer.AddDays(2).ToDateTime(TimeOnly.MinValue);
+        split.PriceHistoryEvidence = null;
+
+        VenueWindow("JP", split).Start.Should().Be(Newer);
+    }
+
+    [Fact]
+    public void VenueWindow_EvidenceCoversPartOfTheWay_StartsThereUnlessTheReaderNamesTheSplit()
+    {
+        var firstCovered = new DateOnly(2024, 1, 2);
+
+        var window = VenueWindow("CA", Split(Newer, from: firstCovered));
+
+        window.Start.Should().Be(firstCovered);
+        window.SplitBoundaryDate.Should().Be(Newer);
+        window.FromSplit().Start.Should().Be(Newer);
+        window.FromSplit().SplitBoundaryDate.Should().Be(Newer);
+    }
+
+    // A split of the company recorded without a listing may be this line's own.
+    [Fact]
+    public void VenueWindow_LaterSplitWithoutAListing_StartsAtThatSplit()
+    {
+        var unattributed = new StockSplit { EffectiveDate = Newer.AddMonths(3) };
+
+        VenueWindow("JP", Split(Newer, from: Start), unattributed)
+            .Start.Should()
+            .Be(unattributed.EffectiveDate);
+    }
+
     [Fact]
     public void UnconfirmedRestatements_NamesEachSplitWithoutAProvenYearBeforeIt()
     {
@@ -228,8 +281,33 @@ public class CertifiedSplitBasisTests
             .Equal(unproven);
     }
 
+    // A split list never calls a split unconfirmed that the same listing's price history runs through.
+    [Theory]
+    [InlineData("JP", 0)]
+    [InlineData("KR", 1)]
+    public void UnconfirmedRestatements_VenueListing_FollowsItsPriceHistory(
+        string country,
+        int unconfirmed
+    )
+    {
+        var split = Listed(Split(Newer, from: Start), country);
+
+        CertifiedSplitBasis
+            .UnconfirmedRestatements([split], Ticker)
+            .Should()
+            .HaveCount(unconfirmed);
+    }
+
     private static ComparablePriceWindow Window(params StockSplit[] splits) =>
         CertifiedSplitBasis.WindowOnEvidence(Start, End, splits, splits, ListingId);
+
+    private static ComparablePriceWindow VenueWindow(string country, params StockSplit[] splits) =>
+        CertifiedSplitBasis.VenueWindow(
+            Start,
+            End,
+            splits,
+            new EquityListing { Id = ListingId, MarketCountryCode = country }
+        );
 
     private static StockSplit Split(DateOnly date, DateOnly from) =>
         new()
@@ -244,9 +322,14 @@ public class CertifiedSplitBasisTests
             PriceHistoryEvidenceTime = DateTime.UtcNow,
         };
 
-    private static StockSplit Listed(StockSplit split)
+    private static StockSplit Listed(StockSplit split, string country = "US")
     {
-        split.Listing = new EquityListing { Ticker = Ticker, MarketCountryCode = "US" };
+        split.Listing = new EquityListing
+        {
+            Id = ListingId,
+            Ticker = Ticker,
+            MarketCountryCode = country,
+        };
         return split;
     }
 }
