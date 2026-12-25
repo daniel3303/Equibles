@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Equibles.Sec.BusinessLogic.FundSections;
 
@@ -10,8 +12,14 @@ internal sealed class FundTitleReader
 {
     public const int MaxTitleKeyLength = 400;
 
-    // Two series under one name cannot be told apart by it.
+    private static readonly Regex TickerToken = new(
+        "[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant
+    );
+
+    // Two series under one name or ticker cannot be told apart by it.
     private readonly (string Key, int Fund)[] _names;
+    private readonly Dictionary<string, int> _tickers;
     private readonly SearchValues<string> _anyName;
     private readonly string[][] _ownWords;
     private readonly IReadOnlyList<DeclaredFundSeries> _funds;
@@ -28,6 +36,19 @@ internal sealed class FundTitleReader
             .Select(group => group.Single())
             .OrderByDescending(name => name.Key.Length)
             .ToArray();
+        _tickers = funds
+            .SelectMany(
+                (fund, index) =>
+                    fund
+                        .Classes.Select(declared =>
+                            (Key: FundTitleKey.Of(declared.Ticker), Fund: index)
+                        )
+                        .Where(ticker => ticker.Key.Length > 0)
+                        .Distinct()
+            )
+            .GroupBy(ticker => ticker.Key)
+            .Where(group => group.Count() == 1)
+            .ToDictionary(group => group.Key, group => group.Single().Fund, StringComparer.Ordinal);
         _anyName = SearchValues.Create(
             _names.Select(name => name.Key).ToArray(),
             StringComparison.Ordinal
@@ -68,8 +89,51 @@ internal sealed class FundTitleReader
     /// Whether the key is a piece of the fund's title: part of its name set over two lines, or its ticker and exchange.
     /// </summary>
     public bool IsPieceOf(int fund, string key) =>
-        FundTitleKey.Of(_funds[fund].Name).Contains(key, StringComparison.Ordinal)
-        || HasOnlyWordsOf(fund, key);
+        key.Length > 0
+        && (
+            FundTitleKey.Of(_funds[fund].Name).Contains(key, StringComparison.Ordinal)
+            || HasOnlyWordsOf(fund, key)
+        );
+
+    /// <summary>
+    /// The fund whose uniquely declared ticker this heading states, alone or with neutral report words; or null.
+    /// </summary>
+    public int? ReadTickerHeading(string line, string key)
+    {
+        if (
+            _tickers.Count == 0
+            || key.Length is 0 or > MaxTitleKeyLength
+            || !UndeclaredTitle.IsTitleLine(line)
+        )
+            return null;
+        if (_tickers.TryGetValue(key, out var exact))
+            return exact;
+
+        int? matched = null;
+        var rest = new StringBuilder(key.Length);
+        foreach (Match token in TickerToken.Matches(FundTitleKey.WithoutMarkup(line)))
+        {
+            var word = token.Value.ToLowerInvariant();
+            if (_tickers.TryGetValue(word, out var fund))
+            {
+                if (matched is { } other && other != fund)
+                    return null;
+                matched = fund;
+            }
+            else
+            {
+                rest.Append(word);
+            }
+        }
+
+        var remaining = rest.ToString();
+        return
+            matched is { } single
+            && FundReportWords.Only(remaining)
+            && !FundReportWords.OpensPart(remaining)
+            ? single
+            : null;
+    }
 
     public bool IsName(string key) => _names.Any(name => name.Key == key);
 

@@ -14,18 +14,21 @@ public static class DocumentFunds
     {
         if (document.FundSeries.Count > 0)
             return;
+        var declared = SecSubmissionFundSeries.Parse(submission);
+        if (
+            declared.Count == 0
+            || declared.Any(fund => !SecSubmissionFundSeries.IsValidSeriesId(fund.SeriesId))
+        )
+            return;
         document.FundSeries.AddRange(
-            SecSubmissionFundSeries
-                .Parse(submission)
-                .Where(fund => fund.SeriesId.Length <= DocumentFundSeries.SeriesIdMaxLength)
-                .Select(fund => new DocumentFundSeries
-                {
-                    SeriesId = fund.SeriesId,
-                    Name = fund.Name.TruncateToFit(DocumentFundSeries.NameMaxLength),
-                    ClassIds = fund.Classes.Select(declared => declared.ClassId).ToList(),
-                    ClassNames = fund.Classes.Select(declared => declared.Name).ToList(),
-                    ClassTickers = fund.Classes.Select(declared => declared.Ticker).ToList(),
-                })
+            declared.Select(fund => new DocumentFundSeries
+            {
+                SeriesId = fund.SeriesId,
+                Name = fund.Name.TruncateToFit(DocumentFundSeries.NameMaxLength),
+                ClassIds = fund.Classes.Select(item => item.ClassId).ToList(),
+                ClassNames = fund.Classes.Select(item => item.Name).ToList(),
+                ClassTickers = fund.Classes.Select(item => item.Ticker).ToList(),
+            })
         );
     }
 

@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace Equibles.Sec.BusinessLogic.FundSections;
 
 /// <summary>
@@ -11,6 +13,12 @@ internal sealed class TitledPartAssigner(
 )
 {
     private const int None = -1;
+    private const int MaxLegendTitleLookbehind = 16;
+
+    private static readonly Regex PageMarker = new(
+        "page[0-9]",
+        RegexOptions.NonBacktracking | RegexOptions.CultureInvariant
+    );
 
     private int _open = None;
     private int _openedAt;
@@ -40,6 +48,11 @@ internal sealed class TitledPartAssigner(
                 ReadLegend(index);
             else if (line.Kind is FundReportLineKind.SharedColumns or FundReportLineKind.FormItem)
                 Close(index);
+            else if (line.Kind == FundReportLineKind.NumberedPage)
+            {
+                if (line.Funds[0] != _open)
+                    Close(index);
+            }
             else
                 CloseUnderUndeclaredName(index);
             index++;
@@ -110,11 +123,14 @@ internal sealed class TitledPartAssigner(
         var end = EndOfTitle(start);
         var named = Named(start, end);
 
-        // The open fund's name first is the foot of its last page, when another name follows.
-        if (named.Count > 1 && named[0] == _open)
+        // The open fund's running footer can stand immediately above the next fund's opening title.
+        if (
+            named.Count > 1
+            && named[0] == _open
+            && TrySkipClosingFooter(start, end, out var nextStart)
+        )
         {
-            while (!lines[start].Funds.Any(fund => fund != _open))
-                start++;
+            start = nextStart;
             named = Named(start, end);
         }
 
@@ -129,6 +145,66 @@ internal sealed class TitledPartAssigner(
         else if (named.Count == 0 && FirstPart(start, end) is var part and not None)
             Close(part);
         return end;
+    }
+
+    private bool TrySkipClosingFooter(int start, int end, out int nextStart)
+    {
+        nextStart = start;
+        var footer = lines[start];
+        if (
+            _open == None
+            || footer.OpensPart
+            || footer.Funds.Count != 1
+            || footer.Funds[0] != _open
+            || !HasBody(_openedAt, start)
+        )
+            return false;
+
+        var split = start + 1;
+        while (split < end && lines[split].Kind == FundReportLineKind.Blank)
+            split++;
+        if (
+            split >= end
+            || lines[split].OpensPart
+            || lines[split].Funds is not [var next]
+            || next == _open
+        )
+            return false;
+
+        var remaining = Named(split, end);
+        if (remaining.Count != 1 || remaining[0] != next)
+            return false;
+
+        var isPageFooter = PageMarker.IsMatch(footer.Key) && !PageMarker.IsMatch(lines[split].Key);
+        var isRepeatedBanner =
+            !titles.IsName(footer.Key)
+            && footer.TickerFund == null
+            && HasEarlierTitleKey(_openedAt, start, footer.Key);
+        if (!isPageFooter && !isRepeatedBanner)
+            return false;
+
+        nextStart = split;
+        return true;
+    }
+
+    private bool HasBody(int from, int to)
+    {
+        for (var index = from; index < to; index++)
+        {
+            if (lines[index].Kind is not (FundReportLineKind.Title or FundReportLineKind.Blank))
+                return true;
+        }
+        return false;
+    }
+
+    private bool HasEarlierTitleKey(int from, int to, string key)
+    {
+        for (var index = from; index < to; index++)
+        {
+            if (lines[index].Kind == FundReportLineKind.Title && lines[index].Key == key)
+                return true;
+        }
+        return false;
     }
 
     private int FirstPart(int start, int end) =>
@@ -174,21 +250,32 @@ internal sealed class TitledPartAssigner(
     private int TitleAbove(int legend, int fund)
     {
         var start = legend;
-        for (var above = legend - 1; above >= 0; above--)
+        var floor = Math.Max(_openedAt, legend - MaxLegendTitleLookbehind);
+        for (var above = legend - 1; above >= floor; above--)
         {
             var line = lines[above];
+            if (line.InTable)
+                break;
             if (line.Kind == FundReportLineKind.Blank)
                 continue;
-            if (
-                line.InTable
-                || line.Kind == FundReportLineKind.PageBreak
-                || !titles.IsPieceOf(fund, line.Key)
-            )
+            if (!IsLegendTitleLine(line, fund))
                 break;
             start = above;
         }
         return start;
     }
+
+    private bool IsLegendTitleLine(FundReportLine line, int fund) =>
+        line.Kind switch
+        {
+            FundReportLineKind.Title => !line.OpensPart
+                && !line.NamesOtherThan(fund)
+                && titles.IsPieceOf(fund, line.Key),
+            FundReportLineKind.Other => line.IsTitleText
+                && (line.UndeclaredName == null || titles.IsPieceOf(fund, line.UndeclaredName))
+                && titles.IsPieceOf(fund, line.Key),
+            _ => false,
+        };
 
     private List<int> Named(int start, int end) =>
         lines
