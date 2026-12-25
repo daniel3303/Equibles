@@ -57,6 +57,19 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasFilter("\"SentAt\" IS NULL");
         });
 
+        builder.Entity<RepeatedReport>(b =>
+        {
+            b.HasOne(e => e.Document)
+                .WithOne()
+                .HasForeignKey<RepeatedReport>(e => e.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+            // Without its standing copy a report is compared again by the next pass.
+            b.HasOne(e => e.StandingDocument)
+                .WithMany()
+                .HasForeignKey(e => e.StandingDocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         builder
             .Entity<SecArchiveProgress>()
             .Property(e => e.Phase)

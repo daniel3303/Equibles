@@ -63,7 +63,10 @@ public partial class HybridChunkSearcher
             .Take(pool)
             .Select(passage => passage.Passage)
             .ToList();
-        if (disjunctiveFallback && keyword.Select(PassageOf).Distinct().Count() < maxResults)
+        if (
+            disjunctiveFallback
+            && keyword.Select(chunk => PassageOf(chunk)).Distinct().Count() < maxResults
+        )
             keyword = keyword.Union(ranked.Take(pool).Select(passage => passage.Passage)).ToList();
 
         List<Guid> vectorIds =

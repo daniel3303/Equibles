@@ -144,6 +144,10 @@ public class DocumentRepository : BaseRepository<Document>
             )
             .ReportingItem("2.02");
 
+    /// <summary>These documents without the ones another copy of the same report stands for.</summary>
+    public IQueryable<Document> EachReportOnce(IQueryable<Document> documents) =>
+        documents.EachReportOnce(DbContext);
+
     public IQueryable<Document> GetByTicker(string ticker) =>
         GetAll().ForListingSymbol(ticker, DbContext);
 

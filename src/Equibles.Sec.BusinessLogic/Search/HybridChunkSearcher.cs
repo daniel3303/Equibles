@@ -224,13 +224,14 @@ public partial class HybridChunkSearcher
         // are a handful of rows (production, 2026-09-02).
         var scopedFallbackAvailable = ticker != null || documentId.HasValue;
 
-        List<Chunk> Select(IEnumerable<Chunk> ranked)
+        async Task<List<Chunk>> Select(List<Chunk> ranked)
         {
             var pool = ApplyPoolControls(
                 ranked,
                 excludeTickers,
                 documentTypes,
-                maxResultsPerCompany
+                maxResultsPerCompany,
+                await StandingReports(ranked, ticker, documentId, cancellationToken)
             );
             return newestFilingSlot
                 ? NewestFilingSlot.Fill(pool.ToList(), query, documentTypes, maxResults)
@@ -317,7 +318,7 @@ public partial class HybridChunkSearcher
         if (
             !scopedFallbackAnswered
             && disjunctiveFallback
-            && bm25.Select(PassageOf).Distinct().Count() < maxResults
+            && await CountPassages(bm25, ticker, documentId, cancellationToken) < maxResults
         )
         {
             try
@@ -426,7 +427,7 @@ public partial class HybridChunkSearcher
                         commandTimeoutSeconds: DegradedPassTimeoutSeconds,
                         cancellationToken: cancellationToken
                     );
-                    results = Select(warm.DistinctBy(chunk => chunk.Id));
+                    results = await Select(warm.DistinctBy(chunk => chunk.Id).ToList());
                     bm25Timeout = null;
                     _logger.LogWarning("BM25 passes timed out; answered from a warm retry");
                 }
@@ -445,14 +446,14 @@ public partial class HybridChunkSearcher
         // the index or semantic arms that just failed under the same load.
         if (scopedFallbackAnswered)
         {
-            return new ChunkSearchOutcome(Select(bm25), Incomplete: false);
+            return new ChunkSearchOutcome(await Select(bm25), Incomplete: false);
         }
 
         // With only the pool re-rank available, an empty BM25 pool leaves the semantic arm
         // nothing to work on; with the corpus arm safe (Table mode, any document scope, or
         // Auto + ticker scope) the vector ranking can carry the result alone.
         if (!semanticActive || (bm25.Count == 0 && !corpusArmSafe))
-            return await ThrowIfEmptyAfterTimeout(Select(bm25));
+            return await ThrowIfEmptyAfterTimeout(await Select(bm25));
 
         // The corpus-wide vector arm scopes by a single document type; with several
         // requested it runs unscoped and the type filter is enforced post-fusion below.
@@ -468,7 +469,7 @@ public partial class HybridChunkSearcher
             cancellationToken
         );
         if (vectorIds.Count == 0)
-            return await ThrowIfEmptyAfterTimeout(Select(bm25));
+            return await ThrowIfEmptyAfterTimeout(await Select(bm25));
 
         var bm25Ids = bm25.Select(chunk => chunk.Id).ToList();
         // Fuse the full pool (not just maxResults): the pool controls below discard
@@ -476,7 +477,7 @@ public partial class HybridChunkSearcher
         var fusedIds = RrfFusion.Fuse([bm25Ids, vectorIds], _options.RrfK).ToList();
 
         var fused = await MaterializeInOrder(fusedIds, bm25, cancellationToken);
-        return await ThrowIfEmptyAfterTimeout(Select(fused));
+        return await ThrowIfEmptyAfterTimeout(await Select(fused));
     }
 
     // A phrase search is a filter: one BM25 pass over the exact phrase, ranked by relevance. The
@@ -516,7 +517,8 @@ public partial class HybridChunkSearcher
                 chunks.DistinctBy(chunk => chunk.Id),
                 excludeTickers,
                 documentTypes,
-                maxResultsPerCompany
+                maxResultsPerCompany,
+                await StandingReports(chunks, ticker, documentId, cancellationToken)
             )
             .Take(maxResults)
             .ToList();
@@ -536,7 +538,8 @@ public partial class HybridChunkSearcher
         IEnumerable<Chunk> chunks,
         IReadOnlyCollection<string> excludeTickers,
         IReadOnlyCollection<DocumentType> documentTypes,
-        int maxResultsPerCompany
+        int maxResultsPerCompany,
+        IReadOnlyDictionary<Guid, Guid> standingReports = null
     )
     {
         if (excludeTickers is { Count: > 0 })
@@ -558,7 +561,7 @@ public partial class HybridChunkSearcher
         var perTicker = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         return chunks.Where(chunk =>
         {
-            var passage = PassageOf(chunk);
+            var passage = PassageOf(chunk, standingReports);
             if (passages.Contains(passage))
                 return false;
             if (maxResultsPerCompany > 0 && chunk.Ticker != null)
@@ -573,26 +576,66 @@ public partial class HybridChunkSearcher
         });
     }
 
-    // What makes two chunks the same passage of one filing: its date, form, start line and text.
-    // A chunk without text is only ever itself.
+    // What makes two chunks the same passage of one filing: its date, form, start line and text. A
+    // European report has several copies under different dates, so the copy that stands for them takes
+    // the date's place. A chunk without text is only ever itself.
     private readonly record struct Passage(
         Guid ChunkId,
         DateTime ReportingDate,
+        Guid ReportId,
         DocumentType DocumentType,
         int StartLineNumber,
         string Content
     );
 
-    private static Passage PassageOf(Chunk chunk) =>
-        string.IsNullOrEmpty(chunk.Content)
-            ? new Passage(chunk.Id, default, null, 0, null)
-            : new Passage(
-                Guid.Empty,
-                chunk.ReportingDate,
-                chunk.DocumentType,
-                chunk.StartLineNumber,
-                chunk.Content
-            );
+    private static Passage PassageOf(
+        Chunk chunk,
+        IReadOnlyDictionary<Guid, Guid> standingReports = null
+    )
+    {
+        if (string.IsNullOrEmpty(chunk.Content))
+            return new Passage(chunk.Id, default, Guid.Empty, null, 0, null);
+        var byReport = standingReports != null && chunk.DocumentType?.IsEsef() == true;
+        return new Passage(
+            Guid.Empty,
+            byReport ? default : chunk.ReportingDate,
+            byReport
+                ? standingReports.GetValueOrDefault(chunk.DocumentId, chunk.DocumentId)
+                : Guid.Empty,
+            chunk.DocumentType,
+            chunk.StartLineNumber,
+            chunk.Content
+        );
+    }
+
+    // Only a market-wide search meets repeated reports: one in a single company leaves them out itself.
+    private async Task<IReadOnlyDictionary<Guid, Guid>> StandingReports(
+        IReadOnlyCollection<Chunk> chunks,
+        string ticker,
+        Guid? documentId,
+        CancellationToken cancellationToken
+    ) =>
+        IsMarketWide(ticker, documentId)
+            ? await _chunkRepository.GetStandingReports(
+                chunks
+                    .Where(chunk => chunk.DocumentType?.IsEsef() == true)
+                    .Select(chunk => chunk.DocumentId)
+                    .Distinct()
+                    .ToList(),
+                cancellationToken
+            )
+            : null;
+
+    private async Task<int> CountPassages(
+        IReadOnlyCollection<Chunk> chunks,
+        string ticker,
+        Guid? documentId,
+        CancellationToken cancellationToken
+    )
+    {
+        var standing = await StandingReports(chunks, ticker, documentId, cancellationToken);
+        return chunks.Select(chunk => PassageOf(chunk, standing)).Distinct().Count();
+    }
 
     // Neither a company nor a document bounds the search, so co-registrant copies can meet in it.
     private static bool IsMarketWide(string ticker, Guid? documentId) =>

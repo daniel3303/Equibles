@@ -45,6 +45,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IFilingProcessor, FormDFilingProcessor>();
         services.AddScoped<IFilingProcessor, NCenFilingProcessor>();
         services.AddScoped<IFilingProcessor, NportFilingProcessor>();
+        services.AddScoped<RepeatedReportMarker>();
         services.AddScoped<IDocumentPersistenceService, DocumentPersistenceService>();
         services.AddScoped<ICompanySyncService, CompanySyncService>();
         services.AddScoped<XbrlEnvelopeCaptureService>();
@@ -72,6 +73,7 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<AsFiledHtmlBackfillWorker>();
         services.AddHostedService<XbrlDocumentSetRecaptureWorker>();
         services.AddHostedService<DocumentNormalizationBackfillWorker>();
+        services.AddHostedService<RepeatedReportWorker>();
         services.AddHostedService<FilingTableLossCheckWorker>();
         services.AddHostedService<FilingTextReplacementWorker>();
         services.AddHostedService<FilingItemsBackfillWorker>();

@@ -5,6 +5,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
 using Equibles.Sec.Repositories.Extensions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Npgsql;
 
 namespace Equibles.Sec.Repositories;
@@ -25,8 +26,17 @@ public class ChunkRepository : BaseRepository<Chunk>
 
     private readonly int _maximumCandidateCount = ChunkRankedScope.MaximumCandidateCount;
 
-    public ChunkRepository(EquiblesFinancialDbContext dbContext)
-        : base(dbContext) { }
+    // A search in one company leaves out repeated reports, so copies never use up its candidates.
+    private readonly bool _eachReportOnce;
+
+    public ChunkRepository(
+        EquiblesFinancialDbContext dbContext,
+        IOptions<RepeatedReportOptions> repeatedReports = null
+    )
+        : base(dbContext)
+    {
+        _eachReportOnce = repeatedReports?.Value.ListOnce == true;
+    }
 
     // A lower ranked-prefix ceiling lets an integration test exhaust the candidate budget cheaply.
     internal ChunkRepository(EquiblesFinancialDbContext dbContext, int maximumCandidateCount)
@@ -201,17 +211,25 @@ public class ChunkRepository : BaseRepository<Chunk>
         deadline.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
         try
         {
+            // A search named to one document answers from it, repeated or not.
+            var eachReportOnce = _eachReportOnce && ticker != null && !documentId.HasValue;
+            object[] repeated = [];
             if (ticker != null && DocumentTickerQueryExtensions.IsVenueSymbol(ticker))
             {
-                var venueDocuments = await DbContext
-                    .Set<Document>()
-                    .ForListingSymbol(ticker, DbContext)
+                var documents = DbContext.Set<Document>().ForListingSymbol(ticker, DbContext);
+                var venueDocuments = await (
+                    eachReportOnce ? documents.EachReportOnce(DbContext) : documents
+                )
                     .Select(document => (object)document.Id)
                     .ToArrayAsync(deadline.Token);
                 if (venueDocuments.Length == 0)
                     return [];
                 clauses.Add(ParadeDbJsonQuery.TermSet(nameof(Chunk.DocumentId), venueDocuments));
             }
+            else if (eachReportOnce)
+                repeated = await RepeatedReports(ticker)
+                    .Select(document => (object)document.Id)
+                    .ToArrayAsync(deadline.Token);
             var dateFilter = ChunkDateScope.IndexFilter(startDate, endDate);
             if (dateFilter != null)
             {
@@ -236,6 +254,8 @@ public class ChunkRepository : BaseRepository<Chunk>
                     // Keep exclusions inside the index so ranking refills after a dominant filer.
                     if (excludeTickers is { Count: > 0 })
                         b.MustNot(excludeTickers.Select(TickerTerm).ToArray());
+                    if (repeated.Length > 0)
+                        b.MustNot(ParadeDbJsonQuery.TermSet(nameof(Chunk.DocumentId), repeated));
                 })
                 .ToJson();
             var query = DbContext
@@ -288,6 +308,32 @@ public class ChunkRepository : BaseRepository<Chunk>
             DbContext.Database.SetCommandTimeout(originalTimeout);
         }
     }
+
+    private IQueryable<Document> RepeatedReports(string ticker) =>
+        DbContext
+            .Set<RepeatedReport>()
+            .Select(repeated => repeated.Document)
+            .ForListingSymbol(ticker, DbContext);
+
+    /// <summary>
+    /// The standing copy of each of these documents that is a repeated report; null while every copy is
+    /// still shown.
+    /// </summary>
+    // virtual: unit tests stub the search seam by subclassing.
+    public virtual async Task<Dictionary<Guid, Guid>> GetStandingReports(
+        IReadOnlyCollection<Guid> documentIds,
+        CancellationToken cancellationToken
+    ) =>
+        !_eachReportOnce ? null
+        : documentIds.Count == 0 ? []
+        : await DbContext
+            .Set<RepeatedReport>()
+            .Where(repeated => documentIds.Contains(repeated.DocumentId))
+            .ToDictionaryAsync(
+                repeated => repeated.DocumentId,
+                repeated => repeated.StandingDocumentId,
+                cancellationToken
+            );
 
     // Bounded degrade for a SCOPED search whose ParadeDB pass timed out. A ticker or a document id
     // narrows this PostgreSQL full-text scan to one bounded slice before Content is parsed - the
@@ -357,10 +403,10 @@ public class ChunkRepository : BaseRepository<Chunk>
         if (!string.IsNullOrWhiteSpace(ticker))
         {
             var normalizedTicker = ticker.ToUpperInvariant();
-            var documents = DbContext
-                .Set<Document>()
-                .ForListingSymbol(ticker, DbContext)
-                .Select(document => document.Id);
+            var listed = DbContext.Set<Document>().ForListingSymbol(ticker, DbContext);
+            if (_eachReportOnce && !documentId.HasValue)
+                listed = listed.EachReportOnce(DbContext);
+            var documents = listed.Select(document => document.Id);
             query = DocumentTickerQueryExtensions.IsVenueSymbol(ticker)
                 ? query.Where(c => documents.Contains(c.DocumentId))
                 : query.Where(c =>

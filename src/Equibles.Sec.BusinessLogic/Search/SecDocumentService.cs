@@ -7,6 +7,7 @@ using Equibles.Sec.Repositories.Extensions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Equibles.Sec.BusinessLogic.Search;
 
@@ -16,15 +17,18 @@ public class SecDocumentService : ISecDocumentService
     private readonly DocumentRepository _documentRepository;
     private readonly ILogger<SecDocumentService> _logger;
     private readonly IDocumentSummaryReader _summaryReader;
+    private readonly bool _eachReportOnce;
 
     // The summary reader is optional by design: no framework registration exists, and the
     // container falls back to null on deployments that do not summarize documents.
     public SecDocumentService(
         DocumentRepository documentRepository,
         ILogger<SecDocumentService> logger,
-        IDocumentSummaryReader summaryReader = null
+        IDocumentSummaryReader summaryReader = null,
+        IOptions<RepeatedReportOptions> repeatedReports = null
     )
     {
+        _eachReportOnce = repeatedReports?.Value.ListOnce == true;
         _documentRepository = documentRepository;
         _logger = logger;
         _summaryReader = summaryReader;
@@ -182,16 +186,19 @@ public class SecDocumentService : ISecDocumentService
         IReadOnlyCollection<DocumentType> documentTypes
     )
     {
-        var scoped = FilerInWindow(ticker, startDate, endDate);
+        var scoped = EachReportOnce(FilerInWindow(ticker, startDate, endDate));
         if (documentTypes is { Count: > 0 })
             scoped = scoped.Where(d => documentTypes.Contains(d.DocumentType));
         var matching = await scoped
             .GroupBy(_ => 1)
             .Select(g => new { Total = g.Count(), Unindexed = g.Count(d => d.ChunkedAt == null) })
             .FirstOrDefaultAsync();
-        var unfiltered = await FilerInWindow(ticker, null, null).CountAsync();
+        var unfiltered = await EachReportOnce(FilerInWindow(ticker, null, null)).CountAsync();
         return new SearchScopeCount(matching?.Total ?? 0, matching?.Unindexed ?? 0, unfiltered);
     }
+
+    private IQueryable<Document> EachReportOnce(IQueryable<Document> documents) =>
+        _eachReportOnce ? _documentRepository.EachReportOnce(documents) : documents;
 
     private IQueryable<Document> FilerInWindow(
         string ticker,
@@ -259,6 +266,8 @@ public class SecDocumentService : ISecDocumentService
         if (documentType != null)
         {
             query = query.Where(d => d.DocumentType == documentType);
+            if (documentType.IsEsef())
+                query = EachReportOnce(query);
         }
         else
         {
@@ -278,6 +287,8 @@ public class SecDocumentService : ISecDocumentService
             {
                 query = query.Where(d => !hiddenTypes.Contains(d.DocumentType));
             }
+            if (venueScope)
+                query = EachReportOnce(query);
         }
 
         if (itemNumber != null)

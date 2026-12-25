@@ -10,6 +10,7 @@ using Equibles.Messaging.Contracts.Sec;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Models;
 using Equibles.Sec.Repositories;
+using Equibles.Sec.Repositories.Models;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 
@@ -24,13 +25,15 @@ public class DocumentPersistenceService : IDocumentPersistenceService
     private readonly IFileManager _fileManager;
     private readonly DocumentImageService _documentImageService;
     private readonly IBus _bus;
+    private readonly RepeatedReportMarker _repeatedReports;
 
     public DocumentPersistenceService(
         DocumentRepository documentRepository,
         ChunkRepository chunkRepository,
         IFileManager fileManager,
         DocumentImageService documentImageService,
-        IBus bus
+        IBus bus,
+        RepeatedReportMarker repeatedReports = null
     )
     {
         _documentRepository = documentRepository;
@@ -38,6 +41,7 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         _fileManager = fileManager;
         _documentImageService = documentImageService;
         _bus = bus;
+        _repeatedReports = repeatedReports;
     }
 
     public Task<bool> Exists(
@@ -178,6 +182,10 @@ public class DocumentPersistenceService : IDocumentPersistenceService
                 return false;
         }
 
+        var report = ReportKey.Of(company.Id, documentType, reportingForDate);
+        if (report != null && _repeatedReports != null)
+            await _repeatedReports.Lock(report, cancellationToken);
+
         var document = await AddDocument(
             company,
             content,
@@ -196,6 +204,7 @@ public class DocumentPersistenceService : IDocumentPersistenceService
             cancellationToken
         );
         await _documentRepository.SaveChanges();
+        await MarkRepeated(report, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
         // Announce the save after the insert commits — OSS has no transactional outbox, so a
@@ -311,6 +320,14 @@ public class DocumentPersistenceService : IDocumentPersistenceService
             cancellationToken
         );
 
+        var report = ReportKey.Of(
+            document.EquityIssuerId,
+            document.DocumentType,
+            document.ReportingForDate
+        );
+        if (report != null && _repeatedReports != null)
+            await _repeatedReports.Lock(report, cancellationToken);
+
         // The update holds the row until the commit, so the text compared here cannot change any more: content made
         // from a text that another writer has replaced meanwhile must not undo that writer.
         var replacedContentId = document.ContentId;
@@ -347,8 +364,15 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         await DeleteChunks(document.Id, cancellationToken);
 
         await _documentRepository.SaveChanges();
+        await MarkRepeated(report, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
+
+    // Before the commit: neither a list nor a consumer of the save may see a further copy unmarked.
+    private Task MarkRepeated(ReportKey report, CancellationToken cancellationToken) =>
+        report == null || _repeatedReports == null
+            ? Task.CompletedTask
+            : _repeatedReports.Mark(report, rebuildOlderTexts: false, cancellationToken);
 
     public async Task ResetChunks(Document document, CancellationToken cancellationToken = default)
     {
