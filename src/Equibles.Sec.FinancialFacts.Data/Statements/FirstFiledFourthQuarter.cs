@@ -18,6 +18,10 @@ public static class FirstFiledFourthQuarter
     // sale in the fourth quarter looks the same and is refused too.
     private const decimal ScaleBreak = 10m;
 
+    /// <summary>
+    /// Whether the quarter of <paramref name="year"/> may be read as first filed: the figures it comes from
+    /// where it may, the reason where it may not.
+    /// </summary>
     /// <param name="year">The year as shown.</param>
     /// <param name="quarters">Its first, second and third quarters as shown, in order.</param>
     /// <param name="versions">Every filed version of the line under the one tag: years, quarters and cumulative figures, the prior year included.</param>
@@ -324,12 +328,10 @@ public static class FirstFiledFourthQuarter
         private static bool AgreeAsPrinted(decimal toDate, IReadOnlyList<decimal> quarters)
         {
             var figures = quarters.Append(toDate).ToList();
-            var shared = 1m;
-            foreach (var unit in new[] { 1_000m, 10_000m, 100_000m, 1_000_000m })
-            {
-                if (figures.All(value => value % unit == 0m))
-                    shared = unit;
-            }
+            var shared = new[] { 1_000m, 10_000m, 100_000m, 1_000_000m }
+                .Where(unit => figures.All(value => value % unit == 0m))
+                .DefaultIfEmpty(1m)
+                .Max();
             var rounding = figures.Sum(value =>
                 value != 0m && value % 1_000m == 0m ? Math.Max(shared, 1_000m) : shared
             );
