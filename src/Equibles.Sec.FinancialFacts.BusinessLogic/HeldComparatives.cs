@@ -41,6 +41,8 @@ public sealed record FiledFigure(
 /// filing stamps it as a fourth quarter: it says nothing new, and that stamp belongs to the filing.
 /// So is an annual comparative its own filing contradicts, where no own report of the year states its
 /// tag: with nothing in that year beside it, a figure tagged at the wrong scale would be the year's.
+/// There a comparative or balance another filing states a thousand or a million times larger or smaller
+/// is held back too, and so is that other figure: nothing says which of the two has the right scale.
 /// Any other restatement takes its own year, where the latest filing wins. A quarter or another span
 /// shorter than a year is never moved, so there is nothing of it to hold.
 /// </para>
@@ -67,6 +69,11 @@ public static class HeldComparatives
     private const decimal SuspectPerShare = 1_000m;
 
     private const decimal HalfACent = 0.005m;
+
+    // Thousands and millions are the scales a filing states; ten or a hundred times is a reverse split.
+    private static readonly decimal[] Scales = [1_000m, 1_000_000m];
+
+    private const decimal ScaleTolerance = 0.005m;
 
     private static readonly string[] CommonIncomeTags =
     [
@@ -200,7 +207,7 @@ public static class HeldComparatives
                 figure.FilingPeriod == SecFiscalPeriod.Q4
                 && IsYear(figure)
                 && RepeatsOwnReport(figure);
-            if (IsContradicted(figure))
+            if (IsContradicted(figure) || IsAtAnotherScaleElsewhere(figure))
             {
                 // As before the year end was recovered, whatever that label is.
                 held[index] = before[figure].Value;
@@ -285,24 +292,39 @@ public static class HeldComparatives
                 && (IsSuspectMove(shown.Value, figure.Value) || RepeatsAnotherPeriod(figure, shown))
             || IsOnRestatedShares(figure);
 
-        // An annual comparative the recovery would newly place in a year no own report of which states its tag.
         bool IsContradicted(FiledFigure figure) =>
             figure.Taxonomy == FactTaxonomy.UsGaap
             && (CommonIncomeTags.Contains(figure.Tag) || PerShareTags.Contains(figure.Tag))
             && IsYear(figure)
-            && before[figure] is { } label
+            && IsNewWithoutOwnReport(figure)
+            && ContradictedBy(
+                figure,
+                beside[(figure.Accession, figure.Start, figure.End)].ToList()
+            );
+
+        bool IsAtAnotherScaleElsewhere(FiledFigure figure) =>
+            (IsYear(figure) || IsBalance(figure))
+            && byConcept[(figure.Taxonomy, figure.Tag, figure.Unit)]
+                .Any(f =>
+                    f.Accession != figure.Accession
+                    && (f.Start, f.End) == (figure.Start, figure.End)
+                    && IsAnotherScale(f.Value, figure.Value)
+                )
+            && IsNewWithoutOwnReport(figure);
+
+        // A figure the recovery would newly place in a year no own report of which states its tag.
+        bool IsNewWithoutOwnReport(FiledFigure figure) =>
+            before[figure] is { } label
             && calendar.Resolve(figure.Start, figure.End) is { } placed
             && placed != label
             && !annualReports.Exists(report =>
                 IsNear(report.End, figure.End)
                 && byConcept[(figure.Taxonomy, figure.Tag, figure.Unit)]
                     .Any(f =>
-                        f.Accession == report.Accession && IsYear(f) && IsNear(f.End, figure.End)
+                        f.Accession == report.Accession
+                        && IsBalance(f) == IsBalance(figure)
+                        && IsNear(f.End, figure.End)
                     )
-            )
-            && ContradictedBy(
-                figure,
-                beside[(figure.Accession, figure.Start, figure.End)].ToList()
             );
 
         // The figure readers show for the year before this comparative joins it: that of the latest
@@ -403,6 +425,18 @@ public static class HeldComparatives
                             <= Math.Max(HalfACent, SameFigure * value)
                         )
                     )
+            );
+    }
+
+    private static bool IsAnotherScale(decimal left, decimal right)
+    {
+        var (smaller, larger) = (
+            Math.Min(Math.Abs(left), Math.Abs(right)),
+            Math.Max(Math.Abs(left), Math.Abs(right))
+        );
+        return smaller > 0m
+            && Scales.Any(scale =>
+                Math.Abs(larger - smaller * scale) <= ScaleTolerance * smaller * scale
             );
     }
 

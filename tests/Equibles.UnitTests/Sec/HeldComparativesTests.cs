@@ -779,6 +779,88 @@ public class HeldComparativesTests
         HeldComparatives.Find(figures, YearEnd(12, 31)).Should().Equal(held ? Held(3, 2023) : []);
     }
 
+    // Optibase's report for 2011 states 2010's net income as 4,454 dollars and the next one as 4,454,000. One of
+    // the two is at the wrong scale, and without 2010's own report nothing says which. Ten or a hundred times is
+    // a reverse split, which a later report states rightly.
+    [Theory]
+    [InlineData(4_454, 4_454_000, true)]
+    [InlineData(4_454_000, 4_454, true)]
+    [InlineData(4_454, 4_454_000_000, true)]
+    [InlineData(4_454, 4_470_000, true)]
+    [InlineData(4_454, 4_490_000, false)]
+    [InlineData(4_454, 44_540, false)]
+    [InlineData(4_454, 445_400, false)]
+    [InlineData(4_454, 0, false)]
+    public void Find_TwoFilingsAThousandTimesApart_BothStayWithTheirFilings(
+        double first,
+        double second,
+        bool held
+    )
+    {
+        const string earlier = "0001178913-12-001207";
+        const string later = "0001178913-13-001086";
+        FiledFigure[] figures =
+        [
+            Year(earlier, "2012-04-27", "ProfitLoss", 2010, (decimal)first, 2011),
+            Year(later, "2013-04-29", "ProfitLoss", 2010, (decimal)second, 2012),
+            Year(earlier, "2012-04-27", "ProfitLoss", 2011, -3_000_000m, 2011),
+            Year(later, "2013-04-29", "ProfitLoss", 2012, -2_000_000m, 2012),
+        ];
+
+        var found = HeldComparatives.Find(figures, YearEnd(12, 31));
+
+        (found.ContainsKey(0), found.ContainsKey(1)).Should().Be((held, held));
+        if (held)
+            (found[0].Year, found[1].Year).Should().Be((2011, 2012));
+    }
+
+    // Where the year's own report states the tag, it says which scale is right, and only the other figure is held.
+    [Fact]
+    public void Find_OwnReportSettlesTheScale_ItsFigureIsNotHeldBack()
+    {
+        const string later = "0001178913-13-001086";
+        FiledFigure[] figures =
+        [
+            Year("0001178913-11-001100", "2011-04-28", "ProfitLoss", 2010, 4_454_000m, 2010),
+            Year("0001178913-12-001207", "2012-04-27", "ProfitLoss", 2010, 4_454m, 2011),
+            Year("0001178913-12-001207", "2012-04-27", "ProfitLoss", 2011, -3_000_000m, 2011),
+            Year(later, "2013-04-29", "ProfitLoss", 2010, 4_454_000m, 2012),
+            Year(later, "2013-04-29", "ProfitLoss", 2012, -2_000_000m, 2012),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().Equal(Held(1, 2011));
+    }
+
+    // Pernix's 10-K for 2013 states a liability at the end of 2012 a thousand times smaller than its 10-Qs.
+    [Fact]
+    public void Find_BalanceAThousandTimesApart_BothStayWithTheirFilings()
+    {
+        const string liability = "BusinessCombinationContingentConsiderationLiability";
+        const string quarterly = "0001354488-13-004318";
+        const string annual = "0001354488-14-001218";
+        FiledFigure[] figures =
+        [
+            Balance(quarterly, "2013-08-09", liability, 2012, 10_962_000m, 2013) with
+            {
+                FilingPeriod = SecFiscalPeriod.Q2,
+                IsAnnualReport = false,
+            },
+            Balance(annual, "2014-03-17", liability, 2012, 10_962m, 2013),
+            Year(annual, "2014-03-17", "NetIncomeLoss", 2013, -25_000_000m, 2013),
+        ];
+
+        HeldComparatives
+            .Find(figures, YearEnd(12, 31))
+            .Should()
+            .BeEquivalentTo(
+                new Dictionary<int, (int, SecFiscalPeriod)>
+                {
+                    [0] = (2013, SecFiscalPeriod.Q2),
+                    [1] = (2013, SecFiscalPeriod.FullYear),
+                }
+            );
+    }
+
     private const string CommonIncome = "NetIncomeLossAvailableToCommonStockholdersBasic";
     private const string BasicShares = "WeightedAverageNumberOfSharesOutstandingBasic";
 
