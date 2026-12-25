@@ -5,6 +5,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource
+      Include="Search/passage_word_counts.dat"
+      LogicalName="Equibles.Sec.BusinessLogic.Search.passage_word_counts.dat"
+    />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="AngleSharp" />
     <PackageReference Include="AngleSharp.Css" />
     <PackageReference Include="Equibles.Core.AutoWiring" />
@@ -19,6 +26,7 @@
     <PackageReference Include="Microsoft.ML.Tokenizers.Data.O200kBase" />
     <PackageReference Include="PdfPig" />
     <PackageReference Include="ReverseMarkdown" />
+    <PackageReference Include="UAX29" />
   </ItemGroup>
 
   <ItemGroup>

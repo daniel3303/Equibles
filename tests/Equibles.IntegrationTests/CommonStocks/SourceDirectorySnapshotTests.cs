@@ -120,6 +120,362 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         };
 
     [Fact]
+    public async Task AgreementOnAnotherIssuerWithdrawsOnlyTheProvisionallyAdmittedLine()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var provisional = Listing();
+        provisional.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        provisional.ProvisionalIssuer = true;
+        var id = await importer.ImportListing(provisional);
+        var price = new EquityDailyStockPrice
+        {
+            EquityListingId = id,
+            Date = new DateOnly(2026, 12, 21),
+            Open = 4m,
+            High = 5m,
+            Low = 4m,
+            Close = 5m,
+            Volume = 123,
+        };
+        DbContext.Add(price);
+        await DbContext.SaveChangesAsync();
+        var otherVenue = Listing(ticker: "ALTA");
+        otherVenue.MarketIdentifierCode = "XPAR";
+        otherVenue.SourceUrl = "https://live.euronext.com/en/product/equities/PTALT0AE0002-XPAR";
+        otherVenue.LegalEntityIdentifier = provisional.LegalEntityIdentifier;
+        otherVenue.ConfirmedIssuerByBothSources = true;
+        var otherId = await importer.ImportListing(otherVenue);
+
+        var consensus = Listing();
+        consensus.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        consensus.ConfirmedIssuerByBothSources = true;
+        Assert.Equal(id, await importer.ImportListing(consensus));
+        consensus.LegalEntityIdentifier = "213800U7SBKWW79CBG88";
+        consensus.HomeListing = true;
+        consensus.Source = "restored-directory";
+        consensus.SourceUrl = "https://live.euronext.com/en/restored-directory";
+        consensus.MarketIdentifierCode = "ENXL";
+        consensus.Ticker = "MOVED";
+        consensus.PayloadJson = JsonSerializer.Serialize(new { consensus.LegalEntityIdentifier });
+        Assert.True(await importer.WithdrawDisprovedProvisionalIssuer(consensus));
+        Assert.False(await importer.WithdrawDisprovedProvisionalIssuer(consensus));
+        provisional.RejoinsWithdrawnLine = true;
+        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(provisional));
+        var fallback = Listing();
+        fallback.LegalEntityIdentifier = provisional.LegalEntityIdentifier;
+        fallback.RejoinsWithdrawnLine = true;
+        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(fallback));
+        Assert.Equal(
+            id,
+            await DbContext
+                .Set<EquityDailyStockPrice>()
+                .AsNoTracking()
+                .Where(row => row.Id == price.Id)
+                .Select(row => row.EquityListingId)
+                .SingleAsync()
+        );
+
+        var lines = await DbContext
+            .Set<EquityListing>()
+            .AsNoTracking()
+            .ToDictionaryAsync(line => line.Id);
+        Assert.False(lines[id].Active);
+        Assert.False(lines[id].IsDirectoryListed);
+        Assert.Null(lines[id].DelistedOn);
+        Assert.True(lines[otherId].Active);
+        Assert.Equal(lines[id].EquitySecurityId, lines[otherId].EquitySecurityId);
+        var issuer = await DbContext
+            .Set<EquityIssuer>()
+            .AsNoTracking()
+            .Include(row => row.Presentation)
+            .SingleAsync();
+        Assert.Equal(provisional.LegalEntityIdentifier, issuer.LegalEntityIdentifier);
+        Assert.Equal(otherId, issuer.Presentation.EquityListingId);
+    }
+
+    [Fact]
+    public async Task ARefusedInactiveIssuerWithoutAProvisionalClaimWritesNothing()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var refused = Listing();
+        refused.HomeListing = true;
+        refused.ConfirmedIssuerByBothSources = true;
+        refused.LegalEntityIdentifier = "213800U7SBKWW79CBG88";
+
+        Assert.False(await importer.WithdrawDisprovedProvisionalIssuer(refused));
+
+        Assert.Empty(await DbContext.Set<EquityIssuer>().ToListAsync());
+        Assert.Empty(await DbContext.Set<EquitySecurity>().ToListAsync());
+        Assert.Empty(await DbContext.Set<EquityListing>().ToListAsync());
+        Assert.Empty(await DbContext.Set<EquityDirectorySourceRecord>().ToListAsync());
+    }
+
+    [Fact]
+    public async Task LaterActiveAgreementCreatesANewListingAndLeavesWithdrawnPricesInPlace()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var provisional = Listing();
+        provisional.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        provisional.ProvisionalIssuer = true;
+        var originalId = await importer.ImportListing(provisional);
+        var price = new EquityDailyStockPrice
+        {
+            EquityListingId = originalId,
+            Date = new DateOnly(2026, 12, 21),
+            Open = 4m,
+            High = 5m,
+            Low = 4m,
+            Close = 5m,
+            Volume = 123,
+        };
+        DbContext.Add(price);
+        await DbContext.SaveChangesAsync();
+
+        var agreed = Listing();
+        agreed.LegalEntityIdentifier = "213800U7SBKWW79CBG88";
+        agreed.ConfirmedIssuerByBothSources = true;
+        agreed.HomeListing = true;
+        Assert.True(await importer.WithdrawDisprovedProvisionalIssuer(agreed));
+        Assert.False(await importer.WithdrawDisprovedProvisionalIssuer(agreed));
+        var newId = await importer.ImportListing(agreed);
+        Assert.NotEqual(originalId, newId);
+        Assert.Equal(newId, await importer.ImportListing(agreed));
+        var retainedLei = agreed.LegalEntityIdentifier;
+        agreed.LegalEntityIdentifier = "213800SNEJL2ZM642D98";
+        var thirdClaim = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            importer.ImportListing(agreed)
+        );
+        Assert.Equal(
+            "Directory source conflicts with the issuer's legal identity.",
+            thirdClaim.Message
+        );
+        var lines = await DbContext
+            .Set<EquityListing>()
+            .AsNoTracking()
+            .Include(row => row.Security)
+                .ThenInclude(row => row.Issuer)
+            .ToDictionaryAsync(row => row.Id);
+        Assert.False(lines[originalId].Active);
+        Assert.Null(lines[originalId].Security.Isin);
+        Assert.Equal(
+            provisional.LegalEntityIdentifier,
+            lines[originalId].Security.Issuer.LegalEntityIdentifier
+        );
+        Assert.True(lines[newId].Active);
+        Assert.Equal(provisional.Isin, lines[newId].Security.Isin);
+        Assert.Equal(retainedLei, lines[newId].Security.Issuer.LegalEntityIdentifier);
+        Assert.Equal(
+            originalId,
+            await DbContext
+                .Set<EquityDailyStockPrice>()
+                .AsNoTracking()
+                .Where(row => row.Id == price.Id)
+                .Select(row => row.EquityListingId)
+                .SingleAsync()
+        );
+    }
+
+    [Fact]
+    public async Task RegisterDisproofLeavesTheSecondLineAndItsSecurityWithTheirDirectory()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var home = Listing();
+        home.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        home.SecurityType = EquitySecurityKind.OrdinaryShare;
+        home.ProvisionalIssuer = true;
+        var homeId = await importer.ImportListing(home);
+        var securityId = await DbContext
+            .Set<EquityListing>()
+            .Where(row => row.Id == homeId)
+            .Select(row => row.EquitySecurityId)
+            .SingleAsync();
+        var second = XetraLine(home.Isin, "SECOND");
+        second.SecondLine = true;
+        second.ProvenSecurityId = securityId;
+        second.LegalEntityIdentifier = home.LegalEntityIdentifier;
+        second.SourceSecurityIdentifier = "xetra-share";
+        second.SourceListingIdentifier = "xetra-line";
+        var secondId = await importer.ImportListing(second);
+        var price = new EquityDailyStockPrice
+        {
+            EquityListingId = secondId,
+            Date = new DateOnly(2026, 12, 21),
+            Open = 4m,
+            High = 5m,
+            Low = 4m,
+            Close = 5m,
+            Volume = 123,
+        };
+        DbContext.Add(price);
+        await DbContext.SaveChangesAsync();
+
+        var register = Listing();
+        register.Source = EquityMarketCatalog.RegisterDirectorySource;
+        register.SourceIssuerIdentifier = "213800U7SBKWW79CBG88";
+        register.LegalEntityIdentifier = register.SourceIssuerIdentifier;
+        register.ConfirmedIssuerByBothSources = true;
+        register.SourceSecurityIdentifier = "register-share";
+        register.SourceListingIdentifier = "register-home";
+        var disproof = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            importer.ImportListing(register)
+        );
+        Assert.Equal(
+            "A contradicting agreement withdrew the provisional issuer claim.",
+            disproof.Message
+        );
+        var retry = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            importer.ImportListing(register)
+        );
+        Assert.Equal("The withdrawn share still has an independent security claim.", retry.Message);
+
+        var lines = await DbContext
+            .Set<EquityListing>()
+            .AsNoTracking()
+            .Include(row => row.Security)
+                .ThenInclude(row => row.Issuer)
+            .ToDictionaryAsync(row => row.Id);
+        Assert.Equal(2, lines.Count);
+        Assert.False(lines[homeId].Active);
+        Assert.True(lines[secondId].Active);
+        Assert.True(lines[secondId].IsDirectoryListed);
+        Assert.True(lines[secondId].IsSecondLine);
+        Assert.Equal("XETR", lines[secondId].MarketIdentifierCode);
+        Assert.Equal(second.Ticker, lines[secondId].Ticker);
+        Assert.Equal(home.Isin, lines[secondId].SecondLineIsin);
+        Assert.Equal(securityId, lines[secondId].EquitySecurityId);
+        Assert.Equal(home.Isin, lines[secondId].Security.Isin);
+        Assert.Equal(
+            home.LegalEntityIdentifier,
+            lines[secondId].Security.Issuer.LegalEntityIdentifier
+        );
+        var claim = await DbContext.Set<EquityListingSourceIdentifier>().SingleAsync();
+        Assert.Equal(second.Source, claim.Source);
+        Assert.True(claim.IsDirectoryListed);
+        Assert.Equal(secondId, claim.EquityListingId);
+        Assert.Equal(
+            secondId,
+            await DbContext
+                .Set<EquityDailyStockPrice>()
+                .Where(row => row.Id == price.Id)
+                .Select(row => row.EquityListingId)
+                .SingleAsync()
+        );
+    }
+
+    [Fact]
+    public async Task DisproofRevokesTheProvisionalClaimButKeepsAnIndependentlyBoundListing()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var provisional = Listing();
+        provisional.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        provisional.ProvisionalIssuer = true;
+        provisional.SourceSecurityIdentifier = "provisional-security";
+        provisional.SourceListingIdentifier = "provisional-listing";
+        var id = await importer.ImportListing(provisional);
+        Assert.Empty(await DbContext.Set<EquityIssuerSourceIdentifier>().ToListAsync());
+        Assert.Empty(await DbContext.Set<EquitySecuritySourceIdentifier>().ToListAsync());
+        Assert.Empty(await DbContext.Set<EquityListingSourceIdentifier>().ToListAsync());
+
+        var independent = Listing();
+        independent.Source = "independent-directory";
+        independent.LegalEntityIdentifier = provisional.LegalEntityIdentifier;
+        independent.SourceSecurityIdentifier = "verified-security";
+        independent.SourceListingIdentifier = "verified-listing";
+        Assert.Equal(id, await importer.ImportListing(independent));
+
+        var consensus = Listing();
+        consensus.LegalEntityIdentifier = "213800U7SBKWW79CBG88";
+        consensus.ConfirmedIssuerByBothSources = true;
+        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(consensus));
+        var claim = await DbContext.Set<EquityListingSourceIdentifier>().SingleAsync();
+        Assert.Equal(independent.Source, claim.Source);
+        Assert.True(claim.IsDirectoryListed);
+        Assert.True(
+            await DbContext
+                .Set<EquityListing>()
+                .Where(row => row.Id == id)
+                .Select(row => row.Active)
+                .SingleAsync()
+        );
+        Assert.True(
+            await DbContext
+                .Set<EquityDirectorySourceRecord>()
+                .AnyAsync(row =>
+                    row.Source == "firds-provisional-issuer-withdrawal"
+                    && row.SourceRecordKey == id.ToString()
+                )
+        );
+    }
+
+    [Fact]
+    public async Task AProvisionalSiblingCannotSupplyTheIssuerForAnAgreedShare()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var provisional = Listing();
+        provisional.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        provisional.IssuerNameAliases = ["Provisional alias"];
+        provisional.ProvisionalIssuer = true;
+        await importer.ImportListing(provisional);
+        var agreed = Listing("GRS487003006", "TRASTOR");
+        agreed.LegalEntityIdentifier = "213800U7SBKWW79CBG88";
+        agreed.RelatedIsins = [agreed.Isin, provisional.Isin];
+        agreed.ConfirmedIssuerByBothSources = true;
+        await importer.ImportListing(agreed);
+        var entities = await DbContext
+            .Set<EquityIssuer>()
+            .AsNoTracking()
+            .ToDictionaryAsync(row => row.LegalEntityIdentifier);
+        Assert.Equal(2, entities.Count);
+        Assert.DoesNotContain(
+            "Provisional alias",
+            entities[provisional.LegalEntityIdentifier].NameAliases
+        );
+    }
+
+    [Fact]
+    public async Task AgreementOnAnotherIssuerLeavesAnEarlierAgreedLineActive()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var agreed = Listing();
+        agreed.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        var id = await importer.ImportListing(agreed);
+        var provisional = Listing();
+        provisional.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        provisional.ProvisionalIssuer = true;
+        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(provisional));
+        var consensus = Listing();
+        consensus.ConfirmedIssuerByBothSources = true;
+        consensus.LegalEntityIdentifier = "213800U7SBKWW79CBG88";
+        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(consensus));
+
+        var listing = await DbContext.Set<EquityListing>().AsNoTracking().SingleAsync();
+        Assert.Equal(id, listing.Id);
+        Assert.True(listing.Active);
+        Assert.True(listing.IsDirectoryListed);
+    }
+
+    [Fact]
     public async Task ANewRegisterIsin_TakesTheCompanyPageWithoutRenumberingTheOldSecurity()
     {
         await using var services = Services();
@@ -703,6 +1059,102 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
             .SingleAsync(row => row.EquityIssuerId == issuer.Id);
         presentation.EquityListingId.Should().Be(paris.Id);
         presentation.PreviousEquityListingId.Should().Be(dollars.Id);
+    }
+
+    // A US line that never traded gives its company to the trading home listing once, whatever the CIK and wherever SEC lists
+    // the line. One SEC first listed this week has no history yet, and one that traded last month is not silent.
+    [Theory]
+    [InlineData("OTC", 200, null, true)]
+    [InlineData("OTC", 200, 100, true)]
+    [InlineData("Nasdaq", 200, 100, true)]
+    [InlineData("Nasdaq", 200, null, true)]
+    [InlineData("Nasdaq", 5, null, false)]
+    [InlineData("OTC", 5, null, false)]
+    [InlineData("OTC", 200, 30, false)]
+    public async Task TheRecurringReconcile_HandsASilentUsLinesCompanyToItsHomeListingOnce(
+        string exchange,
+        int firstListedDaysAgo,
+        int? usTradedDaysAgo,
+        bool moves
+    )
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "ABCDF",
+            Name: "Home Listed Corp",
+            Cik: "2073972"
+        );
+        issuer.StateOfIncorporation = "A1";
+        var us = issuer.Presentation.Listing;
+        var security = new EquitySecurity
+        {
+            Issuer = issuer,
+            SecurityType = EquitySecurityKind.OrdinaryShare,
+        };
+        var home = new EquityListing
+        {
+            Security = security,
+            Ticker = "ABCD",
+            MarketIdentifierCode = "XTSE",
+            MarketCountryCode = "CA",
+            TradingCurrency = "CAD",
+            QuoteUnitMultiplier = 1m,
+            IdentityState = EquityIdentityState.Verified,
+            IdentitySourceUrl = "https://example.org/directory",
+            IsDirectoryListed = true,
+        };
+        security.Listings.Add(home);
+        issuer.Securities.Add(security);
+        DbContext.Add(issuer);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        SecTickerDirectoryObservation Observed(string cik, string ticker, int daysAgo) =>
+            new()
+            {
+                Cik = cik,
+                Ticker = ticker,
+                Exchange = exchange,
+                FirstObservedOn = today.AddDays(-daysAgo),
+                LastObservedOn = today,
+            };
+        // The directory's first capture, which dates every line found on it only as "that day or earlier".
+        DbContext.Add(Observed("320193", "AAPL", 200));
+        DbContext.Add(Observed("2073972", "ABCDF", firstListedDaysAgo));
+        void Bar(EquityListing line, int daysAgo) =>
+            DbContext.Add(
+                new EquityDailyStockPrice
+                {
+                    EquityListingId = line.Id,
+                    SourceTicker = line.Ticker,
+                    Date = today.AddDays(-daysAgo),
+                    Open = 2m,
+                    High = 2m,
+                    Low = 2m,
+                    Close = 2m,
+                    AdjustedClose = 2m,
+                    Volume = 100,
+                }
+            );
+        Bar(home, 1);
+        if (usTradedDaysAgo is { } days)
+            Bar(us, days);
+        await DbContext.SaveChangesAsync();
+        await using var services = Services();
+        var reconciler = new EquityPresentationReconciler(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        Task<int> Pass() =>
+            reconciler.Reconcile(
+                EquityMarketCatalog.ExtendedSessionCodes,
+                EquityMarketCatalog.MarketCurrencies,
+                EquityMarketCatalog.OrdinaryPresentedCodes
+            );
+
+        (await Pass()).Should().Be(moves ? 1 : 0);
+        (await Pass()).Should().Be(0);
+
+        DbContext.ChangeTracker.Clear();
+        var presentation = await DbContext.Set<EquityIssuerPresentation>().SingleAsync();
+        presentation.EquityListingId.Should().Be(moves ? home.Id : us.Id);
+        presentation.PreviousEquityListingId.Should().Be(moves ? us.Id : null);
     }
 
     // The nominating query and the rule must agree: an issuer nominated but never moved would hold a place in every batch.

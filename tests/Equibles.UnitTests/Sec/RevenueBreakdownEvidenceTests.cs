@@ -57,8 +57,21 @@ public class RevenueBreakdownEvidenceTests
             Start,
             2025,
             4
+        )
+        {
+            IsOperatingSegmentsQualified = true,
+        };
+        Assert.Equal(
+            [
+                exact,
+                exact,
+                new(Segment, Member, End, -16m, "USD", Filed)
+                {
+                    IsOperatingSegmentsQualified = true,
+                },
+            ],
+            projected
         );
-        Assert.Equal([exact, exact, new(Segment, Member, End, -16m, "USD", Filed)], projected);
         var (axis, member, end, value, unit, filed, start, year, rank) = projected[0];
         Assert.Equal(Segment, axis);
         Assert.Equal(Member, member);
@@ -111,7 +124,10 @@ public class RevenueBreakdownEvidenceTests
             Filed,
             Start,
             2025
-        );
+        )
+        {
+            IsOperatingSegmentsQualified = true,
+        };
         Assert.Equal(expectedForward, forward.ToLegacy());
 
         var projected = reverse.ToLegacy();
@@ -137,8 +153,20 @@ public class RevenueBreakdownEvidenceTests
             -15m,
             "USD",
             Filed
-        );
+        )
+        {
+            IsOperatingSegmentsQualified = true,
+        };
         Assert.Equal(expectedReverse with { ConceptRank = 6 }, projected);
+    }
+
+    [Fact]
+    public void ToLegacy_BareDimensions_PreservesTheKnownBasis()
+    {
+        var original = Fact();
+        var bare = original with { Dimensions = [original.Dimensions[1], original.Dimensions[2]] };
+        Assert.False(new DimensionalRevenueEvidence(bare).ToLegacy().IsOperatingSegmentsQualified);
+        Assert.False(new CrossCutRevenueEvidence(bare).ToLegacy().IsOperatingSegmentsQualified);
     }
 
     [Fact]

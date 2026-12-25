@@ -38,6 +38,9 @@ public class BalanceSheetRefusalGate
         FinancialFactSource.FilingXbrl,
     ];
 
+    // The ledger is shared with rules this gate does not evaluate, whose rows it must neither lift nor restore.
+    private static readonly string[] OwnRules = Enum.GetNames<BalanceSheetRule>();
+
     private static readonly JsonSerializerOptions EvidenceJson = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -315,7 +318,9 @@ public class BalanceSheetRefusalGate
                 .ToListAsync(cancellationToken),
             await dbContext
                 .Set<FinancialFactRefusal>()
-                .Where(refusal => refusal.EquityIssuerId == issuerId)
+                .Where(refusal =>
+                    refusal.EquityIssuerId == issuerId && OwnRules.Contains(refusal.Rule)
+                )
                 .ToListAsync(cancellationToken),
             await dbContext
                 .Set<BalanceSheetJudgementState>()

@@ -17,6 +17,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IUsReleaseSchedule, BeaReleaseSchedule>();
         services.AddScoped<IUsReleaseSchedule, CensusReleaseSchedule>();
         services.AddScoped<IUsReleaseSchedule, FederalReserveReleaseSchedule>();
+        services.AddScoped<IUsReleaseSchedule, FomcMeetingSchedule>();
         services.AddHttpClient(
             UsReleaseScheduleReader.ClientName,
             client =>

@@ -188,16 +188,15 @@ public static class DepreciationTotalFacts
             .Concat(PresentedDepreciationParts.DepreciationTags)
             .Concat(PresentedDepreciationParts.AmortizationTags)
             .ToList();
-        var tagById = await financialConceptRepository
-            .GetAll()
-            .Where(c => c.Taxonomy == FactTaxonomy.UsGaap && tags.Contains(c.Tag))
-            .ToDictionaryAsync(c => c.Id, c => c.Tag, cancellationToken);
-        var conceptIds = tagById.Keys.ToList();
+        var lines = await financialConceptRepository.Resolve(
+            [FactTaxonomy.UsGaap],
+            tags,
+            cancellationToken
+        );
+        var tagById = lines.ToDictionary(c => c.Id, c => c.Tag);
         var facts = await financialFactRepository
-            .GetConsolidatedByIssuerIds(issuerIds)
-            .Where(f =>
-                conceptIds.Contains(f.FinancialConceptId) && f.PeriodType == FactPeriodType.Duration
-            )
+            .GetConsolidatedByIssuerIds(issuerIds, lines)
+            .Where(f => f.PeriodType == FactPeriodType.Duration)
             // Read only: a sum is a copy, and a reader of many issuers would hold every fact.
             .AsNoTracking()
             .ToListAsync(cancellationToken);
@@ -433,11 +432,8 @@ public static class DepreciationTotalFacts
             .ToListAsync(cancellationToken);
         var candidateIds = ifrsPartIds.Concat(companyCandidates).Distinct().ToList();
         var blockKeys = await financialConceptCalculationRepository
-            .GetAll()
-            .Where(c =>
-                issuers.Contains(c.Document.EquityIssuerId)
-                && candidateIds.Contains(c.ChildConceptId)
-            )
+            .GetByIssuerIds(issuerIds)
+            .Where(c => candidateIds.Contains(c.ChildConceptId))
             .Select(c => new
             {
                 c.DocumentId,

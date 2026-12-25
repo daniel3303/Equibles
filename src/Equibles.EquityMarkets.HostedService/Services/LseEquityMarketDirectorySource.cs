@@ -17,6 +17,9 @@ public class LseEquityMarketDirectorySource(
 ) : IEquityMarketDirectorySource
 {
     public const string Key = "lse";
+    private const int MappingVersion = 2;
+    private const string ReceiptAdmissionReason =
+        "Observation only. Receipt admission awaits verification of the exchange classifications.";
 
     public string SourceKey => Key;
 
@@ -37,7 +40,7 @@ public class LseEquityMarketDirectorySource(
             )
             .Select(row => row.SourceRecord.PayloadJson)
             .SingleOrDefaultAsync(cancellationToken);
-        var list = await client.GetInstruments(cancellationToken);
+        var list = await client.GetDirectoryInstruments(cancellationToken);
         // The file's address no longer changes per publication, so a stale copy would otherwise reconcile an older
         // market and withdraw every share admitted since.
         if (PreviousAsAt(previous) is { } committed && list.AsAt < committed)
@@ -87,6 +90,7 @@ public class LseEquityMarketDirectorySource(
             throw new InvalidDataException(
                 "London instrument list names no shares of this market."
             );
+        var receipts = list.ReceiptObservations;
         return new EquityMarketDirectorySnapshot
         {
             EvidenceSource = "lse-instrument-list-v1",
@@ -95,6 +99,7 @@ public class LseEquityMarketDirectorySource(
             PayloadJson = JsonSerializer.Serialize(
                 new
                 {
+                    MappingVersion,
                     list.PageUrl,
                     list.SourceUrl,
                     PublishedOn = list.PublishedOn.ToString("yyyy-MM-dd"),
@@ -105,6 +110,18 @@ public class LseEquityMarketDirectorySource(
                     Shares = shares,
                     Listed = rows.Count,
                     Excluded = excluded,
+                    ReceiptObservations = new
+                    {
+                        receipts.Sheet,
+                        AsAt = receipts.List?.AsAt.ToString("yyyy-MM-dd"),
+                        StatedCount = receipts.List?.StatedCount,
+                        receipts.ReadError,
+                        Rows = receipts.List?.Instruments.Select(instrument => new
+                        {
+                            Instrument = instrument,
+                            AdmissionReason = ReceiptAdmissionReason,
+                        }),
+                    },
                 }
             ),
             Rows = rows,

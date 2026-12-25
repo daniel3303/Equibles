@@ -1,6 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <InternalsVisibleTo Include="Equibles.UnitTests" />
+    <EmbeddedResource
+      Include="Directory/Reference/mic-lei-20261214.csv"
+      LogicalName="Firds.MicLei.20261214.csv"
+    />
   </ItemGroup>
 
   <ItemGroup>
@@ -12,9 +16,11 @@
     <ProjectReference Include="..\Equibles.EquityMarkets.Repositories\Equibles.EquityMarkets.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.CommonStocks.BusinessLogic\Equibles.CommonStocks.BusinessLogic.csproj" />
     <ProjectReference Include="..\Equibles.CommonStocks.Repositories\Equibles.CommonStocks.Repositories.csproj" />
+    <ProjectReference Include="..\Equibles.CorporateActions.Repositories\Equibles.CorporateActions.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.Integrations.Esma\Equibles.Integrations.Esma.csproj" />
     <ProjectReference Include="..\Equibles.Integrations.Gleif\Equibles.Integrations.Gleif.csproj" />
     <ProjectReference Include="..\Equibles.Integrations.OpenFigi\Equibles.Integrations.OpenFigi.csproj" />
+    <ProjectReference Include="..\Equibles.Prices.Repositories\Equibles.Prices.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.Worker\Equibles.Worker.csproj" />
   </ItemGroup>
 </Project>

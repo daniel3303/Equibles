@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Contracts;
@@ -357,14 +358,14 @@ public class HoldingValueFallbackRepairService
             .Select(cs => new
             {
                 cs.Id,
-                Ticker = cs.Presentation.Listing.Ticker,
+                Ticker = UsEquityDirectory.MainLine(cs).Ticker,
                 SecondaryTickers = cs
                     .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
                     .Where(nativeListing =>
                         nativeListing.MarketCountryCode == "US"
                         && (
                             nativeListing.IsDirectoryListed
-                            && nativeListing.Id != cs.Presentation.EquityListingId
+                            && nativeListing.Id != UsEquityDirectory.MainLine(cs).Id
                         )
                     )
                     .Select(nativeListing => nativeListing.Ticker)

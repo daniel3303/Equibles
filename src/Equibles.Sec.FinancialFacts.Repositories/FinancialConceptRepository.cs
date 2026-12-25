@@ -77,6 +77,23 @@ public class FinancialConceptRepository : BaseRepository<FinancialConcept>
         return new Together(this);
     }
 
+    /// <summary>
+    /// The concepts a query of this repository holds, with what a page shows for them, for a reader that needs more than
+    /// <see cref="Resolve"/>'s keys or finds its lines another way than by their exact tags.
+    /// </summary>
+    public Task<List<DescribedConcept>> Describe(
+        IQueryable<FinancialConcept> concepts,
+        CancellationToken cancellationToken = default
+    ) =>
+        concepts
+            .Select(c => new DescribedConcept(
+                new ConceptKey(c.Id, c.Taxonomy, c.Tag),
+                c.Label,
+                c.Description,
+                c.Balance
+            ))
+            .ToListAsync(cancellationToken);
+
     private Task<List<ConceptKey>> ReadKeys(
         IReadOnlyCollection<FactTaxonomy> taxonomies,
         IReadOnlyCollection<string> tags,
