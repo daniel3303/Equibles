@@ -4214,6 +4214,49 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("Form13FNoticeReporter");
                 });
 
+            modelBuilder.Entity("Equibles.Holdings.Data.Models.Form13FSubmission", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AccessionNumber")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<int?>("AmendmentType")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("DataSetFileName")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("FilerCik")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateOnly>("FilingDate")
+                        .HasColumnType("date");
+
+                    b.Property<bool>("IsAmendment")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateOnly>("ReportDate")
+                        .HasColumnType("date");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccessionNumber")
+                        .IsUnique();
+
+                    b.HasIndex("DataSetFileName");
+
+                    b.HasIndex("FilerCik", "ReportDate");
+
+                    b.ToTable("Form13FSubmission");
+                });
+
             modelBuilder.Entity("Equibles.Holdings.Data.Models.FundOwnershipQuarterState", b =>
                 {
                     b.Property<Guid>("Id")
