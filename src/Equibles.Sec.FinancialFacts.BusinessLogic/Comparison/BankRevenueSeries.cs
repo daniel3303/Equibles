@@ -14,6 +14,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 /// </summary>
 public static class BankRevenueSeries
 {
+    /// <summary>The issuer's bank-sum rows, one a fiscal period, as the fact series shows them.</summary>
     /// <param name="bank">The bank's parts; without both there is no sum and nothing is read.</param>
     /// <param name="concepts">The stored concepts of the caller's lines, those of the revenue alias among them.</param>
     /// <param name="totals">The issuer's proven revenue totals, as the fact series reads them.</param>
