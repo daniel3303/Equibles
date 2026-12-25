@@ -75,4 +75,34 @@ public class ParsedXbrlFact
 
     /// <summary>True when <see cref="Unit"/> is not the filed one (<c>PerShareCurrency</c>).</summary>
     public bool HasRestatedUnit { get; init; }
+
+    /// <summary>
+    /// Inline <c>scale</c> attribute as filed: the power of ten <see cref="Value"/> was already multiplied by.
+    /// Null when absent and for representations that state none (xBRL-JSON, standalone instances).
+    /// </summary>
+    public int? FiledScale { get; init; }
+
+    /// <summary>
+    /// Local name of the inline <c>format</c> attribute as filed (e.g. <c>num-comma-decimal</c>). Null when absent and
+    /// for representations that state none.
+    /// </summary>
+    public string FiledFormat { get; init; }
+
+    /// <summary>
+    /// True when <see cref="FiledFormat"/> belongs to an XBRL or SEC transformation registry, the only namespaces that
+    /// define what a format means.
+    /// </summary>
+    public bool FiledFormatIsRegistered { get; init; }
+
+    /// <summary>Whether the text's only separator could be a decimal one its declared format reads as grouping.</summary>
+    public LoneGroupSeparator LoneGroup { get; init; }
+
+    /// <summary>The unit the page prints a per-share figure <c>PerShareScale</c> judges in; none for every other fact.</summary>
+    public PrintedPerShareUnit PrintedUnit { get; init; }
+
+    /// <summary>
+    /// What an earlier read made of a text whose decimal separator its declared format does not have (<c>1,16</c>
+    /// filed as dot-decimal read 116). Null when the text fits its format. Rows stored by such a read still hold it.
+    /// </summary>
+    public decimal? EarlierReadValue { get; init; }
 }

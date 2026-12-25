@@ -115,6 +115,13 @@ public class DocumentRepository : BaseRepository<Document>
             .ThenBy(d => d.Id)
             .Select(d => d.Id);
 
+    /// <summary>
+    /// Every document, those dated by the day they were first stored included
+    /// (<see cref="DocumentType.DatedByFirstSeen"/>). A caller must word their date as first seen.
+    /// </summary>
+    public IQueryable<Document> GetAllIncludingFirstSeen() =>
+        GetAll().IgnoreQueryFilters([Document.FirstSeenFilter]);
+
     public IQueryable<Document> GetByIssuerId(Guid issuerId)
     {
         return GetAll().Where(d => d.EquityIssuerId == issuerId);
@@ -139,6 +146,15 @@ public class DocumentRepository : BaseRepository<Document>
 
     public IQueryable<Document> GetByTicker(string ticker) =>
         GetAll().ForListingSymbol(ticker, DbContext);
+
+    /// <summary>One filer's documents, or every filer's when no ticker is given.</summary>
+    public IQueryable<Document> GetByOptionalTicker(string ticker, bool includeFirstSeen)
+    {
+        var documents = includeFirstSeen ? GetAllIncludingFirstSeen() : GetAll();
+        return string.IsNullOrWhiteSpace(ticker)
+            ? documents
+            : documents.ForListingSymbol(ticker, DbContext);
+    }
 
     public IQueryable<Document> GetByDocumentType(DocumentType documentType)
     {
@@ -459,16 +475,31 @@ public class DocumentRepository : BaseRepository<Document>
             .SingleOrDefaultAsync(cancellationToken);
     }
 
-    public virtual async Task<Document> GetWithContent(
+    public virtual Task<Document> GetWithContent(
         Guid id,
         CancellationToken cancellationToken = default
+    ) => WithContent(GetAll(), id, cancellationToken);
+
+    /// <summary>
+    /// <see cref="GetWithContent"/> over <see cref="GetAllIncludingFirstSeen"/>, under the same duty to
+    /// word the date as first seen.
+    /// </summary>
+    public virtual Task<Document> GetWithContentIncludingFirstSeen(
+        Guid id,
+        CancellationToken cancellationToken = default
+    ) => WithContent(GetAllIncludingFirstSeen(), id, cancellationToken);
+
+    private static async Task<Document> WithContent(
+        IQueryable<Document> documents,
+        Guid id,
+        CancellationToken cancellationToken
     )
     {
         // The content bytes ride along eagerly: leaving File.FileContent to a lazy load
         // lets an aborted or transient load mid-request corrupt the navigation's loaded
         // state (the reference is non-null by construction) and crash the page instead
         // of rendering the document.
-        return await GetAll()
+        return await documents
             .Include(d => d.Content)
                 .ThenInclude(f => f.FileContent)
             .Include(d => d.Issuer)

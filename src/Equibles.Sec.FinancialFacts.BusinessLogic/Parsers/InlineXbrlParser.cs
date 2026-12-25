@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
 using Equibles.CommonStocks.Data.Helpers;
@@ -126,15 +127,19 @@ public partial class InlineXbrlParser
         var namespaces = BuildNamespaceMap(document);
 
         var facts = new List<ParsedXbrlFact>();
+        var unreadable = new List<UnreadableXbrlFigure>();
         foreach (var element in FindByLocalName(document, NonFractionLocalName))
         {
-            if (TryParseFact(element, contexts, units, namespaces, out var fact))
+            if (TryParseFact(element, contexts, units, namespaces, out var fact, out var refused))
                 facts.Add(fact);
+            else if (refused != null)
+                unreadable.Add(refused);
         }
         var registrants = ReadCoverRegistrants(document, contexts, namespaces);
         return new InlineXbrlParseResult
         {
             Facts = facts,
+            UnreadableFigures = unreadable,
             CoverListings = ExtractCoverListings(document, contexts, namespaces, registrants),
             CoverRegistrants = registrants.ToSet(),
             FiscalYearEnds = ExtractFiscalYearEnds(document, contexts, namespaces),
@@ -1348,10 +1353,12 @@ public partial class InlineXbrlParser
         Dictionary<string, ParsedContext> contexts,
         Dictionary<string, string> units,
         Dictionary<string, string> namespaces,
-        out ParsedXbrlFact fact
+        out ParsedXbrlFact fact,
+        out UnreadableXbrlFigure unreadable
     )
     {
         fact = null;
+        unreadable = null;
 
         var contextRef = element.GetAttribute("contextRef") ?? element.GetAttribute("contextref");
         var unitRef = element.GetAttribute("unitRef") ?? element.GetAttribute("unitref");
@@ -1381,9 +1388,18 @@ public partial class InlineXbrlParser
         if (!units.TryGetValue(unitRef, out var unit))
             return false;
 
-        if (!TryDecodeValue(element, out var value))
+        var read = TryDecodeValue(
+            element,
+            unit,
+            out var value,
+            out var loneGroup,
+            out var earlierReadValue,
+            out var isRefused
+        );
+        if (!read && !isRefused)
             return false;
 
+        var (format, formatIsRegistered) = ReadFormat(element, namespaces);
         fact = new ParsedXbrlFact
         {
             Taxonomy = taxonomy,
@@ -1398,13 +1414,59 @@ public partial class InlineXbrlParser
             ConsolidatedCik = context.ConsolidatedCik,
             ConsolidatedLei = context.ConsolidatedLei,
             Decimals = XbrlValueParser.ParseDecimals(element.GetAttribute("decimals")),
+            FiledScale = TryReadScale(element, out var scale) ? scale : null,
+            FiledFormat = format,
+            FiledFormatIsRegistered = formatIsRegistered,
+            LoneGroup = loneGroup,
+            PrintedUnit =
+                context.Dimensions.Count == 0 && PerShareScale.Judges(taxonomy, tag, unit)
+                    ? PrintedPerShareUnitReader.Read(element, tag, unit)
+                    : PrintedPerShareUnit.None,
+            EarlierReadValue = earlierReadValue,
         };
-        return true;
+        if (read)
+            return true;
+        unreadable = new UnreadableXbrlFigure(fact, element.TextContent.Trim());
+        fact = null;
+        return false;
     }
 
-    private static bool TryDecodeValue(IElement element, out decimal value)
+    private static (string LocalName, bool IsRegistered) ReadFormat(
+        IElement element,
+        Dictionary<string, string> namespaces
+    )
+    {
+        var format = element.GetAttribute("format")?.Trim();
+        if (string.IsNullOrEmpty(format))
+            return (null, false);
+        var parts = format.Split(':');
+        if (parts.Length != 2)
+            return (format, false);
+        var formatNamespace =
+            namespaces.GetValueOrDefault(parts[0]) ?? ResolveNamespace(element, parts[0]);
+        return (
+            parts[1],
+            Uri.TryCreate(formatNamespace, UriKind.Absolute, out var uri)
+                && TransformationRegistryHosts.Contains(uri.Host)
+        );
+    }
+
+    private static bool TryDecodeValue(IElement element, out decimal value) =>
+        TryDecodeValue(element, null, out value, out _, out _, out _);
+
+    private static bool TryDecodeValue(
+        IElement element,
+        string unit,
+        out decimal value,
+        out LoneGroupSeparator loneGroup,
+        out decimal? earlierReadValue,
+        out bool isRefused
+    )
     {
         value = 0m;
+        loneGroup = LoneGroupSeparator.None;
+        earlierReadValue = null;
+        isRefused = false;
 
         var raw = element.TextContent?.Trim();
         if (string.IsNullOrEmpty(raw))
@@ -1439,18 +1501,39 @@ public partial class InlineXbrlParser
             format.EndsWith("numcommadecimal", StringComparison.OrdinalIgnoreCase)
             || format.Contains("num-comma-decimal", StringComparison.OrdinalIgnoreCase);
 
-        var cleaned = NormaliseDigits(raw, commaDecimal);
-        if (string.IsNullOrEmpty(cleaned))
-            return false;
-
+        var digits = StripGlyphs(raw);
+        var fit = SeparatorFit.AsDeclared;
+        if (commaDecimal || IsDotDecimal(format))
+        {
+            // One separator left at the end ("1.234,") closes the figure and says nothing about its digits.
+            if (digits.EndsWith('.') || digits.EndsWith(','))
+                digits = digits[..^1];
+            fit = FitSeparators(
+                digits,
+                raw,
+                commaDecimal,
+                unit,
+                TryReadScale(element, out var filedScale) ? filedScale : 0,
+                out loneGroup
+            );
+        }
         if (
-            !decimal.TryParse(
-                cleaned,
-                NumberStyles.Float,
-                CultureInfo.InvariantCulture,
-                out var parsed
+            fit != SeparatorFit.AsDeclared
+            && TryParseDigits(digits, commaDecimal, out var earlier)
+            && TryApplyScaleAndSign(
+                parenthesised && element.GetAttribute("sign") != "-" ? -earlier : earlier,
+                element,
+                out var earlierValue
             )
         )
+            earlierReadValue = earlierValue;
+        if (fit == SeparatorFit.Refused)
+        {
+            isRefused = true;
+            return false;
+        }
+        var decimalIsComma = fit == SeparatorFit.GroupingIsDecimal ? !commaDecimal : commaDecimal;
+        if (!TryParseDigits(digits, decimalIsComma, out var parsed))
             return false;
 
         // Accounting parentheses and the sign="-" attribute are two encodings of
@@ -1468,13 +1551,116 @@ public partial class InlineXbrlParser
         return TryApplyScaleAndSign(parsed, element, out value);
     }
 
-    private static string NormaliseDigits(string raw, bool commaDecimal)
+    private enum SeparatorFit
+    {
+        AsDeclared,
+        GroupingIsDecimal,
+        Refused,
+    }
+
+    // The Indian formats ("-in") group by two and keep the tolerant path, as every format not named here does.
+    private static bool IsDotDecimal(string format) =>
+        format.EndsWith("numdotdecimal", StringComparison.OrdinalIgnoreCase)
+        || format.EndsWith("num-dot-decimal", StringComparison.OrdinalIgnoreCase)
+        || format.EndsWith("num-dot-decimal-apos", StringComparison.OrdinalIgnoreCase);
+
+    // Filers declare a format their text does not follow: Martela's FY2020 report files a loss per share of 1,16 as
+    // dot-decimal, and stripping the comma read 116. The digits around the separators say which reading is possible;
+    // the rows below were each checked against other filings of the same figures. A shape that can only be a whole
+    // number keeps the declared reading, one that can only be a decimal number is read as one, and one that can be
+    // either or neither gives no fact.
+    private static SeparatorFit FitSeparators(
+        string text,
+        string printed,
+        bool commaDecimal,
+        string unit,
+        int scale,
+        out LoneGroupSeparator loneGroup
+    )
+    {
+        loneGroup = LoneGroupSeparator.None;
+        var (grouping, point) = commaDecimal ? ('.', ',') : (',', '.');
+        var unsigned = text.TrimStart('-', '+');
+        // A word ("n.a.") is no number under either reading.
+        if (unsigned.Any(c => !char.IsAsciiDigit(c) && c != grouping && c != point))
+            return SeparatorFit.AsDeclared;
+        var pointAt = unsigned.IndexOf(point);
+        if (pointAt >= 0 && unsigned.AsSpan(pointAt + 1).IndexOfAny(grouping, point) >= 0)
+            return SeparatorFit.Refused;
+        var groups = (pointAt < 0 ? unsigned : unsigned[..pointAt]).Split(grouping);
+        if (groups.Length == 1)
+            return SeparatorFit.AsDeclared;
+        if (pointAt < 0 && groups.Length == 2 && groups[0].Length > 0 && groups[1].Length != 3)
+            return FitLoneSeparator(groups[0], groups[1], printed, unit, scale);
+
+        // Digits are missing or doubled: the tag starts after the first digits (",241,133" on 2,241,133), ends before
+        // the last ("3,086,17" on 3,086,172), or the number is a misprint ("9,9999,990" for 9,999,990). A group cut
+        // short before a whole one is lakhs and crores ("12,34,567") or a slip that loses no digit ("1,0,700,955").
+        if (groups[0].Length == 0 || groups[^1].Length != 3 || groups[1..^1].Any(g => g.Length > 3))
+            return SeparatorFit.Refused;
+        if (pointAt < 0 && groups.Length == 2)
+            loneGroup = groups[0] switch
+            {
+                "0" => LoneGroupSeparator.AfterZero,
+                { Length: <= 3 } => LoneGroupSeparator.AfterDigits,
+                _ => LoneGroupSeparator.None,
+            };
+        return SeparatorFit.AsDeclared;
+    }
+
+    // One grouping separator that is not followed by three digits.
+    private static SeparatorFit FitLoneSeparator(
+        string before,
+        string after,
+        string printed,
+        string unit,
+        int scale
+    )
+    {
+        var perShare = PerShareScale.IsMoneyPerShare(unit);
+        // One or two digits are no group ("1,16"), nothing is grouped after a lone zero ("0,3128"), and "1,0748" on
+        // a figure per share is more decimals, not ten thousand.
+        if (after.Length <= 2 || before.All(c => c == '0') || perShare)
+        {
+            // Some filers knew their reader dropped the separator and chose the scale to make up for it: 22,21 at
+            // scale -2, 738,2 at scale 5. A percentage is filed at scale -2 as a matter of course.
+            if (!IsPercentageUnit(unit) && scale % 3 != 0 && (scale + after.Length) % 3 == 0)
+                return SeparatorFit.AsDeclared;
+            // "26, 27" on an amount in millions is the note column, tagged in place of the amount.
+            if (scale != 0 && PerShareScale.IsMoney(unit) && NoteNumbers.IsMatch(printed))
+                return SeparatorFit.Refused;
+            return SeparatorFit.GroupingIsDecimal;
+        }
+        // Two whole groups that lost the separator between them: "28,311612".
+        return after.Length == 6 ? SeparatorFit.AsDeclared : SeparatorFit.Refused;
+    }
+
+    private static readonly Regex NoteNumbers = new(
+        @"^\d{1,2}[.,]\s+\d\s?\d$",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking
+    );
+
+    // "pure", or a single measure of the filer's own that is neither money nor shares.
+    private static bool IsPercentageUnit(string unit) =>
+        unit != null && !unit.Contains('/') && unit != "shares" && !PerShareScale.IsMoney(unit);
+
+    // Collapses thousands separators and aligns the decimal one to '.' so InvariantCulture parsing succeeds
+    // regardless of the document's locale.
+    private static bool TryParseDigits(string digits, bool commaDecimal, out decimal value) =>
+        decimal.TryParse(
+            commaDecimal
+                ? digits.Replace(".", string.Empty).Replace(',', '.')
+                : digits.Replace(",", string.Empty),
+            NumberStyles.Float,
+            CultureInfo.InvariantCulture,
+            out value
+        );
+
+    private static string StripGlyphs(string raw)
     {
         // Strip currency / spacing / apostrophe-grouping glyphs filers
         // routinely use ($, NBSP, narrow NBSP, thin spaces, Swiss-style
-        // apostrophes). Then collapse thousands separators and align the
-        // decimal separator to '.' so InvariantCulture parsing succeeds
-        // regardless of the document's locale.
+        // apostrophes).
         var buffer = new System.Text.StringBuilder(raw.Length);
         foreach (var ch in raw)
         {
@@ -1494,33 +1680,21 @@ public partial class InlineXbrlParser
             }
             buffer.Append(ch);
         }
-        var stripped = buffer.ToString();
-
-        if (commaDecimal)
-        {
-            stripped = stripped.Replace(".", string.Empty).Replace(',', '.');
-        }
-        else
-        {
-            stripped = stripped.Replace(",", string.Empty);
-        }
-
-        return stripped;
+        return buffer.ToString();
     }
+
+    private static bool TryReadScale(IElement element, out int scale) =>
+        int.TryParse(
+            element.GetAttribute("scale"),
+            NumberStyles.Integer,
+            CultureInfo.InvariantCulture,
+            out scale
+        );
 
     private static bool TryApplyScaleAndSign(decimal parsed, IElement element, out decimal value)
     {
         value = 0m;
-        var scaleAttribute = element.GetAttribute("scale");
-        if (
-            !string.IsNullOrEmpty(scaleAttribute)
-            && int.TryParse(
-                scaleAttribute,
-                NumberStyles.Integer,
-                CultureInfo.InvariantCulture,
-                out var scale
-            )
-        )
+        if (TryReadScale(element, out var scale))
         {
             // Positive scale shifts the value up; negative shifts down.
             // We use Pow over a literal multiplier so non-trivial scales
