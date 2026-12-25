@@ -57,6 +57,9 @@ internal sealed class RecordedShareReport
     public RecordedShareReport TrustAmount(decimal dollars) =>
         OnSheet("CommonStockSharesHeldInEmployeeTrust", dollars, unit: "USD");
 
+    public RecordedShareReport Authorized(decimal shares, string shareClass) =>
+        OnSheet("CommonStockSharesAuthorized", shares, OnClass(shareClass));
+
     public RecordedShareReport IssuedInTheEquityStatement(decimal shares) =>
         OnSheet(
             "CommonStockSharesIssued",

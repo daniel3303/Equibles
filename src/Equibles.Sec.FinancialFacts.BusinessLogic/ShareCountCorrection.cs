@@ -11,6 +11,9 @@ public enum ShareCountCorrectionReason
 
     /// <summary>The cover page counts the shares in an employee trust, which the company's own average leaves out.</summary>
     EmployeeTrust,
+
+    /// <summary>The cover page leaves out a class of common stock that the balance sheet counts.</summary>
+    ClassLeftOut,
 }
 
 /// <summary>

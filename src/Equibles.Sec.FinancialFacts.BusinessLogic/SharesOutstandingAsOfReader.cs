@@ -151,10 +151,16 @@ public class SharesOutstandingAsOfReader
             _financialConceptRepository
         ).Read(covers, cancellationToken);
         foreach (var (cover, correction) in corrections)
-            counts[cover.Report.IssuerId] = counts[cover.Report.IssuerId] with
+        {
+            var count = counts[cover.Report.IssuerId];
+            counts[cover.Report.IssuerId] = count with
             {
                 Shares = (long)correction.Shares,
+                IsClassSum =
+                    count.IsClassSum
+                    || correction.Reason == ShareCountCorrectionReason.ClassLeftOut,
             };
+        }
         return counts;
     }
 

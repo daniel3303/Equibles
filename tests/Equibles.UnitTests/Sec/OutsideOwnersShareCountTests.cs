@@ -10,6 +10,7 @@ namespace Equibles.UnitTests.Sec;
 public class OutsideOwnersShareCountTests
 {
     private const string ClassA = "us-gaap:CommonClassAMember";
+    private const string ClassB = "us-gaap:CommonClassBMember";
     private const string ClassC = "us-gaap:CommonClassCMember";
 
     [Fact]
@@ -400,6 +401,121 @@ public class OutsideOwnersShareCountTests
                 .TrustAmount(3_013_000_000)
                 .Average(897_300_000),
         ];
+
+    [Fact]
+    public void Of_CoverStatesOneClassAsTheWholeCount_AddsTheOthers() =>
+        // Hamilton Insurance: the cover page counts the listed class B.
+        Correct(
+                TenQ("2026-11-04", "2026-09-30")
+                    .Cover(66_221_080)
+                    .Outstanding(17_320_078, ClassA)
+                    .Outstanding(66_278_404, ClassB)
+                    .Outstanding(14_923_649, ClassC)
+                    .Outstanding(98_522_131)
+                    .Average(98_826_000)
+            )
+            .Should()
+            .Be(
+                new ShareCountCorrection(
+                    ShareCountCorrectionReason.ClassLeftOut,
+                    CoverShares: 66_221_080,
+                    MovedShares: 32_243_727,
+                    Shares: 98_464_807,
+                    BasicAverage: 98_826_000
+                )
+            );
+
+    [Fact]
+    public void Of_CoverNamesOnlyOneOfTwoClasses_AddsTheOther() =>
+        // Longeveron: three months before, the cover page still named both.
+        Corrected(
+                TenQ("2026-11-12", "2026-09-30")
+                    .Cover(138_405, ClassB)
+                    .Outstanding(3_113_450, ClassA)
+                    .Outstanding(138_405, ClassB)
+                    .Average(3_211_122)
+            )
+            .Should()
+            .Be(3_251_855);
+
+    [Fact]
+    public void Of_EveryClassHasItsOwnAverage_AddsTheClassTheCoverLeavesOut() =>
+        // Exodus Movement states no average for both classes together.
+        Corrected(
+                TenQ("2024-05-16", "2024-03-31")
+                    .Cover(4_878_884)
+                    .Outstanding(4_793_590, ClassA)
+                    .Outstanding(21_520_469, ClassB)
+                    .Average(4_589_000, ClassA)
+                    .Average(21_620_000, ClassB)
+            )
+            .Should()
+            .Be(26_399_353);
+
+    [Fact]
+    public void Of_ClassUnderTheFilersOwnName_IsAddedOnceItsReportStatesAnAuthorizedCount()
+    {
+        // Sono Group: only the authorized counts tell its two members from warrants or preferred stock.
+        RecordedShareReport Quarter() =>
+            TenQ("2026-08-14", "2026-06-30")
+                .Cover(1_424_834)
+                .Outstanding(1_424_834, "sev:OrdinarySharesMember")
+                .Outstanding(40_000, "sev:HighVotingSharesMember")
+                .Average(1_464_834);
+
+        Corrected(
+                Quarter()
+                    .Authorized(120_000_000, "sev:OrdinarySharesMember")
+                    .Authorized(40_000, "sev:HighVotingSharesMember")
+            )
+            .Should()
+            .Be(1_464_834);
+        Corrected(Quarter()).Should().BeNull();
+    }
+
+    [Fact]
+    public void Of_WarrantsStandAmongTheClasses_AreNotAdded() =>
+        // iHeartMedia: 81M special warrants, which the average counts as shares.
+        Corrected(
+                TenK("2020-02-27", "2019-12-31")
+                    .Cover(58_538_442, ClassA)
+                    .Cover(6_901_987, ClassB)
+                    .Outstanding(57_776_204, ClassA)
+                    .Outstanding(6_904_910, ClassB)
+                    .Outstanding(81_046_593, "ihrt:SpecialWarrantsMember")
+                    .Average(145_608_000)
+            )
+            .Should()
+            .BeNull();
+
+    [Fact]
+    public void Of_TwoClassesOfAboutTheSameSize_KeepsTheCount() =>
+        // MDB Capital: either class could be the one the cover page counts.
+        Corrected(
+                TenQ("2024-11-12", "2024-09-30")
+                    .Cover(4_950_632)
+                    .Outstanding(4_295_632, ClassA)
+                    .Outstanding(5_000_000, ClassB)
+                    .Average(4_295_632, ClassA)
+                    .Average(5_000_000, ClassB)
+            )
+            .Should()
+            .BeNull();
+
+    [Fact]
+    public void Of_CoverStatesNoShareOfTheOtherClass_KeepsTheCount() =>
+        // The founders' class of a blank check company is gone by the day of the cover page.
+        Corrected(
+                TenQ("2025-05-15", "2025-03-31")
+                    .Cover(50_000_000, ClassA)
+                    .Cover(0, ClassB)
+                    .Outstanding(50_000_000, ClassA)
+                    .Outstanding(12_500_000, ClassB)
+                    .Average(50_000_000, ClassA)
+                    .Average(12_500_000, ClassB)
+            )
+            .Should()
+            .BeNull();
 
     private static decimal? Corrected(params RecordedShareReport[] reports) =>
         Correct(reports)?.Shares;

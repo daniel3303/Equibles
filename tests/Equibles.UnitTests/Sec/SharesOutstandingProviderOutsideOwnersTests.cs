@@ -122,6 +122,31 @@ public class SharesOutstandingProviderOutsideOwnersTests
         (corrected?.Shares).Should().Be(isNew ? 26_083_003L : (long?)null);
     }
 
+    // Hamilton Insurance: a reader that takes a count for one class has to know that it is the total of three.
+    [Fact]
+    public async Task Read_CoverLeavesClassesOut_MarksTheCorrectedCountAsASumOfClasses()
+    {
+        await using var db = NewDb();
+        var stock = Seed(
+            db,
+            TenQ("2026-11-04", "2026-09-30")
+                .Cover(66_221_080)
+                .Outstanding(17_320_078, "us-gaap:CommonClassAMember")
+                .Outstanding(66_278_404, "us-gaap:CommonClassBMember")
+                .Outstanding(14_923_649, "us-gaap:CommonClassCMember")
+                .Average(98_826_000)
+        );
+
+        var counts = await new SharesOutstandingAsOfReader(
+            new FinancialFactRepository(db),
+            new FinancialConceptRepository(db)
+        ).Read(new DateOnly(2026, 12, 31));
+
+        counts[stock.Id]
+            .Should()
+            .Be(new SharesOutstandingAsOf(98_464_807, new DateOnly(2026, 10, 30), true, false));
+    }
+
     // The ownership page keeps its count while the version stands, so the proof has to change it.
     [Fact]
     public async Task ReadOwnershipInputsVersion_TheReportComesToProveTheCorrection_Changes()

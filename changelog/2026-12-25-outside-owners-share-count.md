@@ -4,3 +4,4 @@
   issued count and the report's own figures prove it.
 - Leave out the block of shares a consolidated company of the group holds, which the balance sheet leaves out already.
 - Leave out the shares in an employee trust when the company's own basic average leaves them out.
+- Add the classes of common stock that a cover page leaves out when the balance sheet and the averages count them.

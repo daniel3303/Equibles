@@ -14,6 +14,7 @@ internal static class OutsideOwnersShareCount
         CountsOwnShares,
         CountsGroupHeldShares,
         CountsEmployeeTrustShares,
+        LeavesAClassOut,
     ];
 
     // Below this share of the count nothing is corrected: grants and sales between the sheet and the cover move as much.
@@ -336,6 +337,81 @@ internal static class OutsideOwnersShareCount
                     report.EmployeeTrustAmount is { } amount
                     && Math.Abs(amount - stated) <= TrustAmountTolerance * stated
                 )
+        );
+
+    // ---- A class of common stock the cover page leaves out ----------------------------------------------------------
+
+    // How far the counted classes may move between the sheet and the cover: of the count, and of what is left out.
+    private const decimal CountedClassTolerance = 0.03m;
+    private const decimal CountedClassToleranceInLeftOut = 0.25m;
+
+    // A class nearer to the count than this could be the one the cover page counts.
+    private const decimal OtherClassDistance = 0.25m;
+
+    // Where the average stands above the cover page, in shares left out, when it counts all of them.
+    private const decimal LowestLeftOutPosition = 0.75m;
+    private const decimal HighestLeftOutPosition = 1.25m;
+    private const decimal ClassAverageTolerance = 0.05m;
+
+    // A cover page may name one class of a company that has more, or state its count as if it were the only one. The
+    // sheet shows which class it is, and the average has to count the others as well before they are added.
+    private static ShareCountCorrection LeavesAClassOut(ShareReportHistory history, decimal count)
+    {
+        var report = history.Current;
+        var sheet = report.OutstandingByCommonClass();
+        if (sheet.Count < 2)
+            return null;
+        var cover = history.CoverOf(report);
+        // A single class the sheet does not know is the filer's name for its one count.
+        var namesNoClass = cover.Count == 1 && !sheet.ContainsKey(cover.Keys.Single());
+        var counted = namesNoClass
+            ? new Dictionary<string, decimal>
+            {
+                [sheet.MinBy(line => Math.Abs(line.Value - count)).Key] = count,
+            }
+            : cover;
+        var leftOut = sheet.Where(line => !counted.ContainsKey(line.Key)).ToList();
+        if (
+            leftOut.Count == 0
+            || !counted.Keys.All(sheet.ContainsKey)
+            || leftOut.Exists(line => report.CoverCountsNoneOf(line.Key))
+            || (
+                namesNoClass
+                && leftOut.Exists(line => Math.Abs(line.Value - count) < OtherClassDistance * count)
+            )
+        )
+            return null;
+        var shares = leftOut.Sum(line => line.Value);
+        var moved = counted.Sum(line => Math.Abs(sheet[line.Key] - line.Value));
+        if (
+            shares < SmallestShare * count
+            || moved > CountedClassTolerance * count
+            || moved > CountedClassToleranceInLeftOut * shares
+        )
+            return null;
+        var average = report.BasicAverage();
+        var averageCountsAll = average is { } total
+            ? (total - count) / shares is >= LowestLeftOutPosition and <= HighestLeftOutPosition
+            : EveryClassHasItsAverage(sheet, report.BasicAverageByClass());
+        return averageCountsAll
+            ? new ShareCountCorrection(
+                ShareCountCorrectionReason.ClassLeftOut,
+                count,
+                shares,
+                count + shares,
+                BasicAverage: average
+            )
+            : null;
+    }
+
+    private static bool EveryClassHasItsAverage(
+        IReadOnlyDictionary<string, decimal> sheet,
+        IReadOnlyDictionary<string, decimal> averages
+    ) =>
+        averages.Count == sheet.Count
+        && sheet.All(line =>
+            averages.TryGetValue(line.Key, out var average)
+            && Math.Abs(average - line.Value) <= ClassAverageTolerance * line.Value
         );
 
     private static decimal Total(IReadOnlyDictionary<string, decimal> cover) => cover.Values.Sum();

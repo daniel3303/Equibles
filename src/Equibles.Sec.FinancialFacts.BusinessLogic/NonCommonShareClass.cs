@@ -30,14 +30,20 @@ internal static class NonCommonShareClass
         "CommonUnitIssued",
     ];
 
+    // A charter authorizes shares of a stock. Warrants and rights stand among the classes too, but never have such a count.
+    internal static readonly string[] AuthorizedCounts =
+    [
+        "CommonStockSharesAuthorized",
+        "CommonUnitAuthorized",
+    ];
+
     private static readonly string[] CommonConcepts =
     [
         .. CommonCounts,
-        "CommonStockSharesAuthorized",
+        .. AuthorizedCounts,
         "CommonStockValue",
         "CommonStockParOrStatedValuePerShare",
         "CommonStockNoParValue",
-        "CommonUnitAuthorized",
         "LimitedPartnersCapitalAccountUnitsOutstanding",
         "LimitedPartnersCapitalAccountUnitsIssued",
     ];
@@ -153,6 +159,16 @@ internal static class NonCommonShareClass
                 )
             );
     }
+
+    /// <summary>
+    /// Whether the report itself proves the class to be common stock, which adding it to a count needs. A class can be
+    /// proven neither way.
+    /// </summary>
+    public static bool IsProvenCommon(string member, IEnumerable<ReportFigure> report) =>
+        CommonMembers.Contains(member, StringComparer.Ordinal)
+        || report.Any(figure =>
+            AuthorizedCounts.Contains(figure.Tag) && figure.Value > 0 && figure.Names(member)
+        );
 
     /// <summary>The figures that state <paramref name="count"/>: itself, or its thousands from half a million on.</summary>
     internal static IEnumerable<decimal> StatedAs(decimal count)

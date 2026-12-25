@@ -61,6 +61,7 @@ internal sealed class ReportShareFigures
         .. OwnShares,
         .. BasicAverages,
         .. TrustAmounts,
+        .. NonCommonShareClass.AuthorizedCounts,
     ];
 
     private readonly IReadOnlyCollection<ReportFigure> _figures;
@@ -102,6 +103,28 @@ internal sealed class ReportShareFigures
                 .Where(count => !notCommon.Contains(count.Key))
                 .ToDictionary(StringComparer.Ordinal);
     }
+
+    /// <summary>Whether the cover page names the class and counts none of it.</summary>
+    public bool CoverCountsNoneOf(string shareClass) =>
+        Stated([CoverCount])
+            .Any(figure =>
+                figure.PeriodEnd == CoverDate && figure.Value == 0 && ClassOf(figure) == shareClass
+            );
+
+    /// <summary>The outstanding shares of every class on the balance sheet that the report proves to be common stock.</summary>
+    public IReadOnlyDictionary<string, decimal> OutstandingByCommonClass()
+    {
+        var classes = ByClass([Outstanding], OutstandingShares);
+        // Beside two classes the plain member of common stock is their total.
+        if (classes.Count > 2)
+            classes.Remove(ShareClassTotal.CommonStockMember);
+        return classes
+            .Where(line => NonCommonShareClass.IsProvenCommon(line.Key, _figures))
+            .ToDictionary(StringComparer.Ordinal);
+    }
+
+    public IReadOnlyDictionary<string, decimal> BasicAverageByClass() =>
+        ByClass(BasicAverages, BasicAverage);
 
     public decimal? IssuedShares(string shareClass = AllClasses) => OnSheet([Issued], shareClass);
 
@@ -167,6 +190,16 @@ internal sealed class ReportShareFigures
         }
         return null;
     }
+
+    private Dictionary<string, decimal> ByClass(string[] tags, Func<string, decimal?> figureOf) =>
+        Stated(tags)
+            .Where(figure => figure.PeriodEnd == SheetDate)
+            .Select(ClassOf)
+            .Where(shareClass => shareClass is not (null or AllClasses))
+            .Distinct(StringComparer.Ordinal)
+            .Select(shareClass => (Class: shareClass, Shares: figureOf(shareClass)))
+            .Where(line => line.Shares > 0)
+            .ToDictionary(line => line.Class, line => line.Shares.Value, StringComparer.Ordinal);
 
     // The first of the concepts stated on the sheet's day, or null where it states two different figures.
     private decimal? OnSheet(string[] tags, string shareClass)
