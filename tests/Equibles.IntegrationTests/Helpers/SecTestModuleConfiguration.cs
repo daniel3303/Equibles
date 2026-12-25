@@ -40,6 +40,7 @@ public class SecTestModuleConfiguration : Equibles.Data.IModuleConfiguration
         builder.Entity<NCenServiceProvider>();
         builder.Entity<NportFiling>();
         builder.Entity<NportHolding>();
+        builder.Entity<NportDerivative>();
         builder.Entity<ProcessedNportFiling>();
         builder.Ignore<Chunk>();
         builder.Ignore<Embedding>();
