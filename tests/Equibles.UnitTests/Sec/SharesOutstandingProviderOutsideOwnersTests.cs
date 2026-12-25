@@ -1,6 +1,7 @@
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data;
+using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
 using Equibles.Sec.Data.Models;
@@ -70,7 +71,8 @@ public class SharesOutstandingProviderOutsideOwnersTests
         var stock = Seed(db, Annual, Quarterly);
         var reader = new SharesOutstandingAsOfReader(
             new FinancialFactRepository(db),
-            new FinancialConceptRepository(db)
+            new FinancialConceptRepository(db),
+            new StockSplitRepository(db)
         );
 
         (await reader.Read(new DateOnly(2026, 12, 31)))[stock.Id].Shares.Should().Be(25_955_564);
@@ -139,12 +141,114 @@ public class SharesOutstandingProviderOutsideOwnersTests
 
         var counts = await new SharesOutstandingAsOfReader(
             new FinancialFactRepository(db),
-            new FinancialConceptRepository(db)
+            new FinancialConceptRepository(db),
+            new StockSplitRepository(db)
         ).Read(new DateOnly(2026, 12, 31));
 
         counts[stock.Id]
             .Should()
             .Be(new SharesOutstandingAsOf(98_464_807, new DateOnly(2026, 10, 30), true, false));
+    }
+
+    // The quarter after: the cover page still repeats the issued shares, and the report states no own shares.
+    private static readonly RecordedShareReport WithoutTheProof = TenQ("2027-02-08", "2026-12-31")
+        .Cover(31_020_000)
+        .Issued(31_015_000);
+
+    [Fact]
+    public async Task GetCurrentSharesEvidence_NextReportProvesNothing_StatesNoCountAndSaysWhy()
+    {
+        await using var db = NewDb();
+        var stock = Seed(db, WithoutTheProof, Annual, Quarterly);
+        var provider = Provider(db);
+
+        (await provider.GetCurrentSharesEvidence(stock))
+            .Should()
+            .Be(
+                new CurrentSharesOutstanding(
+                    0,
+                    new DateOnly(2027, 2, 3),
+                    new DateOnly(2027, 2, 8),
+                    SharesOutstandingSourceKind.PeriodicCover
+                )
+                {
+                    AccessionNumber = "2027-02-08",
+                    Unproven = new(
+                        ShareCountCorrectionReason.OwnShares,
+                        CoverShares: 31_020_000,
+                        MovedShares: 5_056_771,
+                        ProvenAsOf: new DateOnly(2026, 11, 25)
+                    ),
+                }
+            );
+        (await provider.GetCurrentSharesOutstanding(stock)).Should().BeNull();
+        (await provider.GetCorroboratedSharesOutstanding(stock)).Should().BeNull();
+        (await provider.GetSharesEvidenceBeforeNewestReport(stock)).Shares.Should().Be(25_955_564);
+    }
+
+    [Fact]
+    public async Task Read_AsOfADayWithoutAProof_LeavesTheCompanyOutUntilTheCountIsKnownAgain()
+    {
+        await using var db = NewDb();
+        var stock = Seed(
+            db,
+            TenQ("2027-05-10", "2027-03-31").Cover(26_000_000),
+            WithoutTheProof,
+            Annual,
+            Quarterly
+        );
+        var reader = new SharesOutstandingAsOfReader(
+            new FinancialFactRepository(db),
+            new FinancialConceptRepository(db),
+            new StockSplitRepository(db)
+        );
+
+        (await reader.Read(new DateOnly(2026, 12, 31)))[stock.Id].Shares.Should().Be(25_955_564);
+        (await reader.Read(new DateOnly(2027, 3, 31))).Should().NotContainKey(stock.Id);
+        (await reader.Read(new DateOnly(2027, 6, 30)))[stock.Id].Shares.Should().Be(26_000_000);
+    }
+
+    // A forward split of three for two lies between the last proof and the cover page.
+    [Fact]
+    public async Task GetCurrentSharesEvidence_SplitSinceTheProof_ReadsTheRecordedSplit()
+    {
+        await using var db = NewDb();
+        var stock = Seed(db, TenQ("2027-02-08", "2026-12-31").Cover(46_520_000), Annual, Quarterly);
+        db.Add(
+            new StockSplit
+            {
+                EquityIssuerId = stock.Id,
+                EffectiveDate = new DateOnly(2027, 1, 4),
+                Numerator = 3,
+                Denominator = 2,
+            }
+        );
+        db.SaveChanges();
+
+        (await Provider(db).GetCurrentSharesEvidence(stock))
+            .Unproven.MovedShares.Should()
+            .Be(7_585_156.5m);
+    }
+
+    [Fact]
+    public async Task ReadOwnershipInputsVersion_AnEarlierReportComesToProveTheCount_Changes()
+    {
+        await using var db = NewDb();
+        var stock = Seed(
+            db,
+            WithoutTheProof,
+            TenK("2026-11-30", "2026-09-30").Cover(31_012_335),
+            Quarterly
+        );
+        var before = await Provider(db).ReadOwnershipInputsVersion(stock, default);
+        Seed(
+            db,
+            stock,
+            TenK("2026-11-30", "2026-09-30").Issued(30_968_909).Own(5_056_771).Average(25_892_000)
+        );
+
+        (await Provider(db).ReadOwnershipInputsVersion(stock, default)).Should().NotBe(before);
+        (await Provider(db).GetCurrentSharesEvidence(stock)).Unproven.Should().NotBeNull();
     }
 
     // The ownership page keeps its count while the version stands, so the proof has to change it.

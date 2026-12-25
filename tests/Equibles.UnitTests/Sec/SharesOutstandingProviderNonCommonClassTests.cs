@@ -363,7 +363,8 @@ public class SharesOutstandingProviderNonCommonClassTests
         await db.SaveChangesAsync();
         var reader = new SharesOutstandingAsOfReader(
             new FinancialFactRepository(db),
-            new FinancialConceptRepository(db)
+            new FinancialConceptRepository(db),
+            new StockSplitRepository(db)
         );
 
         (await reader.Read(new DateOnly(2026, 12, 31)))[stock.Id].Shares.Should().Be(expected);

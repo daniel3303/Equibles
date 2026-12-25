@@ -1668,6 +1668,35 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task Read_AnUnprovenShareCountGivesNoPercentAndSaysWhy()
+    {
+        var shares = Substitute.For<ISharesOutstandingProvider>();
+        shares
+            .GetCurrentSharesOutstanding(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns((long?)null);
+        shares
+            .GetCurrentSharesEvidence(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new CurrentSharesOutstanding(
+                    0,
+                    Today,
+                    Today,
+                    SharesOutstandingSourceKind.PeriodicCover
+                )
+                {
+                    Unproven = new(ShareCountCorrectionReason.OwnShares, 1_200, 200, Today),
+                }
+            );
+
+        var read = await Reader(shareProvider: shares).Read(_nvda, "NVDA", complete: true);
+
+        read.Summary.SharesOutstanding.Should().BeNull();
+        read.Summary.PercentUnavailableReason.Should()
+            .Be("the issuer's latest report does not state a reliable count of its common shares");
+        read.Rows.Should().OnlyContain(row => row.PercentOutstanding == null);
+    }
+
+    [Fact]
     public async Task Read_AForeignPrivateIssuerHasNoSharesOutstandingOrRemaining()
     {
         var read = await Reader(foreignPrivateIssuer: true).Read(_nvda, "NVDA", complete: true);

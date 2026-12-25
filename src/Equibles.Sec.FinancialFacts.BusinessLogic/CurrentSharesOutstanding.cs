@@ -27,4 +27,12 @@ public sealed record CurrentSharesOutstanding(
     /// leaves out of, the common stock of outside owners, on the split basis of <see cref="AsOf"/>.
     /// </summary>
     public ShareCountCorrection Correction { get; init; }
+
+    /// <summary>
+    /// Set when no count is known: the cover page very probably still counts the wrong shares, and its report does not
+    /// prove the right count. <see cref="Shares"/> is 0 then. A reader shows no count and falls back on no other source,
+    /// which would state the same cover page; a writer clears the stored count and the market cap made with it. Its
+    /// figures are on the split basis of <see cref="AsOf"/>.
+    /// </summary>
+    public UnprovenShareCount Unproven { get; init; }
 }

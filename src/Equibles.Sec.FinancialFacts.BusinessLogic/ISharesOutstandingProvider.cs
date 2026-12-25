@@ -45,7 +45,8 @@ public interface ISharesOutstandingProvider
     /// balance-sheet count — in which case EDGAR abstains and the caller's fallback source (the
     /// price feed's listed-security count) stands.
     /// A cover-page count its own report proves not to be the common stock of outside owners is corrected
-    /// (<see cref="ShareCountCorrectionReason"/>).
+    /// (<see cref="ShareCountCorrectionReason"/>). Null as well while a count is unproven after such a correction
+    /// (<see cref="CurrentSharesOutstanding.Unproven"/>): no other source's count stands in for it then.
     /// A 10-Q or 10-K for a later period whose cover states no usable count replaces an older cover
     /// count with its own balance-sheet count, dated the day of that balance sheet, when it counts
     /// the same shares.
@@ -65,7 +66,8 @@ public interface ISharesOutstandingProvider
     /// basic common share count, or balance-sheet count). When a post-closing 13D/13G count or a newer
     /// report's balance sheet supersedes an earlier periodic count,
     /// <see cref="CurrentSharesOutstanding.SupersededPeriodicShares"/> carries the split-adjusted
-    /// periodic count it replaced.
+    /// periodic count it replaced. Where no count is known because the cover page's is unproven, the evidence says so
+    /// (<see cref="CurrentSharesOutstanding.Unproven"/>) and states no shares.
     /// </summary>
     Task<CurrentSharesOutstanding> GetCurrentSharesEvidence(
         EquityIssuer stock,
@@ -80,6 +82,15 @@ public interface ISharesOutstandingProvider
     Task<CurrentSharesOutstanding> GetNewlyCorrectedShares(
         EquityIssuer stock,
         long storedShares,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// What <see cref="GetCurrentSharesEvidence"/> answered on the day before the report behind the current count was
+    /// filed. Null when nothing was on record then.
+    /// </summary>
+    Task<CurrentSharesOutstanding> GetSharesEvidenceBeforeNewestReport(
+        EquityIssuer stock,
         CancellationToken cancellationToken = default
     );
 

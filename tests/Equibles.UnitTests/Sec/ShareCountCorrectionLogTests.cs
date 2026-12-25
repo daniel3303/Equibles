@@ -53,10 +53,69 @@ public class ShareCountCorrectionLogTests
             sharesAfter
         );
 
+        Lines(logger).Should().HaveCount(lines);
+    }
+
+    [Theory]
+    [InlineData(Corrected, 0, true, false, "is unproven since filing 27-1")] // it begins
+    [InlineData(0, 0, true, true, null)] // it lasts
+    [InlineData(0, Corrected, false, true, "is known again by filing 27-1")] // it ends
+    [InlineData(0, Corrected, false, false, null)] // a first count
+    [InlineData(Cover, 0, false, false, null)] // cleared for another reason
+    public async Task LogNewCorrection_LeavesALineWhenACountBecomesUnprovenAndWhenThatEnds(
+        long sharesBefore,
+        long sharesAfter,
+        bool isUnproven,
+        bool wasUnproven,
+        string line
+    )
+    {
+        var unproven = new CurrentSharesOutstanding(
+            0,
+            new DateOnly(2027, 2, 3),
+            new DateOnly(2027, 2, 8),
+            SharesOutstandingSourceKind.PeriodicCover
+        )
+        {
+            AccessionNumber = "27-1",
+            Unproven = new(
+                ShareCountCorrectionReason.OwnShares,
+                CoverShares: Cover,
+                MovedShares: Cover - Corrected,
+                ProvenAsOf: new DateOnly(2026, 11, 25)
+            ),
+        };
+        var known = unproven with { Shares = Corrected, Unproven = null };
+        var provider = Substitute.For<ISharesOutstandingProvider>();
+        provider
+            .GetCurrentSharesEvidence(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns(isUnproven ? unproven : known);
+        provider
+            .GetSharesEvidenceBeforeNewestReport(
+                Arg.Any<EquityIssuer>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(wasUnproven ? unproven : known);
+        var logger = Substitute.For<ILogger>();
+
+        await provider.LogNewCorrection(
+            logger,
+            EquityIssuerSeed.Create(Ticker: "ESE"),
+            sharesBefore,
+            sharesAfter
+        );
+
+        if (line == null)
+            Lines(logger).Should().BeEmpty();
+        else
+            Lines(logger).Should().ContainSingle().Which.Should().Contain(line);
+    }
+
+    private static List<string> Lines(ILogger logger) =>
         logger
             .ReceivedCalls()
-            .Count(call => call.GetArguments() is [LogLevel.Warning, ..])
-            .Should()
-            .Be(lines);
-    }
+            .Select(call => call.GetArguments())
+            .Where(call => call is [LogLevel.Warning, ..])
+            .Select(call => call[2].ToString())
+            .ToList();
 }

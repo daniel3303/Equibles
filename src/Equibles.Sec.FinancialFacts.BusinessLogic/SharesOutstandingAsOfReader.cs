@@ -1,4 +1,5 @@
 using Equibles.Core.AutoWiring;
+using Equibles.CorporateActions.Repositories;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Statements;
@@ -40,17 +41,23 @@ public class SharesOutstandingAsOfReader
 
     private readonly FinancialFactRepository _financialFactRepository;
     private readonly FinancialConceptRepository _financialConceptRepository;
+    private readonly StockSplitRepository _stockSplitRepository;
 
     public SharesOutstandingAsOfReader(
         FinancialFactRepository financialFactRepository,
-        FinancialConceptRepository financialConceptRepository
+        FinancialConceptRepository financialConceptRepository,
+        StockSplitRepository stockSplitRepository
     )
     {
         _financialFactRepository = financialFactRepository;
         _financialConceptRepository = financialConceptRepository;
+        _stockSplitRepository = stockSplitRepository;
     }
 
-    /// <summary>Each issuer's count as of <paramref name="asOf"/>; an issuer with none is absent.</summary>
+    /// <summary>
+    /// Each issuer's count as of <paramref name="asOf"/>; an issuer with none is absent, and so is one whose count is
+    /// unproven that day (<see cref="UnprovenShareCount"/>).
+    /// </summary>
     public async Task<Dictionary<Guid, SharesOutstandingAsOf>> Read(
         DateOnly asOf,
         CancellationToken cancellationToken = default
@@ -147,12 +154,18 @@ public class SharesOutstandingAsOfReader
                 counts[issuer.Key] = count;
                 covers.Add(new(report, count.AsOf, count.Shares));
             }
-        var corrections = await new OutsideOwnersShareCountReader(
+        var findings = await new OutsideOwnersShareCountReader(
             _financialFactRepository,
-            _financialConceptRepository
+            _financialConceptRepository,
+            _stockSplitRepository
         ).Read(covers, cancellationToken);
-        foreach (var (cover, correction) in corrections)
+        foreach (var (cover, finding) in findings)
         {
+            if (finding.Correction is not { } correction)
+            {
+                counts.Remove(cover.Report.IssuerId);
+                continue;
+            }
             var count = counts[cover.Report.IssuerId];
             counts[cover.Report.IssuerId] = count with
             {

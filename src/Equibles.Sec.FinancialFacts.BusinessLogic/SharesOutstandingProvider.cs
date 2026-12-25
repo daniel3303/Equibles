@@ -149,6 +149,9 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
     {
         public ShareCountCorrection Correction { get; init; }
 
+        // Set where Shares, the cover page's count, is not to be shown.
+        public UnprovenShareCount Unproven { get; init; }
+
         // The share classes the count sums; none when the filing states the total itself.
         public IReadOnlyCollection<string> Classes { get; init; } = [];
     }
@@ -173,19 +176,16 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
             version = Convert.ToHexString(
                 SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { version, leftOut }))
             );
-        // So does the correction of a cover page.
-        var corrections = await new OutsideOwnersShareCountReader(
-            _financialFactRepository,
-            _financialConceptRepository
-        ).Read(newest, cancellationToken);
-        if (corrections.Count > 0)
+        // So do the correction of a cover page and the proof it no longer counts for.
+        var findings = await OutsideOwners().Read(newest, cancellationToken);
+        if (findings.Count > 0)
             version = Convert.ToHexString(
                 SHA256.HashData(
                     JsonSerializer.SerializeToUtf8Bytes(
                         new
                         {
                             version,
-                            corrected = corrections
+                            findings = findings
                                 .OrderBy(entry => entry.Key.AsOf)
                                 .ThenBy(entry => entry.Key.Report.FiledDate)
                                 .Select(entry => entry.Value),
@@ -460,7 +460,10 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
     public async Task<long?> GetCurrentSharesOutstanding(
         EquityIssuer stock,
         CancellationToken cancellationToken = default
-    ) => (await GetCurrentSharesEvidence(stock, cancellationToken))?.Shares;
+    ) =>
+        await GetCurrentSharesEvidence(stock, cancellationToken) is { Unproven: null } evidence
+            ? evidence.Shares
+            : null;
 
     public async Task<CurrentSharesOutstanding> GetCurrentSharesEvidence(
         EquityIssuer stock,
@@ -478,6 +481,17 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
             _currentEvidenceByStock[cacheKey] = null;
             return null;
         }
+        if (fact.Unproven != null)
+            return _currentEvidenceByStock[cacheKey] = new CurrentSharesOutstanding(
+                0,
+                fact.AsOf,
+                fact.Filed,
+                fact.Source
+            )
+            {
+                AccessionNumber = fact.AccessionNumber,
+                Unproven = fact.Unproven,
+            };
         var splits = await LoadEffectiveSplits(stock, today, cancellationToken);
         var restated = RestateWithSplits(fact, splits);
         long? supersededRestated =
@@ -509,7 +523,21 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         if (current?.Correction == null)
             return null;
         // What this provider answered before the report came in tells how the stored count was made.
-        var before = await new SharesOutstandingProvider(
+        var before = await GetSharesEvidenceBeforeNewestReport(stock, cancellationToken);
+        return
+            before?.Correction?.Reason == current.Correction.Reason && before.Shares == storedShares
+            ? null
+            : current;
+    }
+
+    public async Task<CurrentSharesOutstanding> GetSharesEvidenceBeforeNewestReport(
+        EquityIssuer stock,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (await GetCurrentSharesEvidence(stock, cancellationToken) is not { } current)
+            return null;
+        return await new SharesOutstandingProvider(
             _financialFactRepository.KnownOn(current.Filed.AddDays(-1)),
             _financialConceptRepository,
             _stockSplitRepository,
@@ -518,10 +546,6 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
             _documentRepository,
             _equityIssuerRepository
         ).GetCurrentSharesEvidence(stock, cancellationToken);
-        return
-            before?.Correction?.Reason == current.Correction.Reason && before.Shares == storedShares
-            ? null
-            : current;
     }
 
     public async Task<Dictionary<Guid, CurrentSharesOutstanding>> GetPostClosingShareCounts(
@@ -622,7 +646,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
     )
     {
         var fact = await ResolveCurrentSharesFact(stock, cancellationToken);
-        if (fact == null)
+        if (fact is not { Unproven: null })
             return null;
 
         // Two statements are needed. A newer report's balance-sheet count was checked against the count it
@@ -854,6 +878,9 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                     };
         }
 
+        // A holder's filing quotes the company's count, so it repeats the cover page that no proof covers.
+        if (periodicFact?.Unproven != null)
+            return periodicFact;
         var postClosing = await TryResolvePostClosingBeneficialOwnership(
             stock,
             periodicFact,
@@ -862,6 +889,9 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         );
         return postClosing ?? periodicFact;
     }
+
+    private OutsideOwnersShareCountReader OutsideOwners() =>
+        new(_financialFactRepository, _financialConceptRepository, _stockSplitRepository);
 
     // The cover page's count without the shares its report proves outside owners do not hold.
     private async Task<SharesFact> HeldByOutsideOwners(
@@ -875,17 +905,17 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
             cover.AsOf,
             cover.Shares
         );
-        var corrections = await new OutsideOwnersShareCountReader(
-            _financialFactRepository,
-            _financialConceptRepository
-        ).Read([count], cancellationToken);
-        return corrections.TryGetValue(count, out var correction)
-            ? cover with
+        var findings = await OutsideOwners().Read([count], cancellationToken);
+        return findings.GetValueOrDefault(count) switch
+        {
+            { Correction: { } correction } => cover with
             {
                 Shares = (long)correction.Shares,
                 Correction = correction,
-            }
-            : cover;
+            },
+            { Unproven: { } unproven } => cover with { Unproven = unproven },
+            _ => cover,
+        };
     }
 
     // The balance-sheet count of a 10-Q/10-K for a later period than the latest usable cover-page count, or null

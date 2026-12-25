@@ -1,4 +1,8 @@
+using Equibles.CommonStocks.Data.Helpers;
+using Equibles.CorporateActions.Data.Models;
+using Equibles.CorporateActions.Repositories;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
@@ -8,17 +12,16 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 
 /// <summary>
 /// Reads which cover-page counts their own reports prove not to be the common stock of outside owners
-/// (<see cref="OutsideOwnersShareCount"/>). One statement answers up to <see cref="IssuerBatchSize"/> issuers.
+/// (<see cref="OutsideOwnersShareCount"/>), and which stay unproven after such a proof (<see cref="CoverPageTrail"/>).
+/// One statement answers up to <see cref="IssuerBatchSize"/> issuers.
 /// </summary>
 public sealed class OutsideOwnersShareCountReader(
     FinancialFactRepository facts,
-    FinancialConceptRepository concepts
+    FinancialConceptRepository concepts,
+    StockSplitRepository stockSplits
 )
 {
     private const int IssuerBatchSize = 100;
-
-    // The two years in which an earlier cover page still tells how a company counts, and the quarter before a cover.
-    private const int HistoryDays = 860;
 
     private static readonly DocumentType[] Forms =
     [
@@ -28,18 +31,23 @@ public sealed class OutsideOwnersShareCountReader(
         DocumentType.TenQa,
     ];
 
-    /// <summary>The corrections among <paramref name="counts"/>; a count that stands is absent.</summary>
-    public async Task<IReadOnlyDictionary<CoverCount, ShareCountCorrection>> Read(
+    /// <summary>
+    /// The corrected and the unproven counts among <paramref name="counts"/>; a count that stands is absent.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<CoverCount, ShareCountFinding>> Read(
         IEnumerable<CoverCount> counts,
         CancellationToken cancellationToken = default
     )
     {
-        var corrections = new Dictionary<CoverCount, ShareCountCorrection>();
+        var findings = new Dictionary<CoverCount, ShareCountFinding>();
         var issuers = counts
             .Where(count => count.Shares > 0 && Forms.Contains(count.Report.Form))
             .Distinct()
             .GroupBy(count => count.Report.IssuerId)
-            .OrderBy(issuer => issuer.Key);
+            // A statement reads back from its oldest count, so counts of one age share it: a count from last year would
+            // make it read a year more of ninety-nine companies with a current one.
+            .OrderBy(issuer => issuer.Min(count => count.AsOf))
+            .ThenBy(issuer => issuer.Key);
         foreach (var batch in issuers.Chunk(IssuerBatchSize))
         {
             var reports = await ReadReports(
@@ -51,20 +59,57 @@ public sealed class OutsideOwnersShareCountReader(
                 .Where(count => reports[count.Report.IssuerId].Any(r => r.Report == count.Report))
                 .ToList();
             var notCommon = await ReadNotCommon(stated, reports, cancellationToken);
-            foreach (var count in stated)
-                if (
-                    ShareReportHistory.Of(
-                        count.Report,
+            var trails = stated.ConvertAll(count =>
+                (
+                    Count: count,
+                    Trail: CoverPageTrail.Of(
+                        count,
                         reports[count.Report.IssuerId],
                         notCommon.In(count.Report)
                     )
-                        is { } history
-                    && history.Current.CoverDate == count.AsOf
-                    && OutsideOwnersShareCount.Of(history, count.Shares) is { } correction
                 )
-                    corrections.Add(count, correction);
+            );
+            var splits = await ReadSplits(
+                trails
+                    .Where(line => line.Trail.ReachesBackToAProof)
+                    .Select(line => line.Count.Report.IssuerId)
+                    .Distinct()
+                    .ToList(),
+                cancellationToken
+            );
+            foreach (var (count, trail) in trails)
+                if (trail.Finding(splits[count.Report.IssuerId]) is { } finding)
+                    findings.Add(count, finding);
         }
-        return corrections;
+        return findings;
+    }
+
+    // The same events the current count is restated with: those of the main line that moved the share count.
+    private async Task<ILookup<Guid, StockSplit>> ReadSplits(
+        List<Guid> issuerIds,
+        CancellationToken cancellationToken
+    )
+    {
+        if (issuerIds.Count == 0)
+            return Enumerable.Empty<StockSplit>().ToLookup(split => split.EquityIssuerId);
+        var rows = await stockSplits
+            .GetAll()
+            .AsNoTracking()
+            .Where(split => issuerIds.Contains(split.EquityIssuerId))
+            .Select(split => new
+            {
+                Split = split,
+                MainTicker = split.Issuer.Presentation == null
+                    ? null
+                    : UsEquityDirectory.MainLine(split.Issuer).Ticker,
+            })
+            .ToListAsync(cancellationToken);
+        return rows.Where(row =>
+                row.Split.PriceSeriesTicker == null || row.Split.PriceSeriesTicker == row.MainTicker
+            )
+            .Select(row => row.Split)
+            .Where(split => !FactSplitScope.Refutes(FactSplitKind.ObservedShareCount, split))
+            .ToLookup(split => split.EquityIssuerId);
     }
 
     private async Task<ILookup<Guid, ReportShareFigures>> ReadReports(
@@ -73,7 +118,7 @@ public sealed class OutsideOwnersShareCountReader(
     )
     {
         var issuerIds = counts.Select(count => count.Report.IssuerId).Distinct().ToList();
-        var oldest = counts.Min(count => count.AsOf).AddDays(-HistoryDays);
+        var oldest = counts.Min(count => count.AsOf).AddDays(-CoverPageTrail.HistoryDays);
         var newest = counts.Max(count => count.Report.FiledDate);
         var keys = await concepts.Resolve(
             [FactTaxonomy.Dei, FactTaxonomy.UsGaap],

@@ -134,14 +134,19 @@ public class FinancialFactsImportServiceForeignIssuerSharesTests : IAsyncLifetim
         );
     }
 
-    private async Task<EquityIssuer> Seed(long sharesOutstanding, string ticker)
+    private async Task<EquityIssuer> Seed(
+        long sharesOutstanding,
+        string ticker,
+        double marketCap = 0
+    )
     {
         EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
             Id: Guid.NewGuid(),
             Ticker: ticker,
             Name: ticker,
             Cik: "0000320193",
-            SharesOutStanding: sharesOutstanding
+            SharesOutStanding: sharesOutstanding,
+            MarketCapitalization: marketCap
         );
         await using var seed = _fixture.CreateDbContext();
         seed.Set<EquityIssuer>().Add(stock);
@@ -195,6 +200,41 @@ public class FinancialFactsImportServiceForeignIssuerSharesTests : IAsyncLifetim
         await BuildService(sharesProvider).Import(stock, CancellationToken.None);
 
         (await StoredShares(stock.Id)).Should().Be(14_687_356_000L);
+    }
+
+    [Fact]
+    public async Task Import_CountBecomesUnproven_ClearsTheStoredCountWithItsMarketCap()
+    {
+        EquityIssuer stock = await Seed(25_955_564, "ESE", marketCap: 5_000_000_000);
+        var sharesProvider = Substitute.For<ISharesOutstandingProvider>();
+        sharesProvider
+            .GetCurrentSharesOutstanding(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns((long?)null);
+        sharesProvider
+            .GetCurrentSharesEvidence(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new CurrentSharesOutstanding(
+                    0,
+                    new DateOnly(2027, 2, 3),
+                    new DateOnly(2027, 2, 8),
+                    SharesOutstandingSourceKind.PeriodicCover
+                )
+                {
+                    Unproven = new(
+                        ShareCountCorrectionReason.OwnShares,
+                        CoverShares: 31_020_000,
+                        MovedShares: 5_056_771,
+                        ProvenAsOf: new DateOnly(2026, 11, 25)
+                    ),
+                }
+            );
+
+        await BuildService(sharesProvider).Import(stock, CancellationToken.None);
+
+        await using var verify = _fixture.CreateDbContext();
+        var stored = await verify.Set<EquityIssuer>().FirstAsync(s => s.Id == stock.Id);
+        stored.Presentation.Listing.Security.SharesOutstanding.Should().Be(0);
+        stored.Presentation.Listing.Security.MarketCapitalization.Should().Be(0);
     }
 
     [Fact]
