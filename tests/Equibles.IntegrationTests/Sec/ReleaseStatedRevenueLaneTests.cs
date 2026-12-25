@@ -37,6 +37,15 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
         Balance = ConceptBalance.Credit,
     };
 
+    private readonly FinancialConcept _sales = new()
+    {
+        Id = Guid.NewGuid(),
+        Taxonomy = FactTaxonomy.UsGaap,
+        Tag = "SalesRevenueNet",
+        Label = "Net sales",
+        Balance = ConceptBalance.Credit,
+    };
+
     public ReleaseStatedRevenueLaneTests(ParadeDbFixture fixture)
         : base(fixture) { }
 
@@ -90,6 +99,64 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
                     DocumentId = (Guid?)null,
                 }
             );
+    }
+
+    // The 2025 report goes back to the first figure, so both tools work the quarter out without the option.
+    [Theory]
+    [InlineData(318_660, 228_465, "$90,195,000", true)]
+    [InlineData(56_454, 40_086, "$16,368,000", false)]
+    public async Task AQuarterShownAtTheSameFigureWithoutTheOption_IsOnlyLabelledUnlessTheReleaseContradictsIt(
+        int year,
+        int threeQuarters,
+        string quarter,
+        bool staysOnceLookedUp
+    )
+    {
+        var stock = await SeedRestatedYear(year, threeQuarters);
+        AddYear(stock, 2023, year, new(2026, 3, 13));
+        AddYear(stock, 2025, year, new(2026, 3, 13));
+        await SeedRelease(stock, YearEndReleases.XponentialRevenue);
+        (await Facts(false).GetFinancialFact("XPOF", "revenue"))
+            .Should()
+            .Contain($"{quarter} (derived)");
+        (await Statement(false)).Should().Contain($"{quarter} | USD | Derived quarter |");
+
+        (await Facts(true).GetFinancialFact("XPOF", "revenue"))
+            .Should()
+            .Contain($"{quarter} (derived, as first filed)");
+        (await Statement(true)).Should().Contain($"{quarter} | USD | Derived quarter (as first");
+
+        (await LookUp(stock)).Should().Be(1);
+
+        (await Facts(true).GetFinancialFact("XPOF", "revenue"))
+            .Contains(quarter)
+            .Should()
+            .Be(staysOnceLookedUp);
+        (await Statement(true)).Contains(quarter).Should().Be(staysOnceLookedUp);
+    }
+
+    // Omnicell's fiscal 2016: its first revenue tag is restated and its second one, which the statement falls
+    // back on, still states the year as first filed.
+    [Theory]
+    [InlineData(228_465, true)]
+    [InlineData(228_565, false)]
+    public async Task GetFinancialStatement_AnotherTagStatesTheYearAsFirstFiled_KeepsOnlyItsFigure(
+        int otherTagsThreeQuarters,
+        bool stays
+    )
+    {
+        var stock = await SeedRestatedYear(318_660, 228_465);
+        AddQuarters(stock, otherTagsThreeQuarters, _sales);
+        AddYear(stock, 2023, 318_660, new(2024, 3, 4), _sales);
+        await DbContext.SaveChangesAsync();
+        (await Statement(false))
+            .Should()
+            .Contain($"${318_660 - otherTagsThreeQuarters:N0},000 | USD | Derived quarter |");
+
+        var statement = await Statement(true);
+
+        statement.Contains("$90,195,000 | USD | Derived quarter (as first").Should().Be(stays);
+        statement.Contains("| Revenue |").Should().Be(stays);
     }
 
     [Fact]
@@ -230,31 +297,7 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
             Cik: "0001802156"
         );
         DbContext.Set<EquityIssuer>().Add(stock);
-        var each = threeQuarters / 3;
-        AddFact(
-            stock,
-            new(2023, 1, 1),
-            new(2023, 3, 31),
-            each,
-            SecFiscalPeriod.Q1,
-            new(2023, 5, 5)
-        );
-        AddFact(
-            stock,
-            new(2023, 4, 1),
-            new(2023, 6, 30),
-            each,
-            SecFiscalPeriod.Q2,
-            new(2023, 8, 4)
-        );
-        AddFact(
-            stock,
-            new(2023, 7, 1),
-            new(2023, 9, 30),
-            threeQuarters - 2 * each,
-            SecFiscalPeriod.Q3,
-            new(2023, 11, 3)
-        );
+        AddQuarters(stock, threeQuarters);
         AddYear(stock, 2023, year, new(2024, 3, 4));
         AddYear(stock, 2023, year - 1_000m, new(2025, 3, 14));
         AddYear(stock, 2024, year, new(2025, 3, 14));
@@ -262,14 +305,53 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
         return stock;
     }
 
-    private void AddYear(EquityIssuer stock, int year, decimal thousands, DateOnly filed) =>
+    private void AddQuarters(EquityIssuer stock, int threeQuarters, FinancialConcept concept = null)
+    {
+        var each = threeQuarters / 3;
+        AddFact(
+            stock,
+            new(2023, 1, 1),
+            new(2023, 3, 31),
+            each,
+            SecFiscalPeriod.Q1,
+            new(2023, 5, 5),
+            concept: concept
+        );
+        AddFact(
+            stock,
+            new(2023, 4, 1),
+            new(2023, 6, 30),
+            each,
+            SecFiscalPeriod.Q2,
+            new(2023, 8, 4),
+            concept: concept
+        );
+        AddFact(
+            stock,
+            new(2023, 7, 1),
+            new(2023, 9, 30),
+            threeQuarters - 2 * each,
+            SecFiscalPeriod.Q3,
+            new(2023, 11, 3),
+            concept: concept
+        );
+    }
+
+    private void AddYear(
+        EquityIssuer stock,
+        int year,
+        decimal thousands,
+        DateOnly filed,
+        FinancialConcept concept = null
+    ) =>
         AddFact(
             stock,
             new(year, 1, 1),
             new(year, 12, 31),
             thousands,
             SecFiscalPeriod.FullYear,
-            filed
+            filed,
+            concept: concept
         );
 
     private void AddFact(
@@ -279,7 +361,8 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
         decimal thousands,
         SecFiscalPeriod period,
         DateOnly filed,
-        int? fiscalYear = null
+        int? fiscalYear = null,
+        FinancialConcept concept = null
     ) =>
         DbContext
             .Set<FinancialFact>()
@@ -288,7 +371,7 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
                 {
                     Id = Guid.NewGuid(),
                     EquityIssuerId = stock.Id,
-                    FinancialConcept = _revenue,
+                    FinancialConcept = concept ?? _revenue,
                     Unit = "USD",
                     PeriodType = FactPeriodType.Duration,
                     PeriodStart = start,

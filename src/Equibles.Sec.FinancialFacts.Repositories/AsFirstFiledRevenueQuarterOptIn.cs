@@ -13,7 +13,9 @@ namespace Equibles.Sec.FinancialFacts.Repositories;
 /// (<see cref="FirstFiledReleaseChecks"/>), so the host also has to register
 /// <see cref="ReleaseStatedRevenueRepository"/> and run the release lane that fills it. A tool built without
 /// that repository shows no such quarter (<see cref="FirstFiledReleaseOutcome.NoReleaseStore"/>), and a year
-/// the lane has not reached yet shows none either (<see cref="FirstFiledReleaseOutcome.NotLookedUp"/>).
+/// the lane has not reached yet shows none either (<see cref="FirstFiledReleaseOutcome.NotLookedUp"/>). A quarter
+/// a reader shows at the same figure without the registration is only labelled: it stays unless a release
+/// contradicts it.
 /// </remarks>
 /// <param name="ShowsUnchecked">Whether a quarter whose release states no total revenue, or of which no release is stored, is shown and marked. Off, it stays blank.</param>
 public sealed record AsFirstFiledRevenueQuarterOptIn(bool ShowsUnchecked = false);

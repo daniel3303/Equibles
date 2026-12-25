@@ -68,6 +68,33 @@ public class FirstFiledReleaseChecksTests
         FirstFiledReleaseChecks.NoStore.Shows(Judged()).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(null, null, 30_420_000, true)]
+    [InlineData(null, null, 30_419_000, false)]
+    [InlineData("30420", "100437", 30_419_000, true)]
+    [InlineData("90200", "318700", 30_420_000, false)]
+    public void Shows_TheReaderShowsTheSameFigureAnyway_OnlyAContradictionTakesItAway(
+        string quarter,
+        string year,
+        int shownAnyway,
+        bool expected
+    )
+    {
+        var row = Version("2023-10-01", "2023-12-31", shownAnyway).Fact;
+        row.FiscalPeriod = SecFiscalPeriod.Q4;
+
+        new FirstFiledReleaseChecks([Stated(quarter, year)])
+            .Beside([row])
+            .Shows(Judged())
+            .Should()
+            .Be(expected);
+        FirstFiledReleaseChecks
+            .NoStore.Beside([row])
+            .Shows(Judged())
+            .Should()
+            .Be(shownAnyway == 30_420_000);
+    }
+
     // The matcher finds such a figure by the tag's own values: it can refuse the quarter and never confirm it.
     [Theory]
     [InlineData("2023-10-01", 30_420_000, FirstFiledReleaseOutcome.Unchecked)]

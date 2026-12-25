@@ -67,7 +67,9 @@ public static class FlowFactRows
             nonNegative,
             withQuarters,
             revenueTotals,
-            firstFiled
+            firstFiled?.Beside(
+                DerivedFourthQuarter.Append(picked, nonNegative, withQuarters, revenueTotals)
+            )
         );
         derived.UnionWith(withFourth.Where(f => !shown.Contains(f)));
         return withFourth;

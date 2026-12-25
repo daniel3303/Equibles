@@ -2,7 +2,8 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 
 /// <summary>
 /// What the company's own year-end release says of a fourth quarter read as first filed
-/// (<see cref="FirstFiledReleaseChecks"/>). Only <see cref="Agrees"/> shows the quarter by itself.
+/// (<see cref="FirstFiledReleaseChecks"/>). Only <see cref="Agrees"/> shows the quarter by itself; where the reader
+/// shows the same figure without the check, only <see cref="Disagrees"/> takes it away.
 /// </summary>
 public enum FirstFiledReleaseOutcome
 {

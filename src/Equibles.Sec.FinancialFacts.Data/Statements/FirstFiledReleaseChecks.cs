@@ -1,3 +1,4 @@
+using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 
 namespace Equibles.Sec.FinancialFacts.Data.Statements;
@@ -12,6 +13,7 @@ public sealed class FirstFiledReleaseChecks
     private readonly IReadOnlyCollection<ReleaseStatedRevenue> _stated;
     private readonly IReadOnlyCollection<ReleaseStatementFigure> _figures;
     private readonly bool _showsAll;
+    private readonly IReadOnlyCollection<FinancialFact> _shownOtherwise;
 
     /// <param name="stated">The issuer's looked-up years; null where the host stores none.</param>
     /// <param name="figures">Figures the issuer's releases state, each placed on a tag by that tag's own past values.</param>
@@ -21,19 +23,21 @@ public sealed class FirstFiledReleaseChecks
         IReadOnlyCollection<ReleaseStatementFigure> figures = null,
         bool showsUnchecked = false
     )
-        : this(stated, figures, showsUnchecked, showsAll: false) { }
+        : this(stated, figures, showsUnchecked, showsAll: false, shownOtherwise: []) { }
 
     private FirstFiledReleaseChecks(
         IReadOnlyCollection<ReleaseStatedRevenue> stated,
         IReadOnlyCollection<ReleaseStatementFigure> figures,
         bool showsUnchecked,
-        bool showsAll
+        bool showsAll,
+        IReadOnlyCollection<FinancialFact> shownOtherwise
     )
     {
         _stated = stated;
         _figures = figures ?? [];
         ShowsUnchecked = showsUnchecked;
         _showsAll = showsAll;
+        _shownOtherwise = shownOtherwise;
     }
 
     /// <summary>For a reader without a store of releases: every quarter stays blank.</summary>
@@ -41,17 +45,35 @@ public sealed class FirstFiledReleaseChecks
 
     /// <summary>Passes every quarter, to list the ones a release has to be looked up for. Never for a surface.</summary>
     public static FirstFiledReleaseChecks ToLookUp { get; } =
-        new(null, null, false, showsAll: true);
+        new(null, null, false, showsAll: true, shownOtherwise: []);
 
     public bool ShowsUnchecked { get; }
+
+    /// <summary>
+    /// The same checks for a reader that shows <paramref name="rows"/> without them. A quarter read as first
+    /// filed at the very figure of one of these is only labelled, so it stays unless a release contradicts it.
+    /// </summary>
+    public FirstFiledReleaseChecks Beside(IEnumerable<FinancialFact> rows) =>
+        new(
+            _stated,
+            _figures,
+            ShowsUnchecked,
+            _showsAll,
+            [.. rows.Where(row => row is { FiscalPeriod: SecFiscalPeriod.Q4 })]
+        );
 
     public bool Shows(FirstFiledYear<FiledFactVersion> year) =>
         _showsAll
         || Of(year) switch
         {
             FirstFiledReleaseOutcome.Agrees => true,
-            FirstFiledReleaseOutcome.Unchecked => ShowsUnchecked,
-            _ => false,
+            FirstFiledReleaseOutcome.Disagrees => false,
+            FirstFiledReleaseOutcome.Unchecked when ShowsUnchecked => true,
+            _ => _shownOtherwise.Any(row =>
+                row.PeriodEnd == year.Year.PeriodEnd
+                && row.Unit == year.Year.Fact.Unit
+                && row.Value == year.FourthQuarter
+            ),
         };
 
     /// <summary>The outcome for a quarter <see cref="FirstFiledFourthQuarter.Judge"/> reads as first filed.</summary>

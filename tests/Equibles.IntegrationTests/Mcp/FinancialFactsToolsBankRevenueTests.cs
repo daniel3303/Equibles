@@ -323,10 +323,17 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             .Contain($"| {shown} |");
     }
 
-    // Northern Trust's fiscal 2021: its year is tagged Revenues and its quarters contract revenue, so the series
-    // works out no fourth quarter and the statement keeps the sum its own components give.
-    [Fact]
-    public async Task GetFinancialStatement_ThePeriodIsNotInTheSeries_KeepsItsOwnComponents()
+    // Northern Trust's fiscal 2021: the year's own Revenues equals the bank sum, so the series keeps the bank's
+    // tags, and its quarters are contract revenue, a part. The statement keeps the sum its own components give,
+    // in a quarter the series shows as that part and in the fourth, which the series cannot work out.
+    [Theory]
+    [InlineData("Q1", "$1,583,400,000 | USD |", "$1,063,700,000")]
+    [InlineData("Q4", "$1,667,000,000 | USD | Derived quarter |", null)]
+    public async Task GetFinancialStatement_TheSeriesShowsNoBankSum_KeepsItsOwnComponents(
+        string period,
+        string shown,
+        string part
+    )
     {
         var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
             Id: Guid.NewGuid(),
@@ -395,10 +402,14 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
 
         var series = await FactsSut().GetFinancialFact("NTRS", "revenue");
         var statement = await StatementSut()
-            .GetFinancialStatement("NTRS", statement: "income", year: 2021, period: "Q4");
+            .GetFinancialStatement("NTRS", statement: "income", year: 2021, period: period);
 
-        series.Should().NotContain("| Q4 |");
-        statement.Should().Contain("| Revenue | $1,667,000,000 | USD | Derived quarter |");
+        var row = series.Split('\n').SingleOrDefault(line => line.Contains($"| 2021 | {period} |"));
+        if (part == null)
+            row.Should().BeNull();
+        else
+            row.Should().Contain(part);
+        statement.Should().Contain($"| Revenue | {shown}");
     }
 
     [Fact]
