@@ -142,6 +142,11 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
+      Include="../Equibles.UnitTests/TestAssets/Esef/aviva-2025-declared-dividend-excerpt.xhtml"
+      Link="TestAssets/Esef/aviva-2025-declared-dividend-excerpt.xhtml"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/TestAssets/Esef/ennogie-2025-annual-excerpt.xhtml"
       Link="TestAssets/Esef/ennogie-2025-annual-excerpt.xhtml"
       CopyToOutputDirectory="PreserveNewest"
