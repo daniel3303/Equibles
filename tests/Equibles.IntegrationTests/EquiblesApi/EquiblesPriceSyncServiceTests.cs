@@ -1514,6 +1514,24 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         (await Series(listing)).RetiredReadAt.Should().NotBeNull();
     }
 
+    [Fact]
+    public async Task Whole_market_skips_staged_markets_that_need_other_session_rules()
+    {
+        var clock = new Clock(WednesdayNoon);
+        var us = await SeedListing("AAA");
+        var saudi = await SeedVenueListing("1120", "XSAU", "SA", "SAR", 1m);
+        _api.Bars["AAA"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        _api.Venues["XSAU:1120"] = ("SA", "SAR");
+        _api.Bars["XSAU:1120"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+
+        await ImportWholeMarket(clock, countries: ["SA", "QA", "KW", "AE"]);
+
+        (await Stored(us)).Last().Date.Should().Be(Tuesday);
+        (await Stored(saudi)).Should().BeEmpty();
+        _api.Requested.Should().NotContain(request => request.StartsWith("bulk:SA:"));
+        _api.Requested.Should().NotContain("XSAU:1120");
+    }
+
     // A market the account does not serve is skipped for the cycle; the US and the other markets still sync.
     [Fact]
     public async Task A_market_the_account_does_not_serve_leaves_the_us_to_sync()

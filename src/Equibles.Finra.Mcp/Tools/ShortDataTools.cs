@@ -165,7 +165,7 @@ public class ShortDataTools
                     ? []
                     : ShareCountSplitScope.ForListedSeries(
                         splits,
-                        stock.Presentation.Listing.Ticker,
+                        UsEquityDirectory.MainLine(stock).Ticker,
                         listedTicker
                     );
 
@@ -328,7 +328,7 @@ public class ShortDataTools
                     );
                 splits = ShareCountSplitScope.ForListedSeries(
                     splits,
-                    stock.Presentation.Listing.Ticker,
+                    UsEquityDirectory.MainLine(stock).Ticker,
                     listedTicker
                 );
 
@@ -478,6 +478,7 @@ public class ShortDataTools
                 var query = _shortInterestRepository
                     .GetUsBySettlementDate(latestDate)
                     .Include(s => s.Listing.Security.Issuer.Presentation.Listing)
+                    .Include(s => s.Listing.Security.Issuer.Presentation.PreviousListing)
                     .Where(s => s.DaysToCover != null)
                     .Where(s => s.AverageDailyVolume != null && s.AverageDailyVolume > 0);
 
@@ -542,7 +543,7 @@ public class ShortDataTools
                         var listedTicker = row.ListedTicker;
                         var scoped = ShareCountSplitScope.ForListedSeries(
                             splitsByIssuer.For(row.Listing.Security.EquityIssuerId),
-                            row.Listing.Security.Issuer.Presentation.Listing.Ticker,
+                            UsEquityDirectory.MainLine(row.Listing.Security.Issuer).Ticker,
                             listedTicker
                         );
                         var factor = SplitAdjustment.ShareCountFactor(latestDate, scoped);
@@ -659,6 +660,7 @@ public class ShortDataTools
                 var query = _shortVolumeRepository
                     .GetByDate(tradingDay)
                     .Include(d => d.Listing.Security.Issuer.Presentation.Listing)
+                    .Include(d => d.Listing.Security.Issuer.Presentation.PreviousListing)
                     .Where(d => d.TotalVolume > 0);
 
                 var sortKey = string.IsNullOrWhiteSpace(sortBy) ? "shortVolume" : sortBy.Trim();
@@ -707,7 +709,7 @@ public class ShortDataTools
                         var listedTicker = row.ListedTicker;
                         var scoped = ShareCountSplitScope.ForListedSeries(
                             splitsByIssuer.For(row.Listing.Security.EquityIssuerId),
-                            row.Listing.Security.Issuer.Presentation.Listing.Ticker,
+                            UsEquityDirectory.MainLine(row.Listing.Security.Issuer).Ticker,
                             listedTicker
                         );
                         var factor = SplitAdjustment.ShareCountFactor(row.Date, scoped);
@@ -790,7 +792,7 @@ public class ShortDataTools
 
     private static string ListingCompany(EquityListing listing, string listedTicker) =>
         !listing.IsReferenceListed
-        && listing.Id == listing.Security.Issuer.Presentation?.EquityListingId
+        && listing.Id == UsEquityDirectory.MainLine(listing.Security.Issuer)?.Id
             ? listing.Security.Issuer.Name
             : "-";
 
@@ -1114,7 +1116,7 @@ public class ShortDataTools
         }
 
         if (index < 0)
-            return $"{stock.Presentation.Listing.Ticker} is not in the scored universe at settlement {settlementDate:yyyy-MM-dd} ({scores.Count} stocks scored) — it reported no FINRA short interest, has no usable share count, an implausible short-interest ratio, or a non-equity/trust listing. Use GetShortInterest for its raw series.";
+            return $"{UsEquityDirectory.MainLine(stock).Ticker} is not in the scored universe at settlement {settlementDate:yyyy-MM-dd} ({scores.Count} stocks scored) — it reported no FINRA short interest, has no usable share count, an implausible short-interest ratio, or a non-equity/trust listing. Use GetShortInterest for its raw series.";
 
         var score = scores[index];
         var sb = new System.Text.StringBuilder();

@@ -101,9 +101,11 @@ public class NportFilingProcessor : IssuerFeedFilingProcessor<NportFiling, Nport
         };
 
         // invstOrSecs is a child of formData, a sibling of fundInfo — not nested inside fundInfo.
+        var position = 0;
         foreach (var investment in Els(El(formData, "invstOrSecs"), "invstOrSec"))
         {
-            var holding = ParseHolding(investment);
+            position++;
+            var holding = ParseHolding(investment, position);
             if (holding != null)
                 entity.Holdings.Add(holding);
         }
@@ -115,7 +117,7 @@ public class NportFilingProcessor : IssuerFeedFilingProcessor<NportFiling, Nport
 
     // Returns null when the line has neither a name nor a value — NPORT pads some sections with
     // empty placeholder entries.
-    private static NportHolding ParseHolding(XElement element)
+    private static NportHolding ParseHolding(XElement element, int position)
     {
         var name = Clean(Val(element, "name"));
         var valueUsd = ParseDecimal(Val(element, "valUSD"));
@@ -144,6 +146,7 @@ public class NportFilingProcessor : IssuerFeedFilingProcessor<NportFiling, Nport
             IssuerCategory = Truncate(ParseIssuerCategory(element), 16),
             InvestmentCountry = Truncate(Clean(Val(element, "invCountry")), 8),
             LendingCashCollateralValue = ParseCashCollateral(element),
+            Derivatives = NportDerivativeParser.Parse(element, position),
         };
     }
 

@@ -5,6 +5,8 @@ namespace Equibles.CommonStocks.Data.Models;
 
 // One share class or receipt; multiple venues may trade this same security.
 [Index(nameof(Isin), IsUnique = true)]
+// Not unique: two securities can claim one CUSIP, which CusipResolution then refuses to resolve.
+[Index(nameof(Cusip))]
 public class EquitySecurity
 {
     public Guid Id { get; set; } = Guid.NewGuid();

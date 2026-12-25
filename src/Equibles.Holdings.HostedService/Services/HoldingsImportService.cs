@@ -148,6 +148,9 @@ public class HoldingsImportService
                 IsComplete: false,
                 HoldingsUntouched: true
             );
+        // Before the dedup and before a restatement deletes the rollup of what it replaces: this
+        // is the only record of when each of them was filed.
+        await RecordFiledSubmissions(context, cancellationToken);
         DeduplicateSubmissions(context);
         var submissionCount = context.Submissions.Count;
         await ParseSummaryPages(context, cancellationToken);
@@ -208,6 +211,33 @@ public class HoldingsImportService
             IsComplete: true,
             InsertedHoldings: holdingsResult.Inserted,
             ConflictedFilings: holdingsResult.ConflictedAccessions
+        );
+    }
+
+    private async Task RecordFiledSubmissions(
+        ImportContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        // Left unnamed: the import skips submissions outside its window, so its rows never prove
+        // that a data set was read whole.
+        var filed = context
+            .Submissions.Values.Select(submission =>
+                Form13FSubmissionReader.Create(
+                    submission,
+                    context.CoverPages.GetValueOrDefault(submission.AccessionNumber)?.AmendmentType,
+                    dataSetFileName: null
+                )
+            )
+            .Where(submission => submission != null)
+            .ToList();
+        if (filed.Count == 0)
+            return;
+        using var scope = _scopeFactory.CreateScope();
+        await Form13FSubmissionWriter.Record(
+            scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
+            filed,
+            cancellationToken
         );
     }
 
@@ -463,6 +493,7 @@ public class HoldingsImportService
         {
             AccessionNumber = accession,
             FilingDate = GetValue(row, "FILING_DATE"),
+            StatedFilingDate = GetValue(row, "STATED_FILING_DATE"),
             PeriodOfReport = periodOfReport,
             FormType = formType,
             Cik = GetValue(row, "CIK")?.TrimStart('0'),
@@ -796,14 +827,14 @@ public class HoldingsImportService
         if (_workerOptions.TickersToSync?.Count > 0)
         {
             query = query.Where(stock =>
-                _workerOptions.TickersToSync.Contains(stock.Presentation.Listing.Ticker)
+                _workerOptions.TickersToSync.Contains(UsEquityDirectory.MainLine(stock).Ticker)
                 || stock
                     .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
                     .Where(nativeListing =>
                         nativeListing.MarketCountryCode == "US"
                         && (
                             nativeListing.IsDirectoryListed
-                            && nativeListing.Id != stock.Presentation.EquityListingId
+                            && nativeListing.Id != UsEquityDirectory.MainLine(stock).Id
                         )
                     )
                     .Select(nativeListing => nativeListing.Ticker)
@@ -875,14 +906,14 @@ public class HoldingsImportService
             .Select(cs => new
             {
                 cs.Id,
-                Ticker = cs.Presentation.Listing.Ticker,
+                Ticker = UsEquityDirectory.MainLine(cs).Ticker,
                 SecondaryTickers = cs
                     .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
                     .Where(nativeListing =>
                         nativeListing.MarketCountryCode == "US"
                         && (
                             nativeListing.IsDirectoryListed
-                            && nativeListing.Id != cs.Presentation.EquityListingId
+                            && nativeListing.Id != UsEquityDirectory.MainLine(cs).Id
                         )
                     )
                     .Select(nativeListing => nativeListing.Ticker)
@@ -926,8 +957,8 @@ public class HoldingsImportService
             .Select(cs => new
             {
                 cs.Id,
-                SharesOutStanding = cs.Presentation.Listing.Security.SharesOutstanding,
-                MarketCapitalization = cs.Presentation.Listing.Security.MarketCapitalization,
+                SharesOutStanding = UsEquityDirectory.MainLine(cs).Security.SharesOutstanding,
+                MarketCapitalization = UsEquityDirectory.DollarMarketCapitalization(cs),
             })
             .ToListAsync(cancellationToken);
 
@@ -3248,16 +3279,16 @@ public class HoldingsImportService
             .Select(issuer => new
             {
                 PresentationTicker = issuer.Presentation != null
-                    ? issuer.Presentation.Listing.Ticker
+                    ? UsEquityDirectory.MainLine(issuer).Ticker
                     : null,
                 PresentationHasSecurityCusip = issuer.Presentation != null
-                    && issuer.Presentation.Listing.Security.Cusip != null,
+                    && UsEquityDirectory.MainLine(issuer).Security.Cusip != null,
                 PresentationHasListingEvidence = issuer.Presentation != null
                     && dbContext
                         .Set<EquityListingCusipEvidence>()
                         .Any(evidence =>
                             evidence.EquityIssuerId == issuer.Id
-                            && evidence.ListedTicker == issuer.Presentation.Listing.Ticker
+                            && evidence.ListedTicker == UsEquityDirectory.MainLine(issuer).Ticker
                         ),
                 UsTickers = issuer
                     .Securities.SelectMany(security => security.Listings)

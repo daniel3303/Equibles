@@ -10,6 +10,7 @@ using Equibles.CorporateActions.Data.Models;
 using Equibles.EquiblesApi.BusinessLogic;
 using Equibles.EquiblesApi.Data.Models;
 using Equibles.EquiblesApi.Repositories;
+using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Integrations.EquiblesApi;
@@ -744,9 +745,26 @@ public class EquiblesPriceSyncService : IImporter
         _options
             .WholeMarketCountries.Select(code => code?.Trim().ToUpperInvariant())
             .Where(code => code is { Length: 2 } && code != UnitedStates)
+            .Where(HasSupportedWholeMarket)
             .Distinct()
             .Prepend(UnitedStates)
             .ToList();
+
+    // The subscriber's country cursor walks completed weekdays. Declared venues that need another
+    // settlement rule stay out of it until the country feed carries that rule.
+    private bool HasSupportedWholeMarket(string country)
+    {
+        var date = DateOnly.FromDateTime(Now());
+        var markets = EquityMarketCatalog
+            .All.Where(market => market.CountryCode == country)
+            .ToList();
+        return markets.Count == 0
+            || markets.Any(market =>
+                !market.AwaitsPrices
+                && !market.UseRegularWeekOutsideCalendar
+                && market.WeekOn(date) == EquityTradingWeek.MondayToFriday
+            );
+    }
 
     private async Task<List<EquiblesMarketCursor>> MarketCursors(
         IReadOnlyList<string> markets,

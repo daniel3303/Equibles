@@ -1,0 +1,207 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<edgarSubmission xmlns="http://www.sec.gov/edgar/nport" xmlns:com="http://www.sec.gov/edgar/common" xmlns:ncom="http://www.sec.gov/edgar/nportcommon" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <headerData>
+    <submissionType>NPORT-P</submissionType>
+  </headerData>
+  <formData>
+    <genInfo>
+      <regName>T. Rowe Price Exchange-Traded Funds, Inc.</regName>
+      <regFileNumber>811-23494</regFileNumber>
+      <regCik>0001795351</regCik>
+      <regLei>549300XZPUK24E1UMH17</regLei>
+      <regStreet1>1307 Point Street</regStreet1>
+      <regCity>Baltimore</regCity>
+      <regStateConditional regCountry="US" regState="US-MD"/>
+      <regZipOrPostalCode>21231</regZipOrPostalCode>
+      <regPhone>410-345-2000</regPhone>
+      <seriesName>T. Rowe Price Multi-Sector Income ETF</seriesName>
+      <seriesId>S000095889</seriesId>
+      <seriesLei>254900DHMPW04QYP3Q03</seriesLei>
+      <repPdEnd>2027-05-31</repPdEnd>
+      <repPdDate>2026-08-31</repPdDate>
+      <isFinalFiling>N</isFinalFiling>
+    </genInfo>
+    <fundInfo>
+      <totAssets>59393843.470000</totAssets>
+      <totLiabs>759226.320000</totLiabs>
+      <netAssets>58634617.150000</netAssets>
+    </fundInfo>
+    <invstOrSecs>
+      <invstOrSec>
+        <name>N/A</name>
+        <lei>N/A</lei>
+        <title>200906896 TROWE SWAPTION 4.16 CALL USD 2028063</title>
+        <cusip>000000000</cusip>
+        <identifiers>
+          <other otherDesc="Internal ID" value="OP0054W84"/>
+        </identifiers>
+        <balance>1.000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>80814.000000</valUSD>
+        <pctVal>0.1378264307</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DIR</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <derivativeInfo>
+          <optionSwaptionWarrantDeriv derivCat="SWO">
+            <counterparties>
+              <counterpartyName>Goldman Sachs International</counterpartyName>
+              <counterpartyLei>W22LROWP2IHZNBB6K528</counterpartyLei>
+            </counterparties>
+            <putOrCall>Call</putOrCall>
+            <writtenOrPur>Purchased</writtenOrPur>
+            <descRefInstrmnt>
+              <nestedDerivInfo>
+                <swapDeriv derivCat="SWP">
+                  <counterparties>
+                    <counterpartyName>Goldman Sachs International</counterpartyName>
+                    <counterpartyLei>W22LROWP2IHZNBB6K528</counterpartyLei>
+                  </counterparties>
+                  <derivAddlInfo>
+                    <name>N/A</name>
+                    <lei>784F5XWPLTWKTBV3E584</lei>
+                    <title>USD SOFR IRS 7/5/2058 REC FIXED</title>
+                    <cusip>000000000</cusip>
+                    <identifiers>
+                      <other otherDesc="Internal ID" value="AUN5_OP0054W84"/>
+                    </identifiers>
+                    <balance>0.000000</balance>
+                    <units>NC</units>
+                    <curCd>USD</curCd>
+                    <valUSD>0.000000</valUSD>
+                    <pctVal>N/A</pctVal>
+                    <assetCat>DIR</assetCat>
+                    <issuerCat>CORP</issuerCat>
+                    <invCountry>US</invCountry>
+                  </derivAddlInfo>
+                  <descRefInstrmnt>
+                    <otherRefInst>
+                      <issuerName>N/A</issuerName>
+                      <issueTitle>USD SOFR IRS 7/5/2058 REC FIXED</issueTitle>
+                      <identifiers>
+                        <other otherDesc="Internal ID" value="AUN5_OP0054W84"/>
+                      </identifiers>
+                    </otherRefInst>
+                  </descRefInstrmnt>
+                  <fixedRecDesc amount="0.000000" curCd="USD" fixedOrFloating="Fixed" fixedRt="4.160000"/>
+                  <floatingPmntDesc curCd="USD" fixedOrFloating="Floating" floatingRtIndex="USD-SOFR-COMPOUND" floatingRtSpread="0.000000" pmntAmt="0.000000">
+                    <rtResetTenors>
+                      <rtResetTenor rateTenor="Month" rateTenorUnit="12" resetDt="Day" resetDtUnit="1"/>
+                    </rtResetTenors>
+                  </floatingPmntDesc>
+                  <terminationDt>2058-07-05</terminationDt>
+                  <upfrontPmnt>0.000000</upfrontPmnt>
+                  <pmntCurCd>USD</pmntCurCd>
+                  <upfrontRcpt>0.000000</upfrontRcpt>
+                  <rcptCurCd>USD</rcptCurCd>
+                  <notionalAmt>N/A</notionalAmt>
+                  <curCd>USD</curCd>
+                </swapDeriv>
+              </nestedDerivInfo>
+            </descRefInstrmnt>
+            <principalAmt>2353000.0000000000</principalAmt>
+            <curCd>USD</curCd>
+            <exercisePrice>4.160000</exercisePrice>
+            <exercisePriceCurCd>USD</exercisePriceCurCd>
+            <expDt>2028-06-30</expDt>
+            <delta>XXXX</delta>
+            <unrealizedAppr>-73778.100000</unrealizedAppr>
+          </optionSwaptionWarrantDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>N/A</name>
+        <lei>N/A</lei>
+        <title>US 10YR FUT OPTN  OCT26P 107.5 EXP 09/25/2026</title>
+        <cusip>000000000</cusip>
+        <identifiers>
+          <ticker value="TY1075V26"/>
+        </identifiers>
+        <balance>14.000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>6343.750000</valUSD>
+        <pctVal>0.0108191207</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DIR</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <derivativeInfo>
+          <optionSwaptionWarrantDeriv derivCat="OPT">
+            <counterparties>
+              <counterpartyName>Goldman Sachs &amp; Co. LLC</counterpartyName>
+              <counterpartyLei>FOR8UP27PHTHYVLBNG30</counterpartyLei>
+            </counterparties>
+            <putOrCall>Put</putOrCall>
+            <writtenOrPur>Purchased</writtenOrPur>
+            <descRefInstrmnt>
+              <nestedDerivInfo>
+                <futrDeriv derivCat="FUT">
+                  <counterparties>
+                    <counterpartyName>Goldman Sachs &amp; Co. LLC</counterpartyName>
+                    <counterpartyLei>FOR8UP27PHTHYVLBNG30</counterpartyLei>
+                  </counterparties>
+                  <derivAddlInfo>
+                    <name>N/A</name>
+                    <lei>254900HROIFWPRGM1V77</lei>
+                    <title>TYZ6 US 10YR NOTE (CBT)DEC26</title>
+                    <cusip>000000000</cusip>
+                    <identifiers>
+                      <other otherDesc="Internal ID" value="TYZ6"/>
+                    </identifiers>
+                    <balance>0.000000</balance>
+                    <units>NC</units>
+                    <curCd>USD</curCd>
+                    <valUSD>0.000000</valUSD>
+                    <pctVal>N/A</pctVal>
+                    <assetCat>DIR</assetCat>
+                    <issuerCat>CORP</issuerCat>
+                    <invCountry>US</invCountry>
+                  </derivAddlInfo>
+                  <payOffProf>Long</payOffProf>
+                  <descRefInstrmnt>
+                    <otherRefInst>
+                      <issuerName>N/A</issuerName>
+                      <issueTitle>TYZ6 US 10YR NOTE (CBT)DEC26</issueTitle>
+                      <identifiers>
+                        <other otherDesc="Internal ID" value="TYZ6"/>
+                      </identifiers>
+                    </otherRefInst>
+                  </descRefInstrmnt>
+                  <expDate>2026-09-25</expDate>
+                  <notionalAmt>N/A</notionalAmt>
+                  <curCd>USD</curCd>
+                </futrDeriv>
+              </nestedDerivInfo>
+            </descRefInstrmnt>
+            <principalAmt>100000.0000000000</principalAmt>
+            <curCd>USD</curCd>
+            <exercisePrice>107.500000</exercisePrice>
+            <exercisePriceCurCd>USD</exercisePriceCurCd>
+            <expDt>2026-09-25</expDt>
+            <delta>XXXX</delta>
+            <unrealizedAppr>437.500000</unrealizedAppr>
+          </optionSwaptionWarrantDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+    </invstOrSecs>
+  </formData>
+</edgarSubmission>

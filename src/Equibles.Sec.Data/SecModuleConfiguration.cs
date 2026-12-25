@@ -132,6 +132,20 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
             b.Property(row => row.ProofKind).HasConversion<string>().HasMaxLength(32);
             b.Property(row => row.WithdrawalProof).HasConversion<string>().HasMaxLength(32);
         });
+        builder.Entity<CusipHandoverCandidate>(b =>
+        {
+            b.HasOne(row => row.Issuer)
+                .WithMany()
+                .HasForeignKey(row => row.EquityIssuerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            b.Property(row => row.ClosedReason).HasConversion<string>().HasMaxLength(32);
+        });
+        builder
+            .Entity<CusipSubjectRead>()
+            .Property(row => row.Status)
+            .HasConversion<string>()
+            .HasMaxLength(16);
+        builder.Entity<CusipSubjectFiling>();
         builder.Entity<FailedFilingIngest>();
         builder.Entity<EsefOversizedReport>();
         builder.Entity<FormAdvAdviser>();
@@ -277,6 +291,16 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasDatabaseName("IX_NportHolding_EquityIdentity")
                 .HasFilter("\"AssetCategory\" = 'EC' AND \"Isin\" IS NOT NULL")
                 .IsCreatedConcurrently();
+        });
+        builder.Entity<NportDerivative>(b =>
+        {
+            b.Property(row => row.Part).HasConversion<string>().HasMaxLength(16);
+            // A schedule is replaced with a set-based delete of its holdings, which only a
+            // database cascade follows.
+            b.HasOne(row => row.NportHolding)
+                .WithMany(holding => holding.Derivatives)
+                .HasForeignKey(row => row.NportHoldingId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
         builder.Entity<ProcessedNportFiling>();
         builder

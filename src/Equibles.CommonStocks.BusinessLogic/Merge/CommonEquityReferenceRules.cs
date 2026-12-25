@@ -52,6 +52,12 @@ public static class CommonEquityReferenceRules
             RecordRemaps = false,
         },
         new("EquityIssuerPresentation") { OnCollision = EquityReferenceCollision.KeepSurvivor },
+        // A ranking row is derived from holdings; the next rebuild of its quarter sums both listings.
+        new("StockQuarterlyRankingActivity")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+            RecordRemaps = false,
+        },
         // The owner trigger forbids re-pointing a recorded corporate action, so one follows by re-insertion
         // under the survivor listing; an action already recorded there for the same date stands.
         new("CashDividend")
@@ -79,6 +85,17 @@ public static class CommonEquityReferenceRules
                 "PerShareEvidence",
                 "PerShareEvidenceAsOf",
                 "PerShareEvidenceTime",
+                "PriceHistoryEvidence",
+                "PriceHistoryEvidenceFrom",
+                "PriceHistoryEvidenceTo",
+                "PriceHistoryEvidenceTime",
+            ],
+            SurvivorResets =
+            [
+                "PriceHistoryEvidence",
+                "PriceHistoryEvidenceFrom",
+                "PriceHistoryEvidenceTo",
+                "PriceHistoryEvidenceTime",
             ],
         },
         // A reconciliation cursor names its last listing without a foreign key.
@@ -96,7 +113,8 @@ public static class CommonEquityReferenceRules
         // actions would join the survivor's share-count restatement, so they refuse.
         new("CashDividend") { Reinsert = true, RefuseRowsWithout = "EquityListingId" },
         new("CashDividendRefusal"),
-        // Both evidence verdicts were judged against the retired issuer's filings, so they are judged again.
+        // The filing verdicts were judged against the retired issuer's filings and the price-history verdict
+        // against the listing as it was held then, so all three are judged again.
         new("StockSplit")
         {
             Reinsert = true,
@@ -109,6 +127,10 @@ public static class CommonEquityReferenceRules
                 "PerShareEvidence",
                 "PerShareEvidenceAsOf",
                 "PerShareEvidenceTime",
+                "PriceHistoryEvidence",
+                "PriceHistoryEvidenceFrom",
+                "PriceHistoryEvidenceTo",
+                "PriceHistoryEvidenceTime",
             ],
         },
         // Per-issuer state and evidence the survivor already keeps for the same company.
@@ -131,12 +153,23 @@ public static class CommonEquityReferenceRules
         new("HolderPositionCostBasis") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("StockQuarterlyHolderSignals") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("StockQuarterlyHolderOverlap") { OnCollision = EquityReferenceCollision.KeepSurvivor },
+        new("StockQuarterlyRankingActivity")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+        },
         // A book carries the revision of its own issuer's positions, a count per issuer: moved, it could match the
         // survivor's count and be served, or exceed it, which the builder never overwrites.
         new("Stock13FQuarterSummary") { DropRetired = true },
         // Verdicts weigh all of an issuer's numbers against its main share, so the survivor's are judged again.
         new("CusipHandoverVerdict") { DropRetired = true },
+        // Candidates are found again from what the survivor holds; the evidence about a number names no issuer.
+        new("CusipHandoverCandidate") { DropRetired = true },
+        // When the sweep last looked at an issuer; the survivor is looked at again within a day.
+        new("RestatedRevenueCheck") { DropRetired = true },
         new("HoldingsCusipRescan"),
+        // The company a replaced line's claim was proved for, held without a foreign key: the claim answers only while its
+        // successor listing belongs to that company, so it follows both.
+        new("EquityListingSuccession"),
         // A subcontract pair names its prime and its subcontractor without foreign keys, as a party names the company
         // it resolved to; each follows its company.
         new("GovernmentSubcontract"),

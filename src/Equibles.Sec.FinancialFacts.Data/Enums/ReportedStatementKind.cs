@@ -4,10 +4,10 @@ namespace Equibles.Sec.FinancialFacts.Data.Enums;
 
 /// <summary>
 /// Which financial statement an as-reported <see cref="Models.ReportedFinancialStatement"/>
-/// represents, classified from the statement's role name in the filing's FilingSummary.xml
-/// (SEC's own role titles). Drives the statement-type tabs on the Financials surfaces.
-/// <see cref="Other"/> covers a "Statements"-category report that matches none of the named
-/// kinds (rare — e.g. a regulatory capital schedule) so nothing is silently dropped.
+/// represents, classified from the standard lines it states and, where they prove no kind, from
+/// its role name in the filing's FilingSummary.xml. Drives the statement-type tabs on the
+/// Financials surfaces. <see cref="Other"/> covers a "Statements"-category report neither decides
+/// (rare — e.g. a schedule of investments) so nothing is silently dropped.
 /// </summary>
 public enum ReportedStatementKind
 {
