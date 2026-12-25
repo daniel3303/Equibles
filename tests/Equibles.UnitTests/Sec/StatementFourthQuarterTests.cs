@@ -182,6 +182,7 @@ public class StatementFourthQuarterTests
                 nonNegative,
                 Year,
                 asFirstFiled,
+                FirstFiledReleaseChecks.ToLookUp,
                 laterReports
             )
             .Where(f => f.FiscalPeriod == SecFiscalPeriod.Q4)
