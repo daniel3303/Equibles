@@ -33,7 +33,7 @@ public static class ReportedQuarterPromotion
     /// <param name="shownYear">
     /// Set for a company whose fiscal years are placed by its own annual reports: the annual figure the
     /// reader shows from one fiscal year's rows. A quarter filed under another year's label is then
-    /// promoted only into a year without a fourth quarter under its own label, and never into one read
+    /// promoted only into a year without a quarter filed as its fourth, and never into one read
     /// from a late filing (<see cref="LateYearFourthQuarter"/>).
     /// </param>
     public static IReadOnlyCollection<FinancialFact> WithPromotedFourthQuarters(
@@ -69,7 +69,6 @@ public static class ReportedQuarterPromotion
                     && !StatementQuarterDerivation.IsDerived(f)
                 )
                 .Select(f => f.FiscalYear)
-                .Concat(promoted.Where(p => !IsUnderAnotherLabel(p)).Select(p => p.Year))
                 .ToHashSet();
             var open = promoted
                 .Where(IsUnderAnotherLabel)

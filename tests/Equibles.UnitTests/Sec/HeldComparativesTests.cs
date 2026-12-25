@@ -60,6 +60,7 @@ public class HeldComparativesTests
             .Equal(
                 new Dictionary<int, (int, SecFiscalPeriod)>
                 {
+                    [1] = (2023, SecFiscalPeriod.FullYear),
                     [2] = (2023, SecFiscalPeriod.FullYear),
                 }
             );
@@ -378,7 +379,7 @@ public class HeldComparativesTests
     [InlineData(2, false)]
     [InlineData(-10, true)]
     [InlineData(0, true)]
-    [InlineData(10, false)]
+    [InlineData(11, false)]
     public void Find_LaterFigureOfTheSameTag_IsHeldOnlyOnATenfoldMoveASignChangeOrZero(
         int restated,
         bool held
@@ -395,9 +396,9 @@ public class HeldComparativesTests
         HeldComparatives.Find(figures, YearEnd(12, 31)).Count.Should().Be(held ? 1 : 0);
     }
 
-    // National Security Group's 10-K for 2017 repeats 2015's earnings per share, which says nothing new,
-    // and restates its investments. In 2015 the repeated figure would only give the year a later filing
-    // date. Two tenths of a percent apart is one figure in two roundings.
+    // National Security Group's 10-K for 2016, whose rows SEC labels as a fourth quarter, repeats 2015's
+    // earnings per share. That says nothing new: in 2015 it would only give the year a later filing date.
+    // Two tenths of a percent apart is one figure in two roundings.
     [Theory]
     [InlineData(1.87, true)]
     [InlineData(1.8735, true)]
@@ -408,15 +409,31 @@ public class HeldComparativesTests
     )
     {
         const string perShare = "EarningsPerShareBasic";
-        const string later = "0000865058-18-000005";
+        const string later = "0000865058-17-000008";
         FiledFigure[] figures =
         [
-            Year("0000865058-16-000056", "2016-03-24", perShare, 2015, 1.87m, 2015, "USD/shares"),
-            Year(later, "2018-03-23", perShare, 2015, (decimal)repeated, 2017, "USD/shares"),
-            Year(later, "2018-03-23", perShare, 2017, -0.44m, 2017, "USD/shares"),
+            Year("0000865058-16-000073", "2016-03-18", perShare, 2015, 1.87m, 2015, "USD/shares"),
+            Year(later, "2017-03-17", perShare, 2015, (decimal)repeated, 2016, "USD/shares") with
+            {
+                FilingPeriod = SecFiscalPeriod.Q4,
+            },
+            Year(later, "2017-03-17", perShare, 2016, 1.22m, 2016, "USD/shares") with
+            {
+                FilingPeriod = SecFiscalPeriod.Q4,
+            },
         ];
 
-        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().Equal(held ? Held(1, 2017) : []);
+        HeldComparatives
+            .Find(figures, YearEnd(12, 31))
+            .Should()
+            .Equal(
+                held
+                    ? new Dictionary<int, (int, SecFiscalPeriod)>
+                    {
+                        [1] = (2016, SecFiscalPeriod.Q4),
+                    }
+                    : []
+            );
     }
 
     // The amendment is what readers show for the year, so the later comparative that repeats it moves
@@ -496,7 +513,7 @@ public class HeldComparativesTests
 
     // Limestone Bancorp's 10-K for 2016 follows a one-for-five reverse split: it states 2014's weighted
     // shares as 2,448,178 for 12,240,889 and the loss a share as five times the first one, a move no
-    // size limit catches. Its net loss is no per-share figure and takes its own year.
+    // size limit catches. Its restated net loss is no per-share figure and takes its own year.
     [Fact]
     public void Find_LaterReportRestatesTheShareCount_HoldsEveryPerShareFigureOfThatYearAlone()
     {
@@ -512,7 +529,7 @@ public class HeldComparativesTests
             Year(later, "2017-02-28", shares, 2014, 2_448_178m, 2016, "shares"),
             Year(later, "2017-02-28", "EarningsPerShareBasic", 2014, 7.94m, 2016, "USD/shares"),
             Year(later, "2017-02-28", "EarningsPerShareDiluted", 2014, 7.94m, 2016, "USD/shares"),
-            Year(later, "2017-02-28", "NetIncomeLoss", 2014, -11_155_000m, 2016),
+            Year(later, "2017-02-28", "NetIncomeLoss", 2014, -11_455_000m, 2016),
             Year(later, "2017-02-28", "NetIncomeLoss", 2016, -2_753_000m, 2016),
         ];
 

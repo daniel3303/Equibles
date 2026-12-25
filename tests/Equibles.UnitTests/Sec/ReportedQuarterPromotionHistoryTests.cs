@@ -108,23 +108,30 @@ public class ReportedQuarterPromotionHistoryTests
         result.Should().BeSameAs(facts, "an inception-to-date fact cannot authenticate Q4");
     }
 
-    // Steelcase's fourth quarter of fiscal 2019 is 912.4M in that year's own report. The 10-K for fiscal
-    // 2021 repeats a fourth quarter of 946.2M whose year carries the stamp 2019 as well.
-    [Fact]
-    public void WithPromotedFourthQuarters_YearsFromReports_AQuarterUnderTheYearsOwnLabelStands()
+    // Steelcase's own 10-K files the fourth quarter of fiscal 2019 as one: 912.4M. The 10-K for fiscal
+    // 2021 gives the same dates 946.2M, the next year's fourth quarter. A quarter stamped with its year
+    // alone, as most 10-Ks file it, still gives way to the later report that restates it.
+    [Theory]
+    [InlineData(SecFiscalPeriod.Q4, true, false)]
+    [InlineData(SecFiscalPeriod.Q4, false, true)]
+    [InlineData(SecFiscalPeriod.FullYear, true, true)]
+    public void WithPromotedFourthQuarters_FiledAsTheYearsFourthQuarter_StandsWhereYearsComeFromReports(
+        SecFiscalPeriod filedAs,
+        bool yearsFromReports,
+        bool laterReportJoins
+    )
     {
-        var own = (Start: new DateOnly(2018, 11, 24), End: new DateOnly(2019, 2, 22));
-        var next = (Start: new DateOnly(2019, 11, 23), End: new DateOnly(2020, 2, 28));
+        var (start, end) = (new DateOnly(2018, 11, 24), new DateOnly(2019, 2, 22));
         List<FinancialFact> facts =
         [
-            MakeFullYearFlow(2019, 3_443.2m, new DateOnly(2018, 2, 24), own.End),
-            MakeFullYearFlow(2019, 912.4m, own.Start, own.End),
-            MakeFullYearFlow(2019, 3_723.7m, new DateOnly(2019, 2, 23), next.End),
-            MakeFullYearFlow(2021, 946.2m, next.Start, next.End),
+            MakeFullYearFlow(2019, 3_443.2m, new DateOnly(2018, 2, 24), end),
+            MakeFullYearFlow(2019, 912.4m, start, end).Restamped(2019, filedAs),
+            MakeFullYearFlow(2021, 946.2m, start, end),
         ];
 
-        FourthQuarters(facts, yearsFromReports: false).Should().Equal(912.4m, 946.2m);
-        FourthQuarters(facts, yearsFromReports: true).Should().Equal(912.4m);
+        FourthQuarters(facts, yearsFromReports)
+            .Should()
+            .Equal(laterReportJoins ? [912.4m, 946.2m] : [912.4m]);
     }
 
     // A year whose figure comes from a report filed long after it, and a quarter that carries another

@@ -151,15 +151,16 @@ public static class HeldComparatives
         for (var index = 0; index < figures.Count; index++)
         {
             var figure = figures[index];
+            var repeats = IsYear(figure) && RepeatsOwnReport(figure);
             if (
                 !HadItsOwnYear(figure)
                 && (
                     IsBalance(figure)
                         ? IsOffTheYearEnd(figure) || IsRetagged(figure) || IsSuspect(figure)
-                        : IsYear(figure)
-                            && (IsRetagged(figure) || RepeatsOwnReport(figure) || IsSuspect(figure))
+                        : IsYear(figure) && (repeats || IsRetagged(figure) || IsSuspect(figure))
                 )
-                && LabelOf(figure) is { } label
+                // A repeated figure keeps the very label its filing gives it, a fourth quarter's too.
+                && ((repeats ? LabelOfFiling(figure) : null) ?? LabelOf(figure)) is { } label
             )
                 held[index] = label;
         }
