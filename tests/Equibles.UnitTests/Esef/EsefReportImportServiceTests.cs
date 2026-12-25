@@ -14,6 +14,7 @@ using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Models;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
+using Equibles.UnitTests.Sec;
 using FluentAssertions;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
@@ -220,7 +221,7 @@ public class EsefReportImportServiceTests
                 Reference = "529900S21EQ1BO4ESM68-20251231-FR",
                 SourceUrl = "https://filings.xbrl.org" + LatestFrenchJson,
                 HtmlSourceUrl = "https://filings.xbrl.org" + LatestFrenchReport,
-                HtmlCeilingBytes = EsefReportImportService.MaxReportBytes,
+                HtmlCeilingBytes = EsefReportImportService.MaxInlineReportBytes,
                 CeilingBytes = EsefReportImportService.MaxReportBytes,
                 RefusedAt = DateTime.UtcNow,
             }
@@ -710,7 +711,7 @@ public class EsefReportImportServiceTests
         harness.Context.ChangeTracker.Clear();
         var refusal = await harness.Context.Set<EsefOversizedReport>().SingleAsync();
         refusal.Reference.Should().Be("529900S21EQ1BO4ESM68-20251231-FR");
-        refusal.CeilingBytes.Should().Be(EsefReportImportService.MaxReportBytes);
+        refusal.CeilingBytes.Should().Be(EsefReportImportService.MaxInlineReportBytes);
         refusal.SourceUrl.Should().Be("https://filings.xbrl.org" + LatestFrenchReport);
 
         harness.Handler.Requests.Clear();
@@ -757,7 +758,7 @@ public class EsefReportImportServiceTests
             {
                 Reference = "529900S21EQ1BO4ESM68-20251231-FR",
                 SourceUrl = "https://filings.xbrl.org" + LatestFrenchReport,
-                CeilingBytes = EsefReportImportService.MaxReportBytes - 1,
+                CeilingBytes = EsefReportImportService.MaxInlineReportBytes - 1,
                 RefusedAt = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc),
             }
         );
@@ -769,7 +770,7 @@ public class EsefReportImportServiceTests
 
         harness.Context.ChangeTracker.Clear();
         var refusal = await harness.Context.Set<EsefOversizedReport>().SingleAsync();
-        refusal.CeilingBytes.Should().Be(EsefReportImportService.MaxReportBytes);
+        refusal.CeilingBytes.Should().Be(EsefReportImportService.MaxInlineReportBytes);
 
         harness.Handler.Requests.Clear();
         await harness.Service.Import(CancellationToken.None);
@@ -792,7 +793,7 @@ public class EsefReportImportServiceTests
                 Reference = "529900S21EQ1BO4ESM68-20251231-FR",
                 SourceUrl = "https://filings.xbrl.org" + LatestFrenchJson,
                 HtmlSourceUrl = "https://filings.xbrl.org" + LatestFrenchReport,
-                HtmlCeilingBytes = EsefReportImportService.MaxReportBytes,
+                HtmlCeilingBytes = EsefReportImportService.MaxInlineReportBytes,
                 CeilingBytes = EsefReportImportService.MaxReportBytes,
                 RefusedAt = DateTime.UtcNow,
             }
@@ -817,7 +818,7 @@ public class EsefReportImportServiceTests
             {
                 Reference = "529900S21EQ1BO4ESM68-20251231-FR",
                 SourceUrl = "https://filings.xbrl.org" + LatestFrenchReport,
-                CeilingBytes = EsefReportImportService.MaxReportBytes - 1,
+                CeilingBytes = EsefReportImportService.MaxInlineReportBytes - 1,
                 RefusedAt = DateTime.UtcNow,
             }
         );
@@ -844,7 +845,7 @@ public class EsefReportImportServiceTests
             {
                 Reference = "529900S21EQ1BO4ESM68-20251231-FR",
                 SourceUrl = "https://filings.xbrl.org" + LatestFrenchReport,
-                CeilingBytes = EsefReportImportService.MaxReportBytes - 1,
+                CeilingBytes = EsefReportImportService.MaxInlineReportBytes - 1,
                 RefusedAt = DateTime.UtcNow,
             }
         );
@@ -864,8 +865,96 @@ public class EsefReportImportServiceTests
         string SourceUrl,
         string AccessionNumber,
         XbrlCaptureResult Xbrl,
-        XbrlCaptureStatus ReportedStatements
+        XbrlCaptureStatus ReportedStatements,
+        AsFiledHtmlCaptureResult AsFiledHtml
     );
+
+    // The report as served is past the envelope, its figures are not: the figures copy goes to the
+    // extraction sweep, and the page a reader sees stays beside it.
+    [Fact]
+    public async Task Import_ALargeAnnualReport_IsStoredAsItsFiguresWithTheOriginalBesideThem()
+    {
+        var large = Large(annual: true);
+        var harness = await Harness.Create(Issuer("FR"), htmlReport: large);
+
+        await harness.Service.Import(CancellationToken.None);
+
+        var save = harness.Saved.Should().ContainSingle().Subject;
+        save.DocumentType.Should().Be(DocumentType.EsefAnnualReport);
+        save.Xbrl.Type.Should().Be(XbrlType.InlineIxbrl);
+        save.Xbrl.RawBytes.Length.Should().BeLessThan(EsefReportImportService.MaxReportBytes);
+        save.AsFiledHtml.Html.Should().Equal(System.Text.Encoding.UTF8.GetBytes(large));
+        var content = System.Text.Encoding.UTF8.GetString(save.Content);
+        content.Should().Contain("Last paragraph.").And.NotContain("Not printed");
+        (await harness.Context.Set<EsefOversizedReport>().CountAsync()).Should().Be(0);
+    }
+
+    // A large report that proves no annual period is refused and remembered, or its download would be paid on
+    // every cycle; its JSON is asked for next.
+    [Fact]
+    public async Task Import_ALargeReportWithoutAnAnnualPeriod_IsRememberedAndNotFetchedAgain()
+    {
+        var harness = await Harness.Create(Issuer("FR"), htmlReport: Large(annual: false));
+
+        await harness.Service.Import(CancellationToken.None);
+
+        harness.Saved.Should().BeEmpty();
+        harness.Context.ChangeTracker.Clear();
+        (await harness.Context.Set<EsefOversizedReport>().SingleAsync())
+            .HtmlCeilingBytes.Should()
+            .Be(EsefReportImportService.MaxInlineReportBytes);
+        harness.Handler.Requests.Clear();
+        await harness.Service.Import(CancellationToken.None);
+        harness
+            .Handler.Requests.Select(uri => uri.AbsolutePath)
+            .Should()
+            .NotContain(LatestFrenchReport);
+    }
+
+    // The refusals recorded while 50 MiB was the inline ceiling, in the three shapes the ledger holds.
+    [Theory]
+    [InlineData(LatestFrenchReport, null, null)]
+    [InlineData(LatestFrenchReport, LatestFrenchReport, 50 * 1024 * 1024)]
+    [InlineData(LatestFrenchJson, LatestFrenchReport, 50 * 1024 * 1024)]
+    public async Task Import_AReportRefusedAtTheFormerCeiling_IsFetchedAgain(
+        string source,
+        string html,
+        int? htmlCeiling
+    )
+    {
+        var harness = await Harness.Create(Issuer("FR"), jsonReport: JsonReport());
+        harness.Context.Add(
+            new EsefOversizedReport
+            {
+                Reference = "529900S21EQ1BO4ESM68-20251231-FR",
+                SourceUrl = "https://filings.xbrl.org" + source,
+                CeilingBytes = 50 * 1024 * 1024,
+                HtmlSourceUrl = html == null ? null : "https://filings.xbrl.org" + html,
+                HtmlCeilingBytes = htmlCeiling,
+                RefusedAt = DateTime.UtcNow,
+            }
+        );
+        await harness.Context.SaveChangesAsync();
+
+        await harness.Service.Import(CancellationToken.None);
+
+        harness.Saved.Should().ContainSingle().Which.SourceUrl.Should().EndWith(LatestFrenchReport);
+        harness.Context.ChangeTracker.Clear();
+        (await harness.Context.Set<EsefOversizedReport>().CountAsync()).Should().Be(0);
+    }
+
+    private static string Large(bool annual)
+    {
+        var report = EsefReportEnvelopeTests
+            .Report()
+            .Replace("529900G4A1IKOKC22K56", Lei)
+            .Replace("2024-12-31", "2025-12-31")
+            .Replace("2024-01-01", annual ? "2025-01-01" : "2025-07-01");
+        return report.Replace(
+            "</body>",
+            EsefSlimReportTests.Layout("First paragraph.") + "</body>"
+        );
+    }
 
     [Fact]
     public async Task Import_OversizedHtml_RecoversSourceJsonOnTheNextCycleWithoutRefetchingHtml()
@@ -901,7 +990,7 @@ public class EsefReportImportServiceTests
     public async Task Import_JsonWithoutNotes_StoresItsVisualReportText()
     {
         var harness = await Harness.Create(Issuer("FR"), jsonReport: JsonReport());
-        harness.Handler.OverstatedContentLength = 60_000_000;
+        harness.Handler.OverstatedContentLength = 200_000_000;
         harness.Handler.OverstatedPaths.Add(LatestFrenchReport);
         await harness.Service.Import(CancellationToken.None);
         harness.Saved.Should().BeEmpty();
@@ -1016,7 +1105,7 @@ public class EsefReportImportServiceTests
                 SourceUrl = "https://filings.xbrl.org" + LatestFrenchJson,
                 CeilingBytes = EsefReportImportService.MaxReportBytes,
                 HtmlSourceUrl = "https://filings.xbrl.org" + LatestFrenchReport,
-                HtmlCeilingBytes = EsefReportImportService.MaxReportBytes,
+                HtmlCeilingBytes = EsefReportImportService.MaxInlineReportBytes,
                 RefusedAt = DateTime.UtcNow,
             }
         );
@@ -1054,7 +1143,7 @@ public class EsefReportImportServiceTests
                 SourceUrl = "https://filings.xbrl.org" + LatestFrenchJson,
                 CeilingBytes = EsefReportImportService.MaxReportBytes,
                 HtmlSourceUrl = "https://filings.xbrl.org" + LatestFrenchReport,
-                HtmlCeilingBytes = EsefReportImportService.MaxReportBytes,
+                HtmlCeilingBytes = EsefReportImportService.MaxInlineReportBytes,
                 RefusedAt = DateTime.UtcNow,
             }
         );
@@ -1097,7 +1186,7 @@ public class EsefReportImportServiceTests
             {
                 Reference = "529900S21EQ1BO4ESM68-20251231-FR",
                 SourceUrl = "https://filings.xbrl.org" + LatestFrenchReport,
-                CeilingBytes = EsefReportImportService.MaxReportBytes,
+                CeilingBytes = EsefReportImportService.MaxInlineReportBytes,
                 RefusedAt = DateTime.UtcNow,
             }
         );
@@ -1281,7 +1370,8 @@ public class EsefReportImportServiceTests
                             call.ArgAt<string>(6),
                             call.ArgAt<string>(7),
                             call.ArgAt<XbrlCaptureResult>(9),
-                            call.ArgAt<XbrlCaptureStatus>(11)
+                            call.ArgAt<XbrlCaptureStatus>(11),
+                            call.ArgAt<AsFiledHtmlCaptureResult>(10)
                         )
                     );
                     return Task.CompletedTask;

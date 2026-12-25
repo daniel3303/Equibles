@@ -10,7 +10,7 @@
 - Capture at most one missing period per issuer per cycle; issuers missing their latest report take priority over historical backfill.
 - Stored reports and terminal size refusals do not block earlier periods or consume download budget.
 - An HTML size refusal makes the index's exact `json_url` eligible on the next cycle; the refused HTML is not downloaded again.
-- Both representations retain the 50 MiB ceiling and shared host pacing; a JSON size refusal closes that filing until its representation or ceiling changes.
+- An inline report is read up to the client's 160 MB ceiling, JSON up to the 50 MiB envelope limit, both under the shared host pacing. An inline report past 50 MiB is stored only when it proves an annual report whose figures fit the envelope, with the original beside it; any other is recorded as refused at the 160 MB ceiling. A JSON size refusal closes that filing until its representation or ceiling changes.
 - Preserve the HTML URL and ceiling independently when recording a JSON refusal; a changed JSON URL must not redownload unchanged oversized HTML.
 - Require conflict-free facts at the indexed period and reject later supported issuer periods; a comparative alone cannot validate a misaddressed report.
 - JSON capture retains the original bytes and source URL, with no invented retrieval text; unsupported or mismatched issuer/period evidence stays retryable.
