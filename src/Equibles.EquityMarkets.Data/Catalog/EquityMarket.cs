@@ -118,6 +118,10 @@ public sealed record EquityMarket(
     // Never set where the preferred share can be the main, most traded line, as on B3.
     public bool OrdinarySharePresents { get; init; }
 
+    // Set where a preferred share is never a company's main listing, not even as its only one: such a company is presented
+    // by none of these lines.
+    public bool PreferredShareNeverPresents { get; init; }
+
     // The security kinds the delayed-trades file DelayedTradeSource reads never prints, so a line of one has no delayed
     // print; empty where the file prints every kind the market lists.
     public IReadOnlyList<EquitySecurityKind> DelayedTradeUnprintedKinds { get; init; } = [];

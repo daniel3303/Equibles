@@ -367,8 +367,12 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         }
         // The first directory row seen sets the presentation; the rule moves it only off a line that cannot present. A
         // company known only by a retired line is presented by it, as a withdrawn line presents its company today. A
-        // second line presents none, whether live or retired.
-        if (issuer.Presentation == null && !listing.IsSecondLine)
+        // second line presents none, whether live or retired, and neither does a preferred share where its market says so.
+        if (
+            issuer.Presentation == null
+            && !listing.IsSecondLine
+            && !EquityPresentationRule.IsPreferredThatNeverPresents(listing.Security, listing)
+        )
             issuer.Presentation = new EquityIssuerPresentation
             {
                 Issuer = issuer,
