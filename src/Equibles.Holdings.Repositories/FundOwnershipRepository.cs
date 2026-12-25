@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
@@ -73,7 +74,8 @@ public class FundOwnershipRepository : BaseRepository<StockQuarterlyFundOwnershi
                 EquityIssuerId = listing.Security.EquityIssuerId,
                 ListingId = listing.Id,
                 Ticker = listing.Ticker,
-                IsPresentation = listing.Security.Issuer.Presentation.EquityListingId == listing.Id,
+                IsPresentation =
+                    UsEquityDirectory.MainLine(listing.Security.Issuer).Id == listing.Id,
                 IsReferenceListed = listing.IsReferenceListed,
             });
 }

@@ -115,7 +115,10 @@ public class RevenueBreakdownCoreIfrsAxesTests
                 f.PeriodStart,
                 f.FiscalYear,
                 Array.IndexOf(RevenueTags, f.Tag)
-            ))
+            )
+            {
+                IsOperatingSegmentsQualified = false,
+            })
             .ToList();
 
         // No single-axis segment cut supplied, so the region x segment legs rebuild it.
@@ -163,7 +166,13 @@ public class RevenueBreakdownCoreIfrsAxesTests
                     f.PeriodStart,
                     f.FiscalYear,
                     Array.IndexOf(RevenueTags, f.Tag)
-                );
+                )
+                {
+                    IsOperatingSegmentsQualified = f.Dimensions.Any(d =>
+                        RevenueBreakdownCore.QualifierAxes.Contains(d[0])
+                        && RevenueBreakdownCore.QualifierMembers.Contains(d[1])
+                    ),
+                };
             })
             .ToList();
 

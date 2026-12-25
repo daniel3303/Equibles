@@ -112,7 +112,7 @@ public class CompanySyncService : ICompanySyncService
                         "Skipping subsidiary CIK {Cik} ({Name}) — already attached to parent {ParentTicker} (CIK: {ParentCik})",
                         secCompany.Cik,
                         secCompany.Name,
-                        parent.Presentation?.Listing?.Ticker,
+                        UsEquityDirectory.MainLine(parent)?.Ticker,
                         parent.Cik
                     );
                     continue;
@@ -441,7 +441,7 @@ public class CompanySyncService : ICompanySyncService
         listing.MarketCountryCode == "US"
         && listing.Active
         && !listing.IsReferenceListed
-        && (listing.IsDirectoryListed || listing.Id == issuer.Presentation?.EquityListingId);
+        && (listing.IsDirectoryListed || listing.Id == UsEquityDirectory.MainLine(issuer)?.Id);
 
     private static async Task<bool> WithdrawClaim(
         Guid issuerId,
@@ -560,17 +560,17 @@ public class CompanySyncService : ICompanySyncService
         );
         foreach (
             EquityIssuer stock in allExistingStocks.Where(stock =>
-                stock.Presentation?.Listing is { MarketCountryCode: "US", Active: true }
+                UsEquityDirectory.MainLine(stock) is { MarketCountryCode: "US", Active: true }
             )
         )
         {
-            primaryTickerToStock[stock.Presentation.Listing.Ticker] = stock;
+            primaryTickerToStock[UsEquityDirectory.MainLine(stock).Ticker] = stock;
         }
 
         var secondaryCikToParent = BuildSecondaryCikToParent(
             allExistingStocks
                 .Where(stock =>
-                    stock.Presentation?.Listing is { MarketCountryCode: "US", Active: true }
+                    UsEquityDirectory.MainLine(stock) is { MarketCountryCode: "US", Active: true }
                 )
                 .ToList()
         );
@@ -596,7 +596,7 @@ public class CompanySyncService : ICompanySyncService
                         && (
                             listing.IsDirectoryListed
                             || listing.IsReferenceListed
-                            || listing.Id == stock.Presentation?.EquityListingId
+                            || listing.Id == UsEquityDirectory.MainLine(stock)?.Id
                         )
                     )
                     .Select(listing =>
@@ -820,7 +820,7 @@ public class CompanySyncService : ICompanySyncService
             secCompany.Name,
             state.CoverNameChangesByIssuerId.GetValueOrDefault(existingStock.Id)
         );
-        var presenting = existingStock.Presentation?.Listing;
+        var presenting = UsEquityDirectory.MainLine(existingStock);
         if (
             presenting is { MarketCountryCode: "US", Active: true, DelistedOn: null }
             && presenting.Ticker != primaryTicker
@@ -868,9 +868,9 @@ public class CompanySyncService : ICompanySyncService
             )
             && ShouldAttemptWebsiteFetch(secCompany.Cik);
         var directoryChanged =
-            existingStock.Presentation?.Listing?.Active != true
-            || existingStock.Presentation.Listing.DelistedOn != null
-            || existingStock.Presentation.Listing.Ticker != primaryTicker
+            UsEquityDirectory.MainLine(existingStock)?.Active != true
+            || UsEquityDirectory.MainLine(existingStock).DelistedOn != null
+            || UsEquityDirectory.MainLine(existingStock).Ticker != primaryTicker
             || existingStock.Name != normalizedName
             || !(
                 existingStock
@@ -879,12 +879,7 @@ public class CompanySyncService : ICompanySyncService
                         nativeListing.MarketCountryCode == "US"
                         && (
                             nativeListing.IsDirectoryListed
-                            && nativeListing.Id
-                                != (
-                                    existingStock.Presentation == null
-                                        ? Guid.Empty
-                                        : existingStock.Presentation.EquityListingId
-                                )
+                            && nativeListing.Id != (UsEquityDirectory.MainLine(existingStock)?.Id)
                         )
                     )
                     .Select(nativeListing => nativeListing.Ticker)
@@ -926,7 +921,7 @@ public class CompanySyncService : ICompanySyncService
         var firstListing = existingStock.Presentation == null;
         var listed = false;
         // Save old values for change detection.
-        var oldUsListing = existingStock.Presentation?.Listing
+        var oldUsListing = UsEquityDirectory.MainLine(existingStock)
             is { MarketCountryCode: "US" } usListing
             ? usListing
             : null;
@@ -940,12 +935,7 @@ public class CompanySyncService : ICompanySyncService
                 nativeListing.MarketCountryCode == "US"
                 && (
                     nativeListing.IsDirectoryListed
-                    && nativeListing.Id
-                        != (
-                            existingStock.Presentation == null
-                                ? Guid.Empty
-                                : existingStock.Presentation.EquityListingId
-                        )
+                    && nativeListing.Id != (UsEquityDirectory.MainLine(existingStock)?.Id)
                 )
             )
             .Select(nativeListing => nativeListing.Ticker)
@@ -970,8 +960,8 @@ public class CompanySyncService : ICompanySyncService
             }
 
             UsEquityDirectory.SelectPrimary(existingStock, primaryTicker);
-            existingStock.Presentation.Listing.Active = true;
-            existingStock.Presentation.Listing.DelistedOn = null;
+            UsEquityDirectory.MainLine(existingStock).Active = true;
+            UsEquityDirectory.MainLine(existingStock).DelistedOn = null;
             // Preserve the former company name as an alias only for EDGAR-driven renames; cover-page
             // renames carry dated former-name history through IssuerFormerName without polluting NameAliases.
             // Assign a new list so EquityDirectorySnapshot.Restore() sees the original reference on rollback.
@@ -997,9 +987,9 @@ public class CompanySyncService : ICompanySyncService
             );
 
             if (
-                existingStock.Presentation.Listing.Ticker == oldTicker
-                && existingStock.Presentation.Listing.Active == oldActive
-                && existingStock.Presentation.Listing.DelistedOn == oldDelistedOn
+                UsEquityDirectory.MainLine(existingStock).Ticker == oldTicker
+                && UsEquityDirectory.MainLine(existingStock).Active == oldActive
+                && UsEquityDirectory.MainLine(existingStock).DelistedOn == oldDelistedOn
                 && existingStock.Name == oldName
                 && oldSecondaryTickers
                     .ToHashSet(StringComparer.Ordinal)
@@ -1011,11 +1001,7 @@ public class CompanySyncService : ICompanySyncService
                                 && (
                                     nativeListing.IsDirectoryListed
                                     && nativeListing.Id
-                                        != (
-                                            existingStock.Presentation == null
-                                                ? Guid.Empty
-                                                : existingStock.Presentation.EquityListingId
-                                        )
+                                        != (UsEquityDirectory.MainLine(existingStock)?.Id)
                                 )
                             )
                             .Select(nativeListing => nativeListing.Ticker)
@@ -1140,7 +1126,7 @@ public class CompanySyncService : ICompanySyncService
         // listing holds the ticker only while active, since a withdrawn listing keeps its symbol
         // after another issuer took the ticker over. Secondary-ticker overlap is allowed by the domain.
         if (
-            existingStock.Presentation?.Listing
+            UsEquityDirectory.MainLine(existingStock)
                 is { MarketCountryCode: "US", Active: true } currentUsListing
                 && currentUsListing.Ticker == primaryTicker
             || !state.ExistingPrimaryTickers.Contains(primaryTicker)
@@ -1196,7 +1182,7 @@ public class CompanySyncService : ICompanySyncService
         {
             _logger.LogWarning(
                 "Cannot update {OldTicker} to {NewTicker} (CIK: {Cik}) - ticker already in use by active company, skipping",
-                existingStock.Presentation?.Listing?.Ticker,
+                UsEquityDirectory.MainLine(existingStock)?.Ticker,
                 primaryTicker,
                 secCompany.Cik
             );
@@ -1540,11 +1526,11 @@ public class CompanySyncService : ICompanySyncService
             foreach (
                 var candidate in candidates.Where(issuer =>
                     issuer.Cik != null
-                    && issuer.Presentation?.Listing is { MarketCountryCode: "US" }
+                    && UsEquityDirectory.MainLine(issuer) is { MarketCountryCode: "US" }
                 )
             )
             {
-                var ticker = candidate.Presentation.Listing.Ticker;
+                var ticker = UsEquityDirectory.MainLine(candidate).Ticker;
                 var handover = await SuccessorTickerHandover.FromLedger(
                     state.DbContext,
                     candidate.Cik,
@@ -1623,7 +1609,7 @@ public class CompanySyncService : ICompanySyncService
         if (
             issuer == null
             || CikNormalizer.Canonicalize(issuer.Cik) != CikNormalizer.Canonicalize(candidate.Cik)
-            || issuer.Presentation?.Listing?.Ticker != ticker
+            || UsEquityDirectory.MainLine(issuer)?.Ticker != ticker
             || await repository
                 .GetSuccessions()
                 .AnyAsync(succession => succession.EquityIssuerId == issuer.Id)
@@ -1822,7 +1808,7 @@ public class CompanySyncService : ICompanySyncService
         await _bus.Publish(
             new StockSecondaryCikAttached(
                 incumbent.Id,
-                incumbent.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(incumbent).Ticker,
                 incoming.Cik
             )
         );
@@ -1897,9 +1883,9 @@ public class CompanySyncService : ICompanySyncService
                         "Subsidiary CIK {Cik} is attached to multiple parents ({ExistingParent} and {DuplicateParent}); "
                             + "keeping {ExistingParent}. Manual cleanup required.",
                         subCik,
-                        secondaryCikToParent[canonicalCik].Presentation.Listing.Ticker,
-                        stock.Presentation.Listing.Ticker,
-                        secondaryCikToParent[canonicalCik].Presentation.Listing.Ticker
+                        UsEquityDirectory.MainLine(secondaryCikToParent[canonicalCik]).Ticker,
+                        UsEquityDirectory.MainLine(stock).Ticker,
+                        UsEquityDirectory.MainLine(secondaryCikToParent[canonicalCik]).Ticker
                     );
                 }
             }
@@ -1993,7 +1979,7 @@ public class CompanySyncService : ICompanySyncService
                 listing.MarketCountryCode == "US"
                 && listing.IsReferenceListed
                 && listing.Active
-                && listing.Ticker == stock.Presentation.Listing.Ticker
+                && listing.Ticker == UsEquityDirectory.MainLine(stock).Ticker
             );
 
     private static void AddAndTrack(
@@ -2021,14 +2007,14 @@ public class CompanySyncService : ICompanySyncService
 
             // Retain the expected identity before the repository refreshes the locked graph.
             var expectedCik = stock.Cik;
-            var expectedTicker = stock.Presentation.Listing.Ticker;
+            var expectedTicker = UsEquityDirectory.MainLine(stock).Ticker;
             EquityIssuer lockedStock = await state.CommonStockRepository.GetForUpdate(stock.Id);
             if (lockedStock != null)
             {
                 if (
                     !string.Equals(lockedStock.Cik, expectedCik, StringComparison.Ordinal)
                     || !string.Equals(
-                        lockedStock.Presentation.Listing.Ticker,
+                        UsEquityDirectory.MainLine(lockedStock).Ticker,
                         expectedTicker,
                         StringComparison.Ordinal
                     )
@@ -2062,16 +2048,16 @@ public class CompanySyncService : ICompanySyncService
         var canonicalCik = CikNormalizer.Canonicalize(stock.Cik);
         if (canonicalCik != null)
             state.ExistingCiks.Remove(canonicalCik);
-        state.ExistingPrimaryTickers.Remove(stock.Presentation.Listing.Ticker);
+        state.ExistingPrimaryTickers.Remove(UsEquityDirectory.MainLine(stock).Ticker);
         state.ExistingStocks.Remove(stock);
         if (
             state.PrimaryTickerToStock.TryGetValue(
-                stock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(stock).Ticker,
                 out EquityIssuer mapped
             )
             && mapped.Id == stock.Id
         )
-            state.PrimaryTickerToStock.Remove(stock.Presentation.Listing.Ticker);
+            state.PrimaryTickerToStock.Remove(UsEquityDirectory.MainLine(stock).Ticker);
     }
 
     private static void WithdrawObsoleteDirectoryClaims(EquityIssuer issuer)
@@ -2083,7 +2069,7 @@ public class CompanySyncService : ICompanySyncService
                     listing.MarketCountryCode == "US"
                     && (
                         listing.IsDirectoryListed
-                        || listing.Id == issuer.Presentation.EquityListingId
+                        || listing.Id == UsEquityDirectory.MainLine(issuer).Id
                     )
                 )
         )
@@ -2099,8 +2085,8 @@ public class CompanySyncService : ICompanySyncService
 
     private static void InvalidateHistoricalPriceCompletion(EquityIssuer stock)
     {
-        stock.Presentation.Listing.PriceHistoryBackfilled = false;
-        stock.Presentation.Listing.HistoricalPriceBackfillAttemptedAt = null;
+        UsEquityDirectory.MainLine(stock).PriceHistoryBackfilled = false;
+        UsEquityDirectory.MainLine(stock).HistoricalPriceBackfillAttemptedAt = null;
     }
 
     private Task ReportError(string operation, Exception ex, string context) =>

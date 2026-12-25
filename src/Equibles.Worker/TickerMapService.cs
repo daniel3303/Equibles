@@ -46,17 +46,17 @@ public class TickerMapService
         var query =
             tickersToSync?.Count > 0
                 ? stockRepo.GetUsByTickers(tickersToSync)
-                : stockRepo.GetCurrentUsDirectory();
+                : stockRepo.GetCurrentUsListedCompanies();
         var delistedListings = stockRepo.GetDelistedListings();
         query = query.Where(stock =>
             !delistedListings.Any(listing =>
                 listing.EquityIssuerId == stock.Id
-                && listing.ListedTicker == stock.Presentation.Listing.Ticker
+                && listing.ListedTicker == UsEquityDirectory.MainLine(stock).Ticker
             )
         );
 
         var rows = await query
-            .Select(s => new { Ticker = s.Presentation.Listing.Ticker, s.Id })
+            .Select(s => new { Ticker = UsEquityDirectory.MainLine(s).Ticker, s.Id })
             .ToListAsync(cancellationToken);
         // Two active issuers claiming one ticker fail closed, as in BuildListed: materialising
         // straight into a dictionary threw on the duplicate key and halted every lane that maps.
@@ -83,12 +83,11 @@ public class TickerMapService
         EquityIssuerRepository stockRepo =
             scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
         var stocks = await stockRepo
-            .GetCurrentUsDirectory()
-            .Where(stock => stock.Presentation.Listing.Active)
+            .GetCurrentUsListedCompanies()
             .Select(stock => new
             {
                 stock.Id,
-                Ticker = stock.Presentation.Listing.Ticker,
+                Ticker = UsEquityDirectory.MainLine(stock).Ticker,
                 ReferenceTickers = stock
                     .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
                     .Where(nativeListing =>

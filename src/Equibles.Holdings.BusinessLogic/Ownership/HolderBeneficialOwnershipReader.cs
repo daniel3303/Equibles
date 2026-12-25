@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
@@ -69,12 +70,12 @@ public class HolderBeneficialOwnershipReader
         foreach (var (id, issuer) in issuers)
         {
             // A folded or retired issuer may have no presentation line; its counts stay as filed.
-            if (issuer.Presentation?.Listing == null)
+            if (UsEquityDirectory.MainLine(issuer) == null)
                 continue;
             scopes[id] = new StockOwnershipScope
             {
                 Stock = issuer,
-                ListedTicker = issuer.Presentation.Listing.Ticker,
+                ListedTicker = UsEquityDirectory.MainLine(issuer).Ticker,
                 Splits = splitsByIssuer[id].ToList(),
                 Today = today,
             };

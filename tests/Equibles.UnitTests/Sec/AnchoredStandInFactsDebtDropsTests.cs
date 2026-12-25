@@ -218,6 +218,60 @@ public class AnchoredStandInFactsDebtDropsTests
         ids.Should().HaveCount(disproved);
     }
 
+    // A reader of a past day hands its repository to every loader, so each of their reads holds what a store without the
+    // later filings holds: Chevron's reclassification date, Carriage Services' acquisition debt and JELD-WEN's presented
+    // line are all stated again by filings of the year after.
+    [Theory]
+    [InlineData("cvx-2021-12-31", LongTerm)]
+    [InlineData("cvx-2021-12-31", ShortTerm)]
+    [InlineData("csv-2025-12-31", LongTerm)]
+    [InlineData("jeld-2024-12-31", LongTerm)]
+    public async Task Load_AsOfTheFirstFilingsDay_ReadsNoLaterFiling(string fixture, string alias)
+    {
+        await using var db = NewDb();
+        var (issuer, _) = await Seed(db, fixture, balanceSheet: null);
+        var day = await db.Set<FinancialFact>().MinAsync(f => f.FiledDate);
+        FinancialConceptAliases.TryResolve(alias, out var refs);
+        async Task<List<string>> Loaded(FinancialFactRepository facts)
+        {
+            var loaded = new List<string>();
+            foreach (
+                var standIn in AnchoredStandIns
+                    .ForAll(refs)
+                    .Where(s => AnchoredStandInFacts.CanLoad(s, null, []))
+            )
+            {
+                var history = await AnchoredStandInFacts.Load(
+                    standIn,
+                    facts,
+                    new FinancialConceptRepository(db),
+                    null,
+                    [issuer]
+                );
+                loaded.AddRange(
+                    history.DroppedFacts.Select(f => $"{f.AccessionNumber} leaves {f.ConceptId}")
+                );
+                loaded.AddRange(
+                    history.StandIns.Select(f =>
+                        $"{f.AccessionNumber} gives {f.FinancialConceptId} {f.Value}"
+                    )
+                );
+            }
+            return loaded.Order(StringComparer.Ordinal).ToList();
+        }
+
+        var whole = await Loaded(new FinancialFactRepository(db));
+        var asOf = await Loaded(new FinancialFactRepository(db).KnownOn(day));
+        db.RemoveRange(await db.Set<FinancialFact>().Where(f => f.FiledDate > day).ToListAsync());
+        db.RemoveRange(
+            await db.Set<ReportedFinancialStatement>().Where(s => s.FiledDate > day).ToListAsync()
+        );
+        await db.SaveChangesAsync();
+
+        asOf.Should().NotEqual(whole);
+        asOf.Should().Equal(await Loaded(new FinancialFactRepository(db)));
+    }
+
     private static async Task<(FinancialFact Pick, List<AnchoredStandIn.FactKey> Dropped)> Read(
         string fixture,
         string alias,

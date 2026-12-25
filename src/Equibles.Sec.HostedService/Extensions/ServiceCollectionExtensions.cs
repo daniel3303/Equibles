@@ -1,6 +1,7 @@
 using System.Net;
 using Equibles.CommonStocks.BusinessLogic.Websites;
 using Equibles.Core.AutoWiring;
+using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.XbrlFilings;
 using Equibles.Sec.HostedService.Contracts;
 using Equibles.Sec.HostedService.Services;
@@ -16,6 +17,9 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.AutoWireServicesFrom<DocumentManager>();
         services.AutoWireServicesFrom<Equibles.Integrations.Sec.SecEdgarClient>();
+        services.TryAddScoped(provider =>
+            (ISecFullTextSearchClient)provider.GetRequiredService<ISecEdgarClient>()
+        );
 
         // The European filing index and the reports it addresses. The client paces itself and never follows
         // a redirect off its origin; the timeout is generous because one report ran to 125 MB.
@@ -60,6 +64,7 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<SecScraperWorker>();
         services.AddHostedService<DocumentProcessorWorker>();
         services.AddHostedService<FtdScraperWorker>();
+        services.AddHostedService<CusipEvidenceWorker>();
         services.AddHostedService<FormAdvScraperWorker>();
         services.AddHostedService<AsFiledHtmlBackfillWorker>();
         services.AddHostedService<XbrlDocumentSetRecaptureWorker>();

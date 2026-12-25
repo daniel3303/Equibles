@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
@@ -144,7 +145,7 @@ public static class HoldingsComparisonCoverage
                 Shares = g.Sum(h => h.Shares),
             })
             .ToListAsync(cancellationToken);
-        var primaryTicker = stock.Presentation.Listing.Ticker;
+        var primaryTicker = UsEquityDirectory.MainLine(stock).Ticker;
         // Only a holder of the stock; one with only options held no shares.
         var held = positions
             .GroupBy(p => (p.InstitutionalHolderId, p.ReportDate))
@@ -266,7 +267,7 @@ public static class HoldingsComparisonCoverage
                 Shares = g.Sum(h => h.Shares),
             })
             .ToListAsync(cancellationToken);
-        var primaryTicker = stock.Presentation.Listing.Ticker;
+        var primaryTicker = UsEquityDirectory.MainLine(stock).Ticker;
         var scopes = positions
             .Select(p => p.ListedTicker ?? primaryTicker)
             .Distinct()
