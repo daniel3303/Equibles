@@ -182,7 +182,10 @@ public class StoredRevenueEvidenceLoader
             .Select(f => new RevenueParentEvidence(
                 ToEvidence(f, concepts[f.FinancialConceptId].Name, measure, []),
                 RevenueParentScope.Consolidated
-            ))
+            )
+            {
+                ConceptRank = concepts[f.FinancialConceptId].Rank,
+            })
             .ToList();
         foreach (var fact in dimensional)
         {
