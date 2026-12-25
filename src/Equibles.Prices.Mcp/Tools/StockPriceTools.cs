@@ -532,13 +532,11 @@ public class StockPriceTools
                     );
                     var rangeWindow =
                         listing.Venue == null
-                            ? ComparablePriceWindow.Resolve(
+                            ? CertifiedSplitBasis.RangeWindow(
                                 cutoff,
                                 price.Date,
-                                CertifiedSplitBasis.RemainingRangeBoundaries(
-                                    applicableSplits,
-                                    listing.PriceTicker
-                                )
+                                applicableSplits,
+                                listing.PriceTicker
                             )
                             : comparableWindow;
                     var venueSessionSkipped =
@@ -1364,18 +1362,22 @@ public class StockPriceTools
             .GetByStock(listing.Stock.Id)
             .Where(split => split.EffectiveDate > first && split.EffectiveDate <= last)
             .ToListAsync();
-        var applicable =
+        var window =
             listing.Venue == null
-                ? CertifiedSplitBasis.RemainingBoundaries(
+                ? CertifiedSplitBasis.ChartWindow(
+                    first,
+                    last,
                     PriceSeriesSplitScope.ForPriceComparison(splits, listing.PriceTicker),
                     listing.PriceTicker
                 )
-                : splits
-                    .Where(split =>
+                : ComparablePriceWindow.Resolve(
+                    first,
+                    last,
+                    splits.Where(split =>
                         split.EquityListingId == listing.Venue.Id || split.EquityListingId == null
                     )
-                    .ToList();
-        return ComparablePriceWindow.Resolve(first, last, applicable).SplitBoundaryDate;
+                );
+        return window.SplitBoundaryDate;
     }
 
     private static StockPriceCaptureListing CaptureListing(PricedListing listing) =>
@@ -1386,7 +1388,7 @@ public class StockPriceTools
             listing.Symbol,
             listing.Venue != null
             || string.Equals(
-                listing.Stock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(listing.Stock).Ticker,
                 listing.PriceTicker,
                 StringComparison.OrdinalIgnoreCase
             )
@@ -1560,7 +1562,7 @@ public class StockPriceTools
         listing.Venue != null
             ? $"{listing.Symbol} ({listing.Stock.Name}), quoted in {QuoteUnit(listing.Venue)}"
         : string.Equals(
-            listing.Stock.Presentation.Listing.Ticker,
+            UsEquityDirectory.MainLine(listing.Stock).Ticker,
             listing.PriceTicker,
             StringComparison.OrdinalIgnoreCase
         )

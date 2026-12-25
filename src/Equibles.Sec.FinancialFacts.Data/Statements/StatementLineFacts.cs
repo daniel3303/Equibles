@@ -427,7 +427,22 @@ public static class StatementLineFacts
             PickAliasFact(BankTopLine.NoninterestIncomeAlias, conceptIdByKey, factByConceptId),
             PickAliasFact(BankTopLine.InterestExpenseAlias, conceptIdByKey, factByConceptId)
         );
+        // A quarter the filing states through its parts wins over one worked out as first filed, as a
+        // stated quarter always does.
+        if (
+            picked.Fact?.AsFirstFiled == true
+            && StatedTopLine() is { } stated
+            && !StatementQuarterDerivation.IsDerived(stated)
+        )
+            return (null, stated);
         return ReferenceEquals(topLine, picked.Fact) ? picked : (null, topLine);
+
+        FinancialFact StatedTopLine() =>
+            BankTopLine.PickForPeriod(
+                null,
+                PickAliasFact(BankTopLine.NetInterestIncomeAlias, conceptIdByKey, factByConceptId),
+                PickAliasFact(BankTopLine.NoninterestIncomeAlias, conceptIdByKey, factByConceptId)
+            );
     }
 
     /// <summary>
@@ -487,7 +502,9 @@ public static class StatementLineFacts
             factByConceptId
         );
         if (
-            !SameSpan(grossProfit, income)
+            // A quarter as first filed is on another basis than the cost beside it.
+            revenue?.AsFirstFiled == true
+            || !SameSpan(grossProfit, income)
             || !SameSpan(grossProfit, revenue)
             || !SameSpan(grossProfit, cost)
         )

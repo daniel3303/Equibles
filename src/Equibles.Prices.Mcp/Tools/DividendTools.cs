@@ -281,7 +281,7 @@ public class DividendTools
                 {
                     // The filer's name can describe a different fund series, so only its presentation listing carries it.
                     var usLabel =
-                        usListing.Id == stock.Presentation?.EquityListingId
+                        usListing.Id == UsEquityDirectory.MainLine(stock)?.Id
                             ? $"{MarkdownTable.EscapeCell(stock.Name)} ({MarkdownTable.EscapeCell(usListing.Ticker)})"
                             : MarkdownTable.EscapeCell(usListing.Ticker);
                     return (stock, usListing, usLabel, false, null, null);

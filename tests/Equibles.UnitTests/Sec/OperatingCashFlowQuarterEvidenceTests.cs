@@ -269,6 +269,11 @@ public class OperatingCashFlowQuarterEvidenceTests
     [InlineData("seam")]
     [InlineData("per share")]
     [InlineData("point")]
+    [InlineData("document")]
+    [InlineData("no precision")]
+    [InlineData("zero of unstated precision")]
+    [InlineData("zero quarter")]
+    [InlineData("short stub")]
     public void AppendDerived_LacksContradictoryEvidence_KeepsReportedContext(string difference)
     {
         var q1 = Row(YearStart, March, 6_000m, MayFiling);
@@ -309,6 +314,24 @@ public class OperatingCashFlowQuarterEvidenceTests
                 break;
             case "point":
                 h1.PeriodType = q2.PeriodType = FactPeriodType.Instant;
+                break;
+            case "document":
+                h1.DocumentId = Guid.NewGuid();
+                q2.DocumentId = Guid.NewGuid();
+                break;
+            case "no precision":
+                q1.Decimals = -30;
+                break;
+            case "zero of unstated precision":
+                q1.Value = 0m;
+                q1.Decimals = null;
+                break;
+            case "zero quarter":
+                q2.Value = 0m;
+                q2.Decimals = null;
+                break;
+            case "short stub":
+                q2.PeriodStart = June.AddDays(-20);
                 break;
         }
 
@@ -454,6 +477,90 @@ public class OperatingCashFlowQuarterEvidenceTests
 
         Normalize(q1, h1, echo, again).Should().Equal(q1, h1);
         Normalize(q1, h1, echo, distinct).Should().Equal(q1, h1, distinct);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(28)]
+    public void AppendDerived_RepeatedHalfYearInFinerPrecision_IsWithheld(int decimals)
+    {
+        var q1 = Row(YearStart, March, 6.25m, MayFiling);
+        var h1 = Row(YearStart, June, 44.75m, AugustFiling);
+        var echo = Row(April, June, 44.75m, AugustFiling);
+        q1.Decimals = h1.Decimals = echo.Decimals = decimals;
+
+        Normalize(q1, h1, echo).Should().Equal(q1, h1);
+    }
+
+    // A zero whose rounding the filing does not state could be any small amount, so it proves nothing.
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(null, false)]
+    public void AppendDerived_OlderZeroQuarter_StaysOnlyWhenItsPrecisionIsStated(
+        int? decimals,
+        bool shown
+    )
+    {
+        var q1 = Row(YearStart, March, 44_000m, MayFiling);
+        var h1 = Row(YearStart, June, 44_000m, AugustFiling);
+        var original = Row(April, June, 0m, AugustFiling);
+        original.Decimals = decimals;
+        var laterH1 = Row(YearStart, June, 44_000m, ComparativeFiling);
+        var echo = Row(April, June, 44_000m, ComparativeFiling);
+
+        Normalize(q1, h1, original, laterH1, echo).Contains(original).Should().Be(shown);
+    }
+
+    // The first quarter comes from the filing that repeats the half-year, or the half-year is recast later: neither
+    // leaves two independent figures to subtract.
+    [Theory]
+    [InlineData("first quarter from the same filing")]
+    [InlineData("half-year recast")]
+    [InlineData("remainder out of range")]
+    public void AppendDerived_LaterHalfYearWithoutIndependentFigures_StaysWithheld(string reason)
+    {
+        var q1 = Row(YearStart, March, 6_000m, MayFiling);
+        var h1 = Row(YearStart, June, 44_000m, AugustFiling);
+        var echo = Row(April, June, 44_000m, AugustFiling);
+        var witness = Row(YearStart, June, 44_000m, ComparativeFiling);
+        switch (reason)
+        {
+            case "first quarter from the same filing":
+                q1.FiledDate = AugustFiling;
+                q1.AccessionNumber = h1.AccessionNumber;
+                break;
+            case "half-year recast":
+                witness.Value = 45_000m;
+                break;
+            case "remainder out of range":
+                q1.Value = -6_000m;
+                h1.Value = echo.Value = witness.Value = decimal.MaxValue;
+                break;
+        }
+
+        Normalize(q1, h1, echo, witness).Should().Equal(q1, h1, witness);
+    }
+
+    [Fact]
+    public void Read_HeldQuarter_NamesItInItsOwnUnitAndLeavesPointsAlone()
+    {
+        var q1 = Row(YearStart, March, 6_000m, MayFiling);
+        var h1 = Row(YearStart, June, 44_000m, AugustFiling);
+        var echo = Row(April, June, 44_000m, AugustFiling);
+        var point = Row(April, June, 44_000m, AugustFiling);
+        point.PeriodType = FactPeriodType.Instant;
+        FinancialFact[] facts = [q1, h1, echo, point];
+
+        var evidence = OperatingCashFlowQuarterEvidence.Read(facts, new HashSet<Guid> { _concept });
+
+        evidence.RefusedEnds("USD").Should().Equal(June);
+        evidence.RefusedEnds("EUR").Should().BeEmpty();
+        evidence.WithoutRefused(facts).Should().Equal(q1, h1, point);
+        OperatingCashFlowQuarterEvidence
+            .Read(facts, new HashSet<Guid>())
+            .WithoutRefused(facts)
+            .Should()
+            .Equal(facts);
     }
 
     private IReadOnlyList<FinancialFact> Normalize(params FinancialFact[] facts) =>

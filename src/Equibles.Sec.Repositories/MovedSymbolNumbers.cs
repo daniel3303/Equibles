@@ -121,7 +121,12 @@ public static class MovedSymbolNumbers
                    upper(s."Cusip") AS "SecurityCusip"
             FROM "EquityListing" AS l
             JOIN "EquitySecurity" AS s ON s."Id" = l."EquitySecurityId"
-            LEFT JOIN "EquityIssuerPresentation" AS p ON p."EquityListingId" = l."Id"
+            LEFT JOIN "EquityIssuerPresentation" AS p
+              ON l."Id" IN (p."EquityListingId", p."PreviousEquityListingId")
+             AND (l."Id" = p."EquityListingId"
+                  OR EXISTS (SELECT 1 FROM "EquityListing" AS shown
+                             WHERE shown."Id" = p."EquityListingId" AND shown."MarketCountryCode" <> 'US'))
+             AND p."EquityIssuerId" = s."EquityIssuerId"
             WHERE l."MarketCountryCode" = 'US'
               AND ({symbols}::text[] IS NULL
                    OR regexp_replace(upper(l."Ticker"), '[^A-Z0-9]', '', 'g')
