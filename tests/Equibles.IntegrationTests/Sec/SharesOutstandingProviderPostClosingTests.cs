@@ -599,6 +599,70 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
             .Be(SharesOutstandingSourceKind.PeriodicCover);
     }
 
+    // A class that left its US exchange is still quoted in Frankfurt by a line the company never requested. Only a requested
+    // line there keeps it a second listed class, whose count the filing may state.
+    [Theory]
+    [InlineData(true, 32_162_338)]
+    [InlineData(false, 2_347_568)]
+    public async Task GetCurrentSharesEvidence_OtherClassLeftWithASecondLine_IsNoListedClass(
+        bool secondLine,
+        long shares
+    )
+    {
+        var stock = SeedIssuer(cik: "2000008", ticker: "TWOC", cusip: "028710101");
+        stock.Securities.Add(
+            new EquitySecurity
+            {
+                EquityIssuerId = stock.Id,
+                SecurityType = EquitySecurityKind.OrdinaryShare,
+                RegistrationType = ListedSecurityType.CommonShares,
+                Isin = "US0287102001",
+                Listings =
+                [
+                    new EquityListing
+                    {
+                        Ticker = "TWOCB",
+                        MarketCountryCode = "US",
+                        Active = false,
+                    },
+                    new EquityListing
+                    {
+                        Ticker = "TWC",
+                        MarketCountryCode = "DE",
+                        MarketIdentifierCode = "XETR",
+                        Active = true,
+                        IsSecondLine = secondLine,
+                        SecondLineIsin = secondLine ? "US0287102001" : null,
+                    },
+                ],
+            }
+        );
+        SeedCoverFact(
+            stock,
+            2_347_568,
+            new DateOnly(2026, 10, 29),
+            new DateOnly(2026, 11, 2),
+            accession: "0002000008-26-000001"
+        );
+        Seed8K(
+            stock,
+            "0002000008-26-000002",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            "2.01"
+        );
+        Seed13DG(
+            "0002000008-26-000003",
+            "2000008",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            32_162_338
+        );
+        await DbContext.SaveChangesAsync();
+
+        (await BuildSut().GetCurrentSharesEvidence(stock)).Shares.Should().Be(shares);
+    }
+
     [Fact]
     public async Task GetCurrentSharesEvidence_After400DaysWithoutNewerPeriodicCover_DoesNotRevertToOlderPeriodicCount()
     {

@@ -130,6 +130,41 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
             .BeEquivalentTo([annual.Id, interim.Id, esef.Id, esefInterim.Id]);
     }
 
+    // Every European inline report is due once more after the precision replay, a JSON one only from the list.
+    [Fact]
+    public async Task SelectDueDocuments_EuropeanInlineReports_AreDueOnce()
+    {
+        var annual = await SeedCapturedFiling("ANNUAL", "0000000003-26-000001");
+        var interim = await SeedCapturedFiling("INTERIM", "0000000004-26-000001");
+        var untyped = await SeedCapturedFiling("UNTYPED", "0000000005-26-000001");
+        var json = await SeedCapturedFiling("JSON", "0000000006-26-000001");
+        var listed = await SeedCapturedFiling("LISTED", "0000000007-26-000001");
+        var read = await SeedCapturedFiling("READ", "0000000008-26-000001");
+        foreach (var document in new[] { annual, interim, untyped, json, listed, read })
+        {
+            document.DocumentType = DocumentType.EsefAnnualReport;
+            document.XbrlType = XbrlType.InlineIxbrl;
+            document.XbrlFactsVersion = XbrlFactExtractionService.PerShareScaleReplayVersion - 1;
+        }
+        interim.DocumentType = DocumentType.EsefReport;
+        untyped.XbrlType = null;
+        json.XbrlType = listed.XbrlType = XbrlType.JsonXbrl;
+        read.XbrlFactsVersion = XbrlFactExtractionService.PerShareScaleReplayVersion;
+        await DbContext.SaveChangesAsync();
+
+        var due = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new DocumentRepository(DbContext),
+            DbContext.Set<FinancialFactsSyncStatus>(),
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>(),
+            [listed.Id]
+        );
+
+        (await due.Select(d => d.Id).ToListAsync())
+            .Should()
+            .BeEquivalentTo([annual.Id, interim.Id, untyped.Id, listed.Id]);
+    }
+
     // The title test translates, and picks an 8-K no other replay reaches while its neighbours stay put.
     [Fact]
     public async Task SelectDueDocuments_FilingBehindAStoredRightTitle_IsDue()

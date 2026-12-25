@@ -112,3 +112,9 @@ Recorded 2026-12-23 UTC from the Company Facts values the importer stored for a 
 | File | Source | SHA-256 |
 |---|---|---|
 | `companyfacts-american-dg-annual-reports.json` | American DG Energy, CIK 1378706, cut to four concepts of its 10-Ks for 2011 to 2016; those for 2014 (`0001378706-15-000003`) and 2015 (`0001378706-16-000176`) carry fiscal year 2013 | `846918054e0354171de169e1ef80b34564e2e3a4c3bfc17194e94050cc0bd945` |
+
+Recorded 2026-12-24 UTC from 4,371 stored inline reports (European annual reports and EDGAR filings), 386 of which hold such a text: each distinct number whose separators do not fit its declared format. `reading` is what the digits mean (`declared`, `decimal`, or `none` for a text with no single reading), `value` the figure at its scale and `declared` what dropping the grouping separator makes of it.
+
+| File | Source | SHA-256 |
+|---|---|---|
+| `inline-separator-shapes.csv` | The printed text, format, scale and unit of each tagged number; readings checked against the same figure in other filings of the company or on the page around it | `64b5a66ec4b1d165b42f489e672dbd064aa85ae7ab2db37d8439ee11a5fb9242` |

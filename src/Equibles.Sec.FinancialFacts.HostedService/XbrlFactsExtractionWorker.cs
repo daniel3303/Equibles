@@ -32,6 +32,10 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     // the capture backfill's ceiling.
     private readonly XbrlFactsExtractionOptions _options;
 
+    // Scanned once per process: every report in it leaves the due query for good once this version has read it. Null
+    // until a scan succeeds.
+    private List<Guid> _perShareScaleReplay;
+
     protected override string WorkerName => "XBRL facts extraction";
     protected override TimeSpan SleepInterval { get; }
     protected override ErrorSource ErrorSource => ErrorSource.FinancialFactsScraper;
@@ -57,6 +61,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
 
     protected override async Task DoWork(CancellationToken stoppingToken)
     {
+        await ScanPerShareScaleReplay(stoppingToken);
         await DrainDocuments(stoppingToken);
         await JudgeDueBalanceSheets(stoppingToken);
     }
@@ -71,7 +76,41 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         var gate = scope.ServiceProvider.GetRequiredService<BalanceSheetRefusalGate>();
         if ((await gate.IssuersDue(1, [], stoppingToken)).Count > 0)
             return null;
+        await ScanPerShareScaleReplay(stoppingToken);
+        if (_perShareScaleReplay is { Count: > 0 })
+            return null;
         return await base.ReadLastCycleCompletion(stoppingToken);
+    }
+
+    // A scan of every European report's stored figures: one that fails is tried again next cycle and never keeps this
+    // one from reading the other due documents.
+    private async Task ScanPerShareScaleReplay(CancellationToken stoppingToken)
+    {
+        if (_perShareScaleReplay != null)
+            return;
+        try
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            _perShareScaleReplay = await PerShareScaleReplay.Due(
+                scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
+                scope.ServiceProvider.GetRequiredService<DocumentRepository>().GetLiveDocuments(),
+                stoppingToken
+            );
+        }
+        catch (Exception ex)
+            when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+        {
+            Logger.LogWarning(
+                ex,
+                "Scan for European reports whose per-share figures contradict each other failed; will retry next cycle."
+            );
+            await ErrorReporter.Report(
+                ErrorSource,
+                "XbrlFactsExtraction.PerShareScaleReplay",
+                ex,
+                string.Empty
+            );
+        }
     }
 
     // Issuers with stored filing-XBRL balance sheets an older evaluator judged, or none did, are judged again
@@ -144,7 +183,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     documentRepository,
                     checkpoints,
                     registrations,
-                    db.Set<FinancialFact>()
+                    db.Set<FinancialFact>(),
+                    _perShareScaleReplay
                 )
                 .OrderByDescending(d => d.ReportingDate)
                 .Take(batchSize)
@@ -242,22 +282,26 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         DocumentRepository documents,
         IQueryable<FinancialFactsSyncStatus> checkpoints,
         IQueryable<IssuerSecurityRegistration> registrations,
-        IQueryable<FinancialFact> facts
+        IQueryable<FinancialFact> facts,
+        IReadOnlyCollection<Guid> perShareScaleReplay = null
     ) =>
         SelectDueDocuments(
             documents.GetLiveDocuments().Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
             checkpoints,
             registrations,
-            facts
+            facts,
+            perShareScaleReplay
         );
 
     internal static IQueryable<Document> SelectDueDocuments(
         IQueryable<Document> documents,
         IQueryable<FinancialFactsSyncStatus> checkpoints,
         IQueryable<IssuerSecurityRegistration> registrations,
-        IQueryable<FinancialFact> facts
+        IQueryable<FinancialFact> facts,
+        IReadOnlyCollection<Guid> perShareScaleReplay = null
     )
     {
+        var perShareScale = perShareScaleReplay?.ToList() ?? [];
         var filedSince = XbrlFactExtractionService.TargetedReplayFiledSince;
         var coverNameFiledSince = XbrlFactExtractionService.CoverNameReplayFiledSince;
         var coverCounts = XbrlFactExtractionService.ConsolidatedCoverCounts(facts);
@@ -401,6 +445,31 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     && f.PeriodEnd <= d.ReportingDate
                     && f.AccessionNumber == d.AccessionNumber
                 )
+            )
+            // Every European inline report, once. They take their turn by date like everything else, so a new filing waits
+            // for one batch at most.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.PerShareScaleReplayVersion
+                && (
+                    d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                    || d.XbrlFactsAttemptVersion
+                        < XbrlFactExtractionService.PerShareScaleReplayVersion
+                )
+                && (d.XbrlType == null || d.XbrlType == XbrlType.InlineIxbrl)
+                && (
+                    d.DocumentType == DocumentType.EsefAnnualReport
+                    || d.DocumentType == DocumentType.EsefReport
+                )
+            )
+            // The European reports whose per-share figures another report of the company contradicts, once each: the list
+            // already leaves out what its own version read.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.MinorUnitReplayVersion
+                && (
+                    d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                    || d.XbrlFactsAttemptVersion < XbrlFactExtractionService.MinorUnitReplayVersion
+                )
+                && perShareScale.Contains(d.Id)
             )
             || checkpoints.Any(s =>
                 s.EquityIssuerId == d.EquityIssuerId

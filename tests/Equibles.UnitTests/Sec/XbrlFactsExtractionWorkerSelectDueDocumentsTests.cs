@@ -16,6 +16,71 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
 {
     private static readonly Guid IssuerId = Guid.NewGuid();
 
+    // Every European inline report is read again once: nothing stored tells which of them hold a number whose text did
+    // not fit its format. One without a recorded type is read as an inline one. A JSON report goes by the list.
+    [Theory]
+    [InlineData("EsefAnnualReport", XbrlType.InlineIxbrl, false, true)]
+    [InlineData("EsefReport", XbrlType.InlineIxbrl, false, true)]
+    [InlineData("EsefAnnualReport", null, false, true)]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, false, false)]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, true, true)]
+    [InlineData("EsefAnnualReport", XbrlType.InlineIxbrl, true, true)]
+    [InlineData("TenK", XbrlType.InlineIxbrl, false, false)]
+    [InlineData("TwentyF", XbrlType.InlineIxbrl, false, false)]
+    public void SelectDueDocuments_PerShareScaleReplay_ReadsEuropeanReportsOnce(
+        string form,
+        XbrlType? type,
+        bool picked,
+        bool due
+    )
+    {
+        var report = Filing(
+            XbrlFactExtractionService.PerShareScaleReplayVersion - 1,
+            form,
+            "2022-03-31"
+        );
+        report.XbrlType = type;
+
+        Due(report, picked).Should().Be(due);
+        // Read at that version, a report is due again only when another one states a hundredth of its figure.
+        report.XbrlFactsVersion = XbrlFactExtractionService.PerShareScaleReplayVersion;
+        Due(report, picked).Should().Be(picked);
+        report.XbrlFactsVersion = XbrlFactExtractionService.MinorUnitReplayVersion;
+        Due(report, picked).Should().BeFalse();
+    }
+
+    // A report an earlier version gave up on is tried again, and leaves the queue at this version's own limit.
+    [Theory]
+    [InlineData(XbrlFactExtractionService.PerShareScaleReplayVersion - 1, true)]
+    [InlineData(XbrlFactExtractionService.PerShareScaleReplayVersion, false)]
+    public void SelectDueDocuments_EuropeanReportThatKeepsFailing_StopsAtItsOwnLimit(
+        int attemptVersion,
+        bool due
+    )
+    {
+        var report = Filing(
+            XbrlFactExtractionService.PerShareScaleReplayVersion - 1,
+            "EsefAnnualReport",
+            "2022-03-31"
+        );
+        report.XbrlType = XbrlType.InlineIxbrl;
+        report.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        report.XbrlFactsAttemptVersion = attemptVersion;
+
+        Due(report, picked: false).Should().Be(due);
+    }
+
+    private static bool Due(Document report, bool picked) =>
+        XbrlFactsExtractionWorker
+            .SelectDueDocuments(
+                new[] { report }.AsQueryable(),
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+                Array.Empty<IssuerSecurityRegistration>().AsQueryable(),
+                Array.Empty<FinancialFact>().AsQueryable(),
+                picked ? [report.Id] : []
+            )
+            .Any();
+
     [Theory]
     [InlineData(0, "EightK", "2020-01-01", true)]
     // A filing a combined copy's withdrawal sent back rejoins whatever its form or date.
@@ -268,7 +333,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     [InlineData("SixK", XbrlType.InlineIxbrl)]
     [InlineData("SixKa", XbrlType.InlineIxbrl)]
     [InlineData("EsefAnnualReport", XbrlType.JsonXbrl)]
-    [InlineData("EsefReport", XbrlType.InlineIxbrl)]
+    [InlineData("EsefReport", XbrlType.JsonXbrl)]
     public void SelectDueDocuments_PeriodicReportBelowThePrecisionReplayVersion_IsReplayed(
         string form,
         XbrlType type
