@@ -36,7 +36,7 @@ public class HoldingsCusipRescanService(
         // A request is settled only by a scan under the current rule: one an older release closed
         // or left part-way is scanned again from the first archive.
         var pending = await requests
-            .GetAll()
+            .GetReleased(DateTime.UtcNow)
             .Where(row => row.CompletedAt == null || row.ScanRuleVersion != ScanRuleVersion)
             .OrderBy(row => row.RequestedAt)
             .Take(1000)
@@ -187,9 +187,10 @@ public class HoldingsCusipRescanService(
             await requests.SaveChanges();
             await transaction.CommitAsync(cancellationToken);
         }
+        // Not for a request a replay batch holds, which the next scan would leave alone as well.
         if (
             await requests
-                .GetAll()
+                .GetReleased(DateTime.UtcNow)
                 .AnyAsync(
                     row => row.CompletedAt == null || row.ScanRuleVersion != ScanRuleVersion,
                     cancellationToken

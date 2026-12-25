@@ -75,6 +75,9 @@ public class HoldingsScraperWorkerApplyPendingCusipRescanTests : IAsyncLifetime
             .GetService(typeof(ProcessedDataSetRepository))
             .Returns(new ProcessedDataSetRepository(ctx));
         provider
+            .GetService(typeof(HoldingsReplayBatchRepository))
+            .Returns(new HoldingsReplayBatchRepository(ctx));
+        provider
             .GetService(typeof(ProcessedFilingRepository))
             .Returns(new ProcessedFilingRepository(ctx));
         provider

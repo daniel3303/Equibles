@@ -68,6 +68,9 @@ public class HoldingsPostBulkReplayTests : IAsyncLifetime
         provider
             .GetService(typeof(ProcessedDataSetRepository))
             .Returns(new ProcessedDataSetRepository(ctx));
+        provider
+            .GetService(typeof(HoldingsReplayBatchRepository))
+            .Returns(new HoldingsReplayBatchRepository(ctx));
         if (!_omitFilings)
             provider
                 .GetService(typeof(ProcessedFilingRepository))

@@ -30,6 +30,49 @@ public class HoldingsCusipRescanRepository(EquiblesFinancialDbContext dbContext)
         );
 
     /// <summary>
+    /// The requests a scan may read now. Those made since an open replay batch began are left out,
+    /// and so are the ones it closed over until the worker takes the marker: read earlier, each would
+    /// queue its filings one by one just before the replay brings them in. Requests and batch are
+    /// read in one statement, so a batch that opens during it cannot have a request slip through.
+    /// </summary>
+    public IQueryable<HoldingsCusipRescan> GetReleased(DateTime now)
+    {
+        var batches = DbContext.Set<HoldingsReplayBatch>();
+        var markers = DbContext
+            .Set<ProcessedDataSet>()
+            .Where(row => row.FileName == ProcessedDataSet.RescanPendingFileName);
+        return GetAll()
+            .Where(row =>
+                !batches.Any(batch =>
+                    batch.StartedAt <= row.RequestedAt
+                    && (
+                        (batch.Phase == HoldingsReplayBatchPhase.Open && batch.ExpiresAt > now)
+                        || (
+                            batch.Phase == HoldingsReplayBatchPhase.Closed
+                            && row.RequestedAt < batch.ClosedAt
+                            && markers.Any()
+                        )
+                    )
+                )
+            );
+    }
+
+    /// <summary>The requests other than those the named batch holds; every request once it is not open.</summary>
+    public IQueryable<HoldingsCusipRescan> GetNotHeldBy(Guid batchId, DateTime now)
+    {
+        var batches = DbContext.Set<HoldingsReplayBatch>();
+        return GetAll()
+            .Where(row =>
+                !batches.Any(batch =>
+                    batch.Id == batchId
+                    && batch.Phase == HoldingsReplayBatchPhase.Open
+                    && batch.ExpiresAt > now
+                    && batch.StartedAt <= row.RequestedAt
+                )
+            );
+    }
+
+    /// <summary>
     /// The requests naming an issuer. The request's own issuer is read beside the stored list,
     /// which a request made by an older release lacks.
     /// </summary>

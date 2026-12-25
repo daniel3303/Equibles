@@ -12,6 +12,10 @@ public class ProcessedDataSetRepository : BaseRepository<ProcessedDataSet>
     public virtual Task QueueRealtimeReplay(CancellationToken cancellationToken) =>
         QueueMarker(ProcessedDataSet.RealtimeReplayPendingFileName, cancellationToken);
 
+    /// <summary>Asks the worker to import every archive again under the present CUSIPs.</summary>
+    public Task QueueFullReplay(CancellationToken cancellationToken) =>
+        QueueMarker(ProcessedDataSet.RescanPendingFileName, cancellationToken);
+
     // Returns 0 when an earlier rescan's replay was still waiting.
     public Task<int> QueueRescanRealtimeReplay(CancellationToken cancellationToken) =>
         QueueMarker(ProcessedDataSet.RescanRealtimeReplayPendingFileName, cancellationToken);

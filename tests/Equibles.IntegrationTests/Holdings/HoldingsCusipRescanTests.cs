@@ -283,6 +283,7 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
         context.Message.Returns(new StockCusipChanged(Guid.NewGuid(), "TEST", "OLD", "NEW"));
         var consumer = new StockCusipChangedConsumer(
             new HoldingsCusipRescanRepository(db),
+            new HoldingsReplayBatchRepository(db),
             new EquityIssuerRepository(db),
             new HoldingsRescanSignal(),
             Substitute.For<ILogger<StockCusipChangedConsumer>>()

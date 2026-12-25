@@ -479,6 +479,7 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
         builder.Entity<CusipArchiveFiling>();
         builder.Entity<ProcessedFiling>();
         builder.Entity<HoldingsImportFailure>();
+        builder.Entity<HoldingsReplayBatch>();
         builder.Entity<HoldingLabelConvergenceState>();
         builder.Entity<HolderListChange>();
         builder.Entity<InstitutionalFiling>();

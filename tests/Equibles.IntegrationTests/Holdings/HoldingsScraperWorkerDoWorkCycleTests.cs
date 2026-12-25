@@ -120,6 +120,7 @@ public class HoldingsScraperWorkerDoWorkCycleTests : ParadeDbMcpTestBase
         await SeedRoundAt("data-sets");
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(BackfillStateRepository), new BackfillStateRepository(DbContext)),
+            (typeof(HoldingsReplayBatchRepository), new HoldingsReplayBatchRepository(DbContext)),
             (typeof(ProcessedDataSetRepository), new ProcessedDataSetRepository(DbContext)),
             (typeof(HoldingsDataSetClient), ThrowingDataSetClient()),
             (typeof(HoldingsImportService), BuildImporter()),
@@ -221,6 +222,7 @@ public class HoldingsScraperWorkerDoWorkCycleTests : ParadeDbMcpTestBase
         await SeedRoundAt("data-sets");
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(BackfillStateRepository), new BackfillStateRepository(DbContext)),
+            (typeof(HoldingsReplayBatchRepository), new HoldingsReplayBatchRepository(DbContext)),
             (typeof(ProcessedDataSetRepository), processed),
             (typeof(HoldingsDataSetClient), ThrowingDataSetClient()),
             (typeof(HoldingsImportService), BuildImporter()),
