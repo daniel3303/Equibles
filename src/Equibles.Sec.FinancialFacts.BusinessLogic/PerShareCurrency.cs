@@ -119,5 +119,10 @@ public static class PerShareCurrency
             Decimals = fact.Decimals,
             ChosenAmongRoundings = fact.ChosenAmongRoundings,
             HasRestatedUnit = true,
+            FiledScale = fact.FiledScale,
+            FiledFormat = fact.FiledFormat,
+            FiledFormatIsRegistered = fact.FiledFormatIsRegistered,
+            LoneGroup = fact.LoneGroup,
+            EarlierReadValue = fact.EarlierReadValue,
         };
 }
