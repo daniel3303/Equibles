@@ -152,11 +152,13 @@ public class OutsideOwnersShareCountTests
                     .Cover(526_438)
                     .Issued(526_438)
                     .Own(21_000)
+                    .Trust(21_000)
                     .Average(492_126),
                 TenK("2025-07-03", "2025-03-31")
                     .Cover(526_438)
                     .Issued(526_438)
                     .Own(21_000)
+                    .Trust(21_000)
                     .Average(491_163)
             )
             .Should()
@@ -314,6 +316,90 @@ public class OutsideOwnersShareCountTests
             )
             .Should()
             .BeNull();
+
+    [Fact]
+    public void Of_AverageLeavesTheTrustsSharesOut_TakesThemOff() =>
+        // Peoples Bancorp of North Carolina and the trust of its deferred compensation plan.
+        Correct(
+                TenQ("2026-11-03", "2026-09-30")
+                    .Cover(5_461_490)
+                    .Issued(5_461_490)
+                    .Outstanding(5_461_490)
+                    .Trust(140_655)
+                    .Average(5_320_728),
+                TenQ("2026-08-04", "2026-06-30")
+                    .Cover(5_461_490)
+                    .Issued(5_461_490)
+                    .Outstanding(5_461_490)
+                    .Trust(140_163)
+                    .Average(5_320_519)
+            )
+            .Should()
+            .Be(
+                new ShareCountCorrection(
+                    ShareCountCorrectionReason.EmployeeTrust,
+                    CoverShares: 5_461_490,
+                    MovedShares: 140_655,
+                    Shares: 5_320_835,
+                    IssuedShares: 5_461_490,
+                    BasicAverage: 5_320_728
+                )
+            );
+
+    [Fact]
+    public void Of_AverageCountsTheTrustsShares_KeepsTheCount() =>
+        // Diversified Energy: the average stands at the cover page, with the trust's shares in it.
+        Corrected(
+                TenQ("2026-11-04", "2026-09-30")
+                    .Cover(70_719_000)
+                    .Issued(70_719_000)
+                    .Outstanding(70_719_000)
+                    .Trust(1_640_482)
+                    .Average(70_774_403),
+                TenQ("2026-08-05", "2026-06-30")
+                    .Cover(70_769_563)
+                    .Issued(71_388_065)
+                    .Outstanding(71_388_065)
+                    .Trust(1_662_012)
+                    .Average(72_296_949)
+            )
+            .Should()
+            .BeNull();
+
+    [Fact]
+    public void Of_TrustOfTheLastAnnualReportIsCarriedAtTheSameAmount_TakesItsSharesOff() =>
+        Corrected(EliLillySince2025(trustAmount: 3_013_000_000)).Should().Be(890_745_031);
+
+    [Fact]
+    public void Of_TrustIsCarriedAtAnotherAmountSince_KeepsTheCount() =>
+        // How many shares the trust holds now would be a guess.
+        Corrected(EliLillySince2025(trustAmount: 2_950_000_000)).Should().BeNull();
+
+    // Eli Lilly states the shares of its trust once a year, and what they are carried at in every report.
+    private static RecordedShareReport[] EliLillySince2025(decimal trustAmount) =>
+        [
+            TenQ("2026-10-29", "2026-09-30")
+                .Cover(940_745_031)
+                .IssuedInTheEquityStatement(941_200_000)
+                .TrustAmount(trustAmount)
+                .Average(891_900_000),
+            TenQ("2026-08-05", "2026-06-30")
+                .Cover(941_357_065)
+                .IssuedInTheEquityStatement(941_500_000)
+                .TrustAmount(3_013_000_000)
+                .Average(892_400_000),
+            TenQ("2026-04-30", "2026-03-31")
+                .Cover(941_741_406)
+                .IssuedInTheEquityStatement(943_500_000)
+                .TrustAmount(3_013_000_000)
+                .Average(894_500_000),
+            TenK("2026-02-12", "2025-12-31")
+                .Cover(943_357_420)
+                .Issued(944_800_000)
+                .Trust(50_000_000)
+                .TrustAmount(3_013_000_000)
+                .Average(897_300_000),
+        ];
 
     private static decimal? Corrected(params RecordedShareReport[] reports) =>
         Correct(reports)?.Shares;

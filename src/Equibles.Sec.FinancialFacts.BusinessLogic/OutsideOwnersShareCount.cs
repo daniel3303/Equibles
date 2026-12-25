@@ -9,7 +9,12 @@ internal static class OutsideOwnersShareCount
 {
     private delegate ShareCountCorrection Proof(ShareReportHistory history, decimal count);
 
-    private static readonly Proof[] Proofs = [CountsOwnShares, CountsGroupHeldShares];
+    private static readonly Proof[] Proofs =
+    [
+        CountsOwnShares,
+        CountsGroupHeldShares,
+        CountsEmployeeTrustShares,
+    ];
 
     // Below this share of the count nothing is corrected: grants and sales between the sheet and the cover move as much.
     private const decimal SmallestShare = 0.01m;
@@ -262,6 +267,76 @@ internal static class OutsideOwnersShareCount
         }
         return Total(cover) - stated;
     }
+
+    // ---- Shares in an employee trust --------------------------------------------------------------------------------
+
+    private const decimal TrustIssuedTolerance = 0.05m;
+
+    // Where the average stands below the cover page, in shares of the trust, when it leaves all of them out.
+    private const decimal LowestTrustPosition = 0.75m;
+    private const decimal HighestTrustPosition = 1.25m;
+
+    // A trust that is carried at the same amount has neither bought nor given out a share.
+    private const decimal TrustAmountTolerance = 0.0005m;
+
+    private const decimal AboveSheetTolerance = 0.02m;
+
+    // Shares in an employee trust are left out when the company's own basic average leaves them out: it then says that
+    // they are not outstanding yet. A trust whose shares the average counts holds them for employees who own them.
+    private static ShareCountCorrection CountsEmployeeTrustShares(
+        ShareReportHistory history,
+        decimal count
+    )
+    {
+        var current = history.Current;
+        if (
+            history.NewestStating(report => report.EmployeeTrustShares != null) is not { } source
+            || source.EmployeeTrustShares is not { } trust
+            || trust < SmallestShare * count
+            || !StandsUnchangedSince(history, source)
+            || current.IssuedCommonStock is not { } issued
+            || Math.Abs(count - issued) > TrustIssuedTolerance * trust
+            || current.BasicAverage() is not { } average
+            || history.Previous is not { } previous
+        )
+            return null;
+        bool AverageLeavesTheTrustOut(ReportShareFigures report) =>
+            (Total(history.CoverOf(report)) - report.BasicAverage()) / trust
+                is >= LowestTrustPosition
+                    and <= HighestTrustPosition;
+
+        if (!AverageLeavesTheTrustOut(current) || !AverageLeavesTheTrustOut(previous))
+            return null;
+        // A cover page above the sheet's outstanding shares may count other shares as well.
+        return
+            current.OutstandingShares() is { } outstanding
+            && count > outstanding * (1 + AboveSheetTolerance)
+            ? null
+            : new ShareCountCorrection(
+                ShareCountCorrectionReason.EmployeeTrust,
+                count,
+                trust,
+                count - trust,
+                issued,
+                average
+            );
+    }
+
+    private static bool StandsUnchangedSince(
+        ShareReportHistory history,
+        ReportShareFigures source
+    ) =>
+        source == history.Current
+        || (
+            source.EmployeeTrustAmount is { } stated
+            && stated > 0
+            && history
+                .Since(source)
+                .All(report =>
+                    report.EmployeeTrustAmount is { } amount
+                    && Math.Abs(amount - stated) <= TrustAmountTolerance * stated
+                )
+        );
 
     private static decimal Total(IReadOnlyDictionary<string, decimal> cover) => cover.Values.Sum();
 }

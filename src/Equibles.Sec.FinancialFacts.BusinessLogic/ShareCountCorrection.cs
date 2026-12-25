@@ -8,6 +8,9 @@ public enum ShareCountCorrectionReason
 
     /// <summary>The cover page counts the shares that a company of the group holds.</summary>
     GroupHeldShares,
+
+    /// <summary>The cover page counts the shares in an employee trust, which the company's own average leaves out.</summary>
+    EmployeeTrust,
 }
 
 /// <summary>

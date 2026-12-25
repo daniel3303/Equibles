@@ -24,6 +24,19 @@ internal sealed class ReportShareFigures
         "TreasuryStockNumberOfSharesHeld",
     ];
 
+    private const string TrustShares = "CommonStockSharesHeldInEmployeeTrustShares";
+
+    // What the shares in an employee trust are carried at in the equity, a line of every balance sheet.
+    private static readonly string[] TrustAmounts =
+    [
+        "CommonStockSharesHeldInEmployeeTrust",
+        "CommonStockHeldInTrust",
+        TrustShares,
+    ];
+
+    // The column of the equity statement where some quarterly reports state the issued shares instead of on the sheet.
+    private const string EquityAxis = "us-gaap:StatementEquityComponentsAxis";
+
     // Where a report cuts its own shares, or the outstanding ones, by the group company that holds them.
     private const string LegalEntityAxis = "dei:LegalEntityAxis";
     private const string OwnerAxis = "srt:OwnershipAxis";
@@ -47,6 +60,7 @@ internal sealed class ReportShareFigures
         Outstanding,
         .. OwnShares,
         .. BasicAverages,
+        .. TrustAmounts,
     ];
 
     private readonly IReadOnlyCollection<ReportFigure> _figures;
@@ -107,6 +121,32 @@ internal sealed class ReportShareFigures
             .Distinct()
             .ToList();
 
+    /// <summary>The issued shares of the balance sheet, or else of the common stock column of the equity statement.</summary>
+    public decimal? IssuedCommonStock =>
+        IssuedShares()
+        ?? Only(
+            Stated([Issued])
+                .Where(figure =>
+                    IsCutOnlyBy(figure, EquityAxis)
+                    && figure.Names(ShareClassTotal.CommonStockMember)
+                )
+        );
+
+    /// <summary>The shares the balance sheet states an employee trust to hold.</summary>
+    public decimal? EmployeeTrustShares =>
+        Only(Stated([TrustShares]).Where(figure => figure.Pairs.Count == 0 && figure.Value > 0));
+
+    /// <summary>What those shares are carried at in the equity.</summary>
+    public decimal? EmployeeTrustAmount =>
+        _figures
+            .Where(figure =>
+                figure.Unit != SharesUnit
+                && TrustAmounts.Contains(figure.Tag)
+                && figure.Pairs.Count == 0
+                && figure.PeriodEnd == SheetDate
+            )
+            .Max(figure => (decimal?)figure.Value);
+
     /// <summary>The basic average of the shortest period of about a quarter or more that ends on the sheet's day.</summary>
     public decimal? BasicAverage(string shareClass = AllClasses)
     {
@@ -147,6 +187,17 @@ internal sealed class ReportShareFigures
         }
         return null;
     }
+
+    // The one figure of the sheet's day, or null where there are several.
+    private decimal? Only(IEnumerable<ReportFigure> figures) =>
+        figures
+            .Where(figure => figure.PeriodEnd == SheetDate)
+            .Select(figure => figure.Value)
+            .Distinct()
+            .ToList()
+            is [var only]
+            ? only
+            : null;
 
     private IEnumerable<ReportFigure> Stated(string[] tags) =>
         _figures.Where(figure => figure.Unit == SharesUnit && tags.Contains(figure.Tag));

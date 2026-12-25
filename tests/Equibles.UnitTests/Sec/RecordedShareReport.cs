@@ -51,6 +51,19 @@ internal sealed class RecordedShareReport
     public RecordedShareReport OwnedBy(string holder, decimal shares) =>
         OnSheet("CommonStockSharesOutstanding", shares, [("srt:OwnershipAxis", holder)]);
 
+    public RecordedShareReport Trust(decimal shares) =>
+        OnSheet("CommonStockSharesHeldInEmployeeTrustShares", shares);
+
+    public RecordedShareReport TrustAmount(decimal dollars) =>
+        OnSheet("CommonStockSharesHeldInEmployeeTrust", dollars, unit: "USD");
+
+    public RecordedShareReport IssuedInTheEquityStatement(decimal shares) =>
+        OnSheet(
+            "CommonStockSharesIssued",
+            shares,
+            [("us-gaap:StatementEquityComponentsAxis", "us-gaap:CommonStockMember")]
+        );
+
     public RecordedShareReport Average(decimal shares, string shareClass = null) =>
         Add(
             "WeightedAverageNumberOfSharesOutstandingBasic",
