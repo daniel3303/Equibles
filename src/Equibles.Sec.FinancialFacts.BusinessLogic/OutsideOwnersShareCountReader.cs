@@ -1,8 +1,5 @@
-using Equibles.CommonStocks.Data.Helpers;
-using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Sec.Data.Models;
-using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
@@ -34,8 +31,13 @@ public sealed class OutsideOwnersShareCountReader(
     /// <summary>
     /// The corrected and the unproven counts among <paramref name="counts"/>; a count that stands is absent.
     /// </summary>
+    /// <param name="notCommon">
+    /// The classes proven not to be common stock, as the counts leave them out. A count that differs from its report's
+    /// other classes is not judged.
+    /// </param>
     public async Task<IReadOnlyDictionary<CoverCount, ShareCountFinding>> Read(
         IEnumerable<CoverCount> counts,
+        NonCommonShareClasses notCommon,
         CancellationToken cancellationToken = default
     )
     {
@@ -54,22 +56,20 @@ public sealed class OutsideOwnersShareCountReader(
                 batch.SelectMany(issuer => issuer).ToList(),
                 cancellationToken
             );
-            var stated = batch
+            var trails = batch
                 .SelectMany(issuer => issuer)
-                .Where(count => reports[count.Report.IssuerId].Any(r => r.Report == count.Report))
-                .ToList();
-            var notCommon = await ReadNotCommon(stated, reports, cancellationToken);
-            var trails = stated.ConvertAll(count =>
-                (
-                    Count: count,
-                    Trail: CoverPageTrail.Of(
-                        count,
-                        reports[count.Report.IssuerId],
-                        notCommon.In(count.Report)
+                .Select(count =>
+                    (
+                        Count: count,
+                        Trail: CoverPageTrail.Of(
+                            count,
+                            reports[count.Report.IssuerId],
+                            notCommon.In(count.Report)
+                        )
                     )
                 )
-            );
-            var splits = await ReadSplits(
+                .ToList();
+            var splits = await new ShareCountSplitReader(stockSplits).Read(
                 trails
                     .Where(line => line.Trail.ReachesBackToAProof)
                     .Select(line => line.Count.Report.IssuerId)
@@ -82,34 +82,6 @@ public sealed class OutsideOwnersShareCountReader(
                     findings.Add(count, finding);
         }
         return findings;
-    }
-
-    // The same events the current count is restated with: those of the main line that moved the share count.
-    private async Task<ILookup<Guid, StockSplit>> ReadSplits(
-        List<Guid> issuerIds,
-        CancellationToken cancellationToken
-    )
-    {
-        if (issuerIds.Count == 0)
-            return Enumerable.Empty<StockSplit>().ToLookup(split => split.EquityIssuerId);
-        var rows = await stockSplits
-            .GetAll()
-            .AsNoTracking()
-            .Where(split => issuerIds.Contains(split.EquityIssuerId))
-            .Select(split => new
-            {
-                Split = split,
-                MainTicker = split.Issuer.Presentation == null
-                    ? null
-                    : UsEquityDirectory.MainLine(split.Issuer).Ticker,
-            })
-            .ToListAsync(cancellationToken);
-        return rows.Where(row =>
-                row.Split.PriceSeriesTicker == null || row.Split.PriceSeriesTicker == row.MainTicker
-            )
-            .Select(row => row.Split)
-            .Where(split => !FactSplitScope.Refutes(FactSplitKind.ObservedShareCount, split))
-            .ToLookup(split => split.EquityIssuerId);
     }
 
     private async Task<ILookup<Guid, ReportShareFigures>> ReadReports(
@@ -183,34 +155,12 @@ public sealed class OutsideOwnersShareCountReader(
             );
     }
 
-    // Asked only of a cover page whose classes do not add up to the count: something was left out of it.
-    private Task<NonCommonShareClasses> ReadNotCommon(
-        List<CoverCount> counts,
-        ILookup<Guid, ReportShareFigures> reports,
-        CancellationToken cancellationToken
-    ) =>
-        new NonCommonShareClassReader(facts, concepts).Read(
-            counts
-                .Select(count =>
-                    (
-                        count.Report,
-                        count.Shares,
-                        Classes: reports[count.Report.IssuerId]
-                            .First(report => report.Report == count.Report)
-                            .Cover(NonCommonShareClasses.None.In(count.Report))
-                    )
-                )
-                .Where(cover => cover.Classes.Values.Sum() != cover.Shares)
-                .SelectMany(cover =>
-                    cover.Classes.Select(line => new NonCommonShareClassReader.ClassCount(
-                        cover.Report,
-                        line.Key,
-                        line.Value
-                    ))
-                ),
-            cancellationToken
-        );
-
-    /// <summary>The common stock one report's cover page counts, and the day it is stated for.</summary>
-    public sealed record CoverCount(ShareReport Report, DateOnly AsOf, decimal Shares);
+    /// <summary>
+    /// The common stock one report counts, and the day it is stated for: on its cover page or, where that states none,
+    /// on its balance sheet (<see cref="NewerReportShareCountReader"/>).
+    /// </summary>
+    public sealed record CoverCount(ShareReport Report, DateOnly AsOf, decimal Shares)
+    {
+        public bool IsFromBalanceSheet { get; init; }
+    }
 }

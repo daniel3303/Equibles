@@ -128,7 +128,8 @@ public sealed class NonCommonShareClasses
 
     private readonly Dictionary<ShareReport, HashSet<string>> _byReport;
     private readonly HashSet<(ShareReport Report, string Member)> _common;
-    private readonly Dictionary<Guid, HashSet<string>> _byIssuer = [];
+    private readonly ILookup<Guid, KeyValuePair<ShareReport, HashSet<string>>> _byIssuer;
+    private readonly DateOnly? _day;
 
     /// <param name="proven">The classes a report proves not to be common stock.</param>
     /// <param name="common">The classes a report states as common stock.</param>
@@ -143,17 +144,12 @@ public sealed class NonCommonShareClasses
         _common = common?.ToHashSet() ?? [];
     }
 
-    private NonCommonShareClasses(NonCommonShareClasses classes, DateOnly day)
+    private NonCommonShareClasses(NonCommonShareClasses classes, DateOnly? day)
     {
         _byReport = classes._byReport;
         _common = classes._common;
-        _byIssuer = _byReport
-            .Where(report => report.Key.FiledDate <= day)
-            .GroupBy(report => report.Key.IssuerId, report => report.Value)
-            .ToDictionary(
-                issuer => issuer.Key,
-                issuer => issuer.SelectMany(members => members).ToHashSet(StringComparer.Ordinal)
-            );
+        _byIssuer = _byReport.ToLookup(report => report.Key.IssuerId);
+        _day = day;
     }
 
     /// <summary>
@@ -163,22 +159,48 @@ public sealed class NonCommonShareClasses
     /// </summary>
     public NonCommonShareClasses InEveryReport(DateOnly day) => new(this, day);
 
+    /// <summary>
+    /// As <see cref="InEveryReport"/>, each report read on the day it was filed: for counts of many days at once, none of
+    /// which may know what a later report proved.
+    /// </summary>
+    public NonCommonShareClasses InLaterReports() => new(this, day: null);
+
     public IReadOnlySet<string> In(ShareReport report)
     {
         var own = _byReport.GetValueOrDefault(report, NoMembers);
-        return _byIssuer.TryGetValue(report.IssuerId, out var issuer)
-            ? issuer.Where(member => !_common.Contains((report, member))).Union(own).ToHashSet()
-            : own;
+        if (_byIssuer == null)
+            return own;
+        var day = _day ?? report.FiledDate;
+        return _byIssuer[report.IssuerId]
+            .Where(proven => proven.Key.FiledDate <= day)
+            .SelectMany(proven => proven.Value)
+            .Where(member => !_common.Contains((report, member)))
+            .Union(own)
+            .ToHashSet(StringComparer.Ordinal);
     }
 
-    /// <summary>Every proven class in a fixed order, for a fingerprint of the inputs.</summary>
-    internal IReadOnlyList<string> Fingerprint() =>
-        _byReport
+    /// <summary>
+    /// Every proven class, and every report that keeps one as common stock, in a fixed order, for a fingerprint of the
+    /// inputs.
+    /// </summary>
+    internal IReadOnlyList<string> Fingerprint()
+    {
+        var proven = _byReport
             .SelectMany(report =>
-                report.Value.Select(member =>
-                    $"{report.Key.FiledDate:O} {report.Key.Form.Value} {member}"
-                )
+                report.Value.Select(member => (Report: report.Key, Member: member))
+            )
+            .ToList();
+        return proven
+            .Select(entry => Line("", entry))
+            .Concat(
+                _common
+                    .Where(entry => proven.Exists(other => other.Member == entry.Member))
+                    .Select(entry => Line("common ", entry))
             )
             .Order(StringComparer.Ordinal)
             .ToList();
+
+        static string Line(string kind, (ShareReport Report, string Member) entry) =>
+            $"{kind}{entry.Report.FiledDate:O} {entry.Report.Form.Value} {entry.Member}";
+    }
 }

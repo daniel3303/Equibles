@@ -57,6 +57,23 @@ public class NonCommonShareClassesTests
             .BeEmpty();
     }
 
+    // A history asks for many days at once, and none of them may know what a later report proved.
+    [Fact]
+    public void InLaterReports_EachReport_KnowsWhatWasFiledByItsOwnDay()
+    {
+        var between = Filed(Issuer, 3, DocumentType.TenQ);
+        var stated = Filed(Issuer, 6, DocumentType.TenQ);
+        var classes = new NonCommonShareClasses(
+            [(Annual, Preferred), (Quarterly, "aa:WarrantMember")],
+            [(stated, Preferred)]
+        ).InLaterReports();
+
+        classes.In(Filed(Issuer, 1, DocumentType.TenQ)).Should().BeEmpty();
+        classes.In(between).Should().Equal(Preferred);
+        classes.In(Quarterly).Should().BeEquivalentTo(Preferred, "aa:WarrantMember");
+        classes.In(stated).Should().Equal("aa:WarrantMember");
+    }
+
     private static ShareReport Filed(Guid issuer, int month, DocumentType form) =>
         new(issuer, new DateOnly(2025, month, 20), form);
 }

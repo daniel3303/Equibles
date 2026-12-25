@@ -38,6 +38,21 @@ public class CoverPageTrailTests
                 .Average(80_000_000),
         ];
 
+    // The cover page counts the shares in an employee trust.
+    private static RecordedShareReport[] TrustProven =>
+        [
+            TenQ("2025-05-08", "2025-03-31")
+                .Cover(100_000_000)
+                .Issued(100_000_000)
+                .Average(80_000_000),
+            TenK("2025-08-07", "2025-06-30")
+                .Cover(100_000_000)
+                .Issued(100_000_000)
+                .Trust(20_000_000)
+                .TrustAmount(500_000)
+                .Average(80_000_000),
+        ];
+
     // The 10-Q after the proof, without a figure that a proof could use.
     private static RecordedShareReport NextQuarter => TenQ("2025-11-06", "2025-09-30");
 
@@ -74,19 +89,10 @@ public class CoverPageTrailTests
 
     [Fact]
     public void Finding_ReportNoLongerStatesTheTrust_IsUnproven() =>
-        Reason(
-                TenQ("2025-05-08", "2025-03-31")
-                    .Cover(100_000_000)
-                    .Issued(100_000_000)
-                    .Average(80_000_000),
-                TenK("2025-08-07", "2025-06-30")
-                    .Cover(100_000_000)
-                    .Issued(100_000_000)
-                    .Trust(20_000_000)
-                    .TrustAmount(500_000)
-                    .Average(80_000_000),
-                NextQuarter.Cover(100_000_000).Issued(100_000_000).Average(80_000_000)
-            )
+        Reason([
+                .. TrustProven,
+                NextQuarter.Cover(100_000_000).Issued(100_000_000).Average(80_000_000),
+            ])
             .Should()
             .Be(ShareCountCorrectionReason.EmployeeTrust);
 
@@ -294,6 +300,168 @@ public class CoverPageTrailTests
         Finding([.. ClassLeftOutProven, report]).Should().BeNull();
     }
 
+    // A sheet that states the issued shares, the own ones and what is left proves that its own number is net. The next
+    // cover page repeats it, although the average still stands well below both.
+    [Fact]
+    public void Finding_SheetProvesTheCoversCountToBeNet_EndsTheState()
+    {
+        var net = NextQuarter
+            .Cover(95_000_000)
+            .Issued(115_000_000)
+            .Own(20_000_000)
+            .Outstanding(95_000_000)
+            .Average(82_000_000);
+
+        Finding([.. OwnSharesProven, net]).Should().BeNull();
+        Finding([.. OwnSharesProven, net, NextAnnual.Cover(100_000_000)]).Should().BeNull();
+    }
+
+    // That proof took the sheet's count for the right one, so a cover page equal to it counts no shares of the group.
+    [Fact]
+    public void Finding_SheetEqualsTheCoverAfterTheGroupsBlock_EndsTheState()
+    {
+        RecordedShareReport[] proven =
+        [
+            TenQ("2025-05-08", "2025-03-31").Cover(100_000_000).Outstanding(80_000_000),
+            TenK("2025-08-07", "2025-06-30")
+                .Cover(100_000_000)
+                .Outstanding(80_000_000)
+                .HeldBy("test:SubsidiaryMember", 20_000_000)
+                .Average(80_000_000),
+        ];
+        var sold = NextQuarter.Cover(100_000_000).Outstanding(100_000_000).Average(82_000_000);
+
+        Finding([.. proven, sold]).Should().BeNull();
+        Finding([.. proven, sold, NextAnnual.Cover(100_000_000)]).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(null)] // the report states no own shares
+    [InlineData(20_000_000)] // it states them, and still calls every issued share outstanding
+    public void Finding_SheetMerelyRepeatsTheIssuedShares_StaysUnproven(int? own)
+    {
+        var report = NextQuarter
+            .Cover(95_000_000)
+            .Issued(95_000_000)
+            .Outstanding(95_000_000)
+            .Average(82_000_000);
+        if (own is { } held)
+            report.Own(held);
+
+        Reason([.. OwnSharesProven, report]).Should().Be(ShareCountCorrectionReason.OwnShares);
+    }
+
+    // A balance sheet may count the shares of the trust as well, so it says nothing about them.
+    [Fact]
+    public void Finding_SheetEqualsTheCoverAfterATrust_StaysUnproven() =>
+        Reason([
+                .. TrustProven,
+                NextQuarter
+                    .Cover(95_000_000)
+                    .Issued(95_000_000)
+                    .Outstanding(95_000_000)
+                    .Average(82_000_000),
+            ])
+            .Should()
+            .Be(ShareCountCorrectionReason.EmployeeTrust);
+
+    // ---- A balance sheet in the place of the cover page --------------------------------------------------------------
+
+    [Fact]
+    public void FindingOnTheSheet_ItsOwnReportProvesTheShares_IsCorrected() =>
+        FindingOnTheSheet(
+            100_000_000,
+            [
+                .. OwnSharesProven,
+                NextQuarter
+                    .Issued(100_000_000)
+                    .Outstanding(100_000_000)
+                    .Own(20_000_000)
+                    .Average(80_000_000),
+            ]
+        )
+            .Correction.Should()
+            .Be(
+                new ShareCountCorrection(
+                    ShareCountCorrectionReason.OwnShares,
+                    CoverShares: 100_000_000,
+                    MovedShares: 20_000_000,
+                    Shares: 80_000_000,
+                    IssuedShares: 100_000_000,
+                    BasicAverage: 80_000_000
+                )
+            );
+
+    [Fact]
+    public void FindingOnTheSheet_ItsReportProvesNothing_IsUnproven()
+    {
+        var sheet = NextQuarter.Issued(101_000_000).Outstanding(101_000_000);
+
+        FindingOnTheSheet(101_000_000, [.. OwnSharesProven, sheet])
+            .Unproven.Should()
+            .Be(
+                new UnprovenShareCount(
+                    ShareCountCorrectionReason.OwnShares,
+                    CoverShares: 101_000_000,
+                    MovedShares: 20_000_000,
+                    ProvenAsOf: new DateOnly(2025, 8, 2)
+                )
+            );
+    }
+
+    [Fact]
+    public void FindingOnTheSheet_AfterAnUnprovenCover_IsUnprovenToo() =>
+        FindingOnTheSheet(
+            101_000_000,
+            [
+                .. OwnSharesProven,
+                NextQuarter.Cover(100_000_000).Issued(100_000_000),
+                NextAnnual.Issued(101_000_000).Outstanding(101_000_000),
+            ]
+        )
+            .Unproven.Should()
+            .NotBeNull();
+
+    [Fact]
+    public void FindingOnTheSheet_ATrustWasProvenBefore_IsUnproven() =>
+        FindingOnTheSheet(
+            100_000_000,
+            [
+                .. TrustProven,
+                NextQuarter.Issued(100_000_000).Outstanding(100_000_000).Average(80_000_000),
+            ]
+        )
+            .Unproven.Reason.Should()
+            .Be(ShareCountCorrectionReason.EmployeeTrust);
+
+    [Fact]
+    public void FindingOnTheSheet_ItLeavesTheOwnSharesOut_Counts() =>
+        FindingOnTheSheet(
+                81_000_000,
+                [
+                    .. OwnSharesProven,
+                    NextQuarter.Issued(101_000_000).Outstanding(81_000_000).Own(20_000_000),
+                ]
+            )
+            .Should()
+            .BeNull();
+
+    // The sheet states the class that the cover pages leave out.
+    [Fact]
+    public void FindingOnTheSheet_ItCountsEveryClass_Counts() =>
+        FindingOnTheSheet(
+                82_000_000,
+                [
+                    .. ClassLeftOutProven,
+                    NextQuarter
+                        .Outstanding(62_000_000, ClassA)
+                        .Outstanding(20_000_000, ClassB)
+                        .Average(80_000_000),
+                ]
+            )
+            .Should()
+            .BeNull();
+
     // ---- The same shares ---------------------------------------------------------------------------------------------
 
     // Class A is a fifth of the company here, so a right count after the consolidation looks like the old cover page.
@@ -347,11 +515,22 @@ public class CoverPageTrailTests
     private static ShareCountFinding Finding(params RecordedShareReport[] reports) =>
         Trail(reports).Finding([]);
 
+    // The last report states no count on its cover page, so its balance sheet stands in with this one.
+    private static ShareCountFinding FindingOnTheSheet(
+        decimal count,
+        RecordedShareReport[] reports
+    ) =>
+        CoverPageTrail
+            .Of(
+                new(reports[^1].Report, reports[^1].Sheet, count) { IsFromBalanceSheet = true },
+                Filed(reports),
+                new HashSet<string>()
+            )
+            .Finding([]);
+
     private static CoverPageTrail Trail(RecordedShareReport[] reports)
     {
-        var filed = reports
-            .Select(report => new ReportShareFigures(report.Report, report.Figures))
-            .ToList();
+        var filed = Filed(reports);
         var notCommon = new HashSet<string>();
         return CoverPageTrail.Of(
             new(filed[^1].Report, reports[^1].CoverDate, filed[^1].Cover(notCommon).Values.Sum()),
@@ -359,4 +538,7 @@ public class CoverPageTrailTests
             notCommon
         );
     }
+
+    private static List<ReportShareFigures> Filed(RecordedShareReport[] reports) =>
+        reports.Select(report => new ReportShareFigures(report.Report, report.Figures)).ToList();
 }

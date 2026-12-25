@@ -13,8 +13,9 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 /// Every issuer's dei:EntityCommonStockSharesOutstanding cover-page count as of a past date, in
 /// one read: the count stated for the latest date on or before it, no older than
 /// <see cref="MaximumAgeDays"/>. Where the latest date carries per-class counts on a class-of-stock
-/// axis, their sum is the entity total and is flagged as such. A count whose report proves that it is not
-/// the common stock of outside owners is corrected (<see cref="OutsideOwnersShareCount"/>).
+/// axis, their sum is the entity total and is flagged as such. The balance sheet of a newer report without
+/// such a count stands in for it (<see cref="NewerReportShareCountReader"/>). A count whose report proves that
+/// it is not the common stock of outside owners is corrected (<see cref="OutsideOwnersShareCount"/>).
 /// </summary>
 /// <remarks>
 /// The as-of rule is the fact's own date (its PeriodEnd, the instant the cover page states), never
@@ -147,18 +148,38 @@ public class SharesOutstandingAsOfReader
         var notCommon = proven.InEveryReport(asOf);
 
         var counts = new Dictionary<Guid, SharesOutstandingAsOf>();
-        var covers = new List<OutsideOwnersShareCountReader.CoverCount>();
+        var stated = new Dictionary<Guid, OutsideOwnersShareCountReader.CoverCount>();
         foreach (var issuer in facts.GroupBy(fact => fact.IssuerId))
             if (Pick(issuer.ToList(), classMembers, notCommon) is var (report, count))
             {
                 counts[issuer.Key] = count;
-                covers.Add(new(report, count.AsOf, count.Shares));
+                stated[issuer.Key] = new(report, count.AsOf, count.Shares);
             }
+        var sheets = await new NewerReportShareCountReader(
+            _financialFactRepository,
+            _financialConceptRepository,
+            _stockSplitRepository
+        ).Read(
+            stated.Values.Select(cover => new NewerReportShareCountReader.Question(cover, asOf)),
+            notCommon,
+            cancellationToken
+        );
+        foreach (var sheet in sheets.Values)
+        {
+            var issuerId = sheet.Count.Report.IssuerId;
+            counts[issuerId] = new SharesOutstandingAsOf(
+                (long)sheet.Count.Shares,
+                sheet.Count.AsOf,
+                sheet.SumsClasses,
+                IsForeignForm: false
+            );
+            stated[issuerId] = sheet.Count;
+        }
         var findings = await new OutsideOwnersShareCountReader(
             _financialFactRepository,
             _financialConceptRepository,
             _stockSplitRepository
-        ).Read(covers, cancellationToken);
+        ).Read(stated.Values, notCommon, cancellationToken);
         foreach (var (cover, finding) in findings)
         {
             if (finding.Correction is not { } correction)
@@ -272,7 +293,7 @@ public class SharesOutstandingAsOfReader
 }
 
 /// <summary>
-/// An issuer's cover-page common share count as of a date, on the basis of <see cref="AsOf"/>.
+/// An issuer's filed common share count as of a date, on the basis of <see cref="AsOf"/>.
 /// <see cref="IsClassSum"/> marks a sum of per-class counts (the entity total across classes);
 /// <see cref="IsForeignForm"/> marks a count from a 20-F or 40-F, stated in ordinary shares.
 /// </summary>

@@ -17,11 +17,11 @@ public enum ShareCountCorrectionReason
 }
 
 /// <summary>
-/// The count of a cover page and what its report proves it holds beyond, or lacks of, the common stock of outside
-/// owners. Every count is on the split basis of the cover page.
+/// The count of a cover page, or of the balance sheet that stands in for it, and what the report proves it to hold
+/// beyond, or lack of, the common stock of outside owners. Every count is on the split basis of the day it is stated for.
 /// </summary>
 /// <param name="Reason">Which proof changed the count.</param>
-/// <param name="CoverShares">The common stock the cover page counts.</param>
+/// <param name="CoverShares">The common stock the report states.</param>
 /// <param name="MovedShares">The shares taken off, or added.</param>
 /// <param name="Shares">The common stock held by outside owners.</param>
 /// <param name="IssuedShares">The issued shares the proof compared the cover page with, if any.</param>

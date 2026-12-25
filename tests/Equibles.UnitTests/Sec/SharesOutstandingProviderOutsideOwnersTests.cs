@@ -69,11 +69,7 @@ public class SharesOutstandingProviderOutsideOwnersTests
     {
         await using var db = NewDb();
         var stock = Seed(db, Annual, Quarterly);
-        var reader = new SharesOutstandingAsOfReader(
-            new FinancialFactRepository(db),
-            new FinancialConceptRepository(db),
-            new StockSplitRepository(db)
-        );
+        var reader = AsOfReader(db);
 
         (await reader.Read(new DateOnly(2026, 12, 31)))[stock.Id].Shares.Should().Be(25_955_564);
         (await reader.Read(new DateOnly(2026, 9, 30)))[stock.Id].Shares.Should().Be(25_907_567);
@@ -139,11 +135,7 @@ public class SharesOutstandingProviderOutsideOwnersTests
                 .Average(98_826_000)
         );
 
-        var counts = await new SharesOutstandingAsOfReader(
-            new FinancialFactRepository(db),
-            new FinancialConceptRepository(db),
-            new StockSplitRepository(db)
-        ).Read(new DateOnly(2026, 12, 31));
+        var counts = await AsOfReader(db).Read(new DateOnly(2026, 12, 31));
 
         counts[stock.Id]
             .Should()
@@ -197,15 +189,91 @@ public class SharesOutstandingProviderOutsideOwnersTests
             Annual,
             Quarterly
         );
-        var reader = new SharesOutstandingAsOfReader(
-            new FinancialFactRepository(db),
-            new FinancialConceptRepository(db),
-            new StockSplitRepository(db)
-        );
+        var reader = AsOfReader(db);
 
         (await reader.Read(new DateOnly(2026, 12, 31)))[stock.Id].Shares.Should().Be(25_955_564);
         (await reader.Read(new DateOnly(2027, 3, 31))).Should().NotContainKey(stock.Id);
         (await reader.Read(new DateOnly(2027, 6, 30)))[stock.Id].Shares.Should().Be(26_000_000);
+    }
+
+    // A report whose cover page states no usable count, with a balance sheet that calls the issued shares outstanding.
+    private static readonly DateOnly AfterThatReport = new(2027, 2, 9);
+
+    private static RecordedShareReport WithoutACover =>
+        TenQ("2027-02-08", "2026-12-31").Issued(31_015_000).Outstanding(31_015_000);
+
+    [Fact]
+    public async Task SheetInThePlaceOfTheCover_CountsTheOwnSharesToo_IsCorrectedAsTheCoverWouldBe()
+    {
+        await using var db = NewDb();
+        var stock = Seed(db, WithoutACover.Own(5_056_771).Average(25_958_000), Annual, Quarterly);
+
+        var evidence = await Provider(db, AfterThatReport).GetCurrentSharesEvidence(stock);
+
+        evidence.Shares.Should().Be(25_958_229);
+        evidence.AsOf.Should().Be(new DateOnly(2026, 12, 31));
+        evidence.Source.Should().Be(SharesOutstandingSourceKind.BalanceSheetFallback);
+        evidence.Correction.CoverShares.Should().Be(31_015_000);
+        var reader = AsOfReader(db);
+        (await reader.Read(new DateOnly(2027, 2, 7)))[stock.Id].Shares.Should().Be(25_955_564);
+        (await reader.Read(new DateOnly(2027, 2, 8)))[stock.Id].Shares.Should().Be(25_958_229);
+    }
+
+    [Fact]
+    public async Task SheetInThePlaceOfTheCover_NothingProvesIt_StatesNoCount()
+    {
+        await using var db = NewDb();
+        var stock = Seed(db, WithoutACover, Annual, Quarterly);
+
+        var evidence = await Provider(db, AfterThatReport).GetCurrentSharesEvidence(stock);
+
+        evidence
+            .Should()
+            .Be(
+                new CurrentSharesOutstanding(
+                    0,
+                    new DateOnly(2026, 12, 31),
+                    new DateOnly(2027, 2, 8),
+                    SharesOutstandingSourceKind.BalanceSheetFallback
+                )
+                {
+                    AccessionNumber = "2027-02-08",
+                    Unproven = new(
+                        ShareCountCorrectionReason.OwnShares,
+                        CoverShares: 31_015_000,
+                        MovedShares: 5_056_771,
+                        ProvenAsOf: new DateOnly(2026, 11, 25)
+                    ),
+                }
+            );
+        (await AsOfReader(db).Read(new DateOnly(2027, 3, 31))).Should().NotContainKey(stock.Id);
+    }
+
+    [Fact]
+    public async Task SheetInThePlaceOfTheCover_LeavesTheOwnSharesOut_Counts()
+    {
+        await using var db = NewDb();
+        var stock = Seed(
+            db,
+            TenQ("2027-02-08", "2026-12-31")
+                .Issued(31_015_000)
+                .Own(5_056_771)
+                .Outstanding(25_958_229),
+            TenK("2026-11-30", "2026-09-30")
+                .Cover(25_955_564)
+                .Issued(30_968_909)
+                .Own(5_056_771)
+                .Outstanding(25_912_138)
+                .Average(25_892_000)
+        );
+
+        var evidence = await Provider(db, AfterThatReport).GetCurrentSharesEvidence(stock);
+
+        evidence.Shares.Should().Be(25_958_229);
+        evidence.Correction.Should().BeNull();
+        (await AsOfReader(db).Read(new DateOnly(2027, 3, 31)))[stock.Id]
+            .Should()
+            .Be(new SharesOutstandingAsOf(25_958_229, new DateOnly(2026, 12, 31), false, false));
     }
 
     // A forward split of three for two lies between the last proof and the cover page.
@@ -293,6 +361,8 @@ public class SharesOutstandingProviderOutsideOwnersTests
                 ReportingForDate = report.Sheet,
                 ReportingDate = report.Report.FiledDate,
                 AccessionNumber = $"{report.Report.FiledDate:yyyy-MM-dd}",
+                XbrlFactsVersion = XbrlFilingRead.CoverCountVersion,
+                XbrlUncompressedSize = 5_000_000,
             };
             db.Add(document);
             foreach (var figure in report.Figures)
@@ -341,7 +411,24 @@ public class SharesOutstandingProviderOutsideOwnersTests
         return added;
     }
 
-    private static SharesOutstandingProvider Provider(EquiblesFinancialDbContext db) =>
+    private static SharesOutstandingProvider Provider(
+        EquiblesFinancialDbContext db,
+        DateOnly? today = null
+    ) =>
+        new(
+            new FinancialFactRepository(db),
+            new FinancialConceptRepository(db),
+            new StockSplitRepository(db),
+            today is { } day ? new FixedDay(day) : null
+        );
+
+    private sealed class FixedDay(DateOnly day) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() =>
+            new(day.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+    }
+
+    private static SharesOutstandingAsOfReader AsOfReader(EquiblesFinancialDbContext db) =>
         new(
             new FinancialFactRepository(db),
             new FinancialConceptRepository(db),

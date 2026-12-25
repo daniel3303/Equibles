@@ -146,6 +146,34 @@ internal static class OutsideOwnersShareCount
             );
     }
 
+    /// <summary>
+    /// The outstanding shares of a balance sheet that proves them to be the issued shares without its own ones, and those
+    /// own shares, over the classes of the cover page; null where it does not.
+    /// </summary>
+    internal static (decimal Outstanding, decimal Held)? NetSheet(
+        ReportShareFigures report,
+        IReadOnlyDictionary<string, decimal> cover
+    )
+    {
+        var lines = cover
+            .Keys.Select(shareClass =>
+                report.IssuedShares(shareClass) == null ? ReportShareFigures.AllClasses : shareClass
+            )
+            .Distinct(StringComparer.Ordinal)
+            .Select(level =>
+                report.IssuedShares(level) is { } issued
+                && report.HeldByTheCompany(level) is { } held
+                    ? new OwnSharesLine(0, issued, held, report.OutstandingShares(level))
+                    : null
+            )
+            .ToList();
+        return
+            lines.Count > 0
+            && lines.TrueForAll(line => line is { Held: > 0, OutstandingIsNet: true })
+            ? (lines.Sum(line => line.Outstanding.Value), lines.Sum(line => line.Held))
+            : null;
+    }
+
     private static bool StatesNetCount(
         ReportShareFigures report,
         IReadOnlyDictionary<string, decimal> cover
@@ -219,7 +247,7 @@ internal static class OutsideOwnersShareCount
         var current = history.Current;
         if (
             history.NewestStating(report => report.GroupHeldBlocks.Count > 0) is not { } source
-            || GapToSheet(history, current) is not { } gap
+            || GapToSheet(current, history.CoverOf(current)) is not { } gap
             || current.BasicAverage() is not { } average
         )
             return null;
@@ -236,11 +264,11 @@ internal static class OutsideOwnersShareCount
         var isRepeated =
             source == current
                 ? history.Previous is { } previous
-                    && GapToSheet(history, previous) is { } before
+                    && GapToSheet(previous, history.CoverOf(previous)) is { } before
                     && Explains(block, before)
                 : history
                     .Since(source)
-                    .Select(report => GapToSheet(history, report))
+                    .Select(report => GapToSheet(report, history.CoverOf(report)))
                     .OfType<decimal>()
                     .All(known => Math.Abs(known - block) <= RepeatedBlockTolerance * block);
         return isRepeated
@@ -255,9 +283,11 @@ internal static class OutsideOwnersShareCount
     }
 
     // What the cover page of a report counts beyond its balance sheet, or null where either is not stated.
-    private static decimal? GapToSheet(ShareReportHistory history, ReportShareFigures report)
+    internal static decimal? GapToSheet(
+        ReportShareFigures report,
+        IReadOnlyDictionary<string, decimal> cover
+    )
     {
-        var cover = history.CoverOf(report);
         if (cover.Count == 0)
             return null;
         var stated = report.OutstandingShares() ?? report.IssuedShares();

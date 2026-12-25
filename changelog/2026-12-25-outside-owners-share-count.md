@@ -8,7 +8,9 @@
 - State no share count, and clear the stored one with its market cap, while a company's cover page very probably still
   counts the wrong shares and its report does not prove the right number. The count comes back with the first report
   that shows it.
-- Leave a class of preferred stock, notes or warrants out of a company's past share counts when only another of its
-  reports, filed by then, proves that it is not common stock.
+- Hold a balance-sheet count that stands in for a missing cover-page count to the same proofs, for the current count and
+  for a past day, and keep a corrected count when a holder's filing quotes the company's own number.
+- Leave a class of preferred stock, notes or warrants out of a company's current and past share counts when only another
+  of its reports, filed by then, proves that it is not common stock.
 - Describe the shares outstanding in the holdings tools as the reported count of common shares, which no longer comes
   from a cover page alone.

@@ -97,21 +97,24 @@ public class CoverPageShareScaleReader(
         return OnePerFiling(coverPages, await ReadNotCommon(coverPages, cancellationToken));
     }
 
-    // The classes among the counts that their own reports prove not to be common stock.
-    internal Task<NonCommonShareClasses> ReadNotCommon(
+    // The classes among the counts that any of the issuer's reports proves not to be common stock. An older cover page
+    // that still counted one would make the newest look like a collapse.
+    internal async Task<NonCommonShareClasses> ReadNotCommon(
         IEnumerable<CoverPageCount> counts,
         CancellationToken cancellationToken
     ) =>
-        new NonCommonShareClassReader(facts, concepts).Read(
-            counts
-                .Where(count => count.IsShareClass)
-                .Select(count => new NonCommonShareClassReader.ClassCount(
-                    count.Report,
-                    count.Members[0].Member,
-                    count.Value
-                )),
-            cancellationToken
-        );
+        (
+            await new NonCommonShareClassReader(facts, concepts).Read(
+                counts
+                    .Where(count => count.IsShareClass)
+                    .Select(count => new NonCommonShareClassReader.ClassCount(
+                        count.Report,
+                        count.Members[0].Member,
+                        count.Value
+                    )),
+                cancellationToken
+            )
+        ).InEveryReport(DateOnly.MaxValue);
 
     internal sealed record CoverPageCount(
         string AccessionNumber,

@@ -25,8 +25,9 @@ internal sealed class CoverPageTrail
     // Nearer to the last right count than this, a cover page is as good as right.
     private const decimal RightCountTolerance = 0.03m;
 
-    // How far the average may lie from the cover page, in the shares that were wrong, to show that it counts right.
-    private const decimal AverageTolerance = 0.25m;
+    // How far the average or the balance sheet may lie from the cover page, in the shares that were wrong, to show that it
+    // counts right.
+    private const decimal AgreementTolerance = 0.25m;
 
     private readonly IReadOnlyList<CoverPage> _pages;
 
@@ -38,9 +39,9 @@ internal sealed class CoverPageTrail
         && _pages[^1].Correction == null
         && _pages.Any(page => page.Correction != null);
 
-    /// <param name="count">The cover page in question.</param>
+    /// <param name="count">The cover page in question, or the balance sheet that stands in for its count.</param>
     /// <param name="filed">Every 10-Q and 10-K of the company that may bear on it.</param>
-    /// <param name="notCommon">The classes of that cover page its report proves not to be common stock.</param>
+    /// <param name="notCommon">The classes proven not to be common stock, which the count leaves out.</param>
     public static CoverPageTrail Of(
         OutsideOwnersShareCountReader.CoverCount count,
         IEnumerable<ReportShareFigures> filed,
@@ -50,7 +51,14 @@ internal sealed class CoverPageTrail
         // A batch loads what its oldest count needs. A newer one must not see more than its own window, or it would
         // depend on the counts it is asked with.
         var oldest = count.AsOf.AddDays(-HistoryDays);
-        var window = filed.Where(report => !report.HasSheet || report.SheetDate >= oldest).ToList();
+        var window = filed
+            .Where(report => !report.HasSheet || report.SheetDate >= oldest)
+            .Select(report =>
+                count.IsFromBalanceSheet && report.Report == count.Report
+                    ? report.CountingItsSheet(count.AsOf, count.Shares)
+                    : report
+            )
+            .ToList();
         var newest = window.FirstOrDefault(report => report.Report == count.Report);
         if (newest?.CoverDate != count.AsOf || Total(newest.Cover(notCommon)) != count.Shares)
             return new([]);
@@ -164,9 +172,9 @@ internal sealed class CoverPageTrail
                 );
         }
         if (
-            proof.Reason == ShareCountCorrectionReason.OwnShares && HoldsNoOwnShares(page)
+            SheetAgrees(proof, page)
             || report.BasicAverage() is { } average
-                && Math.Abs(average - page.Count) <= AverageTolerance * Math.Abs(proof.Moved)
+                && Math.Abs(average - page.Count) <= AgreementTolerance * Math.Abs(proof.Moved)
         )
             return (null, false);
         var position = (page.Count - proof.Shares) / proof.Moved;
@@ -178,6 +186,24 @@ internal sealed class CoverPageTrail
                     && Math.Abs(page.Count - proof.Shares) > RightCountTolerance * proof.Shares
             );
     }
+
+    // Whether the balance sheet shows that its own number leaves the wrong shares out, and the cover page repeats it. One
+    // that calls the issued shares outstanding shows nothing, and one may count the shares of an employee trust itself.
+    private static bool SheetAgrees(LastProof proof, CoverPage page) =>
+        proof.Reason switch
+        {
+            ShareCountCorrectionReason.OwnShares => HoldsNoOwnShares(page)
+                || OutsideOwnersShareCount.NetSheet(page.Report, page.Cover) is { } net
+                    && Math.Abs(page.Count - net.Outstanding) <= AgreementTolerance * net.Held,
+            // That proof took the sheet for the right side already.
+            ShareCountCorrectionReason.GroupHeldShares => OutsideOwnersShareCount.GapToSheet(
+                page.Report,
+                page.Cover
+            )
+                is { } gap
+                && Math.Abs(gap) <= AgreementTolerance * Math.Abs(proof.Moved),
+            _ => false,
+        };
 
     private static bool SheetStatesNoneOf(ReportShareFigures report, string shareClass) =>
         report.IssuedShares(shareClass) == 0 || report.OutstandingShares(shareClass) == 0;

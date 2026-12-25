@@ -35,7 +35,7 @@ internal sealed class ShareReportHistory
 
     /// <param name="report">The report whose cover page states the count.</param>
     /// <param name="filed">Every 10-Q and 10-K of the company that may bear on it.</param>
-    /// <param name="notCommon">The classes of that cover page its report proves not to be common stock.</param>
+    /// <param name="notCommon">The classes proven not to be common stock, which the count leaves out.</param>
     /// <returns>Null when the report has no balance sheet of its own, or an earlier report has a newer one.</returns>
     public static ShareReportHistory Of(
         ShareReport report,

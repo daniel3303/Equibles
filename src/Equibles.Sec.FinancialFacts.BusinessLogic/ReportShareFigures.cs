@@ -104,6 +104,36 @@ internal sealed class ReportShareFigures
                 .ToDictionary(StringComparer.Ordinal);
     }
 
+    /// <summary>
+    /// The same report as if its cover page stated <paramref name="count"/>, the outstanding shares of its balance sheet:
+    /// class by class where they add up to it, those completed that the cover page alone counts.
+    /// </summary>
+    public ReportShareFigures CountingItsSheet(DateOnly asOf, decimal count)
+    {
+        var classes = Stated([Outstanding])
+            .Where(figure => figure.PeriodEnd == SheetDate)
+            .Concat(Stated([CoverCount]).Where(figure => figure.PeriodEnd == CoverDate))
+            .Where(figure => figure.Value > 0 && ClassOf(figure) is not (null or AllClasses))
+            .DistinctBy(ClassOf, StringComparer.Ordinal)
+            .ToList();
+        if (classes.Sum(figure => figure.Value) != count)
+            classes = [new ReportFigure(CoverCount, count, []) { Unit = SharesUnit }];
+        return new ReportShareFigures(
+            Report,
+            [
+                .. _figures.Where(figure => figure.Tag != CoverCount),
+                .. classes.Select(figure =>
+                    figure with
+                    {
+                        Tag = CoverCount,
+                        PeriodStart = asOf,
+                        PeriodEnd = asOf,
+                    }
+                ),
+            ]
+        );
+    }
+
     /// <summary>Whether the cover page names the class and counts none of it.</summary>
     public bool CoverCountsNoneOf(string shareClass) =>
         Stated([CoverCount])
