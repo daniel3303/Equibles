@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
@@ -124,8 +125,8 @@ public static class ProductActivityQueries
     }
 
     // The US listings that rank on their own: every line the reference directory has listed as an
-    // exchange-traded product, retired ones included, and every line of an issuer presented by
-    // one, since a fund trust has no company stock for a closed fund to rank with.
+    // exchange-traded product, retired ones included, and every line of an issuer whose main US
+    // line is one, since a fund trust has no company stock for a closed fund to rank with.
     private static Task<List<ProductListing>> LoadProductListings(
         this DbContext dbContext,
         CancellationToken cancellationToken
@@ -139,15 +140,8 @@ public static class ProductActivityQueries
                 && (
                     listing.IsReferenceListed
                     || listing.WasReferenceListed
-                    || dbContext
-                        .Set<EquityIssuerPresentation>()
-                        .Any(presentation =>
-                            presentation.EquityIssuerId == security.EquityIssuerId
-                            && (
-                                presentation.Listing.IsReferenceListed
-                                || presentation.Listing.WasReferenceListed
-                            )
-                        )
+                    || UsEquityDirectory.MainLine(security.Issuer).IsReferenceListed
+                    || UsEquityDirectory.MainLine(security.Issuer).WasReferenceListed
                 )
             select new ProductListing(
                 listing.Id,
@@ -174,7 +168,7 @@ public static class ProductActivityQueries
                 (holding.ReportDate == current || holding.ReportDate == previous)
                 && holding.FilingType == FilingType.Form13F
                 && EF.Parameter(issuerIds).Contains(holding.EquityIssuerId)
-                && holding.Issuer.Presentation.Listing.Active
+                && UsEquityDirectory.MainLine(holding.Issuer).Active
             );
 
     // The rows collapse to one per filer and security first, so every count is a plain count and
@@ -211,7 +205,7 @@ public static class ProductActivityQueries
             select new
             {
                 Holding = holding,
-                Ticker = holding.ListedTicker ?? issuer.Presentation.Listing.Ticker,
+                Ticker = holding.ListedTicker ?? UsEquityDirectory.MainLine(issuer).Ticker,
             };
         if (reusedSymbols.Length > 0)
             legs = legs.Where(leg =>
@@ -321,7 +315,7 @@ public static class ProductActivityQueries
         return (
             from holding in dbContext.RankedPositions(current, previous, issuerIds).AsActivityLegs()
             join issuer in dbContext.Set<EquityIssuer>() on holding.EquityIssuerId equals issuer.Id
-            let ticker = holding.ListedTicker ?? issuer.Presentation.Listing.Ticker
+            let ticker = holding.ListedTicker ?? UsEquityDirectory.MainLine(issuer).Ticker
             let key = holding.EquityIssuerId.ToString() + ticker
             where
                 reusedKeys.Contains(key)
@@ -330,7 +324,7 @@ public static class ProductActivityQueries
             {
                 EquityIssuerId = holding.EquityIssuerId,
                 InstitutionalHolderId = holding.InstitutionalHolderId,
-                PrimaryTicker = issuer.Presentation.Listing.Ticker,
+                PrimaryTicker = UsEquityDirectory.MainLine(issuer).Ticker,
                 Ticker = ticker,
                 Cusip = holding.Cusip,
                 IsCurrent = holding.ReportDate == current,

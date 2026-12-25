@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.Identity;
 using Equibles.CorporateActions.Data;
@@ -55,7 +56,7 @@ public class ReusedListingSymbols
                     listing.Active,
                     listing.ListedOn,
                     listing.DelistedOn,
-                    IsPresented = listing.Presentation != null,
+                    IsPresented = UsEquityDirectory.IsMainUsLine(listing),
                     listing.EquitySecurityId,
                     security.EquityIssuerId,
                     security.Cusip,

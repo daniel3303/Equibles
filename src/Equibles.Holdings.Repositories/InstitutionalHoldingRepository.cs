@@ -2402,7 +2402,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                     new
                     {
                         Holding = holding,
-                        Ticker = holding.ListedTicker ?? stock.Presentation.Listing.Ticker,
+                        Ticker = holding.ListedTicker ?? UsEquityDirectory.MainLine(stock).Ticker,
                     }
             )
             .Where(row => tickers.Contains(row.Ticker))

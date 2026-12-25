@@ -672,6 +672,131 @@ public class HoldingsRankingActivityTests : IAsyncLifetime
             .Be(86);
     }
 
+    // A company whose home listing stands in for a silent US line still ranks by its US main line:
+    // the US line's active state decides whether it ranks, null labels resolve to the US symbol, and
+    // carried shares under a reused US symbol adopt events confirmed on the home listing.
+    [Fact]
+    public async Task RebuildQuarter_HomeListingStandingInForSilentUsLine_RanksByTheUsMainLine()
+    {
+        await using var seed = FreshContext();
+        var company = Issuer("C1", "CMPF");
+        EquityIssuerSeed.PresentAtHome(company, "CMP").Active = false;
+
+        var delistedUs = Issuer("D1", "OLDF", products: ["OLDN"]);
+        Listing(delistedUs, "OLDF").Active = false;
+        EquityIssuerSeed.PresentAtHome(delistedUs, "OLD");
+
+        var trust = Issuer("T1", "TRSF", products: ["TRSF"], secondary: ["CLSD"]);
+        Listing(trust, "CLSD").Active = false;
+        EquityIssuerSeed.PresentAtHome(trust, "TRS").Active = false;
+
+        var bank = Issuer("B1", "BNKF", products: ["NOTE"]);
+        var usBank = Listing(bank, "BNKF");
+        var retiredNote = FormerListing(bank, "BNKF", delistedOn: null);
+        (retiredNote.Security.Cusip, usBank.Security.Cusip) = (FormerCusip, LaterCusip);
+        var homeBank = EquityIssuerSeed.PresentAtHome(bank, "BNK");
+
+        seed.AddRange(company, delistedUs, trust, bank);
+        seed.AddRange(
+            Position(company, "holder", OpenPrevious, null, 100, 1_000),
+            Position(company, "holder", OpenCurrent, "CMPF", 120, 1_200),
+            Position(delistedUs, "holder", OpenPrevious, null, 50, 500),
+            Position(delistedUs, "holder", OpenCurrent, "OLDN", 30, 300),
+            Position(trust, "holder", OpenPrevious, null, 100, 1_000),
+            Position(trust, "holder", OpenCurrent, null, 100, 1_000),
+            Position(trust, "other", OpenCurrent, "TRSF", 50, 500),
+            Position(trust, "holder", OpenCurrent, "CLSD", 20, 200),
+            Position(bank, "holder", OpenPrevious, null, 10, 100, cusip: LaterCusip),
+            Position(bank, "holder", OpenCurrent, null, 20, 200, cusip: LaterCusip),
+            Position(bank, "holder", OpenCurrent, "BNKF", 5, 50, cusip: LaterCusip),
+            Position(bank, "holder", OpenPrevious, "NOTE", 3, 30),
+            Position(bank, "holder", OpenCurrent, "NOTE", 3, 30),
+            Position(bank, "other", OpenPrevious, "BNKF", 30, 300, cusip: FormerCusip),
+            Position(bank, "other", OpenCurrent, "BNKF", 30, 300, cusip: FormerCusip),
+            Position(bank, "late", OpenPrevious, null, 8, 80, cusip: LaterCusip),
+            Position(bank, "late", OpenPrevious, "BNKF", 7, 70, cusip: FormerCusip),
+            new StockSplit
+            {
+                Issuer = bank,
+                Listing = usBank,
+                PriceSeriesTicker = "BNKF",
+                EffectiveDate = OpenPrevious.AddDays(30),
+                Numerator = 2,
+                Denominator = 1,
+                ShareCountEvidence = StockSplitShareCountEvidence.Contradicted,
+                Source = StockSplitSource.ChartFeed,
+            },
+            new StockSplit
+            {
+                Issuer = bank,
+                Listing = homeBank,
+                PriceSeriesTicker = "BNK",
+                EffectiveDate = OpenPrevious.AddDays(30),
+                Numerator = 2,
+                Denominator = 1,
+                ShareCountEvidence = StockSplitShareCountEvidence.Confirmed,
+                Source = StockSplitSource.ChartFeed,
+            }
+        );
+        await seed.SaveChangesAsync();
+
+        await BuildService().RebuildQuarterAsync(OpenCurrent, CancellationToken.None);
+
+        await using var read = FreshContext();
+        var rows = await read.Set<StockQuarterlyRankingActivity>().ToListAsync();
+        rows.Should().NotContain(row => row.EquityIssuerId == delistedUs.Id);
+        rows.Should()
+            .HaveCount(12, "the company, two trust funds and three bank securities per lane");
+
+        foreach (var combined in new[] { false, true })
+        {
+            var lane = rows.Where(row => row.IsCombined == combined).ToList();
+
+            var companyRow = lane.Single(row => row.EquityIssuerId == company.Id);
+            companyRow.EquityListingId.Should().BeNull();
+            Shares(companyRow).Should().Be((120, 100, 0, 0));
+            Values(companyRow).Should().Be((1_200, 1_000, 0, 0));
+
+            var mainFund = lane.Single(row => row.ProductTicker == "TRSF");
+            mainFund.EquityListingId.Should().Be(Listing(trust, "TRSF").Id);
+            Filers(mainFund).Should().Be((2, 1, 1, 0));
+            Shares(mainFund).Should().Be((150, 100, 0, 0));
+            Values(mainFund).Should().Be((1_500, 1_000, 0, 0));
+
+            var closedFund = lane.Single(row => row.ProductTicker == "CLSD");
+            closedFund.EquityListingId.Should().Be(Listing(trust, "CLSD").Id);
+            Filers(closedFund).Should().Be((1, 0, 1, 0));
+            Shares(closedFund).Should().Be((20, 0, 0, 0));
+            Values(closedFund).Should().Be((200, 0, 0, 0));
+
+            var bankShares = lane.Single(row =>
+                row.EquityIssuerId == bank.Id && row.EquityListingId == null
+            );
+            Filers(bankShares).Should().Be((combined ? 2 : 1, 2, 0, 0));
+            Shares(bankShares).Should().Be((combined ? 41 : 25, 18, 0, combined ? 0 : 8));
+            Values(bankShares).Should().Be((combined ? 330 : 250, 180, 0, combined ? 0 : 80));
+
+            var retiredRow = lane.Single(row => row.EquityListingId == retiredNote.Id);
+            Filers(retiredRow).Should().Be((combined ? 2 : 1, 2, 0, 0));
+            Shares(retiredRow).Should().Be((combined ? 37 : 30, 37, 0, combined ? 0 : 7));
+            Values(retiredRow).Should().Be((combined ? 370 : 300, 370, 0, combined ? 0 : 70));
+
+            Shares(lane.Single(row => row.ProductTicker == "NOTE")).Should().Be((3, 3, 0, 0));
+        }
+
+        var bankListings = await read.Set<StockQuarterlyListingActivity>()
+            .Where(row => row.EquityIssuerId == bank.Id && row.PriceSeriesTicker == "BNKF")
+            .ToListAsync();
+        bankListings.Single(row => !row.IsCombined).CurrentShares.Should().Be(55);
+        bankListings.Single(row => row.IsCombined).CurrentShares.Should().Be(78);
+        (
+            await read.Set<StockQuarterlyActivityCombined>()
+                .SingleAsync(row => row.EquityIssuerId == bank.Id)
+        )
+            .CurrentShares.Should()
+            .Be(81);
+    }
+
     private const string FormerCusip = "111111101";
     private const string LaterCusip = "222222202";
 
