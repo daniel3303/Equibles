@@ -1,4 +1,5 @@
 using System.Text;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Core.AutoWiring;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.BusinessLogic.Embeddings;
@@ -225,7 +226,7 @@ public class DocumentProcessor : IDocumentProcessor
                 // equality against the Chunk ticker btree index (EmbeddingRepository), so the
                 // stored case must be an invariant, not a convention. Mechanical case
                 // normalization only — the symbol itself is authoritative.
-                Ticker = document.Issuer.Presentation?.Listing?.Ticker?.ToUpperInvariant(),
+                Ticker = UsEquityDirectory.MainLine(document.Issuer)?.Ticker?.ToUpperInvariant(),
                 ReportingDate = DateTime.SpecifyKind(
                     document.ReportingDate.ToDateTime(TimeOnly.MinValue),
                     DateTimeKind.Utc

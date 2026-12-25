@@ -277,7 +277,8 @@ public class XbrlDocumentSetRecapturePostgresTests(ParadeDbFixture fixture)
                 .SelectDueDocuments(
                     new DocumentRepository(DbContext),
                     DbContext.Set<FinancialFactsSyncStatus>(),
-                    DbContext.Set<IssuerSecurityRegistration>()
+                    DbContext.Set<IssuerSecurityRegistration>(),
+                    DbContext.Set<FinancialFact>()
                 )
                 .Select(d => d.Id)
                 .ToListAsync()

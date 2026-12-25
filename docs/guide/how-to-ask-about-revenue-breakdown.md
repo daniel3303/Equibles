@@ -15,7 +15,7 @@ Name a company and ask how its revenue splits:
 - "How does Microsoft's revenue split across business segments over the last few years?"
 - "Show me NVDA's revenue by product and service."
 
-The assistant calls the `GetRevenueBreakdown` tool and replies with one table per revenue axis the company actually reports — by segment, geography, and product or service. When the filer separately tags segment operating income, the answer also includes that table even if no dimensional revenue is present. Where income and positive revenue match by folded raw member QName for the exact period, a derived segment operating-margin table follows. By default it covers the last 8 annual fiscal years; ask for fewer or more (up to 12) if you want a different window.
+The assistant calls the `GetRevenueBreakdown` tool and replies with one table per revenue axis the company actually reports — by segment, geography, and product or service. When the filer separately tags segment operating income, the answer also includes that table even if no dimensional revenue is present. Where a segment has income and positive revenue for exactly the same period, a derived segment operating-margin table follows. A segment the company renamed is shown under its newest filed name, and income filed under the older name is matched there unless it conflicts. A margin is left blank when its revenue and operating income come from filings of different dates and the older filing's own two amounts give a margin a point or more away, because the two filings disagree; both amounts stay in their tables. By default it covers the last 8 annual fiscal years; ask for fewer or more (up to 12) if you want a different window.
 
 ## What you should see
 

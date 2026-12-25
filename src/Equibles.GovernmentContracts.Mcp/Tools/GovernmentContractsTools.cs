@@ -82,7 +82,7 @@ public class GovernmentContractsTools
 
                 var (countryCode, countryError) = ParseCountry(
                     country,
-                    venue?.MarketCountryCode ?? stock.Presentation?.Listing.MarketCountryCode
+                    venue?.MarketCountryCode ?? UsEquityDirectory.MainLine(stock).MarketCountryCode
                 );
                 if (countryError != null)
                     return countryError;
@@ -428,7 +428,7 @@ public class GovernmentContractsTools
     private static string Symbol(EquityIssuer stock, EquityListing venue) =>
         venue != null
             ? $"{venue.MarketIdentifierCode}:{venue.Ticker}"
-            : stock.Presentation?.Listing.Ticker;
+            : UsEquityDirectory.MainLine(stock).Ticker;
 
     // An explicit country wins; otherwise the listing's own country decides, and anything but Canada reads US awards.
     private static (string Code, string Error) ParseCountry(string country, string listingCountry)

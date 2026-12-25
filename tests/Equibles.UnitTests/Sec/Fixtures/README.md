@@ -117,3 +117,9 @@ Recorded 2026-12-23 UTC: shareholder reports that each cover several funds, in `
 | `kopernik.md` | Kopernik funds, N-CSR, `0001193125-22-004448` | `959fc4b5c9657b2eef5235215c2ced9fb39458338089ab30d307337403f4ce6b` |
 | `natixis.md` | Natixis ETFs, N-CSRS, `0001193125-26-384982` | `8032fa05ce269f6f0e14b0002aea0fda08d010e3df14aedb5095f49907e3f9d7` |
 | `horizon-485bpos.hdr.sgml` | Horizon Funds, 485BPOS, `0001398344-25-020219` | `d1040458ca52a2ae590c7084cfdb7f07a5ced86fcff2c18ac578677a8cf2b15c` |
+
+Recorded 2026-12-24 UTC from 4,371 stored inline reports (European annual reports and EDGAR filings), 386 of which hold such a text: each distinct number whose separators do not fit its declared format. `reading` is what the digits mean (`declared`, `decimal`, or `none` for a text with no single reading), `value` the figure at its scale and `declared` what dropping the grouping separator makes of it.
+
+| File | Source | SHA-256 |
+|---|---|---|
+| `inline-separator-shapes.csv` | The printed text, format, scale and unit of each tagged number; readings checked against the same figure in other filings of the company or on the page around it | `64b5a66ec4b1d165b42f489e672dbd064aa85ae7ab2db37d8439ee11a5fb9242` |

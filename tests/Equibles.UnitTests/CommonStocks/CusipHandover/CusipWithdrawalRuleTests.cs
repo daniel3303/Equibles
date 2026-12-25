@@ -68,8 +68,25 @@ public class CusipWithdrawalRuleTests
         decision.Proof.Should().BeNull();
     }
 
-    private static CusipHandoverScenario Checkmate() =>
-        new CusipHandoverScenario("CMPI", null)
+    [Theory]
+    [InlineData("2020-08-11")]
+    [InlineData(null)]
+    public void Judge_IssuerHasNoMainCusip_NeitherWithdrawsBeforeFirstReportNorAsksForIt(
+        string firstReport
+    )
+    {
+        var scenario = Checkmate(mainCusip: null);
+        if (firstReport != null)
+            scenario.FirstReport(firstReport);
+
+        var decision = scenario.Withdraw("CORV", "22026V105");
+
+        decision.Proof.Should().BeNull();
+        decision.NeedsFirstReport.Should().BeFalse();
+    }
+
+    private static CusipHandoverScenario Checkmate(string mainCusip = "162818108") =>
+        new CusipHandoverScenario("CMPI", mainCusip)
             .Own("22026V105")
             .Span("22026V105", "CORV", "2018-05-17", "2020-05-29");
 
