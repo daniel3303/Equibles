@@ -398,6 +398,14 @@ public class FirstFiledFourthQuarterTests
         "-",
         "299400000*"
     )]
+    // Filed figures: the first quarter in dollars, the rest in thousands.
+    [InlineData(
+        "quarters printed to different digits",
+        "Q1 5849503 2024-05-08|Q2 5809000 2024-08-08|Q3 6250000 2024-11-07|"
+            + "9M 17908000 2024-11-07|FY24 24299000 2025-02-20|FY24 24228000 2026-02-20",
+        "-",
+        "6390497*"
+    )]
     // A year of other dates is another period: a filer that moved its year end restates nothing.
     [InlineData(
         "a new fiscal year end",

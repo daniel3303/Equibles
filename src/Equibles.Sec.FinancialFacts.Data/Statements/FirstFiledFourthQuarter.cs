@@ -319,16 +319,21 @@ public static class FirstFiledFourthQuarter
                 FilingVintage.AsFiledCumulative(versions, start, end, day);
         }
 
-        // Printed figures add up to within half of their last printed digit each, and no further.
+        // Printed figures add up to within half of the last printed digit of each, and no further. A digit
+        // above the thousands counts only where all share it: one round figure says nothing of the rest.
         private static bool AgreeAsPrinted(decimal toDate, IReadOnlyList<decimal> quarters)
         {
-            var unit = 1m;
-            foreach (var printed in new[] { 1_000m, 10_000m, 100_000m, 1_000_000m })
+            var figures = quarters.Append(toDate).ToList();
+            var shared = 1m;
+            foreach (var unit in new[] { 1_000m, 10_000m, 100_000m, 1_000_000m })
             {
-                if (quarters.Append(toDate).All(value => value % printed == 0m))
-                    unit = printed;
+                if (figures.All(value => value % unit == 0m))
+                    shared = unit;
             }
-            return Math.Abs(toDate - quarters.Sum()) <= unit * (quarters.Count + 1) / 2m;
+            var rounding = figures.Sum(value =>
+                value != 0m && value % 1_000m == 0m ? Math.Max(shared, 1_000m) : shared
+            );
+            return Math.Abs(toDate - quarters.Sum()) <= rounding / 2m;
         }
 
         public bool States(IReadOnlyList<T> quarters) =>
