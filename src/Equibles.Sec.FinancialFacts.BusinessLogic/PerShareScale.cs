@@ -395,7 +395,7 @@ public static class PerShareScale
         var isProven = verdict.Unit != PerShareUnitProof.None;
         if (pair == null || isProven == (pair.Unit != PerShareUnitProof.None))
             return verdict;
-        // The other line has no exact digits of its own. With false here, neither of the two would ever change.
+        // The other line has no exact digits of its own.
         var carries = IsStatedInMinorUnit(isProven ? pair : verdict);
         if (isProven == carries)
             return verdict;
