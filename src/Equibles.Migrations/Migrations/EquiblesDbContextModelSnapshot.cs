@@ -7160,6 +7160,104 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("CrowdfundingOffering");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.Data.Models.CusipCandidateVerdict", b =>
+                {
+                    b.Property<Guid>("CandidateId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly?>("BankruptcyOn")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Bar")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("ComparedCusip")
+                        .HasMaxLength(9)
+                        .HasColumnType("character varying(9)");
+
+                    b.Property<DateTime>("DecidedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("HandoverPath")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<bool>("HasNoPredecessor")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("MainClass")
+                        .HasMaxLength(48)
+                        .HasColumnType("character varying(48)");
+
+                    b.Property<string>("NextCusip")
+                        .HasMaxLength(9)
+                        .HasColumnType("character varying(9)");
+
+                    b.Property<DateOnly?>("NextStartsOn")
+                        .HasColumnType("date");
+
+                    b.Property<int>("OtherWitnesses")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("OwnWitnesses")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("PredecessorCik")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("ProofKind")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("RatioExplainedBy")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("ReasonIfNotShown")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("ReasonIfShown")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<bool>("RestsOnSearchOnly")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("RuleVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SubjectCik")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Unread")
+                        .IsRequired()
+                        .HasMaxLength(96)
+                        .HasColumnType("character varying(96)");
+
+                    b.Property<string>("Verdict")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("WaitsFor")
+                        .IsRequired()
+                        .HasMaxLength(96)
+                        .HasColumnType("character varying(96)");
+
+                    b.HasKey("CandidateId");
+
+                    b.ToTable("CusipCandidateVerdict");
+                });
+
             modelBuilder.Entity("Equibles.Sec.Data.Models.CusipHandoverCandidate", b =>
                 {
                     b.Property<Guid>("Id")
@@ -9218,6 +9316,38 @@ namespace Equibles.Migrations.Migrations
                         .IsUnique();
 
                     b.ToTable("ProcessedNportFiling");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.Data.Models.RegistrantFilingListRead", b =>
+                {
+                    b.Property<string>("Cik")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTime>("AttemptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.PrimitiveCollection<List<DateOnly>>("Bankruptcies")
+                        .HasColumnType("date[]");
+
+                    b.PrimitiveCollection<List<DateOnly>>("EightKs")
+                        .HasColumnType("date[]");
+
+                    b.PrimitiveCollection<List<DateOnly>>("Exits")
+                        .HasColumnType("date[]");
+
+                    b.Property<DateOnly?>("FirstPeriodicOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("ReadThrough")
+                        .HasColumnType("date");
+
+                    b.PrimitiveCollection<List<DateOnly>>("SuccessionNotices")
+                        .HasColumnType("date[]");
+
+                    b.HasKey("Cik");
+
+                    b.ToTable("RegistrantFilingListRead");
                 });
 
             modelBuilder.Entity("Equibles.Sec.Data.Models.SecArchiveDocument", b =>
@@ -11368,6 +11498,17 @@ namespace Equibles.Migrations.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Issuer");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.Data.Models.CusipCandidateVerdict", b =>
+                {
+                    b.HasOne("Equibles.Sec.Data.Models.CusipHandoverCandidate", "Candidate")
+                        .WithMany()
+                        .HasForeignKey("CandidateId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Candidate");
                 });
 
             modelBuilder.Entity("Equibles.Sec.Data.Models.CusipHandoverCandidate", b =>
