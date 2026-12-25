@@ -261,10 +261,7 @@ public class FinancialStatementTools
                 // read from its whole history, so where the series shows that sum the line takes it
                 // (BankRevenueSeries). Both are the issuer's, so they are read once for every period tried.
                 var revenueTotals = RevenueTotals.None;
-                (List<FinancialFact> Today, List<FinancialFact> WithFirstFiled) bankRevenue = (
-                    [],
-                    []
-                );
+                var bankRevenue = BankRevenueSeries.Rows.None;
                 FirstFiledReleaseChecks firstFiled = null;
                 if (statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts)))
                 {
@@ -408,7 +405,7 @@ public class FinancialStatementTools
         string operatingCostsClaimant,
         HalfYearReporting halfYears,
         RevenueTotals revenueTotals,
-        (List<FinancialFact> Today, List<FinancialFact> WithFirstFiled) bankRevenue,
+        BankRevenueSeries.Rows bankRevenue,
         FirstFiledReleaseChecks firstFiled,
         bool explicitFourthQuarter = false,
         AnnualFactRows annual = null,
@@ -574,6 +571,8 @@ public class FinancialStatementTools
 
         // Revenue's fourth quarter as first filed, kept apart from the figures the statement shows without it.
         List<FinancialFact> revenueAsFirstFiled = [];
+        // Tags whose worked-out quarter is no quarter of the revenue line.
+        var partialRevenue = new HashSet<Guid>();
         // A half-year is read from the figures as filed, before a quarter is worked out from them.
         List<FinancialFact> halfYearFacts = [];
         if (statementType != FinancialStatementType.BalanceSheet)
@@ -607,7 +606,11 @@ public class FinancialStatementTools
                     conceptIdByKey,
                     rejectNegativeConceptIds,
                     selectedYear,
-                    removed: removed
+                    removed: removed,
+                    withheldBankYears: bankRevenue.WithheldYears.FindAll(f =>
+                        f.FiscalYear == selectedYear
+                    ),
+                    partialRevenue: partialRevenue
                 );
                 if (firstFiled != null && revenueConceptIds.Count > 0)
                 {
@@ -815,6 +818,12 @@ public class FinancialStatementTools
             var today = statesOwnFigures
                 ? PickRevenue(line, latestByConcept, bankRevenue.Today)
                 : default;
+            if (
+                today.Fact != null
+                && StatementQuarterDerivation.IsDerived(today.Fact)
+                && partialRevenue.Contains(today.Fact.FinancialConceptId)
+            )
+                today = (null, null);
             if (firstFiled == null || selectedPeriod != SecFiscalPeriod.Q4)
                 return today;
             var withFirstFiled = new Dictionary<Guid, FinancialFact>(latestByConcept);

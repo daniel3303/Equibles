@@ -37,6 +37,8 @@ public static class StatementFourthQuarter
     /// <para>A quarter the line shows without that reading stays, and so does a line that names the concept as its own.</para>
     /// </param>
     /// <param name="removed">As <see cref="FourthQuarterProof.Read"/> takes it, for the year and the one before.</param>
+    /// <param name="withheldBankYears">The filed versions of the year as a bank's sum, where the series shows that sum for the year and no fourth quarter of it; the revenue line prefers it to every tag.</param>
+    /// <param name="partialRevenue">Filled with the revenue tags whose worked-out quarter the revenue line may not show: a measure the line prefers has the year and its three quarters but no fourth quarter that holds, and none of its filed versions states the year at this tag's figure, so the tag measures something else, mostly a part. Another line that names such a tag keeps its quarter.</param>
     public static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlyCollection<FinancialFact> annualEvidence,
@@ -49,7 +51,9 @@ public static class StatementFourthQuarter
         FirstFiledReleaseChecks firstFiled = null,
         IReadOnlyCollection<FinancialFact> laterReports = null,
         ISet<Guid> refusedStandIns = null,
-        IReadOnlyCollection<FinancialFact> removed = null
+        IReadOnlyCollection<FinancialFact> removed = null,
+        IReadOnlyCollection<FinancialFact> withheldBankYears = null,
+        ISet<Guid> partialRevenue = null
     )
     {
         removed ??= [];
@@ -84,13 +88,14 @@ public static class StatementFourthQuarter
             )
             .ToLookup(f => f.FinancialConceptId);
 
+        List<Guid> IdsOf(StatementLine line) =>
+            line
+                .Concepts.Select(c => conceptIdByKey.GetValueOrDefault((c.Taxonomy, c.Tag)))
+                .Where(id => id != Guid.Empty)
+                .ToList();
         var lineConcepts = lines
             .Where(line => FinancialConceptAliases.IsAdditiveFlow(line.Alias))
-            .Select(line =>
-                line.Concepts.Select(c => conceptIdByKey.GetValueOrDefault((c.Taxonomy, c.Tag)))
-                    .Where(id => id != Guid.Empty)
-                    .ToList()
-            )
+            .Select(IdsOf)
             // A reported fourth quarter of a line wins over a worked-out one, whatever the
             // priority of the tags.
             .Where(concepts => !concepts.Any(reportedFourth.Contains))
@@ -117,6 +122,9 @@ public static class StatementFourthQuarter
                 removed
             );
         bool IsAsked(Guid conceptId) => asFirstFiledConceptIds?.Contains(conceptId) == true;
+        var revenue = lines.FirstOrDefault(line => BankTopLine.IsRevenue(line.Concepts));
+        if (revenue != null)
+            partialRevenue?.UnionWith(PartialStandIns(IdsOf(revenue), withheldBankYears ?? []));
         var derived = lineConcepts
             .SelectMany(concepts => concepts)
             .Distinct()
@@ -141,6 +149,37 @@ public static class StatementFourthQuarter
                 );
         }
         return result;
+
+        // Judged against the most preferred measure that is withheld, over every filed version of its year: the
+        // version shown can be the slip, while an earlier one states what the tag states.
+        HashSet<Guid> PartialStandIns(
+            List<Guid> concepts,
+            IReadOnlyCollection<FinancialFact> withheldYears
+        )
+        {
+            var partial = new HashSet<Guid>();
+            foreach (var conceptId in concepts)
+                if (Work(conceptId, null) is { } quarter)
+                {
+                    var year = quarter.WorkedOutFrom[0];
+                    if (
+                        withheldYears.Count > 0
+                        && !withheldYears.Any(version =>
+                            version.Unit == year.Unit
+                            && version.PeriodStart == year.PeriodStart
+                            && version.PeriodEnd == year.PeriodEnd
+                            && FilingVintage.Agree(version.Value, year.Value)
+                        )
+                    )
+                        partial.Add(conceptId);
+                }
+                else if (withheldYears.Count == 0 && FiledUnder(conceptId) is { } withheld)
+                    withheldYears = withheld
+                        .Versions.Where(version => FilingVintage.SamePeriod(version, withheld.Year))
+                        .Select(version => version.Fact)
+                        .ToList();
+            return partial;
+        }
 
         bool ChangedBasis(Guid conceptId) =>
             FiledUnder(conceptId) is { } figures
