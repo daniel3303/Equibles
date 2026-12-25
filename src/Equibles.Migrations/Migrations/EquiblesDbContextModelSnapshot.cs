@@ -927,6 +927,55 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("EquityListingSourceIdentifier");
                 });
 
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingSuccession", b =>
+                {
+                    b.Property<string>("MarketIdentifierCode")
+                        .HasMaxLength(4)
+                        .HasColumnType("character varying(4)");
+
+                    b.Property<string>("ReplacedIsin")
+                        .HasMaxLength(12)
+                        .HasColumnType("character varying(12)");
+
+                    b.Property<DateOnly>("EffectiveOn")
+                        .HasColumnType("date");
+
+                    b.Property<Guid>("EquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EquityListingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Evidence")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("EvidenceSource")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTime>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SuccessorIsin")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("character varying(12)");
+
+                    b.Property<string>("Ticker")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("MarketIdentifierCode", "ReplacedIsin");
+
+                    b.HasIndex("EquityListingId");
+
+                    b.HasIndex("Ticker", "MarketIdentifierCode");
+
+                    b.ToTable("EquityListingSuccession");
+                });
+
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingSymbolStart", b =>
                 {
                     b.Property<Guid>("EquityListingId")
@@ -2879,6 +2928,201 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("DailyShortVolume");
                 });
 
+            modelBuilder.Entity("Equibles.Finra.Data.Models.FinraDailyListEntry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AddFlag")
+                        .HasColumnType("text");
+
+                    b.Property<DateOnly>("CalendarDay")
+                        .HasColumnType("date");
+
+                    b.Property<string>("ChangeSymbolFlag")
+                        .HasColumnType("text");
+
+                    b.Property<string>("DailyListDatetime")
+                        .HasColumnType("text");
+
+                    b.Property<string>("DeleteFlag")
+                        .HasColumnType("text");
+
+                    b.Property<int>("Disposition")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("DividendMasterId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("EventCode")
+                        .HasColumnType("text");
+
+                    b.Property<DateOnly?>("ExDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("ExDateText")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ForwardRate")
+                        .HasColumnType("text");
+
+                    b.Property<string>("NewAdrRate")
+                        .HasColumnType("text");
+
+                    b.Property<string>("NewClass")
+                        .HasColumnType("text");
+
+                    b.Property<string>("NewMarket")
+                        .HasColumnType("text");
+
+                    b.Property<string>("NewSymbol")
+                        .HasColumnType("text");
+
+                    b.Property<string>("OldAdrRate")
+                        .HasColumnType("text");
+
+                    b.Property<string>("OldClass")
+                        .HasColumnType("text");
+
+                    b.Property<string>("OldMarket")
+                        .HasColumnType("text");
+
+                    b.Property<string>("OldSymbol")
+                        .HasColumnType("text");
+
+                    b.Property<string>("OtcDailyListId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("PayloadDigest")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("PayloadJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset?>("PublishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Reason")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ReverseRate")
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("SnapshotId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("SupersedesEntryId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SupersedesEntryId");
+
+                    b.HasIndex("DividendMasterId", "PublishedAt");
+
+                    b.HasIndex("NewSymbol", "ExDate");
+
+                    b.HasIndex("OldSymbol", "ExDate");
+
+                    b.HasIndex("SnapshotId", "OtcDailyListId", "PayloadDigest")
+                        .IsUnique();
+
+                    b.ToTable("FinraDailyListEntry");
+                });
+
+            modelBuilder.Entity("Equibles.Finra.Data.Models.FinraDailyListHead", b =>
+                {
+                    b.Property<string>("ScopeHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<long>("Generation")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("PendingReconciliationsJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<Guid?>("SnapshotId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("State")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly?>("VerifiedThrough")
+                        .HasColumnType("date");
+
+                    b.HasKey("ScopeHash");
+
+                    b.HasIndex("SnapshotId");
+
+                    b.ToTable("FinraDailyListHead");
+                });
+
+            modelBuilder.Entity("Equibles.Finra.Data.Models.FinraDailyListSnapshot", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Digest")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateOnly?>("FromDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("PageManifestJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<int>("ReceivedTotal")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("RetrievedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Revision")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ScopeHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<int>("SourceTotal")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("State")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("SupersedesId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly?>("ThroughDate")
+                        .HasColumnType("date");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SupersedesId");
+
+                    b.HasIndex("ScopeHash", "Digest", "Revision")
+                        .IsUnique()
+                        .HasFilter("\"State\" = 1");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("ScopeHash", "Digest", "Revision"), false);
+
+                    b.ToTable("FinraDailyListSnapshot");
+                });
+
             modelBuilder.Entity("Equibles.Finra.Data.Models.FinraImportPartition", b =>
                 {
                     b.Property<string>("Dataset")
@@ -2972,6 +3216,9 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<Guid?>("OtcExtensionId")
+                        .HasColumnType("uuid");
 
                     b.Property<long>("PreviousShortPosition")
                         .HasColumnType("bigint");
@@ -10153,6 +10400,17 @@ namespace Equibles.Migrations.Migrations
                     b.Navigation("SourceRecord");
                 });
 
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingSuccession", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "Listing")
+                        .WithMany()
+                        .HasForeignKey("EquityListingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Listing");
+                });
+
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingSymbolStart", b =>
                 {
                     b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "Listing")
@@ -10412,6 +10670,38 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired();
 
                     b.Navigation("Listing");
+                });
+
+            modelBuilder.Entity("Equibles.Finra.Data.Models.FinraDailyListEntry", b =>
+                {
+                    b.HasOne("Equibles.Finra.Data.Models.FinraDailyListSnapshot", null)
+                        .WithMany("Entries")
+                        .HasForeignKey("SnapshotId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Equibles.Finra.Data.Models.FinraDailyListEntry", null)
+                        .WithMany()
+                        .HasForeignKey("SupersedesEntryId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("Equibles.Finra.Data.Models.FinraDailyListHead", b =>
+                {
+                    b.HasOne("Equibles.Finra.Data.Models.FinraDailyListSnapshot", "Snapshot")
+                        .WithMany()
+                        .HasForeignKey("SnapshotId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Snapshot");
+                });
+
+            modelBuilder.Entity("Equibles.Finra.Data.Models.FinraDailyListSnapshot", b =>
+                {
+                    b.HasOne("Equibles.Finra.Data.Models.FinraDailyListSnapshot", null)
+                        .WithMany()
+                        .HasForeignKey("SupersedesId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("Equibles.Finra.Data.Models.OffExchangeVolume", b =>
@@ -11471,6 +11761,11 @@ namespace Equibles.Migrations.Migrations
             modelBuilder.Entity("Equibles.Congress.Data.Models.CongressionalAnnualDisclosure", b =>
                 {
                     b.Navigation("Lines");
+                });
+
+            modelBuilder.Entity("Equibles.Finra.Data.Models.FinraDailyListSnapshot", b =>
+                {
+                    b.Navigation("Entries");
                 });
 
             modelBuilder.Entity("Equibles.Fred.Data.Models.FredRelease", b =>

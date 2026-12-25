@@ -44,30 +44,35 @@ public static class FourthQuarterProof
     /// <param name="quarters">The shown first, second and third quarters, in order.</param>
     /// <param name="stated">Every filed version the rows were picked from.</param>
     /// <param name="asFirstFiled">Reads a restated year's quarter as first filed; false keeps it withheld.</param>
+    /// <param name="removed">Filed figures the series shows another one for, which can show that a year was restated. No row is picked or subtracted from them.</param>
     /// <param name="laterReports">What else the same reports state of the line, for a caller whose <paramref name="stated"/> holds one tag or one year only: its other tags, and its figures under later fiscal stamps, by which a later year's report is known.</param>
     public static FourthQuarterReading Read(
         FinancialFact year,
         IReadOnlyList<FinancialFact> quarters,
         IEnumerable<FinancialFact> stated,
         bool asFirstFiled = false,
-        IEnumerable<FinancialFact> laterReports = null
+        IEnumerable<FinancialFact> laterReports = null,
+        IEnumerable<FinancialFact> removed = null
     )
     {
         if (year == null || quarters is not { Count: 3 })
             return null;
 
-        var filed = stated
-            .Where(f =>
-                !StatementQuarterDerivation.IsDerived(f)
-                && f.EquityIssuerId == year.EquityIssuerId
-                && f.PeriodType == FactPeriodType.Duration
-                && f.Unit == year.Unit
-                && f.DimensionsKey == year.DimensionsKey
-                && StatementQuarterDerivation.OneBasis(f, year)
-            )
-            .Distinct(ReferenceEqualityComparer.Instance)
-            .Cast<FinancialFact>()
-            .ToList();
+        List<FinancialFact> OnTheYearsBasis(IEnumerable<FinancialFact> facts) =>
+            facts
+                .Where(f =>
+                    !StatementQuarterDerivation.IsDerived(f)
+                    && f.EquityIssuerId == year.EquityIssuerId
+                    && f.PeriodType == FactPeriodType.Duration
+                    && f.Unit == year.Unit
+                    && f.DimensionsKey == year.DimensionsKey
+                    && StatementQuarterDerivation.OneBasis(f, year)
+                )
+                .Distinct(ReferenceEqualityComparer.Instance)
+                .Cast<FinancialFact>()
+                .ToList();
+        var filed = OnTheYearsBasis(stated);
+        var evidence = OnTheYearsBasis(removed ?? []);
         // The year's own concept first, then the quarters', so the witness is the shown tag where it can be.
         var concepts = quarters
             .Prepend(year)
@@ -76,6 +81,7 @@ public static class FourthQuarterProof
             .Distinct();
         var reports = asFirstFiled
             ? filed
+                .Concat(evidence)
                 .Concat(
                     (laterReports ?? []).Where(f =>
                         f.PeriodEnd > year.PeriodEnd || f.Unit == year.Unit
@@ -91,6 +97,10 @@ public static class FourthQuarterProof
                 year,
                 quarters,
                 filed
+                    .Where(f => f.FinancialConceptId == concept)
+                    .Select(f => new FiledFactVersion(f))
+                    .ToList(),
+                evidence
                     .Where(f => f.FinancialConceptId == concept)
                     .Select(f => new FiledFactVersion(f))
                     .ToList(),
@@ -144,6 +154,7 @@ public static class FourthQuarterProof
         FinancialFact year,
         IReadOnlyList<FinancialFact> quarters,
         List<FiledFactVersion> versions,
+        List<FiledFactVersion> removed,
         List<FiledFactVersion> reports
     )
     {
@@ -152,9 +163,15 @@ public static class FourthQuarterProof
             var judged = FirstFiledFourthQuarter.Judge(
                 shown,
                 quarters.Select(f => new FiledFactVersion(f)).ToList(),
-                versions,
+                [.. versions, .. removed],
                 reports
             );
+            // The quarter as first filed would be worked out from a figure the series does not show.
+            if (
+                judged.IsAsFirstFiled
+                && (removed.Contains(judged.Year) || judged.Subtracted.Any(removed.Contains))
+            )
+                return (null, true);
             if (judged.IsAsFirstFiled)
                 return (new FourthQuarterReading(judged.Year.Fact, judged), true);
             if (judged.IsWithheld)
@@ -163,11 +180,11 @@ public static class FourthQuarterProof
                 judged.Outcome
                     is FirstFiledOutcome.QuartersRestated
                         or FirstFiledOutcome.QuartersStandWithRestatement
-                && Prove(year, quarters, versions) is { } restated
+                && Prove(year, quarters, versions, removed) is { } restated
             )
                 return (new FourthQuarterReading(restated), true);
         }
-        return Prove(year, quarters, versions) is { } witness
+        return Prove(year, quarters, versions, removed) is { } witness
             ? (new FourthQuarterReading(witness), false)
             : (null, false);
     }
@@ -175,7 +192,8 @@ public static class FourthQuarterProof
     private static FinancialFact Prove(
         FinancialFact year,
         IReadOnlyList<FinancialFact> quarters,
-        List<FiledFactVersion> versions
+        List<FiledFactVersion> versions,
+        List<FiledFactVersion> removed
     )
     {
         if (WitnessYear(year, versions) is not { } witnessYear)
@@ -183,21 +201,24 @@ public static class FourthQuarterProof
 
         // Each quarter is stated on its own or, when the concept states it only inside a
         // year-to-date figure, through that figure: the shown quarters up to it must add up to it.
-        var needed = new List<(List<FiledFactVersion> Versions, decimal Expected)>();
+        var needed =
+            new List<(
+                List<FiledFactVersion> Versions,
+                List<FiledFactVersion> Removed,
+                decimal Expected
+            )>();
         var cumulative = 0m;
         foreach (var quarter in quarters)
         {
             cumulative += quarter.Value;
-            var discrete = versions
-                .Where(v => SamePeriod(v, quarter.PeriodStart, quarter.PeriodEnd))
-                .ToList();
-            var toDate = versions
-                .Where(v => SamePeriod(v, year.PeriodStart, quarter.PeriodEnd))
-                .ToList();
+            List<FiledFactVersion> Of(List<FiledFactVersion> filed, DateOnly start) =>
+                filed.Where(v => SamePeriod(v, start, quarter.PeriodEnd)).ToList();
+            var discrete = Of(versions, quarter.PeriodStart);
+            var toDate = Of(versions, year.PeriodStart);
             if (discrete.Count > 0)
-                needed.Add((discrete, quarter.Value));
+                needed.Add((discrete, Of(removed, quarter.PeriodStart), quarter.Value));
             else if (toDate.Count > 0)
-                needed.Add((toDate, cumulative));
+                needed.Add((toDate, Of(removed, year.PeriodStart), cumulative));
             else
                 return null;
         }
@@ -205,6 +226,19 @@ public static class FourthQuarterProof
         // All as filed with the year when each had a version by then, otherwise all latest, so the
         // periods compared never mix two vintages.
         var asFiled = needed.All(n => n.Versions.Any(v => v.FiledDate <= witnessYear.FiledDate));
+        // The year was filed beside quarters the series no longer shows: those left were restated since and
+        // the year was not, unless the nine months filed by then already add up to them.
+        bool FiledWithTheYear(FiledFactVersion v) => v.FiledDate <= witnessYear.FiledDate;
+        if (
+            !asFiled
+            && needed.All(n => n.Versions.Concat(n.Removed).Any(FiledWithTheYear))
+            && !versions.Any(v =>
+                FiledWithTheYear(v)
+                && SamePeriod(v, year.PeriodStart, quarters[2].PeriodEnd)
+                && FilingVintage.Agree(v.Value, cumulative)
+            )
+        )
+            return null;
         var picked = needed
             .Select(n =>
                 (
@@ -222,7 +256,11 @@ public static class FourthQuarterProof
         // A year restated by a later annual report sits beside quarters as filed by that report, which
         // for quarters it never re-presents are the originals: only a filing since the restatement that
         // states them alike proves they share its basis.
-        return FilingVintage.Refuses(witnessYear, picked.Select(p => p.Version), versions)
+        return FilingVintage.Refuses(
+            witnessYear,
+            picked.Select(p => p.Version),
+            [.. versions, .. removed]
+        )
             ? null
             : witnessYear.Fact;
     }

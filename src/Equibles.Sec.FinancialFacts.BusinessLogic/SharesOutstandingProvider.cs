@@ -1072,7 +1072,10 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                         security.RegistrationType,
                         security.RegistrationTitle,
                         security.Cusip,
-                        HasActiveListing = security.Listings.Any(listing => listing.Active),
+                        // A line the company never asked for does not keep a share class listed.
+                        HasActiveListing = security.Listings.Any(listing =>
+                            listing.Active && !listing.IsSecondLine
+                        ),
                     })
                     .ToList(),
             })

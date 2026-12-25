@@ -9,6 +9,7 @@ using Equibles.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Models;
 using Equibles.Holdings.Repositories;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.Repositories;
 using Equibles.Sec.Repositories.Models;
@@ -32,6 +33,9 @@ public class HoldingLabelConvergenceService
     /// thousands of rows, so a small batch keeps each heap read to a few seconds.
     /// </summary>
     internal const int IssuerBatchSize = 50;
+
+    // One issuer can hold 16,000 rows to relabel, and one cut short is rolled back and tried again every cycle.
+    private static readonly TimeSpan WriteTimeout = TimeSpan.FromMinutes(10);
 
     internal sealed class CandidateIssuer
     {
@@ -68,7 +72,8 @@ public class HoldingLabelConvergenceService
 
         /// <summary>
         /// "TICKER|CUSIP" pairs a primary row may move onto: a retired sibling co-registered with the
-        /// presentation on one 12(b) cover page, under a CUSIP stated for that exact ticker.
+        /// presentation on one 12(b) cover page, under a CUSIP stated for that exact ticker, and a
+        /// number the handover rule refused as another class (<see cref="AdmitRefusedHandovers"/>).
         /// </summary>
         public List<string> AdmittedRetiredCusips { get; set; } = [];
 
@@ -282,6 +287,62 @@ public class HoldingLabelConvergenceService
             .Order(StringComparer.Ordinal)
             .ToList();
 
+    // The refusals that say the number is another class of the issuer. The others say only that nothing
+    // proves it the main share's, or that it may be another issuer's.
+    private static readonly CusipHandoverReason?[] AnotherClass =
+    [
+        CusipHandoverReason.OldNotCommon,
+        CusipHandoverReason.MainNotCommon,
+        CusipHandoverReason.SameCoverPage,
+        CusipHandoverReason.SiblingIsMain,
+        CusipHandoverReason.TradedTogether,
+    ];
+
+    // The refused pairs of every issuer, or of one. A number that reads as another security's is left
+    // out: its rows wait for its owner, not for a label here.
+    internal static async Task<ILookup<Guid, (string Ticker, string Cusip)>> LoadRefusedHandovers(
+        EquiblesFinancialDbContext dbContext,
+        Guid? issuerId,
+        CancellationToken cancellationToken
+    )
+    {
+        var rows = await dbContext
+            .Set<CusipHandoverVerdict>()
+            .Where(verdict =>
+                (issuerId == null || verdict.EquityIssuerId == issuerId)
+                && verdict.ListedTicker != ""
+                && verdict.Verdict == CusipHandoverOutcome.Refused
+                && AnotherClass.Contains(verdict.Reason)
+                && verdict.WithdrawalProof == null
+            )
+            .Select(verdict => new
+            {
+                verdict.EquityIssuerId,
+                verdict.ListedTicker,
+                verdict.Cusip,
+            })
+            .ToListAsync(cancellationToken);
+        return rows.ToLookup(row => row.EquityIssuerId, row => (row.ListedTicker, row.Cusip));
+    }
+
+    // A row moves onto a trading ticker without an admission, so one there would only change the
+    // fingerprint of every issuer with several classes.
+    internal static void AdmitRefusedHandovers(
+        CandidateIssuer issuer,
+        IEnumerable<(string Ticker, string Cusip)> refused
+    ) =>
+        issuer.AdmittedRetiredCusips = issuer
+            .AdmittedRetiredCusips.Union(
+                refused
+                    .Where(pair =>
+                        !issuer.LiveTickers.Contains(pair.Ticker, StringComparer.Ordinal)
+                    )
+                    .Select(pair => RetiredCusipKey(pair.Ticker, pair.Cusip)),
+                StringComparer.Ordinal
+            )
+            .Order(StringComparer.Ordinal)
+            .ToList();
+
     internal static void AdmitEndedSeries(
         CandidateIssuer issuer,
         IEnumerable<EndedSeriesTicker> carried
@@ -492,8 +553,9 @@ public class HoldingLabelConvergenceService
         return true;
     }
 
-    // A sibling label needs a settled presentation and a class still trading, or a retired class
-    // the archive and the cover page both prove, since a renamed predecessor shares a CUSIP prefix.
+    // A sibling label needs a settled presentation and a class still trading, or a retired class the
+    // archive and the cover page or a refused handover prove, since a renamed predecessor shares a
+    // CUSIP prefix.
     // An ended series' retired class needs neither: its own SEC series id proves it another security.
     private static bool CanMoveOnto(CandidateIssuer issuer, string ticker, string cusip) =>
         !string.Equals(ticker, issuer.PresentationTicker, StringComparison.Ordinal)
@@ -568,10 +630,12 @@ public class HoldingLabelConvergenceService
 
         var candidates = await BuildCandidateQuery(dbContext).ToListAsync(cancellationToken);
         var registrations = await CoverPageRegistration.Load(dbContext, null, cancellationToken);
+        var refused = await LoadRefusedHandovers(dbContext, null, cancellationToken);
         var ended = await LoadEndedSeriesCarriers(dbContext, cancellationToken);
         foreach (var candidate in candidates)
         {
             AdmitRetiredSiblings(candidate, registrations.GetValueOrDefault(candidate.Id, []));
+            AdmitRefusedHandovers(candidate, refused[candidate.Id]);
             AdmitEndedSeries(candidate, ended.Of(candidate));
         }
         var claims = await CusipResolution.Load(
@@ -775,15 +839,24 @@ public class HoldingLabelConvergenceService
         var identity = await LoadIdentity(dbContext, stockRepo, issuerId, ended, cancellationToken);
         if (identity == null || identity.Fingerprint != plannedFingerprint)
             return null;
-        var applied = await ApplyMoves(
-            dbContext,
-            issuerId,
-            moves,
-            identity.Mapping,
-            cancellationToken
-        );
-        await transaction.CommitAsync(cancellationToken);
-        return applied;
+        var originalTimeout = dbContext.Database.GetCommandTimeout();
+        dbContext.Database.SetCommandTimeout(WriteTimeout);
+        try
+        {
+            var applied = await ApplyMoves(
+                dbContext,
+                issuerId,
+                moves,
+                identity.Mapping,
+                cancellationToken
+            );
+            await transaction.CommitAsync(cancellationToken);
+            return applied;
+        }
+        finally
+        {
+            dbContext.Database.SetCommandTimeout(originalTimeout);
+        }
     }
 
     private static Task LockIssuer(
@@ -1020,6 +1093,8 @@ public class HoldingLabelConvergenceService
             cancellationToken
         );
         AdmitRetiredSiblings(issuer, registrations.GetValueOrDefault(issuerId, []));
+        var refused = await LoadRefusedHandovers(dbContext, issuerId, cancellationToken);
+        AdmitRefusedHandovers(issuer, refused[issuerId]);
         AdmitEndedSeries(issuer, ended.Of(issuer));
         var own = await CusipResolution.Load(
             stockRepo,
