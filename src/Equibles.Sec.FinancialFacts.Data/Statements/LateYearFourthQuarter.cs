@@ -54,6 +54,6 @@ public static class LateYearFourthQuarter
     // WorkedOutFrom names the year first, then what was taken off it.
     private static bool IsUnderAnotherLabel(FinancialFact fact) =>
         fact.FiscalPeriod == SecFiscalPeriod.Q4
-        && fact.WorkedOutFrom is [_, .. var subtracted]
-        && subtracted.Any(source => source.FiscalYear != fact.FiscalYear);
+        && fact.WorkedOutFrom is { } sources
+        && sources.Skip(1).Any(source => source.FiscalYear != fact.FiscalYear);
 }
