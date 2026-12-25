@@ -234,6 +234,37 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Convert_HomeListingStandsInForSilentUsLine_DiscoversIssuerAttachesToUsSecurityAndEmitsUsLine()
+    {
+        var company = Renamed();
+        var retired = Retired(company, "OLD", company.Old);
+        var home = Equibles.TestSupport.EquityIssuerSeed.PresentAtHome(
+            company.Issuer,
+            "HOME",
+            sameSecurity: false
+        );
+        await SaveSeedAndJudge();
+
+        (await Convert()).Should().Be(1);
+
+        await using var read = Read();
+        var security = await read.Set<EquitySecurity>()
+            .SingleAsync(row => row.Id == retired.EquitySecurityId);
+        security.Cusip.Should().BeNull();
+        var alias = await read.Set<EquityIssuerCusipAlias>().SingleAsync();
+        alias.EquityIssuerId.Should().Be(company.Id);
+        alias.EquitySecurityId.Should().Be(company.MainSecurityId);
+        alias.EquitySecurityId.Should().NotBe(home.EquitySecurityId);
+        alias.Cusip.Should().Be(company.Old);
+        var change = _published.Should().ContainSingle().Subject;
+        change.CommonStockId.Should().Be(company.Id);
+        change.Ticker.Should().Be("NEW1");
+        change.Cusip.Should().Be(company.New);
+        change.ChangedCusips.Should().Contain(company.Old);
+        await AssertASecondPassWritesNothing();
+    }
+
+    [Fact]
     public async Task Convert_NumberUnderASymbolThatStillTrades_StaysThere()
     {
         var company = Renamed();
@@ -723,7 +754,7 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
     )
     {
         public Guid Id => Issuer.Id;
-        public Guid MainSecurityId => Issuer.Presentation.Listing.EquitySecurityId;
+        public Guid MainSecurityId => UsEquityDirectory.MainLine(Issuer).EquitySecurityId;
     }
 
     // A company that traded under one symbol until the end of 2019 and under another since, or that

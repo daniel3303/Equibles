@@ -223,7 +223,7 @@ public class CusipHandoverConversionService
                         && listing.Security.EquityIssuerId == verdict.EquityIssuerId
                         && listing.Security.Cusip.ToUpper() == verdict.Cusip
                         && listing.EquitySecurityId
-                            != verdict.Issuer.Presentation.Listing.EquitySecurityId
+                            != UsEquityDirectory.MainLine(verdict.Issuer).EquitySecurityId
                     )
                 )
             )

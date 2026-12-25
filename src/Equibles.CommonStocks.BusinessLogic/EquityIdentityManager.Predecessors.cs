@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.BusinessLogic.CusipHandover;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Messaging.Contracts.CommonStocks;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -33,7 +34,7 @@ public partial class EquityIdentityManager
             cancellationToken
         );
         var issuer = await _commonStockRepository.GetForUpdate(issuerId, cancellationToken);
-        var main = issuer?.Presentation?.Listing?.Security;
+        var main = UsEquityDirectory.MainLine(issuer)?.Security;
         if (main == null)
             return PredecessorConversionResult.Gone;
         var predecessors = await judge(cancellationToken);
@@ -70,7 +71,7 @@ public partial class EquityIdentityManager
             cancellationToken
         );
         var issuer = await _commonStockRepository.GetForUpdate(issuerId, cancellationToken);
-        if (issuer?.Presentation?.Listing == null)
+        if (UsEquityDirectory.MainLine(issuer) == null)
             return false;
         var held = await GetCusipClaims(cusip);
         if (
@@ -185,12 +186,13 @@ public partial class EquityIdentityManager
         if (transaction != null)
             await transaction.CommitAsync(cancellationToken);
 
+        var mainLine = UsEquityDirectory.MainLine(issuer);
         await _bus.Publish(
             new StockCusipChanged(
                 issuer.Id,
-                issuer.Presentation.Listing.Ticker,
+                mainLine.Ticker,
                 null,
-                issuer.Presentation.Listing.Security.Cusip,
+                mainLine.Security.Cusip,
                 changedCusips
             ),
             cancellationToken

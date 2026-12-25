@@ -104,6 +104,55 @@ public class EquityIdentityManagerPredecessorsTests
             .Publish(Arg.Any<StockCusipChanged>(), Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task ConvertProvenPredecessors_HomeListingStandsInForSilentUsLine_AttachesToUsMainSecurityAndEmitsUsLine()
+    {
+        using var db = NewDb();
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0001000001",
+            Ticker: "NEWF",
+            Name: "Renamed Foreign Company",
+            Cusip: MainCusip
+        );
+        var usMain = issuer.Presentation.Listing;
+        var home = Equibles.TestSupport.EquityIssuerSeed.PresentAtHome(
+            issuer,
+            "HOME",
+            sameSecurity: false
+        );
+        db.AddRange(
+            issuer,
+            new EquityListingCusipEvidence
+            {
+                EquityIssuerId = issuer.Id,
+                ListedTicker = "OLDF",
+                Cusip = OldCusip,
+            }
+        );
+        await db.SaveChangesAsync();
+        var published = new List<StockCusipChanged>();
+        var bus = Substitute.For<IBus>();
+        await bus.Publish(Arg.Do<StockCusipChanged>(published.Add), Arg.Any<CancellationToken>());
+        var sut = new EquityIdentityManager(new EquityIssuerRepository(db), bus);
+
+        var result = await sut.ConvertProvenPredecessors(
+            issuer.Id,
+            CusipHandoverRule.Version,
+            _ => Task.FromResult<IReadOnlyList<ProvenPredecessor>>([Predecessor()])
+        );
+
+        result.Should().Be(PredecessorConversionResult.Converted);
+        (await db.Set<EquityListingCusipEvidence>().AnyAsync()).Should().BeFalse();
+        var alias = await db.Set<EquityIssuerCusipAlias>().SingleAsync();
+        alias.EquitySecurityId.Should().Be(usMain.EquitySecurityId);
+        alias.EquitySecurityId.Should().NotBe(home.EquitySecurityId);
+        alias.Cusip.Should().Be(OldCusip);
+        var change = published.Should().ContainSingle().Subject;
+        change.Ticker.Should().Be("NEWF");
+        change.Cusip.Should().Be(MainCusip);
+        change.ChangedCusips.Should().Contain(OldCusip);
+    }
+
     private static ProvenPredecessor Predecessor() =>
         new(
             "OLD",
