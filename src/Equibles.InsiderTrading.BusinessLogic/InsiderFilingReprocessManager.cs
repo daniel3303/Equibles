@@ -1,5 +1,6 @@
 using System.Text;
 using System.Xml.Linq;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
@@ -560,14 +561,14 @@ public class InsiderFilingReprocessManager
             .Where(cs => cs.Id == first.EquityIssuerId)
             .Select(cs => new
             {
-                Ticker = cs.Presentation.Listing.Ticker,
+                Ticker = UsEquityDirectory.MainLine(cs).Ticker,
                 SecondaryTickers = cs
                     .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
                     .Where(nativeListing =>
                         nativeListing.MarketCountryCode == "US"
                         && (
                             nativeListing.IsDirectoryListed
-                            && nativeListing.Id != cs.Presentation.EquityListingId
+                            && nativeListing.Id != UsEquityDirectory.MainLine(cs).Id
                         )
                     )
                     .Select(nativeListing => nativeListing.Ticker)

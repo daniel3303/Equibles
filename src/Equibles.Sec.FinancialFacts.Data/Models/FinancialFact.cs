@@ -148,10 +148,24 @@ public class FinancialFact
     public IReadOnlyList<FinancialFact> WorkedOutFrom { get; init; }
 
     /// <summary>
+    /// A worked-out fourth quarter that stands on its year's own annual report, where a later one
+    /// restates the year: it need not add up to the year shown beside it
+    /// (<see cref="Statements.FirstFiledFourthQuarter"/>). False for every stored fact.
+    /// </summary>
+    [NotMapped]
+    public bool AsFirstFiled { get; init; }
+
+    /// <summary>
     /// A consolidated copy filed under another fiscal stamp, for read models that re-home a figure;
     /// a copy, never a mutation, since the source rows may be EF-tracked.
     /// </summary>
     public FinancialFact Restamped(int fiscalYear, SecFiscalPeriod fiscalPeriod) =>
+        Copy(fiscalYear, fiscalPeriod, AsFirstFiled);
+
+    /// <summary>A copy marked <see cref="AsFirstFiled"/>.</summary>
+    public FinancialFact MarkedAsFirstFiled() => Copy(FiscalYear, FiscalPeriod, true);
+
+    private FinancialFact Copy(int fiscalYear, SecFiscalPeriod fiscalPeriod, bool asFirstFiled) =>
         new()
         {
             EquityIssuerId = EquityIssuerId,
@@ -172,6 +186,7 @@ public class FinancialFact
             Source = Source,
             AliasPlaceConceptId = AliasPlaceConceptId,
             WorkedOutFrom = WorkedOutFrom,
+            AsFirstFiled = asFirstFiled,
         };
 
     /// <summary>A copy that ranks in its alias where <paramref name="conceptId"/> does, never a mutation of a tracked row.</summary>

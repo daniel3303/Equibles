@@ -71,10 +71,13 @@ public class CusipHandoverVerdictServiceTests : IAsyncLifetime
 
     public async Task DisposeAsync() => await _services.DisposeAsync();
 
-    [Fact]
-    public async Task Refresh_ArchiveRead_StoresVerdictsAndMovesNoIdentity()
+    // The judgement is about the company's US line, also while a home listing presents the company.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("HOME")]
+    public async Task Refresh_ArchiveRead_StoresVerdictsAndMovesNoIdentity(string home)
     {
-        await Seed(archiveRead: true);
+        await Seed(archiveRead: true, home);
         var before = await Identities();
 
         (await Refresh()).Should().BeFalse("no issuer is left without a verdict");
@@ -152,7 +155,7 @@ public class CusipHandoverVerdictServiceTests : IAsyncLifetime
         verdict.BankruptcyOn.Should().Be(new DateOnly(2019, 11, 4));
     }
 
-    private async Task Seed(bool archiveRead)
+    private async Task Seed(bool archiveRead, string home = null)
     {
         await using var context = _fixture.CreateDbContext();
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
@@ -165,6 +168,8 @@ public class CusipHandoverVerdictServiceTests : IAsyncLifetime
         var retired = UsEquityDirectory.GetOrAddListing(issuer, "OLDW");
         retired.Active = false;
         retired.Security.Cusip = WarrantCusip;
+        if (home != null)
+            Equibles.TestSupport.EquityIssuerSeed.PresentAtHome(issuer, home);
         _issuerId = issuer.Id;
         context.Add(issuer);
         context.Add(

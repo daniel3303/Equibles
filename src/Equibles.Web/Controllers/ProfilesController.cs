@@ -80,7 +80,7 @@ public class ProfilesController : BaseController
             .TakeMostRecent(holding => holding.ReportDate, RecentRowLimit)
             .Select(holding => new HoldingRowViewModel
             {
-                Ticker = holding.Issuer.Presentation.Listing.Ticker,
+                Ticker = UsEquityDirectory.MainLine(holding.Issuer).Ticker,
                 Company = holding.Issuer.Name,
                 ReportDate = holding.ReportDate,
                 Shares = holding.Shares,
@@ -358,7 +358,7 @@ public class ProfilesController : BaseController
                 Ticker =
                     transaction.Issuer.Presentation == null
                         ? null
-                        : transaction.Issuer.Presentation.Listing.Ticker,
+                        : UsEquityDirectory.MainLine(transaction.Issuer).Ticker,
                 TransactionDate = transaction.TransactionDate,
                 SecurityTitle = transaction.SecurityTitle,
                 Shares = transaction.Shares,
@@ -406,7 +406,7 @@ public class ProfilesController : BaseController
                 Ticker =
                     trade.FiledTicker != "" ? trade.FiledTicker
                     : trade.Issuer != null && trade.Issuer.Presentation != null
-                        ? trade.Issuer.Presentation.Listing.Ticker
+                        ? UsEquityDirectory.MainLine(trade.Issuer).Ticker
                     : null,
                 TransactionDate = trade.TransactionDate,
                 AssetName = trade.AssetName,

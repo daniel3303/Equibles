@@ -35,10 +35,13 @@ public class DocumentPersistenceServiceSaveTests : ParadeDbMcpTestBase
         : base(fixture) { }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    // The message's bare symbol is the US line's, also while a home listing presents the company.
+    [InlineData(false, true)]
     public async Task Save_CommitsTransactionAndPersistsDocumentLinkedToCompanyAndContent(
-        bool unlisted
+        bool unlisted,
+        bool presentedAtHome
     )
     {
         EquityIssuer apple = Equibles.TestSupport.EquityIssuerSeed.Create(
@@ -49,6 +52,8 @@ public class DocumentPersistenceServiceSaveTests : ParadeDbMcpTestBase
         );
         if (unlisted)
             apple = new EquityIssuer { Name = "Unlisted filer", Cik = "777" };
+        if (presentedAtHome)
+            Equibles.TestSupport.EquityIssuerSeed.PresentAtHome(apple, "HOME");
         // FileManager is the unit under test's only non-DbContext collaborator — substitute it
         // so the test is independent of Equibles.Media.BusinessLogic; the persistence step is
         // what we want to verify, not the file-byte writing.

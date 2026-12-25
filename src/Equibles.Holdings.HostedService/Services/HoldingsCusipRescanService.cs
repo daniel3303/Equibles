@@ -102,7 +102,10 @@ public class HoldingsCusipRescanService(
                 source,
                 cusips,
                 minReportDate,
-                cancellationToken
+                cancellationToken,
+                // The replay check compares stored quantities and already treats present but
+                // unparseable VALUE cells as zero.
+                requireNumericFiledValues: false
             );
             var affected = await WithoutSettledFilings(named, cusips, cancellationToken);
             // A filing whose every tracked position waited on the new identity stored nothing:
