@@ -1052,23 +1052,37 @@ public class StockPriceTools
                         ? $"{error.TrimEnd()} For {MarketList()}, pass market."
                         : WithDelistedNotice(error, delistedNotice);
 
-                var splitBoundary = await IndicatorSplitBoundary(
-                    listing,
-                    records[0].Date,
-                    records[^1].Date
-                );
-                var results = TechnicalIndicatorCalculator.Compute(
-                    requests,
-                    records,
-                    renderFrom,
-                    splitBoundary
-                );
+                var splits = await IndicatorSplits(listing, records[0].Date, records[^1].Date);
+                var results = requests
+                    .SelectMany(request =>
+                        TechnicalIndicatorCalculator.Compute(
+                            [request],
+                            records,
+                            renderFrom,
+                            request.Definition.UsesVolume ? splits.Volumes : splits.Prices
+                        )
+                    )
+                    .ToList();
                 RecordIndicators(listing, results, records, renderFrom, maxResults, holdNote);
 
                 var notes = new List<string>();
-                if (results.Any(result => result.SplitCut) && splitBoundary is { } split)
+                if (
+                    splits.Prices is { } priceSplit
+                    && results.Any(result =>
+                        result.SplitCut && !result.Request.Definition.UsesVolume
+                    )
+                )
                     notes.Add(
-                        $"_Values that reach back across the {split:yyyy-MM-dd} split are left out: stored prices on its two sides may sit on different bases._"
+                        $"_Values that reach back across the {priceSplit:yyyy-MM-dd} split are left out: stored prices on its two sides may sit on different bases._"
+                    );
+                if (
+                    splits.Volumes is { } volumeSplit
+                    && results.Any(result =>
+                        result.SplitCut && result.Request.Definition.UsesVolume
+                    )
+                )
+                    notes.Add(
+                        $"_Values that read volume and reach back across the {volumeSplit:yyyy-MM-dd} split are left out: stored volumes on its two sides may sit on different bases._"
                     );
                 if (AutoResolveNote(listing) is { } autoNote)
                     notes.Add(autoNote);
@@ -1394,40 +1408,37 @@ public class StockPriceTools
         : output.Decimals is { } decimals ? McpFormat.Invariant(number, $"F{decimals}")
         : McpFormat.Price(number);
 
-    // The latest captured split inside the read that the raw series cannot cross, chosen as the price chart
-    // chooses it: a series crosses only its own splits the history confirms restated.
-    private async Task<DateOnly?> IndicatorSplitBoundary(
+    // The latest captured split inside the read that an indicator cannot cross. One of prices alone is cut where the
+    // price chart is: a series crosses only its own splits the history confirms restated. That proof covers the closes,
+    // so one that reads volume is cut at every split.
+    private async Task<(DateOnly? Prices, DateOnly? Volumes)> IndicatorSplits(
         PricedListing listing,
         DateOnly first,
         DateOnly last
     )
     {
         if (first >= last)
-            return null;
+            return (null, null);
         var splits = await _stockSplitRepository
             .GetByStock(listing.Stock.Id)
             .Where(split => split.EffectiveDate > first && split.EffectiveDate <= last)
             .ToListAsync();
-        var window =
+        var applicable =
             listing.Venue == null
-                ? CertifiedSplitBasis.ChartWindow(
-                    first,
-                    last,
-                    PriceSeriesSplitScope.ForPriceComparison(splits, listing.PriceTicker),
-                    listing.PriceTicker
-                )
-                : CertifiedSplitBasis.VenueWindow(
-                    first,
-                    last,
-                    splits
-                        .Where(split =>
-                            split.EquityListingId == listing.Venue.Id
-                            || split.EquityListingId == null
-                        )
-                        .ToList(),
-                    listing.Venue
-                );
-        return window.SplitBoundaryDate;
+                ? PriceSeriesSplitScope.ForPriceComparison(splits, listing.PriceTicker)
+                : splits
+                    .Where(split =>
+                        split.EquityListingId == listing.Venue.Id || split.EquityListingId == null
+                    )
+                    .ToList();
+        var prices =
+            listing.Venue == null
+                ? CertifiedSplitBasis.ChartWindow(first, last, applicable, listing.PriceTicker)
+                : CertifiedSplitBasis.VenueWindow(first, last, applicable, listing.Venue);
+        return (
+            prices.SplitBoundaryDate,
+            ComparablePriceWindow.Resolve(first, last, applicable).SplitBoundaryDate
+        );
     }
 
     private static StockPriceCaptureListing CaptureListing(PricedListing listing) =>
