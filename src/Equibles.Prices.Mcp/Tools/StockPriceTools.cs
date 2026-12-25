@@ -815,7 +815,7 @@ public class StockPriceTools
     // The trailing year of a row, anchored on the row's own session so a stock that stopped trading doesn't
     // fabricate a fresh range. A completed provider refresh cannot certify the basis of raw rows, so a captured split
     // inside the requested year moves the comparison start to that split date, unless the split history confirms this
-    // exact US series restated across it. The day change keeps the strict window either way.
+    // exact series restated across it. The day change keeps the strict window either way.
     private static PriceYear YearEndingOn(LatestPriceSelection selection, IssuerSplitIndex splits)
     {
         var (listing, price, _) = selection;
@@ -823,12 +823,17 @@ public class StockPriceTools
         var issuerSplits = splits.For(listing.Stock.Id);
         if (listing.Venue != null)
         {
-            var window = ComparablePriceWindow.Resolve(
-                cutoff,
-                price.Date,
-                PriceSeriesSplitScope.ForPriceComparison(issuerSplits, listing.Venue.Id)
+            var venueSplits = PriceSeriesSplitScope.ForPriceComparison(
+                issuerSplits,
+                listing.Venue.Id
             );
-            return new PriceYear(cutoff, window, window);
+            return new PriceYear(
+                cutoff,
+                ComparablePriceWindow.Resolve(cutoff, price.Date, venueSplits),
+                CertifiedSplitBasis
+                    .VenueWindow(cutoff, price.Date, venueSplits, listing.Venue)
+                    .FromSplit()
+            );
         }
         var applicableSplits = PriceSeriesSplitScope.ForPriceComparison(
             issuerSplits,
@@ -1390,7 +1395,7 @@ public class StockPriceTools
         : McpFormat.Price(number);
 
     // The latest captured split inside the read that the raw series cannot cross, chosen as the price chart
-    // chooses it: a US series crosses only its own splits the history confirms restated; a venue series none.
+    // chooses it: a series crosses only its own splits the history confirms restated.
     private async Task<DateOnly?> IndicatorSplitBoundary(
         PricedListing listing,
         DateOnly first,
@@ -1411,12 +1416,16 @@ public class StockPriceTools
                     PriceSeriesSplitScope.ForPriceComparison(splits, listing.PriceTicker),
                     listing.PriceTicker
                 )
-                : ComparablePriceWindow.Resolve(
+                : CertifiedSplitBasis.VenueWindow(
                     first,
                     last,
-                    splits.Where(split =>
-                        split.EquityListingId == listing.Venue.Id || split.EquityListingId == null
-                    )
+                    splits
+                        .Where(split =>
+                            split.EquityListingId == listing.Venue.Id
+                            || split.EquityListingId == null
+                        )
+                        .ToList(),
+                    listing.Venue
                 );
         return window.SplitBoundaryDate;
     }
