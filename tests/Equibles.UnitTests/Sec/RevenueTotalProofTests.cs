@@ -1410,8 +1410,9 @@ public class RevenueTotalProofTests
 
     [Theory]
     [InlineData(Contract, "USD", true, false)]
-    // Tags that merely differ are no reason: no filing calls this one a part.
-    [InlineData(SalesNet, "USD", true, true)]
+    // Its filing proves nothing, though no filing calls this tag a part, not even under the total's own.
+    [InlineData(SalesNet, "USD", true, false)]
+    [InlineData(ContractWithTax, "USD", true, false)]
     [InlineData(Contract, "EUR", true, true)]
     [InlineData(Contract, "USD", false, true)]
     public void Comparable_AFigureKnownByItsFilingAndTag_FollowsTheClaim(
@@ -1494,7 +1495,7 @@ public class RevenueTotalProofTests
     }
 
     // One result at a time: the part of 2017 refuses the growth it is an end of, and only that one. The
-    // first quarter of 2019 states the total's tag alone and nothing to judge it by, so it is compared.
+    // first quarter of 2019 states the total's tag, which proves nothing until its costs do.
     [Fact]
     public void Comparable_AWholeHistoryAtOnce_RefusesUnrelatedResults()
     {
@@ -1509,22 +1510,24 @@ public class RevenueTotalProofTests
         var totals = Judge([.. part, .. year, .. next]);
         var history = new[] { part, year, next }.Select(f => Shown(totals, f)).ToList();
 
-        totals.Comparable(history[1], history[2]).Should().BeTrue();
-        totals.Comparable(history[0], history[1]).Should().BeFalse();
-        totals.Comparable(history).Should().BeFalse();
+        totals.Comparable(history[1], history[2]).Should().BeFalse();
+        // Two unproven figures are compared as filed.
+        totals.Comparable(history[0], history[2]).Should().BeTrue();
 
-        // Invented costs that come to another figure than the one it states.
+        // Invented costs that come to the figure it states.
         next.AddRange(
             Filing(
                 "0001104657-20-000013",
                 new(2019, 1, 1),
                 new(2019, 3, 29),
                 (GrossProfit, 60_000_000),
-                (Cost, 250_000_000)
+                (Cost, 241_441_000)
             )
         );
         totals = Judge([.. part, .. year, .. next]);
-        totals.Comparable(history[1], history[2]).Should().BeFalse();
+        totals.Comparable(history[1], history[2]).Should().BeTrue();
+        totals.Comparable(history[0], history[1]).Should().BeFalse();
+        totals.Comparable(history).Should().BeFalse();
     }
 
     // Materion's second quarter of 2017 is its half year less its first quarter, both the part's tag.
@@ -1552,7 +1555,7 @@ public class RevenueTotalProofTests
 
     // The four quarters to March 2018: the second and third of 2017 read the part's tag, the others the
     // total's. One such quarter is enough to refuse the sum, and so is one under the total's tag that
-    // its own filing contradicts.
+    // its own filing does not prove.
     [Fact]
     public void Comparable_OneQuarterOfAWindowIsAPart_IsRefused()
     {
@@ -1572,20 +1575,19 @@ public class RevenueTotalProofTests
         var totals = Judge([.. proven, .. third, .. fourth]);
 
         totals.Comparable([Shown(totals, proven), .. fourth, .. third]).Should().BeFalse();
-        totals.Comparable([Shown(totals, proven), .. fourth]).Should().BeTrue();
+        totals.Comparable([Shown(totals, proven), .. fourth]).Should().BeFalse();
 
-        // Invented costs that come to another figure than the one it states.
+        // Invented costs that come to the figure it states.
         var costs = Filing(
             "0001104657-19-000007",
             new(2017, 9, 30),
             new(2017, 12, 31),
             (GrossProfit, 60_000_000),
-            (Cost, 250_000_000)
+            (Cost, 248_668_000)
         );
-        Judge([.. proven, .. third, .. fourth, .. costs])
-            .Comparable([Shown(totals, proven), .. fourth])
-            .Should()
-            .BeFalse();
+        totals = Judge([.. proven, .. third, .. fourth, .. costs]);
+        totals.Comparable([Shown(totals, proven), .. fourth]).Should().BeTrue();
+        totals.Comparable([Shown(totals, proven), .. fourth, .. third]).Should().BeFalse();
     }
 
     // Invented: one tag states the year and its three quarters, but the year shown is a proven total and

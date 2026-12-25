@@ -415,8 +415,7 @@ public static class RevenueTotalProof
     /// <summary>
     /// The filings of <paramref name="readings"/> whose income statement can change what
     /// <see cref="Weigh"/> finds: those that decide what is shown, those on a part's tag, and those whose
-    /// own sums differ from a figure they state. A comparison reads a whole history, and few of its
-    /// filings are any of these.
+    /// own sums do not prove every figure they state, since only the statement can prove the rest.
     /// </summary>
     public static List<RevenueFiling> StatementsToAsk(
         RevenueTotals totals,
@@ -441,14 +440,19 @@ public static class RevenueTotalProof
                 || filing.Any(f =>
                     parts.Contains((filing.Key.IssuerId, filing.Key.Unit, f.FinancialConceptId))
                 )
-                || Implied(
-                    Operands(evidenceByFiling[filing.Key].SelectMany(g => g), conceptsById),
-                    filing.Select(f => f.Value).ToHashSet()
-                )
-                    .Values.Any(sum => filing.Any(f => f.Value != sum))
+                || !SumsProveEveryFigure(filing)
             )
             .Select(filing => filing.Key)
             .ToList();
+
+        bool SumsProveEveryFigure(IGrouping<RevenueFiling, FinancialFact> filing)
+        {
+            var sums = Implied(
+                Operands(evidenceByFiling[filing.Key].SelectMany(g => g), conceptsById),
+                filing.Select(f => f.Value).ToHashSet()
+            ).Values;
+            return sums.Count > 0 && sums.All(sum => filing.All(f => f.Value == sum));
+        }
     }
 
     /// <summary>
@@ -462,7 +466,7 @@ public static class RevenueTotalProof
     /// total, and so does an unproven one under a part's tag in any filing. A year takes an annual report.</item>
     /// <item>Inside a proven year, a period no filing proves shows nothing once a filing that states a
     /// part's figure for it adds up to another figure, except a figure some filing of it proves.</item>
-    /// <item>A figure whose own filing adds up to another one is never set against a proven total.</item>
+    /// <item>A figure its own filing does not prove is never set against a proven total.</item>
     /// </list>
     /// </summary>
     public static ComparableRevenueTotals Weigh(
@@ -512,8 +516,7 @@ public static class RevenueTotalProof
             totals.Claims,
             standing,
             Replaced(filings, claims, proven, standing),
-            Withheld(readings, proven, standing, contradicted),
-            contradicted
+            Withheld(readings, proven, standing, contradicted)
         );
     }
 
