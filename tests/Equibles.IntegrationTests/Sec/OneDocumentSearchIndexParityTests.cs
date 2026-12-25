@@ -216,12 +216,14 @@ public class OneDocumentSearchIndexParityTests : ParadeDbMcpTestBase
     private static async Task FindsWhatOnlyMemoryDoes(IServiceProvider services, Document document)
     {
         await using var scope = services.CreateAsyncScope();
+        var searcher = scope.ServiceProvider.GetRequiredService<HybridChunkSearcher>();
+        Task<List<Chunk>> Search() =>
+            searcher.Search("Steakhouse & Grill", 5, documentId: document.Id);
 
-        var results = await scope
-            .ServiceProvider.GetRequiredService<HybridChunkSearcher>()
-            .Search("Steakhouse & Grill", 5, documentId: document.Id);
+        // A new host builds its data model within the first read, whose time limit may then pass.
+        await Search();
 
-        results.Should().NotBeEmpty();
+        (await Search()).Should().NotBeEmpty();
     }
 
     // The index weighs a word by the passages it holds: in this test the filing's own.
