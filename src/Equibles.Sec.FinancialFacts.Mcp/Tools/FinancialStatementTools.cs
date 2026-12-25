@@ -787,6 +787,15 @@ public class FinancialStatementTools
             selected = selected.ConvertAll(row =>
                 BankTopLine.IsRevenue(row.Line.Concepts) ? (row.Line, null, seriesRow) : row
             );
+        // Whichever way the line came to its fourth quarter, a release that states another figure takes it away.
+        if (firstFiled != null && selectedPeriod == SecFiscalPeriod.Q4)
+            selected = selected.ConvertAll(row =>
+                BankTopLine.IsRevenue(row.Line.Concepts)
+                && row.Fact != null
+                && firstFiled.Contradicts(row.Fact)
+                    ? (row.Line, null, null)
+                    : row
+            );
         // A fiscal year's line a host states is its figure for the period the statement is anchored to, or no
         // figure: a line it withholds stays empty, never refilled from another concept or a dimensional fact.
         if (selectedPeriod == SecFiscalPeriod.FullYear && !annual.IsEmpty)

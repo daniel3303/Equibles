@@ -91,22 +91,97 @@ public sealed class FirstFiledReleaseChecks
         var stated = looked.Where(row => row.Quarter != null && row.Year != null).ToList();
         if (stated.Count == 0)
             return FirstFiledReleaseOutcome.Unchecked;
-        return stated.TrueForAll(row => Agrees(row, year))
+        var filed = new FiledFigures(
+            year.Year.Value,
+            year.FourthQuarter,
+            FiledUnit([year.Year.Value, .. year.Subtracted.Select(period => period.Value)]),
+            year.Subtracted.Count
+        );
+        var outcomes = stated.ConvertAll(row => Compare(row, filed));
+        return outcomes.Contains(FirstFiledReleaseOutcome.Disagrees)
+                ? FirstFiledReleaseOutcome.Disagrees
+            : outcomes.Contains(FirstFiledReleaseOutcome.Unchecked)
+                ? FirstFiledReleaseOutcome.Unchecked
+            : FirstFiledReleaseOutcome.Agrees;
+    }
+
+    /// <summary>
+    /// Whether a release read for the quarter's year states another figure. A surface leaves such a quarter
+    /// blank however it came to it: as first filed, at today's figure, by its own tag or as a bank's sum.
+    /// </summary>
+    public bool Contradicts(FinancialFact quarter)
+    {
+        if (
+            _stated == null
+            || quarter.PeriodEnd.DayNumber - quarter.PeriodStart.DayNumber
+                is < FiscalPeriodSpanDays.MinQuarter
+                    or > FiscalPeriodSpanDays.MaxQuarter
+        )
+            return false;
+        var sources = quarter.WorkedOutFrom ?? [];
+        var filed = new FiledFigures(
+            sources is [var year, ..] ? year.Value : null,
+            quarter.Value,
+            FiledUnit(sources.Count == 0 ? [quarter.Value] : [.. sources.Select(f => f.Value)]),
+            Math.Max(0, sources.Count - 1)
+        );
+        return _figures.Any(figure =>
+                figure.FinancialConceptId == quarter.FinancialConceptId
+                && figure.Unit == quarter.Unit
+                && figure.PeriodEnd == quarter.PeriodEnd
+                && figure.PeriodEnd.DayNumber - figure.PeriodStart.DayNumber
+                    is >= FiscalPeriodSpanDays.MinQuarter
+                        and <= FiscalPeriodSpanDays.MaxQuarter
+                && Math.Abs(figure.Value - quarter.Value)
+                    > FiledUnit([figure.Value]) / 2m + filed.QuarterRounding
+            )
+            || _stated.Any(row =>
+                row.PeriodEnd == quarter.PeriodEnd
+                && row is { Quarter: not null, Year: not null }
+                // The year only tells the scale: a later report can have restated it.
+                && Compare(row, filed, quarterOnly: true) == FirstFiledReleaseOutcome.Disagrees
+            );
+    }
+
+    // The scale is read from the figures' size, never the row: the smallest one at which the release's total is no
+    // smaller than the filed figure, which is that total or a part of it. A figure printed too coarsely for its
+    // size agrees with too much to say anything, and a zero with everything.
+    private static FirstFiledReleaseOutcome Compare(
+        ReleaseStatedRevenue row,
+        FiledFigures filed,
+        bool quarterOnly = false
+    )
+    {
+        var (stated, measure) = filed.Year is { } year
+            ? (row.Year.Value, year)
+            : (row.Quarter.Value, filed.Quarter);
+        if (row.Quarter.Value == 0m || row.Year.Value == 0m)
+            return FirstFiledReleaseOutcome.Unchecked;
+        var scale = ReleaseScales
+            .All.Where(one => Math.Abs(stated) * one >= Math.Abs(measure) * SmallestShareOfFiled)
+            .DefaultIfEmpty(ReleaseScales.All[^1])
+            .First();
+        var quarterSlack = row.QuarterRounding * scale + filed.QuarterRounding;
+        var yearSlack = row.YearRounding * scale + filed.Unit / 2m;
+        if (
+            quarterSlack > Math.Abs(row.Quarter.Value) * scale * LargestSlack
+            || !quarterOnly && yearSlack > Math.Abs(row.Year.Value) * scale * LargestSlack
+        )
+            return FirstFiledReleaseOutcome.Unchecked;
+        return
+            Math.Abs(row.Quarter.Value * scale - filed.Quarter) <= quarterSlack
+            && (quarterOnly || Math.Abs(row.Year.Value * scale - filed.Year.Value) <= yearSlack)
             ? FirstFiledReleaseOutcome.Agrees
             : FirstFiledReleaseOutcome.Disagrees;
     }
 
-    // One scale has to fit both figures: it is read from their size, never the row, which the release names.
-    private static bool Agrees(ReleaseStatedRevenue row, FirstFiledYear<FiledFactVersion> year)
+    private const decimal SmallestShareOfFiled = 0.9m;
+    private const decimal LargestSlack = 0.02m;
+
+    // A worked-out quarter carries the rounding of the year and of each period subtracted from it.
+    private sealed record FiledFigures(decimal? Year, decimal Quarter, decimal Unit, int Subtracted)
     {
-        var unit = FiledUnit([year.Year.Value, .. year.Subtracted.Select(period => period.Value)]);
-        return ReleaseScales.All.Any(scale =>
-            Math.Abs(row.Year.Value * scale - year.Year.Value)
-                <= row.YearRounding * scale + unit / 2m
-            // The quarter carries the rounding of each figure it is worked out from.
-            && Math.Abs(row.Quarter.Value * scale - year.FourthQuarter)
-                <= row.QuarterRounding * scale + unit * (year.Subtracted.Count + 1) / 2m
-        );
+        public decimal QuarterRounding => Unit * (Subtracted + 1) / 2m;
     }
 
     // The matcher found such a figure by the tag's own values, so its agreement proves nothing.

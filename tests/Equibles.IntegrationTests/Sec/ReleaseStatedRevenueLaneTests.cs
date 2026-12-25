@@ -1,21 +1,27 @@
 using System.Text;
+using System.Text.Json;
 using Equibles.CommonStocks.Data.Models;
-using Equibles.CommonStocks.Repositories;
-using Equibles.CorporateActions.Repositories;
+using Equibles.Data;
+using Equibles.Errors.BusinessLogic;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Media.Data.Models;
-using Equibles.Media.Repositories;
+using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.HostedService;
+using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
-using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using NSubstitute;
+using NSubstitute.ClearExtensions;
+using NSubstitute.ExceptionExtensions;
 using Xunit;
-using File = Equibles.Media.Data.Models.File;
 
 namespace Equibles.IntegrationTests.Sec;
 
@@ -24,28 +30,8 @@ namespace Equibles.IntegrationTests.Sec;
 /// the sweep, looked up in the stored release, and applied by the fact and the statement tool alike.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
+public class ReleaseStatedRevenueLaneTests : ReleaseStatedRevenueTestBase
 {
-    private static readonly DateOnly ReleaseFiled = new(2024, 2, 29);
-
-    private readonly FinancialConcept _revenue = new()
-    {
-        Id = Guid.NewGuid(),
-        Taxonomy = FactTaxonomy.UsGaap,
-        Tag = "Revenues",
-        Label = "Revenues",
-        Balance = ConceptBalance.Credit,
-    };
-
-    private readonly FinancialConcept _sales = new()
-    {
-        Id = Guid.NewGuid(),
-        Taxonomy = FactTaxonomy.UsGaap,
-        Tag = "SalesRevenueNet",
-        Label = "Net sales",
-        Balance = ConceptBalance.Credit,
-    };
-
     public ReleaseStatedRevenueLaneTests(ParadeDbFixture fixture)
         : base(fixture) { }
 
@@ -72,10 +58,10 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
             var facts = await Facts(true, showsUnchecked).GetFinancialFact("XPOF", "revenue");
             facts.Contains($"{quarter} (derived, as first filed)").Should().Be(shown);
             facts.Contains("| 2023 | Q4 |").Should().Be(shown);
-            (await Statement(true, showsUnchecked)).Contains(quarter).Should().Be(shown);
+            (await Income(true, showsUnchecked)).Contains(quarter).Should().Be(shown);
         }
         (await Facts(false).GetFinancialFact("XPOF", "revenue")).Should().NotContain(quarter);
-        (await Statement(false)).Should().NotContain(quarter);
+        (await Income(false)).Should().NotContain(quarter);
     }
 
     [Fact]
@@ -83,22 +69,15 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
     {
         var stock = await SeedRestatedYear(318_660, 228_465);
         await SeedRelease(stock, "The company announced a quarterly dividend.");
-        (await Statement(true, showsUnchecked: true)).Should().NotContain("$90,195,000");
+        (await Income(true, showsUnchecked: true)).Should().NotContain("$90,195,000");
 
         (await LookUp(stock)).Should().Be(1);
 
-        (await Statement(true, showsUnchecked: true)).Should().Contain("$90,195,000");
-        (await Statement(true)).Should().NotContain("$90,195,000");
+        (await Income(true, showsUnchecked: true)).Should().Contain("$90,195,000");
+        (await Income(true)).Should().NotContain("$90,195,000");
         (await Stated())
             .Should()
-            .BeEquivalentTo(
-                new
-                {
-                    Releases = 1,
-                    Quarter = (decimal?)null,
-                    DocumentId = (Guid?)null,
-                }
-            );
+            .BeEquivalentTo(new { Quarter = (decimal?)null, DocumentId = (Guid?)null });
     }
 
     // One tag states the year alike throughout, so the tool works the quarter out without the option too. The
@@ -113,11 +92,11 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
         bool staysOnceLookedUp
     )
     {
-        var stock = await SeedRestatedYear(year, threeQuarters, _sales);
+        var stock = await SeedRestatedYear(year, threeQuarters, Sales);
         AddYear(stock, 2023, year, new(2026, 3, 13));
-        AddQuarters(stock, threeQuarters, _sales);
-        AddYear(stock, 2023, year, new(2024, 3, 4), _sales);
-        AddYear(stock, 2023, year, new(2026, 3, 13), _sales);
+        AddQuarters(stock, threeQuarters, Sales);
+        AddYear(stock, 2023, year, new(2024, 3, 4), Sales);
+        AddYear(stock, 2023, year, new(2026, 3, 13), Sales);
         await SeedRelease(stock, YearEndReleases.XponentialRevenue);
         (await Facts(false).GetFinancialFact("XPOF", "revenue"))
             .Should()
@@ -147,31 +126,31 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
     )
     {
         var stock = await SeedRestatedYear(year, threeQuarters);
-        AddQuarters(stock, threeQuarters, _sales);
-        AddYear(stock, 2023, year, new(2024, 3, 4), _sales);
+        AddQuarters(stock, threeQuarters, Sales);
+        AddYear(stock, 2023, year, new(2024, 3, 4), Sales);
         await SeedRelease(stock, YearEndReleases.XponentialRevenue);
-        (await Statement(false)).Should().Contain($"{quarter} | USD | Derived quarter |");
+        (await Income(false)).Should().Contain($"{quarter} | USD | Derived quarter |");
 
-        (await Statement(true)).Should().Contain($"{quarter} | USD | Derived quarter (as first");
+        (await Income(true)).Should().Contain($"{quarter} | USD | Derived quarter (as first");
 
         (await LookUp(stock)).Should().Be(1);
-        (await Statement(true)).Contains(quarter).Should().Be(staysOnceLookedUp);
+        (await Income(true)).Contains(quarter).Should().Be(staysOnceLookedUp);
     }
 
     [Fact]
     public async Task GetFinancialStatement_AnotherTagShowsAnotherFigure_TheUncheckedQuarterIsBlank()
     {
         var stock = await SeedRestatedYear(318_660, 228_465);
-        AddQuarters(stock, 228_565, _sales);
-        AddYear(stock, 2023, 318_660, new(2024, 3, 4), _sales);
+        AddQuarters(stock, 228_565, Sales);
+        AddYear(stock, 2023, 318_660, new(2024, 3, 4), Sales);
         await DbContext.SaveChangesAsync();
-        (await Statement(false)).Should().Contain("$90,095,000 | USD | Derived quarter |");
+        (await Income(false)).Should().Contain("$90,095,000 | USD | Derived quarter |");
 
-        (await Statement(true)).Should().NotContain("| Revenue |");
+        (await Income(true)).Should().NotContain("| Revenue |");
     }
 
     [Fact]
-    public async Task LookUp_ReadsAYearAgainOnlyWhenAnotherReleaseIsStored()
+    public async Task LookUp_ReadsAYearAgainOnlyWhenAnotherTextIsStored()
     {
         var stock = await SeedRestatedYear(318_660, 228_465);
         (await LookUp(stock)).Should().Be(1);
@@ -186,7 +165,6 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
                 new
                 {
                     PeriodEnd = new DateOnly(2023, 12, 31),
-                    Releases = 1,
                     Quarter = 90_195m,
                     Year = 318_660m,
                     QuarterRounding = 0.5m,
@@ -195,13 +173,86 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
             );
 
         // A second release at another figure: neither is believed.
-        await SeedRelease(
+        var second = await SeedRelease(
             stock,
             YearEndReleases.XponentialRevenue.Replace("90,195", "90,295"),
             ReleaseFiled.AddDays(7)
         );
         (await LookUp(stock)).Should().Be(1);
-        (await Stated()).Should().BeEquivalentTo(new { Releases = 2, Quarter = (decimal?)null });
+        (await Stated())
+            .Should()
+            .BeEquivalentTo(new { Quarter = (decimal?)null, DocumentId = (Guid?)null });
+
+        // Its text is replaced under the same document, as a rebuilt filing's is.
+        var document = await DbContext.Set<Document>().SingleAsync(d => d.Id == second.Id);
+        document.ContentId = AddText(YearEndReleases.XponentialRevenue).Id;
+        await DbContext.SaveChangesAsync();
+        (await LookUp(stock)).Should().Be(1);
+        (await Stated()).Quarter.Should().Be(90_195m);
+        (await LookUp(stock)).Should().Be(0);
+    }
+
+    // The text that is still missing may state another figure.
+    [Fact]
+    public async Task LookUp_OneReleaseHasNoTextYet_LeavesTheYearUncheckedUntilAllAreRead()
+    {
+        var stock = await SeedRestatedYear(318_660, 228_465);
+        await SeedRelease(stock, YearEndReleases.XponentialRevenue);
+        var late = await SeedRelease(stock, YearEndReleases.XponentialRevenue, new(2024, 3, 1));
+        await SetLines(0);
+
+        (await LookUp(stock)).Should().Be(1);
+        (await Stated()).Quarter.Should().BeNull();
+        (await LookUp(stock)).Should().Be(0);
+
+        await SetLines(20);
+        (await LookUp(stock)).Should().Be(1);
+        (await Stated()).Quarter.Should().Be(90_195m);
+
+        Task SetLines(int lines) =>
+            DbContext
+                .Set<Document>()
+                .Where(document => document.Id == late.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(document => document.LineCount, lines));
+    }
+
+    // The 2025 report states 2023 under another tag, so the series shows that year and only labels the quarter it
+    // already had: the figure is looked up all the same.
+    [Theory]
+    [InlineData(318_660, 228_465, "$90,195,000", true)]
+    [InlineData(56_454, 40_086, "$16,368,000", false)]
+    public async Task GetFinancialFact_AQuarterThatIsOnlyLabelled_GoesBlankWhereTheReleaseStatesAnother(
+        int year,
+        int threeQuarters,
+        string quarter,
+        bool stays
+    )
+    {
+        var stock = AddCompany("XPOF", "Xponential Fitness, Inc.", "0001802156");
+        AddQuarters(stock, threeQuarters);
+        AddYear(stock, 2023, year, new(2024, 3, 4));
+        AddFact(
+            stock,
+            new(2023, 1, 1),
+            new(2023, 12, 31),
+            year - 1_000m,
+            SecFiscalPeriod.FullYear,
+            new(2025, 3, 14),
+            fiscalYear: 2024,
+            concept: Sales
+        );
+        AddYear(stock, 2024, year, new(2025, 3, 14), Sales);
+        AddStatement(stock, new(2025, 3, 14), year, year - 1_000m);
+        await SeedRelease(stock, YearEndReleases.XponentialRevenue);
+        (await Facts(false).GetFinancialFact("XPOF", "revenue"))
+            .Should()
+            .Contain($"{quarter} (derived)");
+
+        (await LookUp(stock)).Should().Be(1);
+
+        var facts = await Facts(true).GetFinancialFact("XPOF", "revenue");
+        facts.Contains($"{quarter} (derived, as first filed)").Should().Be(stays);
+        facts.Contains(quarter).Should().Be(stays);
     }
 
     // The next year's quarterly report moves a quarter under its own fiscal stamp: the series sees that and
@@ -223,80 +274,197 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
 
         (await LookUp(stock)).Should().Be(1);
 
-        (await Statement(true)).Should().Contain("$90,195,000");
+        (await Income(true)).Should().Contain("$90,195,000");
         (await Facts(true).GetFinancialFact("XPOF", "revenue")).Should().NotContain("$90,195,000");
     }
 
+    // Under one tag or under two, in a domestic report or a foreign one.
     [Fact]
     public async Task NextIssuers_OffersOnlyCompaniesWhoseReportsStateAYearTwice()
     {
         var restated = await SeedRestatedYear(318_660, 228_465);
-        var other = EquityIssuerSeed.Create(
-            Id: Guid.NewGuid(),
-            Ticker: "SAME",
-            Name: "Same Company",
-            Cik: "0000000002"
-        );
-        DbContext.Set<EquityIssuer>().Add(other);
+        var foreign = AddCompany("FRGN", "Foreign Company", "0000000003");
+        AddAnnual(foreign, 100_000m, new(2024, 3, 1), DocumentType.TwentyF, Revenues);
+        AddAnnual(foreign, 90_000m, new(2025, 3, 1), DocumentType.TwentyF, Sales);
+        var other = AddCompany("SAME", "Same Company", "0000000002");
         AddYear(other, 2023, 100_000m, new(2024, 3, 1));
         AddYear(other, 2023, 100_000m, new(2025, 3, 1));
         await DbContext.SaveChangesAsync();
 
-        var (page, found) = await Service().NextIssuers(Guid.Empty, 50, CancellationToken.None);
+        var (page, found) = await Service(DbContext)
+            .NextIssuers(DateTime.UtcNow, 50, [], CancellationToken.None);
 
-        page.Should().HaveCount(2);
-        found.Should().Equal(restated.Id);
+        page.Should().HaveCount(3);
+        found.Should().BeEquivalentTo([restated.Id, foreign.Id]);
         (await LookUp(other)).Should().Be(0);
         (await DbContext.Set<ReleaseStatedRevenue>().AnyAsync()).Should().BeFalse();
+
+        void AddAnnual(
+            EquityIssuer stock,
+            decimal thousands,
+            DateOnly filed,
+            DocumentType form,
+            FinancialConcept concept
+        ) =>
+            AddFact(
+                stock,
+                new(2023, 1, 1),
+                new(2023, 12, 31),
+                thousands,
+                SecFiscalPeriod.FullYear,
+                filed,
+                concept: concept,
+                form: form
+            );
     }
+
+    [Fact]
+    public async Task NextIssuers_TakesTheLongestUncheckedFirstAndLeavesOutTheWaiting()
+    {
+        var checkedToday = AddCompany("AAA", "Checked today", "0000000001");
+        var checkedBefore = AddCompany("BBB", "Checked before", "0000000002");
+        var never = AddCompany("CCC", "Never checked", "0000000003");
+        var waiting = AddCompany("DDD", "Failed a moment ago", "0000000004");
+        await DbContext.SaveChangesAsync();
+        var today = DateTime.UtcNow.Date;
+        await Service(DbContext).MarkChecked([checkedBefore.Id], today.AddDays(-3), default);
+        await Service(DbContext).MarkChecked([checkedToday.Id], today, default);
+
+        (await Next()).Should().Equal(never.Id, checkedBefore.Id);
+
+        await Service(DbContext).MarkChecked([never.Id, checkedBefore.Id], today, default);
+        (await Next()).Should().BeEmpty();
+
+        async Task<List<Guid>> Next() =>
+            (
+                await Service(DbContext)
+                    .NextIssuers(today, 50, [waiting.Id], CancellationToken.None)
+            ).Page;
+    }
+
+    // Three companies in a row whose files cannot be read end the cycle; the next one goes past them.
+    [Fact]
+    public async Task Sweep_CompaniesThatFail_DoNotHoldTheOthersBack()
+    {
+        var stocks = new List<EquityIssuer>();
+        for (var i = 0; i < 4; i++)
+        {
+            var stock = AddCompany($"XP{i}", "Xponential Fitness, Inc.", $"000180215{i}");
+            AddRestatedYear(stock, 318_660, 228_465);
+            await SeedRelease(stock, i.ToString());
+            stocks.Add(stock);
+        }
+        var files = Substitute.For<IFileManager>();
+        files.GetContent(null).ThrowsAsyncForAnyArgs(new IOException("The file store is down."));
+        await using var services = Services(files);
+        var worker = new Worker(services.GetRequiredService<IServiceScopeFactory>());
+
+        await worker.Cycle();
+        (await Looked()).Should().Be(0);
+
+        files.ClearSubstitute();
+        files
+            .GetContent(null)
+            .ReturnsForAnyArgs(Encoding.UTF8.GetBytes(YearEndReleases.XponentialRevenue));
+        await worker.Cycle();
+        (await Looked()).Should().Be(1);
+
+        Task<int> Looked() => DbContext.Set<ReleaseStatedRevenue>().CountAsync();
+    }
+
+    private ServiceProvider Services(IFileManager files) =>
+        new ServiceCollection()
+            .AddScoped(_ => Fixture.CreateDbContext())
+            .AddScoped(services => new DocumentRepository(
+                services.GetRequiredService<EquiblesFinancialDbContext>()
+            ))
+            .AddScoped(services => new ReleaseStatementReadRepository(
+                services.GetRequiredService<EquiblesFinancialDbContext>()
+            ))
+            .AddScoped(services => new ReleaseStatementReadService(
+                new FinancialFactRepository(
+                    services.GetRequiredService<EquiblesFinancialDbContext>()
+                ),
+                new ReportedFinancialStatementRepository(
+                    services.GetRequiredService<EquiblesFinancialDbContext>()
+                ),
+                services.GetRequiredService<ReleaseStatementReadRepository>(),
+                files
+            ))
+            .AddScoped(services =>
+                Service(services.GetRequiredService<EquiblesFinancialDbContext>(), files)
+            )
+            .BuildServiceProvider();
+
+    private sealed class Worker(IServiceScopeFactory scopes)
+        : ReleaseStatementsWorker(
+            NullLogger<ReleaseStatementsWorker>(),
+            scopes,
+            new ErrorReporter(scopes, NullLogger<ErrorReporter>()),
+            Options.Create(
+                new ReleaseStatementsOptions { LookbackDays = 1, StatedQuarterLookbackDays = 1 }
+            )
+        )
+    {
+        public Task Cycle() => DoWork(CancellationToken.None);
+    }
+
+    // The report's income statement over its own year and the one before, in thousands.
+    private void AddStatement(EquityIssuer stock, DateOnly filed, decimal current, decimal prior)
+    {
+        DbContext
+            .Set<ReportedFinancialStatement>()
+            .Add(
+                new ReportedFinancialStatement
+                {
+                    EquityIssuerId = stock.Id,
+                    DocumentId = Guid.NewGuid(),
+                    AccessionNumber = $"{stock.Cik}-{filed:yyMMdd}",
+                    Kind = ReportedStatementKind.Income,
+                    RoleUri = "http://example.com/role/Operations",
+                    FiscalYear = 2024,
+                    FiscalPeriod = SecFiscalPeriod.FullYear,
+                    PrimaryPeriodEnd = new(2024, 12, 31),
+                    Form = DocumentType.TenK,
+                    FiledDate = filed,
+                    Scale = 1_000,
+                    Payload = JsonSerializer.Serialize(
+                        new ReportedStatementPayload
+                        {
+                            Columns = [Column(2024), Column(2023)],
+                            Rows =
+                            [
+                                Row(Sales.Tag, current, prior),
+                                Row("CostOfRevenue", current / 2, prior / 2),
+                            ],
+                        }
+                    ),
+                }
+            );
+
+        static ReportedStatementColumn Column(int year) =>
+            new()
+            {
+                PeriodEnd = new(year, 12, 31),
+                Duration = "12 Months Ended",
+                Currency = "USD",
+                Scale = 1_000,
+            };
+
+        static ReportedStatementRow Row(string concept, params decimal?[] values) =>
+            new()
+            {
+                Taxonomy = "us-gaap",
+                Concept = concept,
+                Values = [.. values],
+            };
+    }
+
+    private Task<string> Income(bool optedIn, bool showsUnchecked = false) =>
+        Statement("XPOF", 2023, optedIn, showsUnchecked);
 
     private Task<ReleaseStatedRevenue> Stated() =>
         DbContext.Set<ReleaseStatedRevenue>().AsNoTracking().SingleAsync();
-
-    private async Task<int> LookUp(EquityIssuer stock)
-    {
-        DbContext.ChangeTracker.Clear();
-        return await Service().LookUp(stock.Id, CancellationToken.None);
-    }
-
-    private ReleaseStatedRevenueService Service() =>
-        new(
-            new EquityIssuerRepository(DbContext),
-            new FinancialFactRepository(DbContext),
-            new StatementFactRepository(DbContext),
-            new FinancialConceptRepository(DbContext),
-            new DocumentRepository(DbContext),
-            new ReleaseStatedRevenueRepository(DbContext),
-            FileManagerTestFactory.Create(new FileRepository(DbContext))
-        );
-
-    private FinancialFactsTools Facts(bool optedIn, bool showsUnchecked = false) =>
-        new(
-            new StatementFactRepository(DbContext),
-            new FinancialConceptRepository(DbContext),
-            new EquityIssuerRepository(DbContext),
-            new StockSplitRepository(DbContext),
-            ErrorManager,
-            NullLogger<FinancialFactsTools>(),
-            asFirstFiledRevenueOptIn: optedIn
-                ? new AsFirstFiledRevenueQuarterOptIn(showsUnchecked)
-                : null,
-            statedRevenueRepository: new ReleaseStatedRevenueRepository(DbContext)
-        );
-
-    private Task<string> Statement(bool optedIn, bool showsUnchecked = false) =>
-        new FinancialStatementTools(
-            new StatementFactRepository(DbContext),
-            new FinancialConceptRepository(DbContext),
-            new EquityIssuerRepository(DbContext),
-            new StockSplitRepository(DbContext),
-            ErrorManager,
-            NullLogger<FinancialStatementTools>(),
-            asFirstFiledRevenueOptIn: optedIn
-                ? new AsFirstFiledRevenueQuarterOptIn(showsUnchecked)
-                : null,
-            statedRevenueRepository: new ReleaseStatedRevenueRepository(DbContext)
-        ).GetFinancialStatement("XPOF", "income", 2023, "Q4");
 
     // The 2024 report lowers 2023 by 1M. The quarters, in thousands, are as filed.
     private async Task<EquityIssuer> SeedRestatedYear(
@@ -305,19 +473,23 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
         FinancialConcept restatedUnder = null
     )
     {
-        var stock = EquityIssuerSeed.Create(
-            Id: Guid.NewGuid(),
-            Ticker: "XPOF",
-            Name: "Xponential Fitness, Inc.",
-            Cik: "0001802156"
-        );
-        DbContext.Set<EquityIssuer>().Add(stock);
+        var stock = AddCompany("XPOF", "Xponential Fitness, Inc.", "0001802156");
+        AddRestatedYear(stock, year, threeQuarters, restatedUnder);
+        await DbContext.SaveChangesAsync();
+        return stock;
+    }
+
+    private void AddRestatedYear(
+        EquityIssuer stock,
+        int year,
+        int threeQuarters,
+        FinancialConcept restatedUnder = null
+    )
+    {
         AddQuarters(stock, threeQuarters);
         AddYear(stock, 2023, year, new(2024, 3, 4));
         AddYear(stock, 2023, year - 1_000m, new(2025, 3, 14), restatedUnder);
         AddYear(stock, 2024, year, new(2025, 3, 14), restatedUnder);
-        await DbContext.SaveChangesAsync();
-        return stock;
     }
 
     private void AddQuarters(EquityIssuer stock, int threeQuarters, FinancialConcept concept = null)
@@ -368,69 +540,4 @@ public class ReleaseStatedRevenueLaneTests : ParadeDbMcpTestBase
             filed,
             concept: concept
         );
-
-    private void AddFact(
-        EquityIssuer stock,
-        DateOnly start,
-        DateOnly end,
-        decimal thousands,
-        SecFiscalPeriod period,
-        DateOnly filed,
-        int? fiscalYear = null,
-        FinancialConcept concept = null
-    ) =>
-        DbContext
-            .Set<FinancialFact>()
-            .Add(
-                new FinancialFact
-                {
-                    Id = Guid.NewGuid(),
-                    EquityIssuerId = stock.Id,
-                    FinancialConcept = concept ?? _revenue,
-                    Unit = "USD",
-                    PeriodType = FactPeriodType.Duration,
-                    PeriodStart = start,
-                    PeriodEnd = end,
-                    Value = thousands * 1_000m,
-                    FiscalYear = fiscalYear ?? end.Year,
-                    FiscalPeriod = period,
-                    Form =
-                        period == SecFiscalPeriod.FullYear ? DocumentType.TenK : DocumentType.TenQ,
-                    FiledDate = filed,
-                    AccessionNumber = $"{stock.Cik}-{filed:yyMMdd}",
-                }
-            );
-
-    private async Task<Document> SeedRelease(
-        EquityIssuer stock,
-        string text,
-        DateOnly? filed = null
-    )
-    {
-        var content = new FileContent { Bytes = Encoding.UTF8.GetBytes(text) };
-        var file = new File
-        {
-            Name = "filing",
-            Extension = "txt",
-            ContentType = "text/plain",
-            Size = content.Bytes.Length,
-            FileContent = content,
-        };
-        content.FileId = file.Id;
-        DbContext.Set<File>().Add(file);
-        var document = new Document
-        {
-            EquityIssuerId = stock.Id,
-            Content = file,
-            ContentId = file.Id,
-            DocumentType = DocumentType.EightK,
-            ReportingDate = filed ?? ReleaseFiled,
-            ReportingForDate = filed ?? ReleaseFiled,
-            Items = "2.02,9.01",
-            LineCount = text.Split('\n').Length,
-        };
-        DbContext.Set<Document>().Add(document);
-        await DbContext.SaveChangesAsync();
-        return document;
-    }
 }

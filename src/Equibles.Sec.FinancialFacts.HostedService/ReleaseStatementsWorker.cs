@@ -26,9 +26,8 @@ public class ReleaseStatementsWorker : BaseScraperWorker
 
     private readonly ReleaseReadBackoff _backoff = new();
 
-    // Where the sweep over restated years stands; it starts again the day after it reached the last issuer.
-    private Guid _revenueCursor = Guid.Empty;
-    private DateOnly? _revenueSweptOn;
+    // The same for an issuer whose revenue lookup threw.
+    private readonly ReleaseReadBackoff _revenueBackoff = new();
 
     protected override string WorkerName => "Earnings release statements";
     protected override TimeSpan SleepInterval { get; }
@@ -57,27 +56,35 @@ public class ReleaseStatementsWorker : BaseScraperWorker
         await LookUpRestatedRevenue(stoppingToken);
     }
 
+    // Every issuer once a day, the one looked at longest ago first.
     private async Task LookUpRestatedRevenue(CancellationToken stoppingToken)
     {
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        if (_options.RevenueIssuersPerCycle <= 0 || _revenueSweptOn == today)
+        if (_options.RevenueIssuersPerCycle <= 0)
             return;
 
+        var today = DateTime.UtcNow.Date;
         await using var scope = ScopeFactory.CreateAsyncScope();
-        var (page, restated) = await scope
-            .ServiceProvider.GetRequiredService<ReleaseStatedRevenueService>()
-            .NextIssuers(_revenueCursor, _options.RevenueIssuersPerCycle, stoppingToken);
+        var service = scope.ServiceProvider.GetRequiredService<ReleaseStatedRevenueService>();
+        var (page, restated) = await service.NextIssuers(
+            today,
+            _options.RevenueIssuersPerCycle,
+            _revenueBackoff.Waiting(DateTime.UtcNow),
+            stoppingToken
+        );
+        await service.MarkChecked([.. page.Except(restated)], DateTime.UtcNow, stoppingToken);
         var lookedUp = 0;
         var failuresInARow = 0;
         foreach (var issuerId in restated)
         {
             stoppingToken.ThrowIfCancellationRequested();
             await using var issuerScope = ScopeFactory.CreateAsyncScope();
+            var issuerService =
+                issuerScope.ServiceProvider.GetRequiredService<ReleaseStatedRevenueService>();
             try
             {
-                lookedUp += await issuerScope
-                    .ServiceProvider.GetRequiredService<ReleaseStatedRevenueService>()
-                    .LookUp(issuerId, stoppingToken);
+                lookedUp += await issuerService.LookUp(issuerId, stoppingToken);
+                await issuerService.MarkChecked([issuerId], DateTime.UtcNow, stoppingToken);
+                _revenueBackoff.Succeeded(issuerId);
                 failuresInARow = 0;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -86,6 +93,7 @@ public class ReleaseStatementsWorker : BaseScraperWorker
             }
             catch (Exception ex)
             {
+                _revenueBackoff.Failed(issuerId, DateTime.UtcNow);
                 Logger.LogWarning(
                     ex,
                     "Release revenue lookup failed for issuer {IssuerId}.",
@@ -97,9 +105,9 @@ public class ReleaseStatementsWorker : BaseScraperWorker
                     ex,
                     $"issuerId: {issuerId}"
                 );
-                // The page is asked for again on the next cycle.
+                // The next cycle starts behind the ones that failed.
                 if (++failuresInARow >= OutageFailures)
-                    return;
+                    break;
             }
         }
 
@@ -109,13 +117,6 @@ public class ReleaseStatementsWorker : BaseScraperWorker
                 lookedUp,
                 restated.Count
             );
-        if (page.Count == _options.RevenueIssuersPerCycle)
-        {
-            _revenueCursor = page[^1];
-            return;
-        }
-        _revenueCursor = Guid.Empty;
-        _revenueSweptOn = today;
     }
 
     private async Task ReadReleases(CancellationToken stoppingToken)

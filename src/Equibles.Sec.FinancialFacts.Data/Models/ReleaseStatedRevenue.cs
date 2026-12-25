@@ -7,7 +7,7 @@ namespace Equibles.Sec.FinancialFacts.Data.Models;
 /// <summary>
 /// What a company's year-end releases state of one fiscal year's fourth quarter of total revenue, looked up
 /// for a year a later report restates (<see cref="Statements.FirstFiledReleaseChecks"/>). A row without
-/// figures was looked up too: the releases state none, state two, or none is stored. Amounts are as
+/// figures was looked up too: the releases state none, state two, one still has no text, or none is stored. Amounts are as
 /// printed, at the release's own scale.
 /// </summary>
 [Index(nameof(EquityIssuerId), nameof(PeriodEnd))]
@@ -26,8 +26,13 @@ public class ReleaseStatedRevenue
 
     public int Version { get; set; }
 
-    /// <summary>How many stored releases were read. Another count since means the year is looked up again.</summary>
-    public int Releases { get; set; }
+    /// <summary>
+    /// The stored texts the row was read from. Another one since, by a new release or a replaced text, means the
+    /// year is looked up again.
+    /// </summary>
+    [Required]
+    [MaxLength(64)]
+    public string TextsFingerprint { get; set; }
 
     [Column(TypeName = "numeric")]
     public decimal? Quarter { get; set; }

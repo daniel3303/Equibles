@@ -8,16 +8,16 @@ using Microsoft.EntityFrameworkCore;
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 
 /// <summary>
-/// The fiscal years whose fourth quarter of revenue some reader would show as first filed, found with the
-/// readers' own steps, so that each can be looked up in the company's releases.
+/// The fiscal years whose fourth quarter of revenue some reader would show, or label, as first filed, found with
+/// the readers' own steps, so that each can be looked up in the company's releases.
 /// </summary>
 public static class FirstFiledRevenueYears
 {
     /// <summary>
-    /// The years' last days. The series reads the line over the whole history and the statement reads each tag
+    /// The years' last days, each with the unit it is filed in (null for two of them). The series reads the line over the whole history and the statement reads each tag
     /// by itself off one fiscal stamp, with proven totals or without, so all of these are asked.
     /// </summary>
-    public static async Task<List<DateOnly>> Load(
+    public static async Task<List<(DateOnly PeriodEnd, string Currency)>> Load(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
         Guid issuerId,
@@ -50,19 +50,34 @@ public static class FirstFiledRevenueYears
             cancellationToken
         );
 
-        var ends = new SortedSet<DateOnly>();
+        var ends = new SortedSet<(DateOnly PeriodEnd, string Currency)>();
         foreach (var reading in new[] { ComparableRevenueTotals.None, totals })
         {
             var (facts, priority) = bank.Fold(revenue, ownPriority, reading);
+            var series = FlowFactRows.PickWithDerivedQuarters(
+                facts,
+                priority,
+                StatementQuarterDerivation.IsNonNegative(BankTopLine.RevenueAlias),
+                reading,
+                revenue,
+                new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
+                FirstFiledReleaseChecks.ToLookUp
+            );
+            Add(series);
+            // The series also labels the quarter of a year whose later report states it under another tag.
+            var replaced = await LaterReportRevenueFacts.Replace(
+                financialFactRepository,
+                financialFactRepository.GetReportedStatements(),
+                series,
+                [.. priority.Keys],
+                conceptsById,
+                cancellationToken
+            );
             Add(
-                FlowFactRows.PickWithDerivedQuarters(
-                    facts,
-                    priority,
-                    StatementQuarterDerivation.IsNonNegative(BankTopLine.RevenueAlias),
-                    reading,
-                    revenue,
-                    new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
-                    FirstFiledReleaseChecks.ToLookUp
+                LaterReportRevenue.MarkFirstFiledQuarters(
+                    replaced,
+                    [.. replaced.Except(series)],
+                    facts
                 )
             );
             var stamped = Stamped(reading.Read(revenue));
@@ -70,10 +85,18 @@ public static class FirstFiledRevenueYears
             foreach (var fiscalYear in stamped)
                 Add(StatementQuarters(fiscalYear.Key, stamped, removed));
         }
-        return [.. ends];
+        return
+        [
+            .. ends.GroupBy(year => year.PeriodEnd)
+                .Select(year =>
+                    (year.Key, year.Count() == 1 ? year.First().Currency : (string)null)
+                ),
+        ];
 
         void Add(IEnumerable<FinancialFact> rows) =>
-            ends.UnionWith(rows.Where(row => row.AsFirstFiled).Select(row => row.PeriodEnd));
+            ends.UnionWith(
+                rows.Where(row => row.AsFirstFiled).Select(row => (row.PeriodEnd, row.Unit))
+            );
 
         static ILookup<int, FinancialFact> Stamped(IEnumerable<FinancialFact> flows) =>
             flows

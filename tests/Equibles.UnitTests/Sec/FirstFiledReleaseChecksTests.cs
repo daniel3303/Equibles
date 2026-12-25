@@ -38,6 +38,81 @@ public class FirstFiledReleaseChecksTests
         checks.Shows(Judged()).Should().Be(expected == FirstFiledReleaseOutcome.Agrees);
     }
 
+    // Zeros and coarsely printed figures fit almost any filed one, so they neither confirm nor refuse it.
+    [Theory]
+    [InlineData("0", "0", 30_000_000, 100_000_000)]
+    [InlineData("0", "0", 0, 0)]
+    [InlineData("0", "100", 300_000, 100_000_000)]
+    [InlineData("1", "4", 1_300_000_000, 4_200_000_000)]
+    [InlineData("10", "41", 12_000_000, 42_000_000)]
+    [InlineData("3", "100", 3_400_000, 100_000_000)]
+    [InlineData("30", "9", 30_000_000, 9_000_000)]
+    public void Of_ARowPrintedTooCoarselyForItsSize_IsUnchecked(
+        string quarter,
+        string year,
+        long filedQuarter,
+        long filedYear
+    )
+    {
+        var judged = new FirstFiledYear<FiledFactVersion>(
+            FirstFiledOutcome.AsFirstFiled,
+            Version("2023-01-01", "2023-12-31", filedYear),
+            [Version("2023-01-01", "2023-09-30", filedYear - filedQuarter)]
+        );
+        var stated = Stated(quarter, year);
+
+        new FirstFiledReleaseChecks([stated])
+            .Of(judged)
+            .Should()
+            .Be(FirstFiledReleaseOutcome.Unchecked);
+        new FirstFiledReleaseChecks([stated]).Contradicts(Quarter(filedQuarter)).Should().BeFalse();
+    }
+
+    // However the reader came to the quarter. The release's figures stand in thousands beside any filed scale.
+    [Theory]
+    [InlineData("30420", "100437", 30_420_000, false)]
+    [InlineData("30420", "100437", 30_500_000, true)]
+    [InlineData("50809", "202595", 128_000, true)]
+    [InlineData("50.8", "202.6", 50_809_000, false)]
+    [InlineData("0", "0", 30_420_000, false)]
+    [InlineData(null, null, 30_420_000, false)]
+    public void Contradicts_AShownQuarter_OnlyWhereAReleaseStatesAnother(
+        string quarter,
+        string year,
+        long shown,
+        bool expected
+    )
+    {
+        new FirstFiledReleaseChecks([Stated(quarter, year)])
+            .Contradicts(Quarter(shown))
+            .Should()
+            .Be(expected);
+        FirstFiledReleaseChecks.NoStore.Contradicts(Quarter(shown)).Should().BeFalse();
+    }
+
+    // Today's year is not the one the release states; the quarter still is.
+    [Fact]
+    public void Contradicts_ARestatedYearWithTheSameQuarter_No()
+    {
+        var quarter = new FinancialFact
+        {
+            FiscalPeriod = SecFiscalPeriod.Q4,
+            PeriodStart = new(2023, 10, 1),
+            PeriodEnd = YearEnd,
+            Value = 30_420_000m,
+            WorkedOutFrom =
+            [
+                Version("2023-01-01", "2023-12-31", 99_000_000m).Fact,
+                Version("2023-01-01", "2023-09-30", 68_580_000m).Fact,
+            ],
+        };
+
+        new FirstFiledReleaseChecks([Stated("30420", "100437")])
+            .Contradicts(quarter)
+            .Should()
+            .BeFalse();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -121,6 +196,9 @@ public class FirstFiledReleaseChecksTests
             .Should()
             .Be(expected);
     }
+
+    private static FinancialFact Quarter(long value) =>
+        Version("2023-10-01", "2023-12-31", value).Fact;
 
     private static ReleaseStatedRevenue Stated(string quarter, string year)
     {

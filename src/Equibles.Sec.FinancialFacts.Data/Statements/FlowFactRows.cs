@@ -1,4 +1,5 @@
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 
 namespace Equibles.Sec.FinancialFacts.Data.Statements;
@@ -45,6 +46,9 @@ public static class FlowFactRows
     /// <param name="filedFacts">
     /// The alias's rows as filed: one that a proven total stands for still shows that its year was restated.
     /// </param>
+    /// <param name="firstFiled">
+    /// As <see cref="FourthQuarterProof.Read"/> takes it; given, a fourth quarter a release contradicts is left out too.
+    /// </param>
     public static List<FinancialFact> PickWithDerivedQuarters(
         List<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
@@ -86,6 +90,10 @@ public static class FlowFactRows
             removed: removed
         );
         derived.UnionWith(withFourth.Where(f => !shown.Contains(f)));
-        return withFourth;
+        return firstFiled == null
+            ? withFourth
+            : withFourth.FindAll(row =>
+                row.FiscalPeriod != SecFiscalPeriod.Q4 || !firstFiled.Contradicts(row)
+            );
     }
 }

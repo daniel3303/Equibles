@@ -116,6 +116,89 @@ public class ReleaseFourthQuarterRevenueReaderTests
             .Be(90_195m);
     }
 
+    // Each of these prints a part of revenue, or another measure of it, where a reader looks for the total. What
+    // it would read is no whole, and could agree with a tag that covers the same part.
+    [Theory]
+    [InlineData(
+        "| Total net sales | 90,000 | 350,000 |",
+        "| Franchise fees | 10,000 | 40,000 |",
+        "| Revenues | 100,000 | 390,000 |"
+    )]
+    [InlineData(
+        "| Total interest revenue | 90,000 | 350,000 |",
+        "| Net revenues | 180,000 | 700,000 |"
+    )]
+    [InlineData("| Total interest revenue | 90,000 | 350,000 |")]
+    [InlineData(
+        "| Net sales | 90,000 | 350,000 |",
+        "| Membership income | 10,000 | 40,000 |",
+        "| Total | 100,000 | 390,000 |"
+    )]
+    [InlineData("| Total net sales (excluding fuel) | 90,000 | 350,000 |")]
+    [InlineData("| Net sales (constant currency) | 90,000 | 350,000 |")]
+    [InlineData("| Constant currency: | | |", "| Net sales | 90,000 | 350,000 |")]
+    [InlineData("| Europe segment: | | |", "| Net sales | 90,000 | 350,000 |")]
+    [InlineData("| Discontinued operations: | | |", "| Net sales | 90,000 | 350,000 |")]
+    [InlineData(
+        "| Stores | 900 | 900 |",
+        "| Europe segment: | | |",
+        "| Net sales | 90,000 | 350,000 |"
+    )]
+    [InlineData(
+        "| Net interest income (fully taxable equivalent) | 60,000 | 250,000 |",
+        "| Total noninterest income | 30,000 | 100,000 |"
+    )]
+    // A row of dashes read as zeros states nothing.
+    [InlineData("| Revenues | 0 | 0 |")]
+    public void ReadRevenue_TheRowMayBeAPartOrAnotherMeasure_ReadsNone(params string[] rows)
+    {
+        ReleaseFourthQuarterReader.ReadRevenue(Release(rows), new(2024, 2, 29)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("| Total net sales (1)(2) | 90,000 | 350,000 |")]
+    [InlineData("| Total revenues (loss) | 90,000 | 350,000 |")]
+    [InlineData("| Total net sales | 90,000 | 350,000 |", "| Net sales | 80,000 | 300,000 |")]
+    [InlineData(
+        "| Net sales | 90,000 | 350,000 |",
+        "| Costs and expenses: | | |",
+        "| Total | 100,000 | 390,000 |"
+    )]
+    [InlineData(
+        "| Net interest income (a) | 60,000 | 250,000 |",
+        "| Total noninterest income (loss) | 30,000 | 100,000 |"
+    )]
+    public void ReadRevenue_NothingBesideTheRowIsALargerTotal_ReadsIt(params string[] rows)
+    {
+        ReleaseFourthQuarterReader
+            .ReadRevenue(Release(rows), new(2024, 2, 29))
+            .Should()
+            .BeEquivalentTo(new { Quarter = 90_000m, Year = 350_000m });
+    }
+
+    /// <summary>Liberty Global furnishes its Belgian subsidiary's release, in euros, beside its own.</summary>
+    [Theory]
+    [InlineData("USD", false)]
+    [InlineData("EUR", true)]
+    public void ReadRevenue_AStatementInAnotherCurrency_IsNotTheCompanys(string currency, bool read)
+    {
+        var release = Release("| Revenue | 712.9 | 2,665.0 |")
+            .Replace("| | Three Months", "| (€ in millions) | Three Months");
+
+        (ReleaseFourthQuarterReader.ReadRevenue(release, new(2024, 2, 29), currency) != null)
+            .Should()
+            .Be(read);
+    }
+
+    private static string Release(params string[] rows) =>
+        $"""
+            | | Three Months Ended December 31, 2023 | Year Ended December 31, 2023 |
+            | --- | --- | --- |
+            {string.Join('\n', rows)}
+            | Net income | 5,000 | 20,000 |
+            | Total assets | 400,000 | 400,000 |
+            """;
+
     /// <summary>Highlights in millions beside the statement in thousands state one revenue.</summary>
     [Fact]
     public void ReadRevenue_TheSameTotalAtTwoScales_ReadsTheFinerOne()

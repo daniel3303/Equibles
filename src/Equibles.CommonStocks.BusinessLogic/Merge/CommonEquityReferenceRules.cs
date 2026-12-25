@@ -147,6 +147,8 @@ public static class CommonEquityReferenceRules
         new("CusipHandoverVerdict") { DropRetired = true },
         // Candidates are found again from what the survivor holds; the evidence about a number names no issuer.
         new("CusipHandoverCandidate") { DropRetired = true },
+        // When the sweep last looked at an issuer; the survivor is looked at again within a day.
+        new("RestatedRevenueCheck") { DropRetired = true },
         new("HoldingsCusipRescan"),
         // A subcontract pair names its prime and its subcontractor without foreign keys, as a party names the company
         // it resolved to; each follows its company.
