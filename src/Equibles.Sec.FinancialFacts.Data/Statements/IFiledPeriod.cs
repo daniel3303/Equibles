@@ -12,4 +12,10 @@ public interface IFiledPeriod
     decimal Value { get; }
     DateOnly FiledDate { get; }
     int SourceRank { get; }
+
+    /// <summary>
+    /// How far the figure's printed digits may put it from the amount it states: half a cent, which only
+    /// a per-share figure notices, and more once that figure is restated onto a later split basis.
+    /// </summary>
+    decimal Rounding => 0.005m;
 }

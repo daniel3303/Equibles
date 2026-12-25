@@ -14,8 +14,7 @@ public class FredReleaseRepository : BaseRepository<FredRelease>
     }
 
     // The US releases of the given importance or above whose stored schedule ends on or before the
-    // date. A release that never had a date (FRED fills the FOMC's instead of scheduling them) has
-    // no schedule to run out.
+    // date. A release that never had a date has no schedule to run out.
     public IQueryable<FredRelease> GetScheduledOnlyTo(
         DateOnly date,
         FredReleaseImportance minimumImportance

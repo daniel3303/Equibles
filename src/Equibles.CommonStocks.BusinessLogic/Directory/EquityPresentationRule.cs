@@ -12,6 +12,9 @@ namespace Equibles.CommonStocks.BusinessLogic.Directory;
 /// line of its share quoted in its own market's currency, in the same country or the share's ISIN country. A healthy
 /// line of a company with no CIK also gives way to a far busier line of its own market (<see cref="Busier"/>), and a
 /// preferred share's line gives way to the company's ordinary share on the markets that the ordinary share presents.
+/// A US line, which the SEC sync otherwise owns, gives way in one case only: it is silent and the company's home listing
+/// trades (<see cref="SilentUsMove"/>). That home listing then stands in for it, with the US line kept as the previous
+/// presentation, until the US line trades again; while it does, no other rule here moves the company.
 /// </summary>
 public static class EquityPresentationRule
 {
@@ -30,9 +33,32 @@ public static class EquityPresentationRule
     // each trade within the window never swap the company's page; a line with no volume in it gives way to any traded line.
     public const int BusierMargin = 10;
 
+    /// <summary>A US line with no session with volume in this many days is silent.</summary>
+    public const int SilentDays = 90;
+
+    /// <summary>
+    /// A US line takes its company back once it traded on <see cref="ReturnSessions"/> days in each of the last
+    /// <see cref="ReturnPeriods"/> periods of <see cref="ReturnPeriodDays"/> days.
+    /// </summary>
+    public const int ReturnPeriodDays = 30;
+
+    /// <inheritdoc cref="ReturnPeriodDays"/>
+    public const int ReturnPeriods = 4;
+
+    /// <inheritdoc cref="ReturnPeriodDays"/>
+    public const int ReturnSessions = 10;
+
+    /// <summary>The days of trading <see cref="SilentUsMove"/> reads.</summary>
+    public const int SilenceHistoryDays = ReturnPeriodDays * ReturnPeriods;
+
+    private static readonly Func<EquityListing, bool> IsHomeLine = EquityHomeMarket
+        .HomeListing()
+        .Compile();
+
     /// <summary>
     /// A line that can present a company: active, still in its directory, verified, a company share rather than an
-    /// exchange-traded product, on a regular session and on a market whose lines may present one.
+    /// exchange-traded product, on a regular session and on a market whose lines may present one. A second line
+    /// (<see cref="EquityListing.IsSecondLine"/>) never can, even when no other line of the company is left.
     /// </summary>
     public static bool IsEligible(
         EquitySecurity security,
@@ -40,6 +66,7 @@ public static class EquityPresentationRule
         IReadOnlyCollection<string> extendedSessionCodes
     ) =>
         IsHealthy(listing)
+        && !listing.IsSecondLine
         && security.SecurityType
             is not (EquitySecurityKind.ExchangeTradedFund or EquitySecurityKind.ExchangeTradedNote)
         && !extendedSessionCodes.Contains(listing.MarketIdentifierCode, StringComparer.Ordinal)
@@ -98,7 +125,7 @@ public static class EquityPresentationRule
                 issuer.Presentation.PreviousListing = null;
                 issuer.Presentation.PreviousEquityListingId = null;
             }
-            issuer.Presentation.Listing = line;
+            UsEquityDirectory.Present(issuer, line);
         }
         return moves.Count;
     }
@@ -124,6 +151,150 @@ public static class EquityPresentationRule
     }
 
     /// <summary>
+    /// Moves each company to the line <see cref="SilentUsMove"/> gives it and returns how many moved. A home listing that
+    /// takes over keeps the US line as the previous presentation, which is what marks it as standing in.
+    /// </summary>
+    public static int ApplySilentUs(
+        IEnumerable<EquityIssuer> issuers,
+        IReadOnlyDictionary<Guid, IReadOnlyCollection<DateOnly>> sessions,
+        IReadOnlyCollection<string> extendedSessionCodes,
+        DateOnly today,
+        IReadOnlyDictionary<string, string> marketCurrencies = null
+    )
+    {
+        var moves = issuers
+            .Select(issuer =>
+                (
+                    Issuer: issuer,
+                    Line: SilentUsMove(
+                        issuer,
+                        sessions,
+                        extendedSessionCodes,
+                        today,
+                        marketCurrencies
+                    )
+                )
+            )
+            .Where(move => move.Line != null)
+            .ToList();
+        foreach (var (issuer, line) in moves)
+        {
+            var left = Presented(issuer);
+            var previous =
+                line.MarketCountryCode != "US" ? UsEquityDirectory.MainLine(issuer)
+                : IsHealthy(left) ? left
+                : null;
+            // A US line that only gets the company back because no home listing can present it proved no trading, so no date
+            // stays.
+            var decidedByTrading =
+                line.MarketCountryCode != "US"
+                || TradesSteadily(sessions[line.Id], today, issuer.Presentation.SilentUsMovedOn);
+            ClearPairsBetweenClasses(issuer, left, line);
+            issuer.Presentation.PreviousListing = previous;
+            issuer.Presentation.PreviousEquityListingId = previous?.Id;
+            issuer.Presentation.SilentUsMovedOn = decidedByTrading ? today : null;
+            UsEquityDirectory.Present(issuer, line);
+        }
+        return moves.Count;
+    }
+
+    /// <summary>
+    /// The line a company with a main US line moves to because of how that line trades, or null to stay; a CIK changes
+    /// nothing. <paramref name="sessions"/> holds each line's days with volume over the last <see cref="SilenceHistoryDays"/>
+    /// days, with an empty entry for a line that has none: a line it does not name was never weighed and moves nothing.
+    /// <para>
+    /// Away: a US line with no session with volume in <see cref="SilentDays"/> days, or ever, gives the company to a line
+    /// that can present it (<see cref="IsEligible"/>), of an ordinary share or an unclassified one, on a market home to that
+    /// share (<see cref="EquityHomeMarket.HomeListing"/>), that traded within <see cref="QuietDays"/> days. Among several,
+    /// the order is the one of <see cref="Replacement"/>.
+    /// </para>
+    /// <para>
+    /// Back: only sustained trading returns the company, never one session. The US line must have traded on at least
+    /// <see cref="ReturnSessions"/> days in each of the last <see cref="ReturnPeriods"/> periods of
+    /// <see cref="ReturnPeriodDays"/> days, counting only sessions after the day the company moved
+    /// (<see cref="EquityIssuerPresentation.SilentUsMovedOn"/>). So the company cannot return within <see cref="SilentDays"/>
+    /// days of the move, whichever US line SEC names meanwhile and however much of its past trading is stored later, and a
+    /// line that trades now and then never takes it back.
+    /// </para>
+    /// <para>
+    /// A home listing that can no longer present the company ends the wait: another home line that qualifies takes over, and
+    /// with none the live US line does.
+    /// </para>
+    /// </summary>
+    public static EquityListing SilentUsMove(
+        EquityIssuer issuer,
+        IReadOnlyDictionary<Guid, IReadOnlyCollection<DateOnly>> sessions,
+        IReadOnlyCollection<string> extendedSessionCodes,
+        DateOnly today,
+        IReadOnlyDictionary<string, string> marketCurrencies = null
+    )
+    {
+        marketCurrencies ??= EmptyCurrencies;
+        var main = UsEquityDirectory.MainLine(issuer);
+        if (main?.MarketCountryCode != "US" || !sessions.TryGetValue(main.Id, out var usSessions))
+            return null;
+        var presented = Presented(issuer);
+        var lines = Lines(issuer);
+        var presentedSecurity = SecurityOf(issuer, presented);
+        if (ReferenceEquals(presented, main))
+        {
+            if (
+                !main.Active
+                || presentedSecurity?.SecurityType
+                    is EquitySecurityKind.ExchangeTradedFund
+                        or EquitySecurityKind.ExchangeTradedNote
+                || usSessions.Any(day => day > today.AddDays(-SilentDays) && day <= today)
+            )
+                return null;
+            return TradingHomeLine();
+        }
+        if (presentedSecurity != null && CanStandIn(presentedSecurity, presented))
+            return
+                main is { Active: true }
+                && TradesSteadily(usSessions, today, issuer.Presentation.SilentUsMovedOn)
+                ? main
+                : null;
+        return TradingHomeLine() ?? (main is { Active: true } ? main : null);
+
+        EquityListing TradingHomeLine() =>
+            InOrder(
+                    lines.Where(line =>
+                        !ReferenceEquals(line.Listing, presented)
+                        && CanStandIn(line.Security, line.Listing)
+                        && sessions.TryGetValue(line.Listing.Id, out var days)
+                        && days.Any(day => day >= today.AddDays(-QuietDays) && day <= today)
+                    ),
+                    SecurityOf(issuer, main),
+                    marketCurrencies
+                )
+                .FirstOrDefault();
+
+        bool CanStandIn(EquitySecurity security, EquityListing listing) =>
+            listing.MarketCountryCode != "US"
+            && security.SecurityType
+                is EquitySecurityKind.Unknown
+                    or EquitySecurityKind.OrdinaryShare
+            && IsEligible(security, listing, extendedSessionCodes)
+            && IsHomeLine(listing);
+    }
+
+    private static bool TradesSteadily(
+        IReadOnlyCollection<DateOnly> sessions,
+        DateOnly today,
+        DateOnly? movedOn
+    ) =>
+        Enumerable
+            .Range(0, ReturnPeriods)
+            .Select(period => today.AddDays(-period * ReturnPeriodDays))
+            .All(end =>
+                sessions
+                    .Where(day => day > end.AddDays(-ReturnPeriodDays) && day <= end)
+                    .Where(day => movedOn == null || day > movedOn)
+                    .Distinct()
+                    .Count() >= ReturnSessions
+            );
+
+    /// <summary>
     /// Gives a company with no CIK the presentation of its share's home line, a line a directory admitted as the share's
     /// home on a market of the share's issuing country (its ISIN's), when it is presented on another country's line of
     /// the same share (one admitted before the home market was read), keeping a healthy replaced line as the previous
@@ -143,6 +314,7 @@ public static class EquityPresentationRule
         var presented = Presented(issuer);
         if (
             issuer.Cik != null
+            || UsEquityDirectory.StoodInFor(issuer) != null
             || home?.Security?.Isin is not { Length: >= 2 } isin
             || home.MarketCountryCode == null
             || !isin.StartsWith(home.MarketCountryCode, StringComparison.Ordinal)
@@ -158,6 +330,7 @@ public static class EquityPresentationRule
                         || registerLed
                             && line.Security.Listings.Any(old =>
                                 old.DelistedOn != null
+                                && !old.IsSecondLine
                                 && old.MarketCountryCode == home.MarketCountryCode
                                 && old.SourceIdentifiers.Any(claim =>
                                     claim.Source == EquityMarketCatalog.RegisterDirectorySource
@@ -169,7 +342,7 @@ public static class EquityPresentationRule
             return false;
         if (IsHealthy(presented))
             issuer.Presentation.PreviousListing = presented;
-        issuer.Presentation.Listing = home;
+        UsEquityDirectory.Present(issuer, home);
         return true;
     }
 
@@ -205,7 +378,7 @@ public static class EquityPresentationRule
         foreach (var (issuer, line) in moves)
         {
             issuer.Presentation.PreviousListing = Presented(issuer);
-            issuer.Presentation.Listing = line;
+            UsEquityDirectory.Present(issuer, line);
         }
         return moves.Count;
     }
@@ -232,6 +405,7 @@ public static class EquityPresentationRule
         if (
             issuer.Cik != null
             || presented?.MarketCountryCode is null or "US"
+            || UsEquityDirectory.StoodInFor(issuer) != null
             || !IsHealthy(presented)
             || extendedSessionCodes.Contains(presented.MarketIdentifierCode, StringComparer.Ordinal)
         )
@@ -286,7 +460,10 @@ public static class EquityPresentationRule
         marketCurrencies ??= EmptyCurrencies;
         var lines = Lines(issuer);
         var presented = Presented(issuer);
-        if (presented?.MarketCountryCode is null or "US")
+        if (
+            presented?.MarketCountryCode is null or "US"
+            || UsEquityDirectory.StoodInFor(issuer) != null
+        )
             return null;
         var presentedSecurity = lines
             .Where(line => ReferenceEquals(line.Listing, presented))
@@ -326,11 +503,24 @@ public static class EquityPresentationRule
             );
         else
             return null;
-        return candidates
-            .Where(line =>
-                !ReferenceEquals(line.Listing, presented)
-                && IsEligible(line.Security, line.Listing, extendedSessionCodes)
+        return InOrder(
+                candidates.Where(line =>
+                    !ReferenceEquals(line.Listing, presented)
+                    && IsEligible(line.Security, line.Listing, extendedSessionCodes)
+                ),
+                presentedSecurity,
+                marketCurrencies
             )
+            .FirstOrDefault();
+    }
+
+    // The order Replacement states, whichever rule chose the candidates.
+    private static IEnumerable<EquityListing> InOrder(
+        IEnumerable<(EquitySecurity Security, EquityListing Listing)> candidates,
+        EquitySecurity presentedSecurity,
+        IReadOnlyDictionary<string, string> marketCurrencies
+    ) =>
+        candidates
             .OrderByDescending(line => ReferenceEquals(line.Security, presentedSecurity))
             .ThenByDescending(line => InIsinCountry(line.Security, line.Listing))
             .ThenByDescending(line =>
@@ -342,9 +532,7 @@ public static class EquityPresentationRule
             .ThenBy(line => line.Listing.ListedOn ?? DateOnly.MaxValue)
             .ThenBy(line => line.Listing.MarketIdentifierCode, StringComparer.Ordinal)
             .ThenBy(line => line.Listing.Ticker, StringComparer.Ordinal)
-            .Select(line => line.Listing)
-            .FirstOrDefault();
-    }
+            .Select(line => line.Listing);
 
     // The only ordinary line of the presented preferred share's country on a market that the ordinary share presents.
     private static EquityListing OrdinaryLine(

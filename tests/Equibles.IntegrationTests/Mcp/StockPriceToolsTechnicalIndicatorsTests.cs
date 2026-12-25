@@ -241,6 +241,37 @@ public class StockPriceToolsTechnicalIndicatorsTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task GetTechnicalIndicators_ClosesJudgedToRunThroughTheSplit_KeepsValuesAcrossIt()
+    {
+        var stock = await Seed(20, _ => 100m);
+        DbContext
+            .Set<StockSplit>()
+            .Add(
+                new StockSplit
+                {
+                    EquityIssuerId = stock.Id,
+                    EquityListingId = stock.Presentation.Listing.Id,
+                    PriceSeriesTicker = "AAPL",
+                    EffectiveDate = Start.AddDays(10),
+                    Numerator = 2m,
+                    Denominator = 1m,
+                    Source = StockSplitSource.ChartFeed,
+                    PriceHistoryEvidence = StockSplitPriceHistoryEvidence.Continuous,
+                    PriceHistoryEvidenceFrom = Start,
+                    PriceHistoryEvidenceTo = Start.AddDays(19),
+                    PriceHistoryEvidenceTime = DateTime.UtcNow,
+                }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut()
+            .GetTechnicalIndicators("AAPL", "sma(3)", startDate: Date(0), endDate: Date(20));
+
+        result.Should().Contain($"| {Date(11)} | 100.00 | 100.00 |");
+        result.Should().NotContain("are left out");
+    }
+
+    [Fact]
     public async Task GetTechnicalIndicators_UnderNonInvariantCulture_RendersEveryNumberInvariantly()
     {
         await Seed(30, i => 100m + i % 7 + 0.25m);

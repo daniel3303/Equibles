@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
 using Equibles.Holdings.BusinessLogic.Intelligence.Models;
@@ -62,7 +63,7 @@ internal static class Schedule13DGCountLoader
                 .Set<EquityIssuer>()
                 .AsNoTracking()
                 .Where(issuer => chunk.Contains(issuer.Id))
-                .Select(issuer => new { issuer.Id, issuer.Presentation.Listing.Ticker })
+                .Select(issuer => new { issuer.Id, UsEquityDirectory.MainLine(issuer).Ticker })
                 .ToListAsync(cancellationToken);
             foreach (var issuer in tickers)
                 primaryTickers[issuer.Id] = issuer.Ticker;

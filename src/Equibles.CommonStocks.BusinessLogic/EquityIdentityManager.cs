@@ -126,10 +126,10 @@ public class EquityIdentityManager
         }
 
         var isPrimary =
-            stock.Presentation?.Listing is { MarketCountryCode: "US" }
+            UsEquityDirectory.MainLine(stock) is { MarketCountryCode: "US" }
             && string.Equals(
                 listing.ListedTicker,
-                stock.Presentation?.Listing?.Ticker,
+                UsEquityDirectory.MainLine(stock)?.Ticker,
                 StringComparison.OrdinalIgnoreCase
             );
         var exactListedClaim = listedClaims.FirstOrDefault(candidate =>
@@ -144,7 +144,7 @@ public class EquityIdentityManager
             (
                 isPrimary
                 && primaryClaims.Any(claim =>
-                    claim.Id != stock.Presentation.Listing.EquitySecurityId
+                    claim.Id != UsEquityDirectory.MainLine(stock).EquitySecurityId
                 )
             )
             || aliasClaims.Count > 0
@@ -153,9 +153,9 @@ public class EquityIdentityManager
             || (!isPrimary && listedClaims.Count > 0 && exactListedClaim == null)
             || (
                 isPrimary
-                && stock.Presentation.Listing.Security.Cusip != null
+                && UsEquityDirectory.MainLine(stock).Security.Cusip != null
                 && !string.Equals(
-                    stock.Presentation.Listing.Security.Cusip,
+                    UsEquityDirectory.MainLine(stock).Security.Cusip,
                     normalizedCusip,
                     StringComparison.OrdinalIgnoreCase
                 )
@@ -172,9 +172,9 @@ public class EquityIdentityManager
         }
 
         var identityAdded = false;
-        if (isPrimary && stock.Presentation.Listing.Security.Cusip == null)
+        if (isPrimary && UsEquityDirectory.MainLine(stock).Security.Cusip == null)
         {
-            stock.Presentation.Listing.Security.Cusip = normalizedCusip;
+            UsEquityDirectory.MainLine(stock).Security.Cusip = normalizedCusip;
             identityAdded = true;
         }
         else if (!isPrimary && exactListedClaim == null)
@@ -204,9 +204,9 @@ public class EquityIdentityManager
             await _bus.Publish(
                 new StockCusipChanged(
                     stock.Id,
-                    stock.Presentation?.Listing?.Ticker,
+                    UsEquityDirectory.MainLine(stock)?.Ticker,
                     null,
-                    stock.Presentation?.Listing?.Security?.Cusip,
+                    UsEquityDirectory.MainLine(stock)?.Security?.Cusip,
                     changedCusips
                 ),
                 cancellationToken
@@ -255,7 +255,7 @@ public class EquityIdentityManager
             .Where(c =>
                 !string.Equals(
                     c,
-                    commonStock.Presentation.Listing.Security.Cusip,
+                    UsEquityDirectory.MainLine(commonStock).Security.Cusip,
                     StringComparison.OrdinalIgnoreCase
                 )
             )
@@ -316,9 +316,9 @@ public class EquityIdentityManager
         await _bus.Publish(
             new StockCusipChanged(
                 commonStock.Id,
-                commonStock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(commonStock).Ticker,
                 null,
-                commonStock.Presentation.Listing.Security.Cusip,
+                UsEquityDirectory.MainLine(commonStock).Security.Cusip,
                 changedCusips
             )
         );
@@ -384,7 +384,7 @@ public class EquityIdentityManager
                     nativeListing.MarketCountryCode == "US"
                     && (
                         nativeListing.IsDirectoryListed
-                        && nativeListing.Id != commonStock.Presentation.EquityListingId
+                        && nativeListing.Id != UsEquityDirectory.MainLine(commonStock).Id
                     )
                 )
                 .Select(nativeListing => nativeListing.Ticker)
@@ -409,7 +409,7 @@ public class EquityIdentityManager
                 secondaryTickers.Contains(c.Ticker)
                 && !string.Equals(
                     c.Cusip,
-                    commonStock.Presentation.Listing.Security.Cusip,
+                    UsEquityDirectory.MainLine(commonStock).Security.Cusip,
                     StringComparison.OrdinalIgnoreCase
                 )
             )
@@ -508,9 +508,9 @@ public class EquityIdentityManager
         await _bus.Publish(
             new StockCusipChanged(
                 commonStock.Id,
-                commonStock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(commonStock).Ticker,
                 null,
-                commonStock.Presentation.Listing.Security.Cusip,
+                UsEquityDirectory.MainLine(commonStock).Security.Cusip,
                 changedCusips
             )
         );
@@ -575,8 +575,8 @@ public class EquityIdentityManager
     {
         ArgumentNullException.ThrowIfNull(commonStock);
 
-        var observedCusip = commonStock.Presentation.Listing.Security.Cusip;
-        var observedTicker = commonStock.Presentation.Listing.Ticker;
+        var observedCusip = UsEquityDirectory.MainLine(commonStock).Security.Cusip;
+        var observedTicker = UsEquityDirectory.MainLine(commonStock).Ticker;
         if (string.Equals(observedCusip, cusip, StringComparison.OrdinalIgnoreCase))
         {
             return false;
@@ -591,12 +591,12 @@ public class EquityIdentityManager
             );
         if (
             !string.Equals(
-                commonStock.Presentation.Listing.Security.Cusip,
+                UsEquityDirectory.MainLine(commonStock).Security.Cusip,
                 observedCusip,
                 StringComparison.OrdinalIgnoreCase
             )
             || !string.Equals(
-                commonStock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(commonStock).Ticker,
                 observedTicker,
                 StringComparison.OrdinalIgnoreCase
             )
@@ -616,14 +616,14 @@ public class EquityIdentityManager
             return false;
         if (
             string.Equals(
-                commonStock.Presentation.Listing.Security.Cusip,
+                UsEquityDirectory.MainLine(commonStock).Security.Cusip,
                 normalizedCusip,
                 StringComparison.OrdinalIgnoreCase
             )
         )
             return false;
 
-        var securityId = commonStock.Presentation.Listing.EquitySecurityId;
+        var securityId = UsEquityDirectory.MainLine(commonStock).EquitySecurityId;
         var holderIds = await _commonStockRepository
             .GetSecurities()
             .Where(security =>
@@ -653,7 +653,7 @@ public class EquityIdentityManager
                 return false;
         }
 
-        var previousCusip = commonStock.Presentation.Listing.Security.Cusip;
+        var previousCusip = UsEquityDirectory.MainLine(commonStock).Security.Cusip;
         var claims = await GetCusipClaims(normalizedCusip);
         if (claims.PrimaryOwnerIds.Any(ownerId => ownerId != commonStock.Id))
             return false;
@@ -667,7 +667,7 @@ public class EquityIdentityManager
                 listing.EquityIssuerId == commonStock.Id
                 && string.Equals(
                     listing.ListedTicker,
-                    commonStock.Presentation.Listing.Ticker,
+                    UsEquityDirectory.MainLine(commonStock).Ticker,
                     StringComparison.OrdinalIgnoreCase
                 )
             );
@@ -703,7 +703,7 @@ public class EquityIdentityManager
         // Released only after every refusal, so a refused call leaves no pending change behind.
         if (releasedHolder != null)
             releasedHolder.Cusip = null;
-        commonStock.Presentation.Listing.Security.Cusip = normalizedCusip;
+        UsEquityDirectory.MainLine(commonStock).Security.Cusip = normalizedCusip;
 
         var resolvedBefore = await ResolveCusips(commonStock.Id);
         await _commonStockRepository.SaveChanges();
@@ -717,7 +717,7 @@ public class EquityIdentityManager
         await _bus.Publish(
             new StockCusipChanged(
                 commonStock.Id,
-                commonStock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(commonStock).Ticker,
                 previousCusip,
                 normalizedCusip,
                 changedCusips
@@ -899,8 +899,8 @@ public class EquityIdentityManager
         )
             return false;
 
-        var presentationSecurityId = stock.Presentation.Listing.EquitySecurityId;
-        var previousPresentationCusip = stock.Presentation.Listing.Security.Cusip;
+        var presentationSecurityId = UsEquityDirectory.MainLine(stock).EquitySecurityId;
+        var previousPresentationCusip = UsEquityDirectory.MainLine(stock).Security.Cusip;
         var holderClaims = listedClaims
             .Where(listing =>
                 string.Equals(
@@ -946,9 +946,9 @@ public class EquityIdentityManager
         await _bus.Publish(
             new StockCusipChanged(
                 stock.Id,
-                stock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(stock).Ticker,
                 previousPresentationCusip,
-                stock.Presentation.Listing.Security.Cusip,
+                UsEquityDirectory.MainLine(stock).Security.Cusip,
                 changedCusips
             ),
             cancellationToken
@@ -1028,7 +1028,7 @@ public class EquityIdentityManager
             || holderTickers[0] != siblingTicker
             || string.Equals(
                 siblingTicker,
-                commonStock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(commonStock).Ticker,
                 StringComparison.OrdinalIgnoreCase
             )
         )
@@ -1059,7 +1059,7 @@ public class EquityIdentityManager
     )
     {
         var predecessorTicker = renamedPredecessorTicker?.Trim().ToUpperInvariant();
-        var presentation = commonStock.Presentation.Listing;
+        var presentation = UsEquityDirectory.MainLine(commonStock);
         if (
             predecessorTicker == null
             || evidenceSettledOn is not { } settledOn
@@ -1079,10 +1079,12 @@ public class EquityIdentityManager
         var holder = commonStock.Securities.SingleOrDefault(security =>
             security.Id == holderIds.Single() && security.Id != presentation.EquitySecurityId
         );
+        // A quotation the company never requested abroad says nothing about where the security trades.
+        var holderLines = holder?.Listings.Where(listing => !listing.IsSecondLine).ToList();
         if (
             holder == null
-            || holder.Listings.Count == 0
-            || holder.Listings.Any(listing =>
+            || holderLines.Count == 0
+            || holderLines.Any(listing =>
                 (listing.Active && listing.DelistedOn == null)
                 || listing.DelistedOn > settledOn
                 || listing.WasReferenceListed
@@ -1141,13 +1143,13 @@ public class EquityIdentityManager
                 .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
                 .Where(nativeListing =>
                     nativeListing.MarketCountryCode == "US"
-                    && nativeListing.Id != commonStock.Presentation.EquityListingId
+                    && nativeListing.Id != UsEquityDirectory.MainLine(commonStock).Id
                     && (
                         nativeListing.IsDirectoryListed
                         || (
                             retiredTickers.Contains(nativeListing.Ticker.ToUpperInvariant())
                             && nativeListing.EquitySecurityId
-                                != commonStock.Presentation.Listing.EquitySecurityId
+                                != UsEquityDirectory.MainLine(commonStock).EquitySecurityId
                         )
                     )
                 )
@@ -1242,7 +1244,7 @@ public class EquityIdentityManager
     )
     {
         ArgumentNullException.ThrowIfNull(issuer);
-        var security = issuer.Presentation?.Listing?.Security;
+        var security = UsEquityDirectory.MainLine(issuer)?.Security;
         if (security == null)
             return (null, null);
         var held = security.Cusip?.Trim().ToUpperInvariant();
@@ -1342,7 +1344,7 @@ public class EquityIdentityManager
                 {
                     EquityIssuerId = commonStock.Id,
                     Cusip = cusip,
-                    EquitySecurityId = commonStock.Presentation.Listing.Security.Id,
+                    EquitySecurityId = UsEquityDirectory.MainLine(commonStock).Security.Id,
                     FirstSettledOn = dates?.FirstSettledOn,
                     LastSettledOn = dates?.LastSettledOn,
                 }
@@ -1403,7 +1405,7 @@ public class EquityIdentityManager
         await _bus.Publish(
             new StockSecondaryCikAttached(
                 commonStock.Id,
-                commonStock.Presentation?.Listing?.Ticker,
+                UsEquityDirectory.MainLine(commonStock)?.Ticker,
                 normalized
             )
         );
@@ -1478,7 +1480,7 @@ public class EquityIdentityManager
             string.IsNullOrWhiteSpace(retiredTicker)
             || string.Equals(
                 retiredTicker.Trim(),
-                commonStock.Presentation?.Listing?.Ticker,
+                UsEquityDirectory.MainLine(commonStock)?.Ticker,
                 StringComparison.OrdinalIgnoreCase
             )
         )
@@ -1530,7 +1532,7 @@ public class EquityIdentityManager
         // depends on: the symbol this stock is renaming TO may sit in the alias map from an
         // earlier retirement (its own A→B→A round trip, or another issuer's). Once it is live
         // again the alias is at best shadowed and at worst a wrong redirect, so it goes.
-        var adopted = commonStock.Presentation?.Listing?.Ticker?.ToUpperInvariant();
+        var adopted = UsEquityDirectory.MainLine(commonStock)?.Ticker?.ToUpperInvariant();
         if (adopted != null)
         {
             var staleAdopted = await _commonStockRepository
@@ -1731,7 +1733,7 @@ public class EquityIdentityManager
     private async Task ValidateCommonStock(EquityIssuer commonStock, bool isInsert)
     {
         ValidateValues(commonStock);
-        var primary = commonStock.Presentation?.Listing;
+        var primary = UsEquityDirectory.MainLine(commonStock);
         if (primary?.MarketCountryCode == "US")
         {
             var existing = await _commonStockRepository.GetPrimaryUsByTicker(primary.Ticker);

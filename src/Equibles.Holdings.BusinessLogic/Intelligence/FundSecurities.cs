@@ -64,7 +64,7 @@ public sealed class FundSecurities
                         listing.Ticker,
                         listing.MarketCountryCode,
                         listing.IsReferenceListed,
-                        IsPresentation = issuer.Presentation.EquityListingId == listing.Id,
+                        IsPresentation = UsEquityDirectory.MainLine(issuer).Id == listing.Id,
                     })
                 )
             )

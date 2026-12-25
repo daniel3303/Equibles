@@ -25,8 +25,8 @@ public static class FourthQuarterProof
     /// Each period's version is chosen before values are compared: the periodic report first, then
     /// the latest filing, with the quarters as filed when the year was (<see cref="FilingVintage"/>).
     /// The year is the version the series shows where the concept states it. A superseded quarter
-    /// version that happens to match never proves a row, and under a year that recasts the one before
-    /// it, or restates its own earlier figure, the quarters must stand in a later filing too.
+    /// version that happens to match never proves a row, and under a year that changed basis the
+    /// quarters must be stated alike since the change (<see cref="FilingVintage.Refuses"/>).
     /// </remarks>
     public static FinancialFact Witness(
         FinancialFact year,
@@ -122,22 +122,12 @@ public static class FourthQuarterProof
             .ToList();
         if (picked.Any(p => p.Version.Value != p.Expected))
             return null;
-        // A year restated by a later annual report sits beside quarters as filed by that report,
-        // which for quarters it never re-presents are the originals: they share its basis only
-        // where a filing after it states them alike, as under a year that recasts the one before.
-        if (
-            (
-                FilingVintage.RecastsPriorYear(versions, witnessYear)
-                || FilingVintage.RestatesItself(versions, witnessYear)
-            )
-            && !FilingVintage.StandsAfter(
-                picked.Select(p => p.Version),
-                versions,
-                witnessYear.FiledDate
-            )
-        )
-            return null;
-        return witnessYear.Fact;
+        // A year restated by a later annual report sits beside quarters as filed by that report, which
+        // for quarters it never re-presents are the originals: only a filing since the restatement that
+        // states them alike proves they share its basis.
+        return FilingVintage.Refuses(witnessYear, picked.Select(p => p.Version), versions)
+            ? null
+            : witnessYear.Fact;
     }
 
     // The version the series shows when this concept states it: the shown row itself, else one

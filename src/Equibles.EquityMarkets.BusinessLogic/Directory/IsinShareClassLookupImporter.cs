@@ -117,10 +117,15 @@ public partial class IsinShareClassLookupImporter(
             for (var index = 0; index < isins.Length; index++)
             {
                 var (composite, quoted) = (answers[index * 2], answers[index * 2 + 1]);
-                // OpenFIGI refused this one ISIN; its form will not change before the next refresh.
-                if ((composite.Error ?? quoted.Error) is { } refusal)
+                // Both jobs or neither: one line alone would read as a share with no over-the-counter quote.
+                // A refusal stands until the next refresh; a job that only failed for now is asked again.
+                if ((composite.Error ?? quoted.Error) is { } reason)
                 {
-                    await Fail(isins[index], refusal, RefreshInterval, cancellationToken);
+                    var retry =
+                        composite.FailedForNow || quoted.FailedForNow
+                            ? RetryInterval
+                            : RefreshInterval;
+                    await Fail(isins[index], reason, retry, cancellationToken);
                     continue;
                 }
                 var answer = IsinShareClassAnswer.Read(

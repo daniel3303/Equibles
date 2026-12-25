@@ -10,6 +10,7 @@ using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Holdings.Repositories;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
@@ -442,7 +443,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                 issuer.SecondaryCiks,
                 PrimaryTicker = issuer.Presentation == null
                     ? null
-                    : issuer.Presentation.Listing.Ticker,
+                    : UsEquityDirectory.MainLine(issuer).Ticker,
             })
             .ToListAsync(cancellationToken);
 
@@ -554,14 +555,14 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
     // clear, no double application. Scoped to the primary price series (exact primary ticker plus
     // legacy null attribution): the entity total moves with the issuer's common stock, and a
     // split attributed only to a sibling listing must not rescale it. A ratio the issuer's own
-    // counts contradict is a price factor, never a count change.
+    // filings refute (FactSplitScope) is a price factor, never a count change.
     private async Task<List<StockSplit>> LoadEffectiveSplits(
         EquityIssuer stock,
         DateOnly today,
         CancellationToken cancellationToken
     )
     {
-        var primaryTicker = stock.Presentation?.Listing?.Ticker;
+        var primaryTicker = UsEquityDirectory.MainLine(stock)?.Ticker;
         if (
             primaryTicker == null
             && _primaryTickerByStock.TryGetValue(stock.Id, out var cachedTicker)
@@ -574,22 +575,21 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                 .AsNoTracking()
                 .Where(issuer => issuer.Id == stock.Id)
                 .Select(issuer =>
-                    issuer.Presentation == null ? null : issuer.Presentation.Listing.Ticker
+                    issuer.Presentation == null ? null : UsEquityDirectory.MainLine(issuer).Ticker
                 )
                 .FirstOrDefaultAsync(cancellationToken);
             _primaryTickerByStock[stock.Id] = primaryTicker;
         }
-        return await _stockSplitRepository
+        var splits = await _stockSplitRepository
             .GetEffectiveByStock(stock.Id, today)
             .Where(split =>
                 split.PriceSeriesTicker == null
                 || (primaryTicker != null && split.PriceSeriesTicker == primaryTicker)
             )
-            .Where(split =>
-                split.ShareCountEvidence == null
-                || split.ShareCountEvidence != StockSplitShareCountEvidence.Contradicted
-            )
             .ToListAsync(cancellationToken);
+        return splits
+            .Where(split => !FactSplitScope.Refutes(FactSplitKind.ObservedShareCount, split))
+            .ToList();
     }
 
     private static long RestateWithSplits(SharesFact fact, IReadOnlyList<StockSplit> splits)
@@ -844,7 +844,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                     : issuer.Presentation.Listing.EquitySecurityId,
                 PrimaryTicker = issuer.Presentation == null
                     ? null
-                    : issuer.Presentation.Listing.Ticker,
+                    : UsEquityDirectory.MainLine(issuer).Ticker,
                 Securities = issuer
                     .Securities.Select(security => new
                     {

@@ -85,10 +85,7 @@ public class EsefTaxonomyAnchorService(
     ) =>
         documents
             .Where(document =>
-                (
-                    document.DocumentType == DocumentType.EsefAnnualReport
-                    || document.DocumentType == DocumentType.EsefReport
-                )
+                DocumentType.Esef.Contains(document.DocumentType)
                 && document.SourceUrl.StartsWith(Origin)
                 && document.Issuer.LegalEntityIdentifier != null
                 && facts.Any(fact =>

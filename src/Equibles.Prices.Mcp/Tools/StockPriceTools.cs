@@ -68,6 +68,8 @@ public class StockPriceTools
     // Optional closes newer than the stored bars; with none registered the latest-close answer keeps to the bars.
     private readonly INewerCloseSource _newerCloses;
 
+    private readonly ICloseSessionGapSource _closeGaps;
+
     public StockPriceTools(
         EquityDailyStockPriceRepository priceRepository,
         EquityIssuerRepository commonStockRepository,
@@ -78,12 +80,14 @@ public class StockPriceTools
         IEnumerable<ITechnicalIndicatorMarket> markets = null,
         IRetiredTickerSource retiredTickers = null,
         IEnumerable<IDailyRawCloseSource> rawCloses = null,
-        IEnumerable<INewerCloseSource> newerCloses = null
+        IEnumerable<INewerCloseSource> newerCloses = null,
+        IEnumerable<ICloseSessionGapSource> closeGaps = null
     )
     {
         _retiredTickers = retiredTickers;
         _rawCloses = rawCloses?.FirstOrDefault();
         _newerCloses = newerCloses?.FirstOrDefault();
+        _closeGaps = closeGaps?.FirstOrDefault();
         _priceRepository = priceRepository;
         _commonStockRepository = commonStockRepository;
         _stockSplitRepository = stockSplitRepository;
@@ -327,8 +331,8 @@ public class StockPriceTools
 
                 var result = StartTable(
                     "Latest prices:",
-                    "| Ticker | Date | Close | Change | Change % | Volume | 52W High | 52W Low | Off High | Above Low | 52W High Date | 52W Low Date |",
-                    "|--------|------|-------|--------|----------|--------|----------|---------|----------|-----------|---------------|--------------|"
+                    "| Ticker | Date | Close | Change | Change % | Volume | 52W High | 52W Low | Off High (% of High) | Above Low (% of Low) | 52W High Date | 52W Low Date |",
+                    "|--------|------|-------|--------|----------|--------|----------|---------|----------------------|----------------------|---------------|--------------|"
                 );
 
                 // Set when at least one ticker's change columns were withheld because its
@@ -472,6 +476,8 @@ public class StockPriceTools
                         .ToListAsync();
                 }
 
+                var missingSessions = await MissingSessions(latestByTicker, hold);
+                var reportedGaps = new List<string>();
                 var splitsByIssuer = new IssuerSplitIndex(batchSplits);
                 // Two spellings of one venue listing (SAP.DE and XETR:SAP) answer one row.
                 var answeredVenueListings = new HashSet<Guid>();
@@ -526,13 +532,11 @@ public class StockPriceTools
                     );
                     var rangeWindow =
                         listing.Venue == null
-                            ? ComparablePriceWindow.Resolve(
+                            ? CertifiedSplitBasis.RangeWindow(
                                 cutoff,
                                 price.Date,
-                                CertifiedSplitBasis.RemainingRangeBoundaries(
-                                    applicableSplits,
-                                    listing.PriceTicker
-                                )
+                                applicableSplits,
+                                listing.PriceTicker
                             )
                             : comparableWindow;
                     var venueSessionSkipped =
@@ -544,14 +548,25 @@ public class StockPriceTools
                                 .GetByListing(listing.Venue.Id)
                                 .AnyAsync(p => p.Date > previous.Date && p.Date < price.Date)
                         );
-                    var previousClose = venueSessionSkipped
-                        ? null
-                        : DayChangeBasis(
-                            price,
-                            previous,
-                            comparableWindow.SplitBoundaryDate,
-                            listing.Venue != null
+                    var missing =
+                        listing.Venue != null
+                        && missingSessions.TryGetValue(listing.Venue.Id, out var gap)
+                        && (hold == null || gap < hold.Session)
+                            ? (DateOnly?)gap
+                            : null;
+                    if (missing is { } missingDate)
+                        reportedGaps.Add(
+                            $"{rowSymbol} on {McpFormat.Invariant(missingDate, "yyyy-MM-dd")}"
                         );
+                    var previousClose =
+                        venueSessionSkipped || missing != null
+                            ? null
+                            : DayChangeBasis(
+                                price,
+                                previous,
+                                comparableWindow.SplitBoundaryDate,
+                                listing.Venue != null
+                            );
                     changeAcrossSplit |=
                         previousClose == null
                         && previous != null
@@ -656,6 +671,14 @@ public class StockPriceTools
                             + "exchange keeps its own holidays, and is omitted when that close is more "
                             + "than 12 days older or a stored session in between shows no trades. Every "
                             + "other row is in USD."
+                    );
+                }
+
+                if (reportedGaps.Count > 0)
+                {
+                    result.AppendLine();
+                    result.AppendLine(
+                        $"Sessions with no verified close: {string.Join(", ", reportedGaps)}."
                     );
                 }
 
@@ -856,6 +879,29 @@ public class StockPriceTools
             );
         }
         return newer.Select(row => row.ListingId).ToHashSet();
+    }
+
+    private async Task<IReadOnlyDictionary<Guid, DateOnly>> MissingSessions(
+        Dictionary<string, LatestPriceSelection> latest,
+        DailyBarHold hold
+    )
+    {
+        if (_closeGaps == null)
+            return new Dictionary<Guid, DateOnly>();
+
+        var venues = latest
+            .Values.Where(selection => selection.Listing.Venue is { Active: true })
+            .Select(selection => new LatestCloseSessions(
+                selection.Listing.Venue.Id,
+                selection.Listing.Venue.MarketIdentifierCode,
+                selection.Price.Date,
+                selection.Previous?.Date
+            ))
+            .DistinctBy(listing => listing.ListingId)
+            .ToList();
+        return venues.Count == 0
+            ? new Dictionary<Guid, DateOnly>()
+            : await _closeGaps.GetMissingSessions(venues, hold);
     }
 
     public Task<string> GetLatestClosingPrices(string tickers) =>
@@ -1316,18 +1362,22 @@ public class StockPriceTools
             .GetByStock(listing.Stock.Id)
             .Where(split => split.EffectiveDate > first && split.EffectiveDate <= last)
             .ToListAsync();
-        var applicable =
+        var window =
             listing.Venue == null
-                ? CertifiedSplitBasis.RemainingBoundaries(
+                ? CertifiedSplitBasis.ChartWindow(
+                    first,
+                    last,
                     PriceSeriesSplitScope.ForPriceComparison(splits, listing.PriceTicker),
                     listing.PriceTicker
                 )
-                : splits
-                    .Where(split =>
+                : ComparablePriceWindow.Resolve(
+                    first,
+                    last,
+                    splits.Where(split =>
                         split.EquityListingId == listing.Venue.Id || split.EquityListingId == null
                     )
-                    .ToList();
-        return ComparablePriceWindow.Resolve(first, last, applicable).SplitBoundaryDate;
+                );
+        return window.SplitBoundaryDate;
     }
 
     private static StockPriceCaptureListing CaptureListing(PricedListing listing) =>
@@ -1338,7 +1388,7 @@ public class StockPriceTools
             listing.Symbol,
             listing.Venue != null
             || string.Equals(
-                listing.Stock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(listing.Stock).Ticker,
                 listing.PriceTicker,
                 StringComparison.OrdinalIgnoreCase
             )
@@ -1512,7 +1562,7 @@ public class StockPriceTools
         listing.Venue != null
             ? $"{listing.Symbol} ({listing.Stock.Name}), quoted in {QuoteUnit(listing.Venue)}"
         : string.Equals(
-            listing.Stock.Presentation.Listing.Ticker,
+            UsEquityDirectory.MainLine(listing.Stock).Ticker,
             listing.PriceTicker,
             StringComparison.OrdinalIgnoreCase
         )

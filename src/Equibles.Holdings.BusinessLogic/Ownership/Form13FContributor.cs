@@ -23,6 +23,7 @@ public class Form13FContributor : IVersionedHolderSourceContributor
     private readonly IMemoryCache _memoryCache;
     private readonly HolderListChangeRepository _changeRepository;
     private readonly Stock13FQuarterSummaryRepository _quarterSummaries;
+    private readonly QuarterFilersReader _quarterFilers;
 
     public Form13FContributor(
         InstitutionalHoldingRepository holdingRepository,
@@ -39,6 +40,7 @@ public class Form13FContributor : IVersionedHolderSourceContributor
         _memoryCache = memoryCache;
         _changeRepository = changeRepository;
         _quarterSummaries = quarterSummaries;
+        _quarterFilers = new QuarterFilersReader(holdingRepository, changeRepository, memoryCache);
     }
 
     public IEnumerable<string> ChangeKeys(StockOwnershipScope scope) =>
@@ -66,7 +68,7 @@ public class Form13FContributor : IVersionedHolderSourceContributor
     {
         if (!scope.ExactListing || anchor.IsCombined)
             return null;
-        var presentation = scope.Stock.Presentation.Listing.Ticker;
+        var presentation = UsEquityDirectory.MainLine(scope.Stock).Ticker;
         return string.Equals(scope.ListedTicker, presentation, StringComparison.OrdinalIgnoreCase)
             ? ["", presentation]
             : [scope.ListedTicker];
@@ -102,10 +104,7 @@ public class Form13FContributor : IVersionedHolderSourceContributor
         if (digests == null)
             return null;
 
-        // A re-enabled trigger can have missed writes without moving any journal key.
-        var triggerGeneration = digests.Keys.FirstOrDefault(key =>
-            key.StartsWith(HolderListChangeKeys.PositionTriggerGeneration, StringComparison.Ordinal)
-        );
+        var triggerGeneration = ChangeGatedMemo.TriggerGeneration(digests);
         if (
             triggerGeneration == null
             || !keys.Append(HolderListChangeKeys.Filings).All(digests.ContainsKey)
@@ -173,7 +172,8 @@ public class Form13FContributor : IVersionedHolderSourceContributor
                     group => group.Select(row => row.InstitutionalHolderId).ToHashSet()
                 ),
             cancellationToken,
-            (filingDates, token) => ReadFilingEvidence(scope, filingDates, token)
+            (filingDates, token) =>
+                _quarterFilers.ReadInSnapshot(scope.ChangeDigests, filingDates, token)
         );
 
         var priorShares = PriorShares(comparisons, restatedAt);
@@ -258,24 +258,6 @@ public class Form13FContributor : IVersionedHolderSourceContributor
         }
         return rows;
     }
-
-    // Coverage uses the same market-wide rollups for every stock. Memoize those exact rows by
-    // the journal revision, while keeping position probes and withheld-report checks live.
-    private Task<List<QuarterFilingEvidence>> ReadFilingEvidence(
-        StockOwnershipScope scope,
-        DateOnly[] dates,
-        CancellationToken cancellationToken
-    ) =>
-        ChangeGatedMemo.Get(
-            _memoryCache,
-            "stock-ownership:filing-evidence:"
-                + string.Join(
-                    ",",
-                    dates.Order().Select(date => date.ToString("O", CultureInfo.InvariantCulture))
-                ),
-            ChangeGatedMemo.Digest(scope.ChangeDigests, HolderListChangeKeys.Filings),
-            () => _holdingRepository.Get13FFilingEvidence(dates).ToListAsync(cancellationToken)
-        );
 
     private async Task<(
         List<ListingSharePosition> Positions,

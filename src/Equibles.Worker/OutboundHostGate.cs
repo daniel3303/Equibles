@@ -137,16 +137,16 @@ public sealed class OutboundHostGate
     }
 
     /// <summary>
-    /// Registrable-domain key: a rate-limit ban is per Cloudflare zone (apex), so investors.bjs.com and
-    /// bjs.com share one cooldown, while one blocked site never parks every company under its
-    /// country-code suffix.
+    /// Keyed by who runs the server: a rate-limit ban is per Cloudflare zone (apex), so
+    /// investors.bjs.com and bjs.com share one cooldown, and so do all buckets of one storage platform,
+    /// while one blocked site never parks every company under its registry's suffix.
     /// </summary>
     internal static string HostKey(string url)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Host))
             return null;
 
-        return RegistrableDomain.Of(uri.Host.ToLowerInvariant());
+        return RegistrableDomain.OperatorOf(uri.Host);
     }
 
     private sealed class HostState

@@ -51,7 +51,7 @@ public partial class SecEdgarClient : ISecFullTextSearchClient
     // a search that refuses or fails.
     private async Task<string> SendSearch(string url, CancellationToken cancellationToken)
     {
-        await RateLimiter.WaitAsync(urgent: false, cancellationToken);
+        await _rateLimiter.WaitAsync(urgent: false, cancellationToken);
         using var response = await _httpClient.GetAsync(url, cancellationToken);
         var body = await ReadDecodedBody(response, cancellationToken);
         if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
@@ -63,7 +63,7 @@ public partial class SecEdgarClient : ISecFullTextSearchClient
             )
             {
                 var pause = GetRateLimitPause(response);
-                RateLimiter.PauseFor(pause);
+                _rateLimiter.PauseFor(pause);
                 await _rateLimitNotifier.RateLimited(pause, url);
             }
             throw new SecSearchRefusedException(
@@ -72,7 +72,7 @@ public partial class SecEdgarClient : ISecFullTextSearchClient
             );
         }
         response.EnsureSuccessStatusCode();
-        if (!RateLimiter.IsThrottled)
+        if (!_rateLimiter.IsThrottled)
             await _rateLimitNotifier.Reachable(url);
         return body;
     }

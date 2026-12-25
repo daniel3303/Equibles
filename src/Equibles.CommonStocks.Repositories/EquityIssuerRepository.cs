@@ -38,6 +38,104 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             );
 
     /// <summary>
+    /// Companies with a live main US line: every company of <see cref="GetCurrentUsDirectory"/> and those whose home
+    /// listing stands in for that line because it is silent (<see cref="UsEquityDirectory.StoodInFor"/>). A US ticker
+    /// resolves over this set; read the line itself through <see cref="UsEquityDirectory.MainLine"/>, never as the
+    /// presented listing, whose ticker can be another company's US symbol.
+    /// </summary>
+    public virtual IQueryable<EquityIssuer> GetCurrentUsListedCompanies() =>
+        GetAll()
+            .Where(issuer =>
+                issuer.Presentation != null
+                && (
+                    issuer.Presentation.Listing.MarketCountryCode == "US"
+                        && issuer.Presentation.Listing.Active
+                    || issuer.Presentation.Listing.MarketCountryCode != null
+                        && issuer.Presentation.Listing.MarketCountryCode != "US"
+                        && issuer.Presentation.PreviousListing.MarketCountryCode == "US"
+                        && issuer.Presentation.PreviousListing.Active
+                )
+            );
+
+    /// <summary>
+    /// The companies <see cref="GetCurrentUsListedCompanies"/> adds to <see cref="GetCurrentUsDirectory"/>: their home
+    /// listing stands in for a live but silent US line. Apart, and naming the
+    /// country, so a ticker lookup needs no OR over both listings.
+    /// </summary>
+    public virtual IQueryable<EquityIssuer> GetHomePresentedUsCompanies() =>
+        GetAll()
+            .Where(issuer =>
+                issuer.Presentation != null
+                && issuer.Presentation.Listing.MarketCountryCode != null
+                && issuer.Presentation.Listing.MarketCountryCode != "US"
+                && issuer.Presentation.PreviousListing.MarketCountryCode == "US"
+                && issuer.Presentation.PreviousListing.Active
+            );
+
+    /// <summary>The live main US line of each company of <see cref="GetCurrentUsListedCompanies"/>.</summary>
+    public IQueryable<EquityListing> GetCurrentUsMainLines()
+    {
+        var presentations = DbContext.Set<EquityIssuerPresentation>();
+        return DbContext
+            .Set<EquityListing>()
+            .Where(listing =>
+                listing.MarketCountryCode == "US"
+                && listing.Active
+                && (
+                    presentations.Any(row => row.EquityListingId == listing.Id)
+                    || presentations.Any(row =>
+                        row.PreviousEquityListingId == listing.Id
+                        && row.Listing.MarketCountryCode != null
+                        && row.Listing.MarketCountryCode != "US"
+                    )
+                )
+            );
+    }
+
+    /// <summary>Companies whose home listing stands in for a silent US line.</summary>
+    public IQueryable<Guid> GetStandInPresentationIssuerIds() =>
+        DbContext
+            .Set<EquityIssuerPresentation>()
+            .Where(row =>
+                row.Listing.MarketCountryCode != null
+                && row.Listing.MarketCountryCode != "US"
+                && row.PreviousListing.MarketCountryCode == "US"
+            )
+            .Select(row => row.EquityIssuerId)
+            .OrderBy(id => id);
+
+    /// <summary>
+    /// Presentations on a live US line of a company that also holds a line able to present it, of an ordinary share or an
+    /// unclassified one, on a market home to that share: what a silent US line gives the company to.
+    /// </summary>
+    public IQueryable<EquityIssuerPresentation> GetUsPresentationsBesideHomeLines(
+        IReadOnlyCollection<string> extendedSessionCodes
+    )
+    {
+        var codes = extendedSessionCodes.ToArray();
+        return DbContext
+            .Set<EquityIssuerPresentation>()
+            .Where(row =>
+                row.Listing.MarketCountryCode == "US"
+                && row.Listing.Active
+                && row.Listing.Security.SecurityType != EquitySecurityKind.ExchangeTradedFund
+                && row.Listing.Security.SecurityType != EquitySecurityKind.ExchangeTradedNote
+                && DbContext
+                    .Set<EquityListing>()
+                    .Where(CanPresent(codes))
+                    .Where(EquityHomeMarket.HomeListing())
+                    .Any(listing =>
+                        listing.Security.EquityIssuerId == row.EquityIssuerId
+                        && listing.MarketCountryCode != "US"
+                        && (
+                            listing.Security.SecurityType == EquitySecurityKind.Unknown
+                            || listing.Security.SecurityType == EquitySecurityKind.OrdinaryShare
+                        )
+                    )
+            );
+    }
+
+    /// <summary>
     /// The live stock directory across every market: an issuer whose presentation listing is
     /// active and is either a US listing or a venue listing a directory adapter verified. An
     /// exchange-traded fund or note is a listed product, not a company, so company lanes and
@@ -74,18 +172,33 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     /// market (<see cref="EquityHomeMarket.HomeListing"/>). The window
     /// is anchored on the directory's newest capture, so a stalled capture freezes the answer, and an empty directory proves
     /// nothing, so every company then keeps its US page. Computed, never stored: lanes keep reading the US presentation line.
+    /// A company whose stored presentation is already the home listing standing in for a silent US line answers with that
+    /// listing, whatever the directory says, so its US address and its page never disagree. One its US line took back by
+    /// trading again (<see cref="EquityIssuerPresentation.SilentUsMovedOn"/>) keeps its US page for the same reason.
     /// </summary>
     public async Task<IReadOnlyDictionary<Guid, EquityVenuePresentation>> GetVenuePresentations(
         CancellationToken cancellationToken = default
     )
     {
-        var observations = DbContext.Set<SecTickerDirectoryObservation>().AsNoTracking();
-        var newest = await observations.MaxAsync(
-            observation => (DateOnly?)observation.LastObservedOn,
-            cancellationToken
-        );
-        if (newest == null)
-            return new Dictionary<Guid, EquityVenuePresentation>();
+        var standIns = await DbContext
+            .Set<EquityIssuerPresentation>()
+            .AsNoTracking()
+            .Where(row =>
+                row.Listing.MarketCountryCode != null
+                && row.Listing.MarketCountryCode != "US"
+                && row.Listing.Active
+                && row.PreviousListing.MarketCountryCode == "US"
+                && row.PreviousListing.Active
+            )
+            .Select(row => new EquityVenuePresentation(
+                row.EquityIssuerId,
+                row.EquityListingId,
+                row.Listing.MarketIdentifierCode,
+                row.Listing.MarketCountryCode,
+                row.Listing.Ticker,
+                row.PreviousListing.Ticker
+            ))
+            .ToDictionaryAsync(row => row.IssuerId, cancellationToken);
         var home = EquityHomeMarket.HomeListing();
         var candidates = await GetAll()
             .AsNoTracking()
@@ -94,6 +207,7 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                 && issuer.Presentation != null
                 && issuer.Presentation.Listing.MarketCountryCode == "US"
                 && issuer.Presentation.Listing.Active
+                && issuer.Presentation.SilentUsMovedOn == null
                 && issuer.Presentation.Listing.Security.SecurityType
                     != EquitySecurityKind.ExchangeTradedFund
                 && issuer.Presentation.Listing.Security.SecurityType
@@ -130,37 +244,19 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             )
             .ToListAsync(cancellationToken);
         if (candidates.Count == 0)
-            return new Dictionary<Guid, EquityVenuePresentation>();
-        var ciks = candidates.Select(candidate => candidate.Cik).Distinct().ToList();
-        var tickers = candidates
-            .Select(candidate => TickerNormalizer.NormalizeIdentity(candidate.UsTicker))
-            .Where(ticker => ticker != null)
-            .Distinct()
-            .ToList();
-        var since = newest.Value.AddDays(-ExchangeListingGraceDays);
-        var exchangeRows = await observations
-            .Where(observation =>
-                observation.Exchange != SecTickerDirectoryObservation.OverTheCounter
-                && observation.LastObservedOn >= since
-                && (ciks.Contains(observation.Cik) || tickers.Contains(observation.Ticker))
-            )
-            .Select(observation => new { observation.Cik, observation.Ticker })
-            .ToListAsync(cancellationToken);
-        // Any exchange row keeps the US page: one for another of the filer's tickers (SEC can list the OTC symbol first
-        // and the NYSE one second), or one for the US ticker under a CIK the issuer does not store.
-        var listedCiks = exchangeRows.Select(row => row.Cik).ToHashSet(StringComparer.Ordinal);
-        var listedTickers = exchangeRows
-            .Select(row => row.Ticker)
-            .ToHashSet(StringComparer.Ordinal);
+            return standIns;
+        var onExchange = await GetUsExchangeListed(
+            candidates
+                .Select(candidate => (candidate.IssuerId, candidate.Cik, candidate.UsTicker))
+                .ToList(),
+            cancellationToken
+        );
+        if (onExchange == null)
+            return standIns;
         // The listing of the US line's own share class comes first, then one in its ISIN's own country; MIC and ticker only
         // break ties, so the answer never moves with a day's trading.
         return candidates
-            .Where(candidate =>
-                !listedCiks.Contains(candidate.Cik)
-                && !listedTickers.Contains(
-                    TickerNormalizer.NormalizeIdentity(candidate.UsTicker) ?? ""
-                )
-            )
+            .Where(candidate => !onExchange.Contains(candidate.IssuerId))
             .GroupBy(candidate => candidate.IssuerId)
             .Select(group =>
                 group
@@ -180,7 +276,108 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                     candidate.Ticker,
                     candidate.UsTicker
                 )
-            );
+            )
+            .Concat(standIns)
+            .ToDictionary(pair => pair.Key, pair => pair.Value);
+    }
+
+    /// <summary>
+    /// The given companies whose own US line, by CIK and ticker, SEC's directory first listed after <paramref name="since"/>,
+    /// on any market. The directory's first capture found every line at once, so a line first seen on that day has no known
+    /// age; neither has one the directory never listed. Neither is new.
+    /// </summary>
+    public async Task<IReadOnlySet<Guid>> GetNewUsLines(
+        IReadOnlyCollection<(Guid IssuerId, string Cik, string UsTicker)> companies,
+        DateOnly since,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var ciks = companies
+            .Select(company => company.Cik)
+            .Where(cik => cik != null)
+            .Distinct()
+            .ToList();
+        if (ciks.Count == 0)
+            return new HashSet<Guid>();
+        var observations = DbContext.Set<SecTickerDirectoryObservation>().AsNoTracking();
+        var firstCapture = await observations.MinAsync(
+            observation => (DateOnly?)observation.FirstObservedOn,
+            cancellationToken
+        );
+        var firstSeen = (
+            await observations
+                .Where(observation => ciks.Contains(observation.Cik))
+                .Select(observation => new
+                {
+                    observation.Cik,
+                    observation.Ticker,
+                    observation.FirstObservedOn,
+                })
+                .ToListAsync(cancellationToken)
+        ).GroupBy(row => (row.Cik, row.Ticker)).ToDictionary(group => group.Key, group => group.Min(row => row.FirstObservedOn));
+        return companies
+            .Where(company =>
+                firstSeen.TryGetValue(
+                    (company.Cik, TickerNormalizer.NormalizeIdentity(company.UsTicker)),
+                    out var first
+                )
+                && first > since
+                && first > firstCapture
+            )
+            .Select(company => company.IssuerId)
+            .ToHashSet();
+    }
+
+    /// <summary>
+    /// The given companies whose filer or main US ticker SEC's directory listed on an exchange within
+    /// <see cref="ExchangeListingGraceDays"/> of its newest capture, or null while the directory is empty and proves nothing.
+    /// </summary>
+    private async Task<IReadOnlySet<Guid>> GetUsExchangeListed(
+        IReadOnlyCollection<(Guid IssuerId, string Cik, string UsTicker)> companies,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var observations = DbContext.Set<SecTickerDirectoryObservation>().AsNoTracking();
+        var newest = await observations.MaxAsync(
+            observation => (DateOnly?)observation.LastObservedOn,
+            cancellationToken
+        );
+        if (newest == null)
+            return null;
+        var ciks = companies
+            .Select(company => company.Cik)
+            .Where(cik => cik != null)
+            .Distinct()
+            .ToList();
+        var tickers = companies
+            .Select(company => TickerNormalizer.NormalizeIdentity(company.UsTicker))
+            .Where(ticker => ticker != null)
+            .Distinct()
+            .ToList();
+        var since = newest.Value.AddDays(-ExchangeListingGraceDays);
+        var exchangeRows = await observations
+            .Where(observation =>
+                observation.Exchange != SecTickerDirectoryObservation.OverTheCounter
+                && observation.LastObservedOn >= since
+                && (ciks.Contains(observation.Cik) || tickers.Contains(observation.Ticker))
+            )
+            .Select(observation => new { observation.Cik, observation.Ticker })
+            .ToListAsync(cancellationToken);
+        // Any exchange row counts: one for another of the filer's tickers (SEC can list the OTC symbol first
+        // and the NYSE one second), or one for the US ticker under a CIK the issuer does not store.
+        var listedCiks = exchangeRows.Select(row => row.Cik).ToHashSet(StringComparer.Ordinal);
+        var listedTickers = exchangeRows
+            .Select(row => row.Ticker)
+            .ToHashSet(StringComparer.Ordinal);
+        return companies
+            .Where(company =>
+                company.Cik != null && listedCiks.Contains(company.Cik)
+                || listedTickers.Contains(
+                    TickerNormalizer.NormalizeIdentity(company.UsTicker) ?? ""
+                )
+            )
+            .Select(company => company.IssuerId)
+            .ToHashSet();
     }
 
     /// <summary>
@@ -355,11 +552,12 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             .OrderBy(id => id);
     }
 
-    // Active, directory-listed, verified and on a regular session; the security's kind is the caller's check.
+    // Active, directory-listed, verified, no second line and on a regular session; the security's kind is the caller's check.
     private static Expression<Func<EquityListing, bool>> CanPresent(string[] codes) =>
         listing =>
             listing.Active
             && listing.IsDirectoryListed
+            && !listing.IsSecondLine
             && listing.IdentityState == EquityIdentityState.Verified
             && !codes.Contains(listing.MarketIdentifierCode);
 
@@ -406,6 +604,71 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
 
     public IQueryable<EquitySecurity> GetSecurities() =>
         GetAll().SelectMany(issuer => issuer.Securities);
+
+    /// <summary>
+    /// US-listed securities that hold their ISIN by their CUSIP: the ISIN embeds the security's own CUSIP or, when it has
+    /// none, the CUSIP claimed on one of its active US tickers. No US listing is ever verified against a venue directory,
+    /// so this is what states that a US security is the instrument its ISIN names.
+    /// </summary>
+    public IQueryable<EquitySecurity> GetSecuritiesHoldingIsinByCusip()
+    {
+        var claims = GetListedCusips();
+        return GetSecurities()
+            .Where(row =>
+                row.Isin != null
+                && row.Isin.Length == 12
+                && row.Listings.Any(listing => listing.Active && listing.MarketCountryCode == "US")
+                && (
+                    row.Cusip != null && row.Isin.Substring(2, 9) == row.Cusip
+                    || row.Cusip == null
+                        && claims.Any(claim =>
+                            claim.EquityIssuerId == row.EquityIssuerId
+                            && claim.Cusip == row.Isin.Substring(2, 9)
+                            && row.Listings.Any(listing =>
+                                listing.Active
+                                && listing.MarketCountryCode == "US"
+                                && listing.Ticker == claim.ListedTicker
+                            )
+                        )
+                )
+            );
+    }
+
+    /// <summary>
+    /// The securities a second line may join on a market with these venue codes: company shares held elsewhere by a line
+    /// their directory still lists that is no second line itself. Outside the US that line is verified; in the US the
+    /// security holds its ISIN by its CUSIP (<see cref="GetSecuritiesHoldingIsinByCusip"/>).
+    /// </summary>
+    public IQueryable<EquitySecurity> GetSecondLineAnchors(
+        IReadOnlyCollection<string> marketIdentifierCodes
+    )
+    {
+        var codes = marketIdentifierCodes.ToArray();
+        var kinds = EquitySecondLineAnchorKinds.All.ToArray();
+        // Asked per security, not as a set of ids, so a read of one ISIN never builds the whole US universe.
+        var heldByCusip = GetSecuritiesHoldingIsinByCusip();
+        return GetSecurities()
+            .Where(security =>
+                security.Isin != null
+                && kinds.Contains(security.SecurityType)
+                && (
+                    security.Listings.Any(listing =>
+                        listing.Active
+                        && listing.IsDirectoryListed
+                        && !listing.IsSecondLine
+                        && listing.IdentityState == EquityIdentityState.Verified
+                        && listing.MarketCountryCode != "US"
+                        && !codes.Contains(listing.MarketIdentifierCode)
+                    )
+                    || security.Listings.Any(listing =>
+                        listing.Active
+                        && listing.IsDirectoryListed
+                        && !listing.IsSecondLine
+                        && listing.MarketCountryCode == "US"
+                    ) && heldByCusip.Any(held => held.Id == security.Id)
+                )
+            );
+    }
 
     /// <summary>Every listing row, active or withdrawn, read straight from its table.</summary>
     public IQueryable<EquityListing> GetListings() => DbContext.Set<EquityListing>();
@@ -590,10 +853,14 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
         );
     }
 
+    /// <summary>
+    /// The company while its main US line is live (<see cref="UsEquityDirectory.MainLine"/>), its home listing presenting it
+    /// or not.
+    /// </summary>
     public virtual async Task<EquityIssuer> GetCurrentUsDirectoryIssuer(params object[] key)
     {
         EquityIssuer stock = await Get(key);
-        return stock?.Presentation?.Listing is { MarketCountryCode: "US", Active: true }
+        return UsEquityDirectory.MainLine(stock) is { MarketCountryCode: "US", Active: true }
             ? stock
             : null;
     }
@@ -617,11 +884,11 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     /// </param>
     public IQueryable<EquityIssuer> Search(string search, bool includeInactive = false)
     {
-        var query = includeInactive ? GetAll() : GetCurrentUsDirectory();
+        var query = includeInactive ? GetAll() : GetCurrentUsListedCompanies();
 
         if (string.IsNullOrEmpty(search))
         {
-            return query.OrderBy(c => c.Presentation.Listing.Ticker);
+            return query.OrderBy(c => UsEquityDirectory.MainLine(c).Ticker);
         }
 
         foreach (var word in search.Split(" "))
@@ -630,7 +897,11 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             // rather than behaving as a wildcard.
             var pattern = LikePattern.Contains(word);
             query = query.Where(c =>
-                EF.Functions.ILike(c.Presentation.Listing.Ticker, pattern, LikePattern.EscapeChar)
+                EF.Functions.ILike(
+                    UsEquityDirectory.MainLine(c).Ticker,
+                    pattern,
+                    LikePattern.EscapeChar
+                )
                 || EF.Functions.ILike(c.Name, pattern, LikePattern.EscapeChar)
                 || c.NameAliases.Any(name =>
                     EF.Functions.ILike(name, pattern, LikePattern.EscapeChar)
@@ -661,12 +932,20 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
         var prefix = LikePattern.StartsWith(search.Trim());
         return query
             .OrderByDescending(c =>
-                EF.Functions.ILike(c.Presentation.Listing.Ticker, exact, LikePattern.EscapeChar)
+                EF.Functions.ILike(
+                    UsEquityDirectory.MainLine(c).Ticker,
+                    exact,
+                    LikePattern.EscapeChar
+                )
             )
             .ThenByDescending(c =>
-                EF.Functions.ILike(c.Presentation.Listing.Ticker, prefix, LikePattern.EscapeChar)
+                EF.Functions.ILike(
+                    UsEquityDirectory.MainLine(c).Ticker,
+                    prefix,
+                    LikePattern.EscapeChar
+                )
             )
-            .ThenBy(c => c.Presentation.Listing.Ticker);
+            .ThenBy(c => UsEquityDirectory.MainLine(c).Ticker);
     }
 
     public async Task<EquityIssuer> GetByCik(string cik)
@@ -676,7 +955,7 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
 
     public async Task<EquityIssuer> GetByName(string name)
     {
-        return await GetCurrentUsDirectory()
+        return await GetCurrentUsListedCompanies()
             .FirstOrDefaultAsync(cs => cs.Name.ToLower() == name.ToLower());
     }
 
@@ -713,7 +992,7 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     /// </summary>
     public async Task<EquityIssuer> GetUsByTicker(string ticker)
     {
-        var matches = GetCurrentUsDirectory()
+        var matches = GetCurrentUsListedCompanies()
             .Where(issuer =>
                 issuer.Securities.Any(security =>
                     security.Listings.Any(listing =>
@@ -726,8 +1005,9 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             );
         var primary = await matches
             .Where(issuer =>
-                issuer.Presentation.Listing.Ticker == ticker
-                && issuer.Presentation.Listing.MarketCountryCode == "US"
+                issuer.Presentation.Listing.MarketCountryCode == "US"
+                    ? issuer.Presentation.Listing.Ticker == ticker
+                    : issuer.Presentation.PreviousListing.Ticker == ticker
             )
             .OrderBy(issuer => issuer.Id)
             .Take(2)
@@ -746,8 +1026,10 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     /// </summary>
     public async Task<EquityIssuer> GetPrimaryUsByTicker(string ticker)
     {
-        return await GetCurrentUsDirectory()
-            .FirstOrDefaultAsync(cs => cs.Presentation.Listing.Ticker == ticker);
+        var owners = GetCurrentUsMainLines()
+            .Where(listing => listing.Ticker == ticker)
+            .Select(listing => listing.Security.EquityIssuerId);
+        return await GetAll().FirstOrDefaultAsync(issuer => owners.Contains(issuer.Id));
     }
 
     public IQueryable<EquityListing> GetCompletedPriceSeries() =>
@@ -804,11 +1086,11 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             .Where(issuer =>
                 issuer.Cik != null
                 && issuer.Presentation != null
-                && !issuer.Presentation.Listing.Active
+                && !UsEquityDirectory.MainLine(issuer).Active
             );
 
     public IQueryable<EquityIssuer> GetUsByTickers(IEnumerable<string> tickers) =>
-        GetCurrentUsDirectory()
+        GetCurrentUsListedCompanies()
             .Where(issuer =>
                 issuer.Securities.Any(security =>
                     security.Listings.Any(listing =>
@@ -819,9 +1101,10 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                 )
             );
 
+    /// <summary>The given companies among <see cref="GetCurrentUsListedCompanies"/>.</summary>
     public virtual IQueryable<EquityIssuer> GetCurrentUsDirectoryByIds(IEnumerable<Guid> ids)
     {
-        return GetCurrentUsDirectory().Where(cs => ids.Contains(cs.Id));
+        return GetCurrentUsListedCompanies().Where(cs => ids.Contains(cs.Id));
     }
 
     /// <summary>
@@ -926,20 +1209,16 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     }
 
     public IQueryable<string> GetUsPrimaryTickers() =>
-        GetCurrentUsDirectory()
-            .Where(issuer =>
-                issuer.Presentation != null && issuer.Presentation.Listing.MarketCountryCode == "US"
-            )
-            .Select(issuer => issuer.Presentation.Listing.Ticker);
+        GetCurrentUsMainLines().Select(listing => listing.Ticker);
 
     public IQueryable<string> GetUsSecondaryTickers() =>
-        GetCurrentUsDirectory()
+        GetCurrentUsListedCompanies()
             .SelectMany(issuer => issuer.Securities)
             .SelectMany(security => security.Listings)
             .Where(listing =>
                 listing.MarketCountryCode == "US"
                 && listing.IsDirectoryListed
-                && listing.Presentation == null
+                && !UsEquityDirectory.IsMainUsLine(listing)
             )
             .Select(listing => listing.Ticker);
 

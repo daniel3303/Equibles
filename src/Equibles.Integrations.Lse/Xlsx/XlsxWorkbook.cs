@@ -179,20 +179,24 @@ public sealed class XlsxWorkbook : IDisposable
         return _sharedStrings = strings;
     }
 
-    private string FindSheetRelationship(string sheetName)
+    internal IEnumerable<string> SheetNames() => Sheets().Select(sheet => sheet.Name);
+
+    private string FindSheetRelationship(string sheetName) =>
+        Sheets().FirstOrDefault(sheet => sheet.Name == sheetName).RelationshipId
+        ?? throw new InvalidDataException($"Workbook has no sheet named \"{sheetName}\".");
+
+    private IEnumerable<(string Name, string RelationshipId)> Sheets()
     {
         using var reader = OpenXml(WorkbookPath);
         while (reader.Read())
         {
             if (reader.NodeType != XmlNodeType.Element || reader.LocalName != "sheet")
                 continue;
-            if (reader.GetAttribute("name") != sheetName)
-                continue;
+            var name = reader.GetAttribute("name");
             var relationshipId = reader.GetAttribute("id", RelationshipNamespace);
-            if (!string.IsNullOrEmpty(relationshipId))
-                return relationshipId;
+            if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(relationshipId))
+                yield return (name, relationshipId);
         }
-        throw new InvalidDataException($"Workbook has no sheet named \"{sheetName}\".");
     }
 
     private string ResolveSheetPath(string relationshipId)

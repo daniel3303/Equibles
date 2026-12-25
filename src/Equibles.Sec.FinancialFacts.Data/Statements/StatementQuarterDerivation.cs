@@ -198,6 +198,7 @@ public static class StatementQuarterDerivation
                     : prior.Fact.FiledDate,
             DimensionsKey = current.Fact.DimensionsKey,
             Source = current.Fact.Source,
+            WorkedOutFrom = [current.Fact, prior.Fact],
         };
 
     /// <summary>

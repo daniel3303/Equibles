@@ -73,6 +73,17 @@ public static class CommonEquityReferenceRules
                 "PerShareEvidence",
                 "PerShareEvidenceAsOf",
                 "PerShareEvidenceTime",
+                "PriceHistoryEvidence",
+                "PriceHistoryEvidenceFrom",
+                "PriceHistoryEvidenceTo",
+                "PriceHistoryEvidenceTime",
+            ],
+            SurvivorResets =
+            [
+                "PriceHistoryEvidence",
+                "PriceHistoryEvidenceFrom",
+                "PriceHistoryEvidenceTo",
+                "PriceHistoryEvidenceTime",
             ],
         },
         // A reconciliation cursor names its last listing without a foreign key.
@@ -89,7 +100,8 @@ public static class CommonEquityReferenceRules
         // Listing-bound actions are re-inserted once their security belongs to the survivor; issuer-level
         // actions would join the survivor's share-count restatement, so they refuse.
         new("CashDividend") { Reinsert = true, RefuseRowsWithout = "EquityListingId" },
-        // Both evidence verdicts were judged against the retired issuer's filings, so they are judged again.
+        // The filing verdicts were judged against the retired issuer's filings and the price-history verdict
+        // against the listing as it was held then, so all three are judged again.
         new("StockSplit")
         {
             Reinsert = true,
@@ -102,6 +114,10 @@ public static class CommonEquityReferenceRules
                 "PerShareEvidence",
                 "PerShareEvidenceAsOf",
                 "PerShareEvidenceTime",
+                "PriceHistoryEvidence",
+                "PriceHistoryEvidenceFrom",
+                "PriceHistoryEvidenceTo",
+                "PriceHistoryEvidenceTime",
             ],
         },
         // Per-issuer state and evidence the survivor already keeps for the same company.

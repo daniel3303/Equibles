@@ -104,13 +104,43 @@ public class XbrlFactExtractionService
     // captured periodic financial report, ESEF reports annual or not included (PrecisionReplayVersion).
     // Version 18: a right registered under a share's own symbol no longer names that share's line (AttachedRight).
     // The replay is every filing a stored 12(b) row naming a right was read from (RightTitleReplayVersion).
-    public const int CurrentVersion = 18;
+    // Version 19: a consolidated fact a report states at several precisions is stored at the most precise one
+    // instead of being dropped (XbrlDuplicateFacts). The replay is every captured periodic financial report
+    // again: which of them Company Facts leaves to this lane is not known without a probe per document.
+    // Version 20: a cover's 12(b) title split across ix:continuation, trailing block text or untagged
+    // continuation rows is read in full. The replay is every filing behind a stored 12(b) row whose title
+    // stops at a split boundary (SplitTitleReplayVersion).
+    public const int CurrentVersion = 20;
+
+    /// <summary>The version the filings behind stored 12(b) rows with a split-truncated title were last re-read at.</summary>
+    public const int SplitTitleReplayVersion = 20;
 
     /// <summary>The version the filings behind stored 12(b) rows naming a right were last re-read at.</summary>
     public const int RightTitleReplayVersion = 18;
 
-    /// <summary>The version every captured periodic financial report was last re-read at for reported precision.</summary>
-    public const int PrecisionReplayVersion = 17;
+    /// <summary>
+    /// The version every captured periodic financial report was last re-read at, for its facts' reported
+    /// precision and for the facts it states at several precisions.
+    /// </summary>
+    public const int PrecisionReplayVersion = 19;
+
+    /// <summary>
+    /// Starts one reading of a document: a company calendar that changed makes it unread, and the
+    /// failures an earlier version counted, or its stop at evidence still missing for one period, do
+    /// not count against this one.
+    /// </summary>
+    public static void BeginAttempt(Document document, string calendarFingerprint)
+    {
+        if (document.XbrlCalendarEvidenceFingerprint != calendarFingerprint)
+        {
+            document.XbrlFactsAttempts = 0;
+            document.XbrlFactsVersion = 0;
+        }
+        document.XbrlCalendarEvidenceFingerprint = calendarFingerprint;
+        if (document.XbrlFactsAttemptVersion < CurrentVersion)
+            document.XbrlFactsAttempts = 0;
+        document.XbrlFactsAttemptVersion = CurrentVersion;
+    }
 
     /// <summary>The version recent Form 8-K / 8-K/A inline envelopes were last re-read at for cover renames.</summary>
     public const int CoverNameReplayVersion = 16;
@@ -308,7 +338,7 @@ public class XbrlFactExtractionService
             // The filer's own concepts are kept, as the inline route keeps them: a report that tags its capex line
             // itself otherwise lost that line in every year it arrived as JSON.
             parsed = new JsonXbrlParser()
-                .Parse(envelope, includeExtensions: true)
+                .Parse(envelope, includeExtensions: true, chooseAmongRoundings: true)
                 .Where(fact =>
                     fact.Taxonomy == "ifrs-full" || IsFilerExtensionNamespace(fact.Namespace)
                 )
@@ -365,7 +395,7 @@ public class XbrlFactExtractionService
         if (!periodicFill)
             await TakeCoveredTotalsPrecision(
                 document,
-                CollapseToNaturalKey(periodicTotals),
+                CollapseToNaturalKey(periodicTotals, unanimousOnly: true),
                 cancellationToken
             );
         var persistable = CollapseToNaturalKey(SelectPersistable(parsed, document, periodicFill));
@@ -837,10 +867,16 @@ public class XbrlFactExtractionService
     /// One row per natural-key slot. Filings routinely render the same fact
     /// more than once (cover page vs statement vs notes); when duplicates
     /// disagree on precision, keep the most precise rendering (highest XBRL
-    /// <c>decimals</c>).
+    /// <c>decimals</c>). A consolidated standard fact whose renderings
+    /// conflict beyond their precision (<see cref="XbrlDuplicateFacts"/>) is
+    /// dropped: it is not a recoverable missing value, and document order
+    /// must never choose it. With <paramref name="unanimousOnly"/> it is dropped when any two values
+    /// differ, for a caller that writes to rows already stored; so are figures restated from two
+    /// currencies, which are no roundings of one amount.
     /// </summary>
     internal static List<PersistableXbrlFact> CollapseToNaturalKey(
-        List<PersistableXbrlFact> candidates
+        List<PersistableXbrlFact> candidates,
+        bool unanimousOnly = false
     ) =>
         candidates
             .GroupBy(c =>
@@ -853,14 +889,14 @@ public class XbrlFactExtractionService
                     c.DimensionsKey
                 )
             )
-            // A conflict in a newly admitted consolidated context is not a
-            // recoverable missing value; never let document order choose it.
-            .Where(g =>
-                g.Key.Taxonomy == FactTaxonomy.Custom
-                || g.Key.DimensionsKey != ""
-                || g.Select(c => c.Fact.Value).Distinct().Take(2).Count() == 1
+            .Select(g =>
+                g.Key.Taxonomy == FactTaxonomy.Custom || g.Key.DimensionsKey != ""
+                    ? g.OrderByDescending(c => c.Fact.Decimals ?? int.MinValue).First()
+                : unanimousOnly || g.Any(c => c.Fact.HasRestatedUnit)
+                    ? XbrlDuplicateFacts.Unanimous(g.ToList(), c => c.Fact)
+                : XbrlDuplicateFacts.MostPreciseConsistent(g.ToList(), c => c.Fact)
             )
-            .Select(g => g.OrderByDescending(c => c.Fact.Decimals ?? int.MinValue).First())
+            .Where(c => c != null)
             .ToList();
 
     /// <summary>
@@ -1163,7 +1199,7 @@ public class XbrlFactExtractionService
         }
 
         // Apply a filed classification only to the explicitly selected native security.
-        var primaryListing = issuer.Presentation?.Listing;
+        var primaryListing = UsEquityDirectory.MainLine(issuer);
         var tickerSymbol = NormalizeTradingSymbol(primaryListing?.Ticker);
         if (tickerSymbol != null && existingBySymbol.TryGetValue(tickerSymbol, out var tickerRow))
         {

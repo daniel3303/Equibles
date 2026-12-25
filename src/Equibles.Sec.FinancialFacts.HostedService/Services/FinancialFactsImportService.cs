@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.Data.Extensions;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
@@ -357,7 +358,9 @@ public class FinancialFactsImportService
         CancellationToken cancellationToken
     )
     {
-        if (stock.Presentation?.Listing is not { MarketCountryCode: "US", Active: true })
+        // A company whose home listing stands in for its silent US line still files here, and its cover
+        // page counts the ordinary share that listing trades.
+        if (UsEquityDirectory.MainLine(stock) is not { MarketCountryCode: "US", Active: true })
             return;
         // The cover-page count is the common's; it never belongs on a listed note, preferred,
         // warrant or right.
@@ -396,8 +399,8 @@ public class FinancialFactsImportService
         EquityIssuerRepository stockRepository =
             scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
         EquityIssuer tracked = await stockRepository
-            .GetCurrentUsDirectoryByIds([stock.Id])
-            .FirstOrDefaultAsync(cancellationToken);
+            .GetCurrentUsListedCompanies()
+            .FirstOrDefaultAsync(company => company.Id == stock.Id, cancellationToken);
         if (
             tracked == null
             || tracked.Presentation.Listing.Security.SharesOutstanding == shares.Value
