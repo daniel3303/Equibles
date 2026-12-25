@@ -14,12 +14,15 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 /// </summary>
 public static class BankRevenueSeries
 {
-    /// <summary>The issuer's bank-sum rows, one a fiscal period, as the fact series shows them.</summary>
+    /// <summary>
+    /// The issuer's bank-sum rows, one a fiscal period, as the fact series shows them: without the quarters as first
+    /// filed, and with them.
+    /// </summary>
     /// <param name="bank">The bank's parts; without both there is no sum and nothing is read.</param>
     /// <param name="concepts">The stored concepts of the caller's lines, those of the revenue alias among them.</param>
     /// <param name="totals">The issuer's proven revenue totals, as the fact series reads them.</param>
-    /// <param name="firstFiled">As <see cref="FourthQuarterProof.Read"/> takes it.</param>
-    public static async Task<List<FinancialFact>> Load(
+    /// <param name="firstFiled">As <see cref="DerivedFourthQuarter.Append"/> takes it; null gives the same rows twice.</param>
+    public static async Task<(List<FinancialFact> Today, List<FinancialFact> WithFirstFiled)> Load(
         StatementFactRepository financialFactRepository,
         BankTopLineFacts.Components bank,
         IReadOnlyCollection<ConceptKey> concepts,
@@ -30,7 +33,7 @@ public static class BankRevenueSeries
     )
     {
         if (!bank.StatesBothParts)
-            return [];
+            return ([], []);
 
         FinancialConceptAliases.TryResolve(BankTopLine.RevenueAlias, out var refs);
         var rankByPair = new Dictionary<(FactTaxonomy, string), int>();
@@ -48,17 +51,21 @@ public static class BankRevenueSeries
             lines.ToDictionary(c => c.Id, c => rankByPair[(c.Taxonomy, c.Tag)]),
             totals
         );
-        return FlowFactRows
-            .PickWithDerivedQuarters(
-                facts,
-                priority,
-                StatementQuarterDerivation.IsNonNegative(BankTopLine.RevenueAlias),
-                totals,
-                revenue,
-                new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
-                firstFiled
-            )
-            .Where(row => row.FinancialConceptId == BankTopLine.ConceptId)
-            .ToList();
+        var today = Rows(null);
+        return (today, firstFiled == null ? today : Rows(firstFiled));
+
+        List<FinancialFact> Rows(FirstFiledReleaseChecks checks) =>
+            FlowFactRows
+                .PickWithDerivedQuarters(
+                    facts,
+                    priority,
+                    StatementQuarterDerivation.IsNonNegative(BankTopLine.RevenueAlias),
+                    totals,
+                    revenue,
+                    new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
+                    checks
+                )
+                .Where(row => row.FinancialConceptId == BankTopLine.ConceptId)
+                .ToList();
     }
 }

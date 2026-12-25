@@ -207,6 +207,10 @@ public static class BankTopLine
         var sum = stating.Restamped(netInterestIncome.FiscalYear, netInterestIncome.FiscalPeriod);
         sum.FinancialConceptId = ConceptId;
         sum.Value = value;
+        sum.Decimals =
+            netInterestIncome.Decimals is { } interest && noninterestIncome.Decimals is { } other
+                ? Math.Min(interest, other)
+                : null;
         if (
             StatementQuarterDerivation.IsDerived(netInterestIncome)
             || StatementQuarterDerivation.IsDerived(noninterestIncome)
