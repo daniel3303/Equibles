@@ -249,6 +249,35 @@ public class HybridChunkSearcherOneDocumentTests
         Assert.Equal(FromTheIndex, Text(results));
     }
 
+    // No old passage holds the words, so only the vectors, which know the new ids, show the replacement.
+    [Fact]
+    public async Task Search_PassagesReplacedBeforeTheVectorsAreRanked_IsLeftToTheIndex()
+    {
+        var searcher = NewSearcher(
+            new DocumentRepository(Passages("dining rooms")),
+            new StubEmbeddingRepository([Guid.NewGuid()])
+        );
+
+        var results = await searcher.Search("steakhouse", 5, documentId: Document);
+
+        Assert.Equal(FromTheIndex, Text(results));
+    }
+
+    [Fact]
+    public async Task Search_ChosenPassagesCannotBeFetched_IsLeftToTheIndex()
+    {
+        var passages = Passages("the steakhouse");
+        var searcher = NewSearcher(
+            new DocumentRepository(read =>
+                read == 0 ? passages : throw new InvalidOperationException("connection lost")
+            )
+        );
+
+        var results = await searcher.Search("steakhouse", 5, documentId: Document);
+
+        Assert.Equal(FromTheIndex, Text(results));
+    }
+
     [Fact]
     public async Task Search_CallerCancels_IsNotAnsweredByTheIndex()
     {
