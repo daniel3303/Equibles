@@ -194,6 +194,17 @@ public class ReleaseFourthQuarterRevenueReaderTests
             .Be(read);
     }
 
+    [Fact]
+    public void ReadRevenue_ASegmentsTableStandsBesideTheStatement_ReadsTheStatement()
+    {
+        var segment = $"Segment Results\n\n{Release("| Net sales | 40,000 | 150,000 |")}";
+
+        ReleaseFourthQuarterReader
+            .ReadRevenue(YearEndReleases.XponentialRevenue + "\n\n" + segment, new(2024, 2, 29))
+            .Quarter.Should()
+            .Be(90_195m);
+    }
+
     /// <summary>Liberty Global furnishes its Belgian subsidiary's release, in euros, beside its own.</summary>
     [Theory]
     [InlineData("USD", false)]

@@ -84,6 +84,8 @@ public static partial class ReleaseFourthQuarterReader
         foreach (
             var statement in Statements(releaseText, releaseFiled)
                 .Where(statement => statement.Rows.Any(IsNetIncome))
+                // A table titled as a segment's stands beside the company's own statement and says nothing about it.
+                .Where(statement => !statement.Titles.Any(OtherBasisPattern().IsMatch))
         )
         {
             var revenues = Revenues(statement);
@@ -189,7 +191,7 @@ public static partial class ReleaseFourthQuarterReader
     private static bool IsInAnotherCurrency(Statement statement, string currency)
     {
         var named = Currencies
-            .Where(one => statement.Headers.Exists(one.Named.IsMatch))
+            .Where(one => statement.Titles.Concat(statement.Headers).Any(one.Named.IsMatch))
             .Select(one => one.Unit)
             .ToList();
         return currency != null && named.Count > 0 && !named.Contains(currency);
