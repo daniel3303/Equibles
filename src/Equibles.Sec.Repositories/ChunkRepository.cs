@@ -29,13 +29,16 @@ public class ChunkRepository : BaseRepository<Chunk>
     // A search in one company leaves out repeated reports, so copies never use up its candidates.
     private readonly bool _eachReportOnce;
 
+    public ChunkRepository(EquiblesFinancialDbContext dbContext)
+        : base(dbContext) { }
+
     public ChunkRepository(
         EquiblesFinancialDbContext dbContext,
-        IOptions<RepeatedReportOptions> repeatedReports = null
+        IOptions<RepeatedReportOptions> repeatedReports
     )
         : base(dbContext)
     {
-        _eachReportOnce = repeatedReports?.Value.ListOnce == true;
+        _eachReportOnce = repeatedReports.Value.ListOnce;
     }
 
     // A lower ranked-prefix ceiling lets an integration test exhaust the candidate budget cheaply.

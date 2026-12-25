@@ -19,13 +19,16 @@ public class EmbeddingRepository : BaseRepository<Embedding>
 
     private readonly bool _eachReportOnce;
 
+    public EmbeddingRepository(EquiblesFinancialDbContext dbContext)
+        : base(dbContext) { }
+
     public EmbeddingRepository(
         EquiblesFinancialDbContext dbContext,
-        IOptions<RepeatedReportOptions> repeatedReports = null
+        IOptions<RepeatedReportOptions> repeatedReports
     )
         : base(dbContext)
     {
-        _eachReportOnce = repeatedReports?.Value.ListOnce == true;
+        _eachReportOnce = repeatedReports.Value.ListOnce;
     }
 
     public async Task<Embedding> GetByChunk(Chunk chunk)
