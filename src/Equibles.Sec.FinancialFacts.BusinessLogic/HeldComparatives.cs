@@ -30,7 +30,8 @@ public sealed record FiledFigure(
 /// measures. A balance dated days after a year end, the opening one under a new accounting standard
 /// or the one on an offering's closing date, would replace the closing balance the same way, and so
 /// would the balance that ends a transition period. Each stays with the period of the filing that
-/// states it. A comparative the filings' labels already put beside the own report's is not held back.
+/// states it. A figure the recovery does not move, because it already had the
+/// label of its year's own report, is never held.
 /// <para>
 /// A comparative under the same tag is held back where it does what no ordinary restatement does:
 /// it moves the figure readers show for the year tenfold, across zero or to or from zero; it repeats
@@ -79,6 +80,7 @@ public static class HeldComparatives
     )
     {
         var held = new Dictionary<int, (int, SecFiscalPeriod)>();
+        var before = figures.Distinct().ToDictionary(figure => figure, LabelBefore);
         var filings = figures
             .Where(figure => figure.End <= figure.Filed)
             .GroupBy(figure => figure.Accession)
@@ -86,14 +88,40 @@ public static class HeldComparatives
             .Where(filing => filing.Period != null)
             .ToDictionary(filing => filing.Accession, filing => filing.Period.Value);
         var ownReports = figures
-            .Where(figure => figure.IsAnnualReport && IsYear(figure) && figure.End <= figure.Filed)
+            .Where(figure => figure.IsAnnualReport && figure.End <= figure.Filed)
             .GroupBy(figure => (figure.Filed, figure.Accession))
             .Select(report =>
-                (report.Key.Filed, report.Key.Accession, End: report.Max(figure => figure.End))
+                (
+                    report.Key.Filed,
+                    report.Key.Accession,
+                    // A company's first report can cover less than a year, or state balances alone.
+                    End: report
+                        .Where(IsYear)
+                        .DefaultIfEmpty(report.MaxBy(f => (!IsBalance(f), f.End)))
+                        .Max(f => f.End)
+                )
             )
             .GroupBy(report => report.End)
             .ToDictionary(year => year.Key, year => year.Min());
         var own = ownReports.Values.Select(report => report.Accession).ToHashSet();
+        // The label the closing balance of each own report had, which a short first period may not share.
+        var yearBefore = figures
+            .Where(figure => own.Contains(figure.Accession) && figure.End <= figure.Filed)
+            .GroupBy(figure => figure.Accession)
+            .Select(report =>
+                report.MaxBy(figure =>
+                    (
+                        figure.FilingPeriod == SecFiscalPeriod.FullYear,
+                        !IsBalance(figure),
+                        figure.End
+                    )
+                )
+            )
+            .ToDictionary(
+                figure => figure.Accession,
+                figure =>
+                    calendar.ResolveFromFilings(figure.End, figure.End) ?? LabelOfFiling(figure)
+            );
         var statedByReport = figures
             .Where(figure => own.Contains(figure.Accession))
             .SelectMany(figure => LinesOf(figure).Select(line => (Line: line, Figure: figure)))
@@ -121,15 +149,24 @@ public static class HeldComparatives
         {
             var figure = figures[index];
             if (
-                (
+                !HadItsOwnYear(figure)
+                && (
                     IsBalance(figure)
                         ? IsOffTheYearEnd(figure) || IsRetagged(figure) || IsSuspect(figure)
                         : IsYear(figure) && (IsRetagged(figure) || IsSuspect(figure))
-                ) && LabelOf(figure) is { } label
+                )
+                && LabelOf(figure) is { } label
             )
                 held[index] = label;
         }
         return held;
+
+        // Judged by the own report's label, not the year number: SEC names some years for their start.
+        bool HadItsOwnYear(FiledFigure figure) =>
+            OwnReport(figure) is { } report && before[figure] == yearBefore[report.Accession];
+
+        (int, SecFiscalPeriod)? LabelBefore(FiledFigure figure) =>
+            calendar.ResolveFromFilings(figure.Start, figure.End) ?? LabelOfFiling(figure);
 
         // An annual report is the year it ends, a short or transition period included. Where the
         // calendar has no such year, the filing's own label stands.
@@ -146,9 +183,7 @@ public static class HeldComparatives
                 )
                     return label;
             }
-            return figure is { FilingYear: { } filingYear, FilingPeriod: { } filingPeriod }
-                ? (filingYear, filingPeriod)
-                : null;
+            return LabelOfFiling(figure);
         }
 
         // Only a calendar with eras leaves a balance unplaced.
@@ -178,9 +213,9 @@ public static class HeldComparatives
                 && (IsSuspectMove(shown.Value, figure.Value) || RepeatsAnotherPeriod(figure, shown))
             || IsOnRestatedShares(figure);
 
-        // The figure readers show for the year before this comparative joins it: the year's own report,
-        // or the latest filing SEC labels like it, an amendment above all. None for the figure of such
-        // a filing itself, or where the own report does not state the concept.
+        // The figure readers show for the year before this comparative joins it: that of the latest
+        // filing already labelled like the year's own report, which is the report itself or an
+        // amendment, and a periodic report before the 8-K that recasts it.
         FiledFigure Shown(FiledFigure figure)
         {
             if (
@@ -189,19 +224,14 @@ public static class HeldComparatives
                 || figure.Filed <= report.Filed
             )
                 return null;
-            var stated = byConcept[(figure.Taxonomy, figure.Tag, figure.Unit)]
+            return byConcept[(figure.Taxonomy, figure.Tag, figure.Unit)]
                 .Where(f =>
-                    IsBalance(f) == IsBalance(figure)
+                    before[f] == yearBefore[report.Accession]
+                    && IsBalance(f) == IsBalance(figure)
                     && IsNear(f.End, figure.End)
                     && IsNear(f.Start, figure.Start)
                 )
-                .ToList();
-            var own = stated.Find(f => f.Accession == report.Accession);
-            return own == null || IsLabelledAlike(own, figure)
-                ? null
-                : stated
-                    .Where(f => IsLabelledAlike(own, f))
-                    .MaxBy(f => (f.End, f.Filed, f.Accession));
+                .MaxBy(f => (f.End, f.IsAnnualReport, f.Filed, f.Accession));
         }
 
         bool RepeatsAnotherPeriod(FiledFigure figure, FiledFigure shown) =>
@@ -241,7 +271,7 @@ public static class HeldComparatives
                 .ToList();
             return stated.Count > 0
                 && !stated.Exists(f => (f.Taxonomy, f.Tag) == (figure.Taxonomy, figure.Tag))
-                && !stated.Exists(f => IsLabelledAlike(f, figure));
+                && !stated.Exists(f => before[f] == before[figure]);
         }
     }
 
@@ -261,8 +291,8 @@ public static class HeldComparatives
 
     private static int Days(FiledFigure figure) => figure.End.DayNumber - figure.Start.DayNumber;
 
-    private static bool IsLabelledAlike(FiledFigure left, FiledFigure right) =>
-        (left.FilingYear, left.FilingPeriod) == (right.FilingYear, right.FilingPeriod);
+    private static (int, SecFiscalPeriod)? LabelOfFiling(FiledFigure figure) =>
+        figure is { FilingYear: { } year, FilingPeriod: { } period } ? (year, period) : null;
 
     private static bool IsSuspectMove(decimal shown, decimal later)
     {

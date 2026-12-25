@@ -152,7 +152,21 @@ public sealed class HistoricalFiscalCalendar(
             )
         );
 
-    public (int Year, SecFiscalPeriod Period)? Resolve(DateOnly start, DateOnly end)
+    public (int Year, SecFiscalPeriod Period)? Resolve(DateOnly start, DateOnly end) =>
+        Resolve(start, end, filingsOnly: false);
+
+    /// <summary>
+    /// The label the stored filings alone give a period, as before any year end is recorded or read
+    /// from the annual reports.
+    /// </summary>
+    public (int Year, SecFiscalPeriod Period)? ResolveFromFilings(DateOnly start, DateOnly end) =>
+        Resolve(start, end, filingsOnly: true);
+
+    private (int Year, SecFiscalPeriod Period)? Resolve(
+        DateOnly start,
+        DateOnly end,
+        bool filingsOnly
+    )
     {
         var annualEnds = annualPeriods
             .Where(period => start >= period.Start && end <= period.End)
@@ -175,7 +189,7 @@ public sealed class HistoricalFiscalCalendar(
             .Select(observation => (observation.Month, observation.Day))
             .Distinct()
             .ToArray();
-        if (sourceCalendars.Length > 1)
+        if (sourceCalendars.Length > 1 || (filingsOnly && sourceCalendars.Length == 0))
             return null;
         if (
             sourceCalendars.Length == 0

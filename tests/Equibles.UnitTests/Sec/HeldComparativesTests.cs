@@ -486,6 +486,123 @@ public class HeldComparativesTests
             );
     }
 
+    // Accelerate Diagnostics' 10-K for 2023 follows a one-for-ten reverse split. The stored filings
+    // already place its 2022 figures in 2022, where readers show them today, so nothing moves.
+    [Fact]
+    public void Find_ComparativeTheStoredFilingsAlreadyPlace_IsNotHeldBack()
+    {
+        const string own = "0001628280-23-010221";
+        const string later = "0001628280-24-013670";
+        const string shares = "WeightedAverageNumberOfDilutedSharesOutstanding";
+        FiledFigure[] figures =
+        [
+            Year(own, "2023-03-31", shares, 2022, 82_161_000m, 2022, "shares"),
+            Year(own, "2023-03-31", "EarningsPerShareDiluted", 2022, -0.76m, 2022, "USD/shares"),
+            Year(later, "2024-03-29", shares, 2022, 8_216_000m, 2023, "shares"),
+            Year(later, "2024-03-29", "EarningsPerShareDiluted", 2022, -7.61m, 2023, "USD/shares"),
+            Year(later, "2024-03-29", "EarningsPerShareDiluted", 2023, -4.94m, 2023, "USD/shares"),
+        ];
+        var stored = new HistoricalFiscalCalendar(
+            [(Day("2022-01-01"), Day("2022-12-31")), (Day("2023-01-01"), Day("2023-12-31"))],
+            [],
+            12,
+            31
+        );
+
+        HeldComparatives.Find(figures, stored).Should().BeEmpty();
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Keys.Should().Equal(2, 3);
+    }
+
+    // Nova Vision's first 10-K for 2022 is on file without the figure; its amendment states 0.85 a
+    // share, which readers show, and the next 10-K a loss of 0.85.
+    [Fact]
+    public void Find_OnlyTheAmendmentStatesTheFigure_IsJudgedAgainstTheAmendment()
+    {
+        const string later = "0001493152-24-008629";
+        const string eps = "EarningsPerShareDiluted";
+        FiledFigure[] figures =
+        [
+            Year("0001493152-23-010110", "2023-03-31", "NetIncomeLoss", 2022, -75_807m, 2022),
+            Year("0001493152-23-026953", "2023-08-07", eps, 2022, 0.85m, 2022, "USD/shares"),
+            Year(later, "2024-03-04", eps, 2022, -0.85m, 2023, "USD/shares"),
+            Year(later, "2024-03-04", "NetIncomeLoss", 2023, 146_881m, 2023),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().Equal(Held(2, 2023));
+    }
+
+    // PDC Energy recast 2012 in an 8-K, whose figure SEC labels with the year. Readers keep the annual
+    // report's loss, so a later 10-K that turns it into a profit is judged against that.
+    [Fact]
+    public void Find_AnEightKRecastTheYearFirst_IsJudgedAgainstTheAnnualReport()
+    {
+        const string later = "0000077877-14-000013";
+        const string income = "OperatingIncomeLoss";
+        FiledFigure[] figures =
+        [
+            Year("0000077877-13-000017", "2013-02-27", income, 2012, -162_059_000m, 2012),
+            Year("0000077877-13-000095", "2013-06-28", income, 2012, 37_166_000m, 2012) with
+            {
+                IsAnnualReport = false,
+            },
+            Year(later, "2014-02-21", income, 2012, 37_166_000m, 2013),
+            Year(later, "2014-02-21", income, 2013, 10_159_000m, 2013),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().Equal(Held(2, 2013));
+    }
+
+    // Rover Group's first 10-K is that of the blank-check company it merged with, formed in 2020, so it
+    // covers no full year. The next one states the operating company's deficit for the same day.
+    [Theory]
+    [InlineData(SecFiscalPeriod.FullYear)]
+    [InlineData(SecFiscalPeriod.Q4)]
+    public void Find_FirstReportCoversLessThanAYear_ItsBalancesAreTheYearsOwn(
+        SecFiscalPeriod shortPeriod
+    )
+    {
+        const string equity = "StockholdersEquity";
+        const string own = "0001213900-21-010315";
+        const string later = "0001826018-22-000034";
+        FiledFigure[] figures =
+        [
+            Figure(
+                own,
+                "2021-02-18",
+                "NetIncomeLoss",
+                "2020-09-18",
+                "2020-12-31",
+                2020,
+                shortPeriod
+            ) with
+            {
+                IsAnnualReport = true,
+            },
+            Balance(own, "2021-02-18", equity, 2020, 5_000_002m, 2020),
+            Year(later, "2022-03-21", "NetIncomeLoss", 2021, -64_049_000m, 2021),
+            Balance(later, "2022-03-21", equity, 2020, -202_112_000m, 2021),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().Equal(Held(3, 2021));
+    }
+
+    // Aralez's first 10-K, for the shell that became the merged company, states an equity of zero for 2015
+    // and no flow at all. The later loss is made up.
+    [Fact]
+    public void Find_FirstReportStatesBalancesAlone_ItsBalancesAreTheYearsOwn()
+    {
+        const string equity = "StockholdersEquity";
+        const string later = "0001558370-17-001659";
+        FiledFigure[] figures =
+        [
+            Balance("0001140361-16-057746", "2016-03-15", equity, 2015, 0m, 2015),
+            Balance(later, "2017-03-13", equity, 2015, 14_783_000m, 2016),
+            Year(later, "2017-03-13", "NetIncomeLoss", 2016, -103_000_000m, 2016),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().Equal(Held(1, 2016));
+    }
+
     // Without a share count on both sides nothing says the basis moved, so the figure is a restatement.
     [Fact]
     public void Find_PerShareFigureWithoutAShareCount_IsNotHeldBack()
