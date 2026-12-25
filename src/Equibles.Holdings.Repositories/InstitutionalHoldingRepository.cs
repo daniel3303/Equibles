@@ -2263,6 +2263,23 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         )
             .GroupBy(split => split.EquityIssuerId)
             .ToDictionary(group => group.Key, group => (IReadOnlyList<StockSplit>)group.ToList());
+        // A symbol the issuer gave to another security keeps the carried positions of both, and a
+        // split moves only its own security's: those are read again with their CUSIPs.
+        var reused = await ReusedListingSymbols.Load(
+            DbContext,
+            splitsByStock
+                .Where(issuer =>
+                    issuer.Value.Any(split =>
+                        split.EffectiveDate > previous && split.EffectiveDate <= current
+                    )
+                )
+                .Select(issuer => issuer.Key)
+                .ToHashSet(),
+            cancellationToken
+        );
+        var carriedUnderReused = (
+            await LoadCarriedUnderReusedSymbols(current, previous, reused, cancellationToken)
+        ).ToLookup(row => (row.EquityIssuerId, row.PriceSeriesTicker));
         // Each source quarter's shares restated onto the current basis, the total and its
         // unmatched part alike.
         var currentLookup = currentRows
@@ -2276,20 +2293,63 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 group => (group.Key.EquityIssuerId, group.Key.PriceSeriesTicker),
                 group =>
                 {
-                    long Restate(long shares, DateOnly sourceReportDate) =>
-                        RestateShareCountBetween(
-                            shares,
-                            sourceReportDate,
-                            current,
-                            group.Key.PrimaryTicker,
-                            group.Key.PriceSeriesTicker,
-                            splitsByStock.GetValueOrDefault(group.Key.EquityIssuerId) ?? []
-                        );
+                    var (issuerId, ticker) = (
+                        group.Key.EquityIssuerId,
+                        group.Key.PriceSeriesTicker
+                    );
+                    var parts = reused.Contains(issuerId, ticker)
+                        ? group
+                            .Where(row => row.SourceReportDate == current)
+                            .Select(row => new CountedShares(
+                                current,
+                                null,
+                                row.Shares,
+                                row.UnmatchedShares
+                            ))
+                            .Concat(
+                                carriedUnderReused[(issuerId, ticker)]
+                                    .GroupBy(row =>
+                                        reused.SecurityOf(issuerId, ticker, row.Cusip, previous)
+                                    )
+                                    .Select(security => new CountedShares(
+                                        previous,
+                                        security.Key,
+                                        security.Sum(row => row.Shares),
+                                        security.Sum(row => row.UnmatchedShares)
+                                    ))
+                            )
+                        : group.Select(row => new CountedShares(
+                            row.SourceReportDate,
+                            null,
+                            row.Shares,
+                            row.UnmatchedShares
+                        ));
+                    var restated = parts
+                        .Select(part =>
+                        {
+                            var scoped = reused.ShareCountSplits(
+                                splitsByStock.GetValueOrDefault(issuerId) ?? [],
+                                issuerId,
+                                group.Key.PrimaryTicker,
+                                ticker,
+                                part.SecurityId
+                            );
+                            long Restate(long shares) =>
+                                RestateShareCountBetween(
+                                    shares,
+                                    part.SourceReportDate,
+                                    current,
+                                    scoped
+                                );
+                            return (
+                                Shares: Restate(part.Shares),
+                                Unmatched: Restate(part.UnmatchedShares)
+                            );
+                        })
+                        .ToList();
                     return (
-                        Shares: group.Sum(row => Restate(row.Shares, row.SourceReportDate)),
-                        Unmatched: group.Sum(row =>
-                            Restate(row.UnmatchedShares, row.SourceReportDate)
-                        )
+                        Shares: restated.Sum(part => part.Shares),
+                        Unmatched: restated.Sum(part => part.Unmatched)
                     );
                 }
             );
@@ -2312,19 +2372,87 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             .ToList();
     }
 
-    private static long RestateShareCountBetween(
+    // The rows GetLiveListingShareActivity carries under a symbol more than one security has held,
+    // by filed CUSIP, which tells the securities apart.
+    private async Task<List<CarriedCusipShares>> LoadCarriedUnderReusedSymbols(
+        DateOnly current,
+        DateOnly previous,
+        ReusedListingSymbols reused,
+        CancellationToken cancellationToken
+    )
+    {
+        if (reused.Symbols.Count == 0)
+            return [];
+
+        var issuerIds = reused.Symbols.Select(symbol => symbol.EquityIssuerId).Distinct().ToList();
+        var tickers = reused.Symbols.Select(symbol => symbol.Ticker).Distinct().ToList();
+        var movedPredecessors = DbContext
+            .ComparableSuccessionsAcross(current, previous)
+            .Select(succession => succession.PredecessorHolderId);
+        return await GetCombinedQuarter(current, previous)
+            .Where(holding =>
+                holding.ReportDate == previous && issuerIds.Contains(holding.EquityIssuerId)
+            )
+            .AsActivityLegs()
+            .Join(
+                DbContext.Set<EquityIssuer>(),
+                holding => holding.EquityIssuerId,
+                stock => stock.Id,
+                (holding, stock) =>
+                    new
+                    {
+                        Holding = holding,
+                        Ticker = holding.ListedTicker ?? UsEquityDirectory.MainLine(stock).Ticker,
+                    }
+            )
+            .Where(row => tickers.Contains(row.Ticker))
+            .GroupBy(row => new
+            {
+                row.Holding.EquityIssuerId,
+                row.Ticker,
+                row.Holding.Cusip,
+            })
+            .Select(group => new CarriedCusipShares(
+                group.Key.EquityIssuerId,
+                group.Key.Ticker,
+                group.Key.Cusip,
+                group.Sum(row => row.Holding.Shares),
+                group.Sum(row =>
+                    movedPredecessors.Contains(row.Holding.InstitutionalHolderId)
+                        ? row.Holding.Shares
+                        : 0L
+                )
+            ))
+            .ToListAsync(cancellationToken);
+    }
+
+    // Shares of one split history: the security is named only where the symbol does not name it.
+    private readonly record struct CountedShares(
+        DateOnly SourceReportDate,
+        Guid? SecurityId,
+        long Shares,
+        long UnmatchedShares
+    );
+
+    private record CarriedCusipShares(
+        Guid EquityIssuerId,
+        string PriceSeriesTicker,
+        string Cusip,
+        long Shares,
+        long UnmatchedShares
+    );
+
+    // Splits already scoped to the counted security (ReusedListingSymbols.ShareCountSplits).
+    internal static long RestateShareCountBetween(
         long shares,
         DateOnly sourceReportDate,
         DateOnly targetReportDate,
-        string primaryTicker,
-        string priceSeriesTicker,
-        IReadOnlyList<StockSplit> splits
+        IReadOnlyList<StockSplit> scoped
     )
     {
-        if (sourceReportDate >= targetReportDate || splits.Count == 0)
+        if (sourceReportDate >= targetReportDate || scoped.Count == 0)
             return shares;
 
-        var scoped = ShareCountSplitScope.ForListedSeries(splits, primaryTicker, priceSeriesTicker);
         var sourceFactor = SplitAdjustment.ShareCountFactor(sourceReportDate, scoped);
         var targetFactor = SplitAdjustment.ShareCountFactor(targetReportDate, scoped);
         return targetFactor == 0m

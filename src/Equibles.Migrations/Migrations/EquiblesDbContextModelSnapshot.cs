@@ -3757,6 +3757,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<int>("PositionCount")
                         .HasColumnType("integer");
 
+                    b.Property<DateTime?>("RankedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<int>("StockCount")
                         .HasColumnType("integer");
 
@@ -6228,6 +6231,81 @@ namespace Equibles.Migrations.Migrations
                     b.HasIndex("ReportDate", "IsCombined");
 
                     b.ToTable("StockQuarterlyListingActivity");
+                });
+
+            modelBuilder.Entity("Equibles.Holdings.Data.Models.StockQuarterlyRankingActivity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("ComputedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("CurrentFilerCount")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("CurrentShares")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("CurrentValue")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("EquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("EquityListingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IsCombined")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("NewFilerCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("PreviousFilerCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly?>("PreviousReportDate")
+                        .HasColumnType("date");
+
+                    b.Property<long>("PreviousShares")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("PreviousValue")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ProductTicker")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateOnly>("ReportDate")
+                        .HasColumnType("date");
+
+                    b.Property<int>("SoldOutFilerCount")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("UnmatchedCurrentShares")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("UnmatchedCurrentValue")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("UnmatchedPreviousShares")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("UnmatchedPreviousValue")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ReportDate", "IsCombined");
+
+                    b.HasIndex("EquityIssuerId", "ReportDate", "IsCombined", "EquityListingId")
+                        .IsUnique();
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("EquityIssuerId", "ReportDate", "IsCombined", "EquityListingId"), false);
+
+                    b.ToTable("StockQuarterlyRankingActivity");
                 });
 
             modelBuilder.Entity("Equibles.Holdings.Data.Models.UnmappedCusip", b =>
