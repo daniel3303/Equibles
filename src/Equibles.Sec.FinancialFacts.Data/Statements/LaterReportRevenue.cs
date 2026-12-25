@@ -106,6 +106,33 @@ public static class LaterReportRevenue
         }
     }
 
+    /// <summary>
+    /// <paramref name="rows"/> with the worked-out fourth quarter of each year in
+    /// <paramref name="restated"/> marked <see cref="FinancialFact.AsFirstFiled"/>, where the year's own
+    /// report and the quarters of that day prove it (<see cref="FourthQuarterProof.IsAsFirstFiled"/>): it was
+    /// worked out before the year was replaced. <paramref name="stated"/> is the alias's facts, every fiscal
+    /// stamp included.
+    /// </summary>
+    public static List<FinancialFact> MarkFirstFiledQuarters(
+        IEnumerable<FinancialFact> rows,
+        IReadOnlyCollection<FinancialFact> restated,
+        IReadOnlyCollection<FinancialFact> stated
+    ) =>
+        [
+            .. rows.Select(row =>
+                row is { FiscalPeriod: SecFiscalPeriod.Q4, WorkedOutFrom: not null }
+                && !row.AsFirstFiled
+                && restated.Any(year =>
+                    year.PeriodEnd == row.PeriodEnd
+                    && year.PeriodStart <= row.PeriodStart
+                    && year.Unit == row.Unit
+                )
+                && FourthQuarterProof.IsAsFirstFiled(row, stated)
+                    ? row.MarkedAsFirstFiled()
+                    : row
+            ),
+        ];
+
     // The filing's first income statement; a filer without a separate one presents its revenue at the
     // top of the statement of comprehensive income.
     private static (ReportedStatementPayload Statement, ReportedStatementRow Row) HeadlineOf(

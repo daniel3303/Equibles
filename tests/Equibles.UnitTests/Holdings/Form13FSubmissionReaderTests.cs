@@ -119,4 +119,26 @@ public class Form13FSubmissionReaderTests
 
         await read.Should().ThrowAsync<InvalidDataException>();
     }
+
+    [Fact]
+    public void Create_StatedFilingDatePresent_OverridesSweepFilingDate()
+    {
+        var submission = Form13FSubmissionReader.Create(
+            new Equibles.Holdings.HostedService.Models.SubmissionRow
+            {
+                AccessionNumber = "0001582681-26-000008",
+                Cik = "0001582681",
+                FormType = "13F-HR",
+                PeriodOfReport = "2026-06-30",
+                FilingDate = "2026-08-25",
+                StatedFilingDate = "2026-08-03",
+            },
+            amendmentType: null,
+            dataSetFileName: null
+        );
+
+        submission.Should().NotBeNull();
+        submission.FilingDate.Should().Be(new DateOnly(2026, 8, 3));
+        submission.IsAmendment.Should().BeFalse();
+    }
 }

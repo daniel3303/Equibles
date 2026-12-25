@@ -7,10 +7,10 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
 using Equibles.Worker;
+using Equibles.Worker.Steps;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
-using Npgsql;
 
 namespace Equibles.Holdings.HostedService;
 
@@ -121,136 +121,210 @@ public class HoldingsScraperWorker : BaseScraperWorker
     protected override async Task DoWork(CancellationToken stoppingToken)
     {
         CoverageAuditDueAt = null;
-        await ApplyPendingCusipRescan(stoppingToken);
-
-        // Before label convergence and the walk, so both find a fund's positions under the
-        // issuer that lists it today.
-        await TransferListedCusips(stoppingToken);
-
-        // After the transfer: a number of another issuer's fund moves there with its positions,
-        // and only what belongs to no tracked issuer is withdrawn.
-        await WithdrawReusedSymbolClaims(stoppingToken);
-
-        // Before the walk, so a replay finds each stored position under its current label.
-        await ConvergeHoldingLabels(stoppingToken);
-
-        // A profile or link rule change must not wait for the walk, which a parser replay
-        // stretches to days; the stored records are enough to rebuild a set derived by an older
-        // rule. Profiles first, since the links read them.
-        await RefreshStaleHolderProfiles(stoppingToken);
-        await RefreshStaleHolderLinks(stoppingToken);
-
         var startDate = _workerOptions.MinSyncDate ?? new DateTime(2020, 1, 1);
-        var minReportDate = DateOnly.FromDateTime(startDate);
-        var fileNames = HoldingsDataSetClient.GetDataSetFileNames(startDate);
+        var round = await RunSteps(
+            BuildSteps(
+                HoldingsDataSetClient.GetDataSetFileNames(startDate),
+                DateOnly.FromDateTime(startDate)
+            ),
+            stoppingToken
+        );
 
+        // The process that ran the audit held its due time in memory.
+        if (
+            round.End != WorkerStepRoundEnd.TakenOver
+            && !round.Ran.Contains(HoldingsStepNames.CoverageAudit)
+        )
+            CoverageAuditDueAt = await ReadCoverageAuditDueAt(stoppingToken);
+    }
+
+    // The declared order is the order of every round. Requires names only a step whose finished
+    // output is read; a pass over whatever is stored row by row needs the order alone.
+    internal IReadOnlyList<WorkerStep> BuildSteps(List<string> fileNames, DateOnly minReportDate) =>
+        [
+            new(HoldingsStepNames.CusipRescanMarker, ApplyPendingCusipRescan),
+            // Before label convergence and the walk, so both find a fund's positions under the
+            // issuer that lists it today. Neither requires it: without it they still work under
+            // the earlier issuer.
+            new(HoldingsStepNames.ListedCusipTransfer, TransferListedCusips),
+            // After the transfer: a number of another issuer's fund moves there with its positions,
+            // and only what belongs to no tracked issuer is withdrawn. It reads each number's owner
+            // again under the locks, so it leaves alone what a transfer that gave up did not move.
+            new(HoldingsStepNames.ReusedSymbolClaims, WithdrawReusedSymbolClaims),
+            // Before the walk, so a replay finds each stored position under its current label.
+            new(HoldingsStepNames.LabelConvergence, ConvergeHoldingLabels),
+            // A profile or link rule change must not wait for the walk, which a parser replay
+            // stretches to days; the stored records are enough to rebuild a set derived by an older
+            // rule. Profiles first, since the links read them.
+            new(HoldingsStepNames.StaleHolderProfiles, RefreshStaleHolderProfiles),
+            new(HoldingsStepNames.StaleHolderLinks, RefreshStaleHolderLinks)
+            {
+                Requires = [HoldingsStepNames.StaleHolderProfiles],
+            },
+            new(
+                HoldingsStepNames.DataSets,
+                (run, token) => WalkDataSets(run, fileNames, minReportDate, token)
+            )
+            {
+                Requires = [HoldingsStepNames.CusipRescanMarker],
+            },
+            // Scans the retained archives only after the bulk walk; recovery replays each affected
+            // manager's full later filing tail so amendments keep their ordering.
+            new(HoldingsStepNames.CusipRescan, token => ScanCusipRescans(minReportDate, token))
+            {
+                Requires = [HoldingsStepNames.DataSets],
+            },
+            // Bulk files contain older captures than the live filings already in the store. Their
+            // later tail is reapplied only after the entire oldest-first bulk pass has finished.
+            new(HoldingsStepNames.RealtimeReplay, ApplyPendingRealtimeReplay)
+            {
+                Requires = [HoldingsStepNames.DataSets],
+            },
+            new(HoldingsStepNames.HolderIdentity, BackfillHolderIdentity),
+            new(HoldingsStepNames.HolderFilerProfiles, RefreshHolderFilerProfiles),
+            // Replaces the whole set from the holders, their identity numbers and their SIC codes.
+            new(HoldingsStepNames.HolderProfiles, RefreshHolderProfiles)
+            {
+                Requires =
+                [
+                    HoldingsStepNames.DataSets,
+                    HoldingsStepNames.HolderIdentity,
+                    HoldingsStepNames.HolderFilerProfiles,
+                ],
+            },
+            new(HoldingsStepNames.Form13FNotices, token => SyncForm13FNotices(fileNames, token)),
+            new(HoldingsStepNames.Form13FSubmissions, SyncForm13FSubmissions),
+            // The newest data set the notice sync read bounds the days left to fill.
+            new(HoldingsStepNames.ConfidentialGap, FillConfidentialFilingGap)
+            {
+                Requires = [HoldingsStepNames.Form13FNotices],
+            },
+            // The notices name the managers that report for a filer that stopped, some of them only
+            // by the CRD number the identity backfill stores.
+            new(HoldingsStepNames.HolderSuccessions, RefreshHolderSuccessions)
+            {
+                Requires =
+                [
+                    HoldingsStepNames.DataSets,
+                    HoldingsStepNames.HolderIdentity,
+                    HoldingsStepNames.Form13FNotices,
+                ],
+            },
+            // A parent link must never repeat a succession.
+            new(HoldingsStepNames.HolderLinks, RefreshHolderLinks)
+            {
+                Requires = [HoldingsStepNames.HolderProfiles, HoldingsStepNames.HolderSuccessions],
+            },
+            // Position coverage does not depend on valuation. Check it before maintenance can
+            // spend the round repricing a large backlog.
+            new(HoldingsStepNames.CoverageAudit, token => AuditCoverage(minReportDate, token))
+            {
+                Requires = [HoldingsStepNames.RealtimeReplay],
+            },
+            // Rebase stored positions a filer stated on a straddled split's later basis. Resets
+            // them for repricing, so it runs before the passes that republish pending rows.
+            new(HoldingsStepNames.SplitBasisRepair, RepairSplitBasisHoldings),
+            // Revise mis-published filed values, heal abandoned zero-value rows (publish the filed
+            // figure) and reset implausible derivations for honest repricing. Bounded per round;
+            // self-terminating once the backlog drains.
+            new(HoldingsStepNames.FiledValueRepair, RepairAbandonedValues)
+            {
+                PlaceOutlivesRound = true,
+            },
+            // Recalculate holdings that were imported without a stored price available. It requires
+            // neither repair: a row one of them reset before it gave up would serve $0 until the
+            // next round.
+            new(HoldingsStepNames.ValueRecalculation, RecalculatePendingValues),
+            // Withdraw the derived value from stored positions bigger than their issuer.
+            new(HoldingsStepNames.ImpossiblePositions, RepairImpossiblePositions),
+            // Remove off-quarter 13F rollups left with no holdings.
+            new(HoldingsStepNames.FilingRollupTypes, BackfillFilingRollupTypes),
+        ];
+
+    /// <summary>
+    /// Imports the data sets still missing, oldest first, then tries the failed ones once more. An
+    /// imported data set is marked in its own ledger; the place adds the names asked this round
+    /// without a mark, so a restart does not ask for them again.
+    /// </summary>
+    private async Task WalkDataSets(
+        WorkerStepRun run,
+        List<string> fileNames,
+        DateOnly minReportDate,
+        CancellationToken stoppingToken
+    )
+    {
         await BackfillProcessedDataSets(fileNames, stoppingToken);
 
         Logger.LogInformation(
             "Processing {Count} quarterly data sets from {Start:yyyy-MM-dd}",
             fileNames.Count,
-            startDate
+            minReportDate
         );
 
-        var failedDataSets = new List<string>();
-
-        foreach (var fileName in fileNames)
+        var place = DataSetWalkPlace.Resume(
+            run.Place,
+            await ReadImportMarkers(stoppingToken),
+            Holdings.Data.Models.ProcessedDataSet.CurrentParserVersion
+        );
+        while (true)
         {
             stoppingToken.ThrowIfCancellationRequested();
 
-            if (await IsAlreadyProcessed(fileName))
-            {
-                Logger.LogDebug("Skipping already-processed data set: {FileName}", fileName);
-                continue;
-            }
+            var fileName = await FirstUnprocessed(fileNames.Where(n => !place.Asked.Contains(n)));
+            var isRetry = fileName == null;
+            // A retry whose mark was stored before a stop is not due again.
+            fileName ??= await FirstUnprocessed(place.Failed);
+            if (fileName == null)
+                return;
 
-            if (!await TryProcessDataSet(fileName, minReportDate, stoppingToken))
+            var imported = isRetry
+                ? await RetryFailedDataSet(fileName, minReportDate, stoppingToken)
+                : await TryProcessDataSet(fileName, minReportDate, stoppingToken);
+
+            var markers = await ReadImportMarkers(stoppingToken);
+            if (!place.Markers.IsSubsetOf(markers))
             {
-                failedDataSets.Add(fileName);
+                // Another process applied a CUSIP rescan: every data set is due under the new
+                // mapping, those asked before it included.
+                Logger.LogInformation("Import markers were cleared; the walk starts over");
+                place = DataSetWalkPlace.Resume(null, markers, place.ParserVersion);
+            }
+            else
+            {
+                place.Markers = markers;
+                place.Asked.Add(fileName);
+                if (isRetry)
+                    place.Failed.Remove(fileName);
+                else if (!imported)
+                    place.Failed.Add(fileName);
+            }
+            await run.SavePlace(place.Write());
+            if (!imported)
                 await Task.Delay(FailedDataSetCooldown, stoppingToken);
-            }
         }
+    }
 
-        if (failedDataSets.Count > 0)
-            await RetryFailedDataSets(failedDataSets, minReportDate, stoppingToken);
+    private async Task<string> FirstUnprocessed(IEnumerable<string> fileNames)
+    {
+        foreach (var fileName in fileNames)
+            if (!await IsAlreadyProcessed(fileName))
+                return fileName;
+        return null;
+    }
 
-        // Scan retained source archives only after the bulk walk; recovery replays each
-        // affected manager's full later filing tail so amendments keep their ordering.
-        try
-        {
-            await using var rescanScope = ScopeFactory.CreateAsyncScope();
-            await rescanScope
-                .ServiceProvider.GetRequiredService<HoldingsCusipRescanService>()
-                .Scan(minReportDate, stoppingToken);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            Logger.LogError(
-                exception,
-                "CUSIP source rescan failed; archive progress remains queued"
-            );
-        }
-
-        // Bulk files contain older captures than the live filings already in the store.
-        // Reapply their later tail only after the entire oldest-first bulk pass has finished.
-        await ApplyPendingRealtimeReplay(stoppingToken);
-
-        await BackfillHolderIdentity(stoppingToken);
-        await RefreshHolderFilerProfiles(stoppingToken);
-        // After the filer profiles, so the holder profiles read fresh SIC codes.
-        await RefreshHolderProfiles(stoppingToken);
-
-        await SyncForm13FNotices(fileNames, stoppingToken);
-        await SyncForm13FSubmissions(stoppingToken);
-        // After the notice sync, whose newest read data set bounds the days left to fill.
-        await FillConfidentialFilingGap(stoppingToken);
-        // After the notices, which name the managers that report for a filer that stopped.
-        await RefreshHolderSuccessions(stoppingToken);
-        // After the successions, which a parent link must never repeat.
-        await RefreshHolderLinks(stoppingToken);
-
-        // Position coverage does not depend on valuation. Check it before maintenance can
-        // spend the cycle repricing a large backlog, but let maintenance survive SEC outages.
-        try
-        {
-            await using var auditScope = ScopeFactory.CreateAsyncScope();
-            CoverageAuditDueAt = await auditScope
-                .ServiceProvider.GetRequiredService<HoldingsArchiveCoverageService>()
-                .AuditLatest(minReportDate, stoppingToken);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            Logger.LogError(
-                exception,
-                "Holdings source coverage audit failed; reconciliation remains pending"
-            );
-        }
-
-        // Rebase stored positions a filer stated on a straddled split's later basis. Resets them
-        // for repricing, so it runs before the passes that republish pending rows this cycle.
-        await RepairSplitBasisHoldings(stoppingToken);
-
-        // Revise mis-published filed values, heal abandoned zero-value rows (publish the filed
-        // figure) and reset implausible derivations for honest repricing. Bounded per cycle;
-        // self-terminating once the backlog drains. Runs BEFORE the pending recalculation so a
-        // row a repair phase resets is republished in the same cycle instead of serving $0 for a
-        // full SleepInterval.
-        await RepairAbandonedValues(stoppingToken);
-
-        // Recalculate holdings that were imported without a stored price available
-        await RecalculatePendingValues(stoppingToken);
-
-        // Withdraw the derived value from stored positions bigger than their issuer. Self-
-        // terminating once the back catalogue is clean, so it costs one query per cycle after that.
-        await RepairImpossiblePositions(stoppingToken);
-
-        // Remove off-quarter 13F rollups left with no holdings. Self-terminating like the pass
-        // above.
-        await BackfillFilingRollupTypes(stoppingToken);
+    private async Task<HashSet<Guid>> ReadImportMarkers(CancellationToken cancellationToken)
+    {
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var rows = await scope
+            .ServiceProvider.GetRequiredService<ProcessedDataSetRepository>()
+            .GetAll()
+            .Select(row => new { row.Id, row.FileName })
+            .ToListAsync(cancellationToken);
+        return rows.Where(row =>
+                Holdings13FRealtimeWorker.ParseDataSetEndDate(row.FileName) != null
+            )
+            .Select(row => row.Id)
+            .ToHashSet();
     }
 
     /// <summary>
@@ -403,138 +477,82 @@ public class HoldingsScraperWorker : BaseScraperWorker
 
     private async Task WithdrawReusedSymbolClaims(CancellationToken cancellationToken)
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            await scope
-                .ServiceProvider.GetRequiredService<ReusedSymbolClaimService>()
-                .Reconcile(cancellationToken);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            // Maintenance, not ingestion: the next cycle reads the claims again.
-            Logger.LogWarning(exception, "Reused-symbol claim pass failed");
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<ReusedSymbolClaimService>()
+            .Reconcile(cancellationToken);
     }
 
     private async Task TransferListedCusips(CancellationToken cancellationToken)
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            var transfer = scope.ServiceProvider.GetRequiredService<ListedCusipTransferService>();
-            await transfer.Transfer(cancellationToken);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            // Maintenance, not ingestion: the import still files under the earlier issuer.
-            Logger.LogWarning(exception, "Listed-CUSIP transfer pass failed");
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<ListedCusipTransferService>()
+            .Transfer(cancellationToken);
     }
 
     private async Task ConvergeHoldingLabels(CancellationToken cancellationToken)
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            var convergence =
-                scope.ServiceProvider.GetRequiredService<HoldingLabelConvergenceService>();
-            await convergence.Converge(cancellationToken);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            // Maintenance, not ingestion: the import still runs under the retained labels.
-            Logger.LogWarning(exception, "Holding label convergence pass failed");
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<HoldingLabelConvergenceService>()
+            .Converge(cancellationToken);
     }
 
     private async Task BackfillFilingRollupTypes(CancellationToken cancellationToken)
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            var backfill =
-                scope.ServiceProvider.GetRequiredService<FilingRollupTypeBackfillService>();
-            await backfill.Backfill(cancellationToken);
-        }
-        catch (Exception exception)
-        {
-            // Maintenance, not ingestion: its failure must not fail the import cycle.
-            Logger.LogWarning(exception, "Filing rollup type backfill pass failed");
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<FilingRollupTypeBackfillService>()
+            .Backfill(cancellationToken);
     }
 
-    private async Task RepairSplitBasisHoldings(CancellationToken cancellationToken)
+    private async Task RepairSplitBasisHoldings(
+        WorkerStepRun run,
+        CancellationToken cancellationToken
+    )
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            var repairer =
-                scope.ServiceProvider.GetRequiredService<SplitBasisHoldingRepairService>();
-            await repairer.Repair(cancellationToken);
-        }
-        catch (Exception exception)
-        {
-            // Maintenance, not ingestion — same contract as the impossible-position pass.
-            Logger.LogWarning(exception, "Split-basis repair pass failed");
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<SplitBasisHoldingRepairService>()
+            .Repair(run, cancellationToken);
     }
 
     private async Task RepairImpossiblePositions(CancellationToken cancellationToken)
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            var repairer =
-                scope.ServiceProvider.GetRequiredService<ImpossiblePositionRepairService>();
-            await repairer.Repair(cancellationToken);
-        }
-        catch (Exception exception)
-        {
-            // A repair pass is maintenance, not ingestion: its failure must not fail the cycle
-            // that just imported this quarter's filings.
-            Logger.LogWarning(exception, "Impossible-position repair pass failed");
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<ImpossiblePositionRepairService>()
+            .Repair(cancellationToken);
+    }
+
+    private async Task<bool> RetryFailedDataSet(
+        string fileName,
+        DateOnly minReportDate,
+        CancellationToken stoppingToken
+    )
+    {
+        Logger.LogWarning("Retrying failed data set at end of cycle: {FileName}", fileName);
+        if (await TryProcessDataSet(fileName, minReportDate, stoppingToken))
+            return true;
+        Logger.LogError(
+            "Data set {FileName} permanently failed after all retry attempts in this cycle",
+            fileName
+        );
+        await ErrorReporter.Report(
+            ErrorSource,
+            "Holdings.ProcessDataSet",
+            "Permanently failed after all retry attempts",
+            null,
+            $"file: {fileName}, permanently failed"
+        );
+        return false;
     }
 
     /// <summary>
     /// On first run (empty ProcessedDataSet table), seeds all file names except the latest
     /// so only the most recent period gets downloaded and checked.
     /// </summary>
-    private async Task RetryFailedDataSets(
-        List<string> failedDataSets,
-        DateOnly minReportDate,
-        CancellationToken stoppingToken
-    )
-    {
-        Logger.LogWarning(
-            "Retrying {Count} failed data sets at end of cycle: {FileNames}",
-            failedDataSets.Count,
-            string.Join(", ", failedDataSets)
-        );
-
-        foreach (var fileName in failedDataSets)
-        {
-            stoppingToken.ThrowIfCancellationRequested();
-
-            if (!await TryProcessDataSet(fileName, minReportDate, stoppingToken))
-            {
-                Logger.LogError(
-                    "Data set {FileName} permanently failed after all retry attempts in this cycle",
-                    fileName
-                );
-                await ErrorReporter.Report(
-                    ErrorSource,
-                    "Holdings.ProcessDataSet",
-                    "Permanently failed after all retry attempts",
-                    null,
-                    $"file: {fileName}, permanently failed"
-                );
-                await Task.Delay(FailedDataSetCooldown, stoppingToken);
-            }
-        }
-    }
-
     private async Task BackfillProcessedDataSets(
         List<string> fileNames,
         CancellationToken cancellationToken
@@ -630,49 +648,18 @@ public class HoldingsScraperWorker : BaseScraperWorker
 
     private async Task RecalculatePendingValues(CancellationToken cancellationToken)
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            var recalculator =
-                scope.ServiceProvider.GetRequiredService<HoldingsValueRecalculator>();
-            await recalculator.Recalculate(cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-            when (ex is TimeoutException or NpgsqlException { InnerException: TimeoutException })
-        {
-            // A timed-out scan is a capacity signal, not a fault: the backlog is still there and
-            // the next cycle retries it. Warn — an error here once hid a frozen lane for months.
-            // Only the client-side command timeout gets this treatment; every other database
-            // fault (constraint violation, deadlock, connection loss) is a real error below.
-            Logger.LogWarning(
-                ex,
-                "Recalculating pending holding values timed out; retrying next cycle"
-            );
-        }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "Failed to recalculate pending holding values");
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<HoldingsValueRecalculator>()
+            .Recalculate(cancellationToken);
     }
 
-    private async Task RepairAbandonedValues(CancellationToken cancellationToken)
+    private async Task RepairAbandonedValues(WorkerStepRun run, CancellationToken cancellationToken)
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            var repairer =
-                scope.ServiceProvider.GetRequiredService<HoldingValueFallbackRepairService>();
-            await repairer.Repair(cancellationToken);
-        }
-        catch (Exception exception)
-        {
-            // Maintenance, not ingestion — same contract as the impossible-position pass.
-            Logger.LogWarning(exception, "Value fallback repair pass failed");
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<HoldingValueFallbackRepairService>()
+            .Repair(run, cancellationToken);
     }
 
     private async Task<bool> TryProcessDataSet(
@@ -840,17 +827,10 @@ public class HoldingsScraperWorker : BaseScraperWorker
 
     private async Task BackfillHolderIdentity(CancellationToken cancellationToken)
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            await scope
-                .ServiceProvider.GetRequiredService<HolderIdentityBackfillService>()
-                .Run(HolderIdentityBackfillPerCycle, cancellationToken);
-        }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            Logger.LogError(exception, "Holder identity backfill failed; retrying next cycle");
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<HolderIdentityBackfillService>()
+            .Run(HolderIdentityBackfillPerCycle, cancellationToken);
     }
 
     // Bounded per cycle because each data set is a full archive download.
@@ -861,17 +841,34 @@ public class HoldingsScraperWorker : BaseScraperWorker
         CancellationToken cancellationToken
     )
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            await scope
-                .ServiceProvider.GetRequiredService<Form13FNoticeSyncService>()
-                .SyncMissing(fileNames, Form13FNoticeDataSetsPerCycle, cancellationToken);
-        }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            Logger.LogError(exception, "13F notice sync failed; retrying next cycle");
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<Form13FNoticeSyncService>()
+            .SyncMissing(fileNames, Form13FNoticeDataSetsPerCycle, cancellationToken);
+    }
+
+    private async Task ScanCusipRescans(DateOnly minReportDate, CancellationToken cancellationToken)
+    {
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<HoldingsCusipRescanService>()
+            .Scan(minReportDate, cancellationToken);
+    }
+
+    private async Task AuditCoverage(DateOnly minReportDate, CancellationToken cancellationToken)
+    {
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        CoverageAuditDueAt = await scope
+            .ServiceProvider.GetRequiredService<HoldingsArchiveCoverageService>()
+            .AuditLatest(minReportDate, cancellationToken);
+    }
+
+    private async Task<DateTime?> ReadCoverageAuditDueAt(CancellationToken cancellationToken)
+    {
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        return await scope
+            .ServiceProvider.GetRequiredService<HoldingsArchiveCoverageService>()
+            .CurrentUntil(cancellationToken);
     }
 
     // The whole history is under 60 archives, so three cycles read it.
@@ -880,21 +877,14 @@ public class HoldingsScraperWorker : BaseScraperWorker
 
     private async Task SyncForm13FSubmissions(CancellationToken cancellationToken)
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            await scope
-                .ServiceProvider.GetRequiredService<Form13FSubmissionSyncService>()
-                .SyncMissing(
-                    Form13FSubmissionDataSetsPerCycle,
-                    Form13FSubmissionDataSetPause,
-                    cancellationToken
-                );
-        }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            Logger.LogError(exception, "13F submission sync failed; retrying next cycle");
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<Form13FSubmissionSyncService>()
+            .SyncMissing(
+                Form13FSubmissionDataSetsPerCycle,
+                Form13FSubmissionDataSetPause,
+                cancellationToken
+            );
     }
 
     internal const int ConfidentialFilingsPerCycle = 500;
@@ -908,57 +898,47 @@ public class HoldingsScraperWorker : BaseScraperWorker
     /// </summary>
     internal async Task FillConfidentialFilingGap(CancellationToken cancellationToken)
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            var ingestion = scope.ServiceProvider.GetRequiredService<Realtime13FIngestionService>();
-            await ingestion.RecordClosedConfidentialFilings(
-                ConfidentialFilingsPerCycle,
-                cancellationToken
-            );
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var ingestion = scope.ServiceProvider.GetRequiredService<Realtime13FIngestionService>();
+        await ingestion.RecordClosedConfidentialFilings(
+            ConfidentialFilingsPerCycle,
+            cancellationToken
+        );
 
-            var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-            var readThrough = (
-                await dbContext
-                    .Set<Form13FNoticeDataSet>()
-                    .AsNoTracking()
-                    .Where(dataSet =>
-                        dataSet.ParserVersion >= Form13FNoticeDataSet.CurrentParserVersion
-                    )
-                    .Select(dataSet => dataSet.FileName)
-                    .ToListAsync(cancellationToken)
-            )
-                .Select(Holdings13FRealtimeWorker.ParseDataSetEndDate)
-                .Max();
-            // Until a data set is read there is no lower bound, and the walk would cover all history.
-            if (readThrough == null)
-                return;
-
-            var states = scope.ServiceProvider.GetRequiredService<RealtimeSweepStateRepository>();
-            var state = await states
-                .GetByWorker(ConfidentialGapStateName)
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var readThrough = (
+            await dbContext
+                .Set<Form13FNoticeDataSet>()
                 .AsNoTracking()
-                .SingleOrDefaultAsync(cancellationToken);
-            var today = DateOnly.FromDateTime(DateTime.UtcNow);
-            // The first cycle fixes the walk's newest day: a day held back until EDGAR publishes
-            // its index is then still the walk's to read, not a later cycle's own "today".
-            if (state == null)
-                await states.Rewind(ConfidentialGapStateName, today.AddDays(1), cancellationToken);
-            var day = (state?.SweptThrough ?? today.AddDays(1)).AddDays(-1);
-            for (; day > readThrough; day = day.AddDays(-1))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!await ingestion.RecordConfidentialFilingsOf(day, cancellationToken))
-                    return;
-                await states.Rewind(ConfidentialGapStateName, day, cancellationToken);
-            }
-        }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+                .Where(dataSet =>
+                    dataSet.ParserVersion >= Form13FNoticeDataSet.CurrentParserVersion
+                )
+                .Select(dataSet => dataSet.FileName)
+                .ToListAsync(cancellationToken)
+        )
+            .Select(Holdings13FRealtimeWorker.ParseDataSetEndDate)
+            .Max();
+        // Until a data set is read there is no lower bound, and the walk would cover all history.
+        if (readThrough == null)
+            return;
+
+        var states = scope.ServiceProvider.GetRequiredService<RealtimeSweepStateRepository>();
+        var state = await states
+            .GetByWorker(ConfidentialGapStateName)
+            .AsNoTracking()
+            .SingleOrDefaultAsync(cancellationToken);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        // The first cycle fixes the walk's newest day: a day held back until EDGAR publishes
+        // its index is then still the walk's to read, not a later cycle's own "today".
+        if (state == null)
+            await states.Rewind(ConfidentialGapStateName, today.AddDays(1), cancellationToken);
+        var day = (state?.SweptThrough ?? today.AddDays(1)).AddDays(-1);
+        for (; day > readThrough; day = day.AddDays(-1))
         {
-            Logger.LogError(
-                exception,
-                "Recording earlier confidential-treatment 13F reports failed; retrying next cycle"
-            );
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!await ingestion.RecordConfidentialFilingsOf(day, cancellationToken))
+                return;
+            await states.Rewind(ConfidentialGapStateName, day, cancellationToken);
         }
     }
 
@@ -966,91 +946,49 @@ public class HoldingsScraperWorker : BaseScraperWorker
 
     private async Task RefreshHolderFilerProfiles(CancellationToken cancellationToken)
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            await scope
-                .ServiceProvider.GetRequiredService<HolderFilerProfileRefreshService>()
-                .Run(HolderFilerProfilesPerCycle, cancellationToken);
-        }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            Logger.LogError(exception, "Holder EDGAR profile refresh failed; retrying next cycle");
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<HolderFilerProfileRefreshService>()
+            .Run(HolderFilerProfilesPerCycle, cancellationToken);
     }
 
     private async Task RefreshHolderProfiles(CancellationToken cancellationToken)
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            await scope
-                .ServiceProvider.GetRequiredService<HolderProfileRefreshService>()
-                .Run(DateOnly.FromDateTime(DateTime.UtcNow), cancellationToken);
-        }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            Logger.LogError(exception, "Holder profile refresh failed; retrying next cycle");
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<HolderProfileRefreshService>()
+            .Run(DateOnly.FromDateTime(DateTime.UtcNow), cancellationToken);
     }
 
     private async Task RefreshHolderLinks(CancellationToken cancellationToken)
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            await scope
-                .ServiceProvider.GetRequiredService<HolderLinkRefreshService>()
-                .Run(DateOnly.FromDateTime(DateTime.UtcNow), cancellationToken);
-        }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            Logger.LogError(exception, "Holder link refresh failed; retrying next cycle");
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<HolderLinkRefreshService>()
+            .Run(DateOnly.FromDateTime(DateTime.UtcNow), cancellationToken);
     }
 
     private async Task RefreshStaleHolderProfiles(CancellationToken cancellationToken)
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            await scope
-                .ServiceProvider.GetRequiredService<HolderProfileRefreshService>()
-                .RunIfStale(DateOnly.FromDateTime(DateTime.UtcNow), cancellationToken);
-        }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            Logger.LogError(exception, "Stale holder profile refresh failed; retrying next cycle");
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<HolderProfileRefreshService>()
+            .RunIfStale(DateOnly.FromDateTime(DateTime.UtcNow), cancellationToken);
     }
 
     private async Task RefreshStaleHolderLinks(CancellationToken cancellationToken)
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            await scope
-                .ServiceProvider.GetRequiredService<HolderLinkRefreshService>()
-                .RunIfStale(DateOnly.FromDateTime(DateTime.UtcNow), cancellationToken);
-        }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            Logger.LogError(exception, "Stale holder link refresh failed; retrying next cycle");
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<HolderLinkRefreshService>()
+            .RunIfStale(DateOnly.FromDateTime(DateTime.UtcNow), cancellationToken);
     }
 
     private async Task RefreshHolderSuccessions(CancellationToken cancellationToken)
     {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            await scope
-                .ServiceProvider.GetRequiredService<HolderSuccessionRefreshService>()
-                .Run(DateOnly.FromDateTime(DateTime.UtcNow), cancellationToken);
-        }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            Logger.LogError(exception, "Holder succession refresh failed; retrying next cycle");
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<HolderSuccessionRefreshService>()
+            .Run(DateOnly.FromDateTime(DateTime.UtcNow), cancellationToken);
     }
 }

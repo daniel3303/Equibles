@@ -141,6 +141,9 @@ public class DocumentTableOpeningsTests
             Content = new File(),
         };
         _documents.GetWithContent(document.Id, Arg.Any<CancellationToken>()).Returns(document);
+        _documents
+            .GetWithContentIncludingFirstSeen(document.Id, Arg.Any<CancellationToken>())
+            .Returns(document);
         _files
             .GetContent(document.Content)
             .Returns(Encoding.UTF8.GetBytes(string.Join('\n', lines)));

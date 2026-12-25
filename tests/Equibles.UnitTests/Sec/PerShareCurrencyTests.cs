@@ -102,6 +102,26 @@ public class PerShareCurrencyTests
         PerShareCurrency.HasForeign(facts, currency).Should().BeFalse();
     }
 
+    // A translation stated in two roundings used to be dropped, so counting it now would change the
+    // currency of a figure an earlier read stored.
+    [Fact]
+    public void ReportCurrency_ATranslationChosenAmongRoundings_DoesNotCount()
+    {
+        var translated = new ParsedXbrlFact
+        {
+            Taxonomy = "ifrs-full",
+            Tag = "Revenue",
+            Unit = "USD",
+            Value = 110m,
+            ChosenAmongRoundings = true,
+        };
+
+        PerShareCurrency
+            .ReportCurrency([Fact("Revenue", "EUR", 100m), translated])
+            .Should()
+            .Be("EUR");
+    }
+
     [Fact]
     public void HasForeign_PerShareInTheReportCurrency_IsFalse()
     {

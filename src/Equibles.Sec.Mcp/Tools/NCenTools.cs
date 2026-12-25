@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
@@ -87,7 +88,7 @@ public class NCenTools
                         return $"No registered fund found for '{safeFund}' in the tracked Form NPORT-P/N-CEN datasets. Use SearchFunds to find an exact profile id. Registered management investment companies and ETFs are in scope; vehicles outside those filing regimes may be absent, and fixed-income-only series can be missing from the tracked NPORT-P directory. This is a coverage result, not evidence that the fund does not exist.";
                     issuerId = stock.Id;
                     issuerName = stock.Name;
-                    displayTicker = stock.Presentation.Listing.Ticker;
+                    displayTicker = UsEquityDirectory.MainLine(stock).Ticker;
                 }
 
                 var filings = await _nCenRepository

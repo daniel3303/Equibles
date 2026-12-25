@@ -19,6 +19,10 @@ public static class FinancialFactSourcePriority
         || form == DocumentType.FortyF
         || form == DocumentType.FortyFa;
 
+    /// <summary>An annual report as first filed, not its amendment.</summary>
+    public static bool IsOriginalAnnualReport(DocumentType form) =>
+        form == DocumentType.TenK || form == DocumentType.TwentyF || form == DocumentType.FortyF;
+
     public static bool IsInterimPeriodicForm(DocumentType form) =>
         form == DocumentType.TenQ || form == DocumentType.TenQa;
 

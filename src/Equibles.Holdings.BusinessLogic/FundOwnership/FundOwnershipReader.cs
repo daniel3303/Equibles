@@ -46,7 +46,7 @@ public class FundOwnershipReader
     {
         var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, requestedTicker);
         var exactListing = SecondaryTickerPolicy.RequiresExactListingScope(stock, listedTicker);
-        var primaryTicker = stock.Presentation.Listing.Ticker;
+        var primaryTicker = UsEquityDirectory.MainLine(stock).Ticker;
         var states = await _repository
             .GetQuarterStates()
             .AsNoTracking()
@@ -90,7 +90,7 @@ public class FundOwnershipReader
         var otherListing = exactListing && listingKey != null;
         var sharesOutstanding = otherListing
             ? null
-            : stock.Presentation.Listing.Security?.SharesOutstanding;
+            : UsEquityDirectory.MainLine(stock).Security?.SharesOutstanding;
         var outstanding = sharesOutstanding > 0 ? sharesOutstanding : null;
 
         var quarters = states
@@ -307,7 +307,7 @@ public class FundOwnershipReader
     {
         if (holderIds.Count == 0)
             return [];
-        var primaryTicker = stock.Presentation.Listing.Ticker;
+        var primaryTicker = UsEquityDirectory.MainLine(stock).Ticker;
         var listingKey = string.Equals(
             listedTicker,
             primaryTicker,
@@ -420,7 +420,7 @@ public class FundOwnershipReader
     private static Guid? ListingId(EquityIssuer stock, string listedTicker)
     {
         if (listedTicker == null)
-            return stock.Presentation.EquityListingId;
+            return UsEquityDirectory.MainLine(stock).Id;
         return stock
             .Securities.SelectMany(security => security.Listings)
             .Where(listing =>

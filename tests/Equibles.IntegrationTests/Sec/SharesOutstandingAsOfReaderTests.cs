@@ -71,12 +71,70 @@ public class SharesOutstandingAsOfReaderTests(ParadeDbFixture fixture)
 
         var counts = await new SharesOutstandingAsOfReader(
             new FinancialFactRepository(DbContext),
-            new FinancialConceptRepository(DbContext)
+            new FinancialConceptRepository(DbContext),
+            new StockSplitRepository(DbContext)
         ).Read(AsOf.AddDays(30));
 
         counts[issuer.Id]
             .Should()
             .Be(new SharesOutstandingAsOf(2_520, AsOf, IsClassSum: true, IsForeignForm: false));
+    }
+
+    // Ares and Stifel: the preferred stock and the notes each cover page counts are what its own
+    // report calls them, on another axis or under no class at all.
+    [Fact]
+    public async Task Read_ClassesTheReportProvesAreNotCommon_AreLeftOut()
+    {
+        const string preferred = "ares:SeriesBMandatoryConvertiblePreferredStockMember";
+        const string notes = "sf:SeniorNotes520Due2047Member";
+        var ares = EquityIssuerSeed.Create(Id: Guid.NewGuid(), Ticker: "ARES");
+        var stifel = EquityIssuerSeed.Create(Id: Guid.NewGuid(), Ticker: "SF");
+        var cover = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        var preferredCount = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = "PreferredStockSharesOutstanding",
+        };
+        var debt = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = "DebtInstrumentCarryingAmount",
+        };
+        DbContext.AddRange(ares, stifel, cover, preferredCount, debt);
+        await DbContext.SaveChangesAsync();
+        DbContext.AddRange(
+            CoverCount(ares, cover, 224_138_030m, (ClassAxis, "us-gaap:CommonClassAMember")),
+            CoverCount(ares, cover, 102_689_992m, (ClassAxis, "us-gaap:CommonClassCMember")),
+            CoverCount(ares, cover, 30_000_000m, (ClassAxis, preferred)),
+            CoverCount(ares, preferredCount, 30_000_000m),
+            CoverCount(stifel, cover, 149_236_808m, (ClassAxis, "us-gaap:CommonStockMember")),
+            CoverCount(stifel, cover, 225_000_000m, (ClassAxis, notes)),
+            CoverCount(stifel, debt, 225_000_000m, ("us-gaap:LongtermDebtTypeAxis", notes))
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var counts = await new SharesOutstandingAsOfReader(
+            new FinancialFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            new StockSplitRepository(DbContext)
+        ).Read(AsOf.AddDays(30));
+
+        counts[ares.Id].Shares.Should().Be(326_828_022);
+        counts[stifel.Id].Shares.Should().Be(149_236_808);
+        (
+            await new SharesOutstandingProvider(
+                new FinancialFactRepository(DbContext),
+                new FinancialConceptRepository(DbContext),
+                new StockSplitRepository(DbContext)
+            ).GetCurrentSharesOutstanding(stifel)
+        )
+            .Should()
+            .Be(149_236_808);
     }
 
     [Fact]
@@ -124,6 +182,53 @@ public class SharesOutstandingAsOfReaderTests(ParadeDbFixture fixture)
         (await provider.ReadOwnershipInputsVersion(issuer, CancellationToken.None))
             .Should()
             .NotBe(changedClass);
+    }
+
+    // Reading a filing that states no cover count stores none, yet from then on its balance sheet may give the count.
+    [Fact]
+    public async Task OwnershipShareVersionTracksWhetherTheFilingWasRead()
+    {
+        var issuer = EquityIssuerSeed.Create(Ticker: "ONDS");
+        var sheet = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = "CommonStockSharesOutstanding",
+        };
+        var filing = new Document
+        {
+            EquityIssuerId = issuer.Id,
+            Content = new Equibles.Media.Data.Models.File
+            {
+                Name = "filing",
+                Extension = "txt",
+                ContentType = "text/plain",
+            },
+            DocumentType = DocumentType.TenQ,
+            ReportingDate = new DateOnly(2026, 4, 30),
+            ReportingForDate = AsOf,
+            AccessionNumber = "0001326801-26-000040",
+            XbrlStatus = XbrlCaptureStatus.Captured,
+            XbrlUncompressedSize = 5_000_000,
+            XbrlFactsVersion = XbrlFilingRead.CoverCountVersion - 1,
+        };
+        DbContext.AddRange(issuer, sheet, filing);
+        var count = CoverCount(issuer, sheet, 590_159_870m);
+        count.DocumentId = filing.Id;
+        DbContext.Add(count);
+        await DbContext.SaveChangesAsync();
+        var provider = new SharesOutstandingProvider(
+            new FinancialFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            new StockSplitRepository(DbContext)
+        );
+        var before = await provider.ReadOwnershipInputsVersion(issuer, CancellationToken.None);
+
+        filing.XbrlFactsVersion = XbrlFilingRead.CoverCountVersion;
+        await DbContext.SaveChangesAsync();
+
+        (await provider.ReadOwnershipInputsVersion(issuer, CancellationToken.None))
+            .Should()
+            .NotBe(before);
     }
 
     // JBS's 20-F states its classes in whole shares and its next 10-Q a thousand times over; the weighted

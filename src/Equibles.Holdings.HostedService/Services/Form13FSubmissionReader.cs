@@ -32,6 +32,7 @@ internal static class Form13FSubmissionReader
                     FormType = GetValue(row, "SUBMISSIONTYPE"),
                     PeriodOfReport = GetValue(row, "PERIODOFREPORT"),
                     FilingDate = GetValue(row, "FILING_DATE"),
+                    StatedFilingDate = GetValue(row, "STATED_FILING_DATE"),
                 },
                 amendmentType: null,
                 dataSetFileName
@@ -70,12 +71,15 @@ internal static class Form13FSubmissionReader
     {
         var accession = NormalizeIdentifier(row.AccessionNumber);
         var cik = NormalizeCik(row.Cik);
+        var hasFilingDate =
+            TryParseDateOnly(row.StatedFilingDate?.Trim(), out var filingDate)
+            || TryParseDateOnly(row.FilingDate?.Trim(), out filingDate);
         if (
             row.FormType.ToHoldingsFilingType() != FilingType.Form13F
             || accession == null
             || cik == null
             || !TryParseDateOnly(row.PeriodOfReport?.Trim(), out var reportDate)
-            || !TryParseDateOnly(row.FilingDate?.Trim(), out var filingDate)
+            || !hasFilingDate
         )
             return null;
 

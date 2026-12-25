@@ -7,7 +7,8 @@ namespace Equibles.Holdings.HostedService.Services;
 
 /// <summary>
 /// Stores filed 13F submissions by accession. A row read from an SEC data set replaces what the
-/// import recorded; a row the import records never replaces a stored one.
+/// import recorded, and a replayed import updates an unconfirmed row without overwriting one a
+/// data set already confirmed.
 /// </summary>
 internal static class Form13FSubmissionWriter
 {
@@ -21,29 +22,36 @@ internal static class Form13FSubmissionWriter
     )
     {
         // One lock order for the bulk import, the realtime sweep and the data-set sync.
-        var ordered = submissions.OrderBy(row => row.AccessionNumber, StringComparer.Ordinal);
+        // Collapse duplicate accessions first so ON CONFLICT DO UPDATE never touches a row twice.
+        var ordered = submissions
+            .GroupBy(row => row.AccessionNumber, StringComparer.Ordinal)
+            .Select(group =>
+                group.LastOrDefault(row => row.DataSetFileName != null) ?? group.Last()
+            )
+            .OrderBy(row => row.AccessionNumber, StringComparer.Ordinal);
         foreach (var batch in ordered.Chunk(BatchSize))
         {
-            var upsert = dbContext
+            await dbContext
                 .Set<Form13FSubmission>()
                 .UpsertRange(batch)
-                .On(row => row.AccessionNumber);
-            upsert =
-                batch[0].DataSetFileName == null
-                    ? upsert.NoUpdate()
-                    : upsert.WhenMatched(
-                        (existing, incoming) =>
-                            new Form13FSubmission
-                            {
-                                FilerCik = incoming.FilerCik,
-                                ReportDate = incoming.ReportDate,
-                                FilingDate = incoming.FilingDate,
-                                IsAmendment = incoming.IsAmendment,
-                                AmendmentType = incoming.AmendmentType,
-                                DataSetFileName = incoming.DataSetFileName,
-                            }
-                    );
-            await upsert.RunAsync(cancellationToken);
+                .On(row => row.AccessionNumber)
+                .WhenMatched(
+                    (existing, incoming) =>
+                        new Form13FSubmission
+                        {
+                            FilerCik = incoming.FilerCik,
+                            ReportDate = incoming.ReportDate,
+                            FilingDate = incoming.FilingDate,
+                            IsAmendment = incoming.IsAmendment,
+                            AmendmentType = incoming.AmendmentType,
+                            DataSetFileName = incoming.DataSetFileName,
+                        }
+                )
+                .UpdateIf(
+                    (existing, incoming) =>
+                        incoming.DataSetFileName != null || existing.DataSetFileName == null
+                )
+                .RunAsync(cancellationToken);
         }
     }
 }

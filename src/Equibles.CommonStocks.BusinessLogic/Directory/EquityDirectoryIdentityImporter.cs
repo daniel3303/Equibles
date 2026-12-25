@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
@@ -380,7 +381,17 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                     "The line that replaces a renumbered share's cannot be verified."
                 );
             if (ReferenceEquals(issuer.Presentation.Listing, replaced))
-                issuer.Presentation.Listing = listing;
+                UsEquityDirectory.Present(issuer, listing);
+            if (input.ReplacedOn is { } replacedOn)
+                await EquityListingSuccessionManager.Store(
+                    issuers,
+                    replaced,
+                    listing,
+                    EquityListingSuccessionEvidence.ExchangeNotice,
+                    input.SourceUrl,
+                    replacedOn,
+                    cancellationToken
+                );
         }
         if (!retired && !input.SecondLine)
         {
