@@ -676,6 +676,10 @@ public static class EquityMarketCatalog
             "Atlantic/Reykjavik"
         ) with
         {
+            AwaitsPrices = false,
+            SessionOpen = new(9, 30),
+            SessionClose = new(15, 25),
+            ClosingAuctionEnd = new(15, 30),
             FirdsVenueCodes = ["XICE", "FNIS", "DICE", "MICE"],
             HomeVenueCodes = ["XICE", "FNIS", "DICE", "MICE"],
         },
