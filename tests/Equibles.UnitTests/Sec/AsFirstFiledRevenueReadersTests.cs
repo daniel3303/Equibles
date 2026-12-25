@@ -525,7 +525,10 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             new StockSplitRepository(_db),
             null,
             NullLogger<FinancialFactsTools>.Instance,
-            asFirstFiledRevenueOptIn: optedIn ? new AsFirstFiledRevenueQuarterOptIn() : null
+            asFirstFiledRevenueOptIn: optedIn
+                ? new AsFirstFiledRevenueQuarterOptIn(ShowsUnchecked: true)
+                : null,
+            statedRevenueRepository: new ReleaseStatedRevenueRepository(_db)
         );
 
     private FinancialStatementTools Statements(bool optedIn) =>
@@ -536,7 +539,10 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             new StockSplitRepository(_db),
             null,
             NullLogger<FinancialStatementTools>.Instance,
-            asFirstFiledRevenueOptIn: optedIn ? new AsFirstFiledRevenueQuarterOptIn() : null
+            asFirstFiledRevenueOptIn: optedIn
+                ? new AsFirstFiledRevenueQuarterOptIn(ShowsUnchecked: true)
+                : null,
+            statedRevenueRepository: new ReleaseStatedRevenueRepository(_db)
         );
 
     private EquityIssuer Issuer(string ticker)
@@ -548,6 +554,16 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             Cik: ticker
         );
         _db.Add(issuer);
+        // Looked up, with no release that states the quarter: these tests are about the rule itself.
+        foreach (var year in new[] { 2022, 2023, 2024 })
+            _db.Add(
+                new ReleaseStatedRevenue
+                {
+                    EquityIssuerId = issuer.Id,
+                    PeriodEnd = new DateOnly(year, 12, 31),
+                    TextsFingerprint = "none",
+                }
+            );
         return issuer;
     }
 
