@@ -678,6 +678,110 @@ public class HeldComparativesTests
         HeldComparatives.Find(figures, YearEnd(12, 31)).Should().BeEmpty();
     }
 
+    // Youngevity's 10-K for 2017 states the 2016 loss to common holders in thousands of the thousands: the
+    // same filing's net loss is $398,000 and the year's own report does not state the line.
+    [Theory]
+    [InlineData(-410_000_000, false, true)]
+    [InlineData(-39_800_000, false, true)]
+    [InlineData(-39_799_999, false, false)]
+    [InlineData(-410_000_000, true, false)]
+    public void Find_CommonIncomeAHundredTimesTheFilingsNetIncome_StaysWithItsFiling(
+        int stated,
+        bool ownReportStatesTheTag,
+        bool held
+    )
+    {
+        const string own = "0001654954-17-002776";
+        const string later = "0001654954-18-003416";
+        FiledFigure[] figures =
+        [
+            Year(
+                own,
+                "2017-03-30",
+                ownReportStatesTheTag ? CommonIncome : "Revenues",
+                2016,
+                stated,
+                2016
+            ),
+            Year(own, "2017-03-30", "NetIncomeLoss", 2016, -398_000m, 2016),
+            Year(later, "2018-03-30", "NetIncomeLoss", 2016, -398_000m, 2017),
+            Year(later, "2018-03-30", CommonIncome, 2016, stated, 2017),
+            Year(later, "2018-03-30", "NetIncomeLoss", 2017, -12_677_000m, 2017),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().Equal(held ? Held(3, 2017) : []);
+    }
+
+    // Tingo's 10-K for 2018 states 2017's share count as its earnings per share. A thousand dollars a share or
+    // more is right where the filing's income over its shares says so.
+    [Theory]
+    [InlineData(7_128_655, 7_128_655, false, true)]
+    [InlineData(7_128_655, 7_128_655, true, false)]
+    [InlineData(999, 7_128_655, false, false)]
+    [InlineData(-8_157, 1_000, false, false)]
+    public void Find_PerShareFigureAHundredTimesTheFilingsIncomeAShare_StaysWithItsFiling(
+        int stated,
+        int shares,
+        bool ownReportStatesTheTag,
+        bool held
+    )
+    {
+        const string own = "0001213900-18-004398";
+        const string later = "0001213900-19-005352";
+        const string perShare = "EarningsPerShareBasicAndDiluted";
+        FiledFigure[] figures =
+        [
+            Year(own, "2018-04-13", "NetIncomeLoss", 2017, -8_157_000m, 2017),
+            Year(
+                own,
+                "2018-04-13",
+                ownReportStatesTheTag
+                    ? perShare
+                    : "IncomeLossFromContinuingOperationsPerBasicShare",
+                2017,
+                stated,
+                2017,
+                "USD/shares"
+            ),
+            Year(later, "2019-04-01", "NetIncomeLoss", 2017, -8_157_000m, 2018),
+            Year(later, "2019-04-01", BasicShares, 2017, shares, 2018, "shares"),
+            Year(later, "2019-04-01", perShare, 2017, stated, 2018, "USD/shares"),
+            Year(later, "2019-04-01", "NetIncomeLoss", 2018, -5_000_000m, 2018),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().Equal(held ? Held(4, 2018) : []);
+    }
+
+    // Novelis's 10-K for the year to March 2024 states $867,273 a share as the income of 2022, $954 million over
+    // 1,100 shares; Enservco's for 2012 states -0.09. With one share in issue the two figures are the same.
+    [Theory]
+    [InlineData(867_273, 954_000_000, 1_100, true)]
+    [InlineData(-0.09, -1_967_256, 21_778_866, true)]
+    [InlineData(953_000_000, 954_000_000, 1_100, false)]
+    [InlineData(954_000_000, 954_000_000, 1, false)]
+    public void Find_CommonIncomeThatIsTheIncomeAShare_StaysWithItsFiling(
+        double stated,
+        int netIncome,
+        int shares,
+        bool held
+    )
+    {
+        const string later = "0001304280-24-000024";
+        FiledFigure[] figures =
+        [
+            Year("0001304280-23-000027", "2023-05-10", "NetIncomeLoss", 2022, netIncome, 2022),
+            Year(later, "2024-05-06", "NetIncomeLoss", 2022, netIncome, 2023),
+            Year(later, "2024-05-06", BasicShares, 2022, shares, 2023, "shares"),
+            Year(later, "2024-05-06", CommonIncome, 2022, (decimal)stated, 2023),
+            Year(later, "2024-05-06", "NetIncomeLoss", 2023, 600_000_000m, 2023),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().Equal(held ? Held(3, 2023) : []);
+    }
+
+    private const string CommonIncome = "NetIncomeLossAvailableToCommonStockholdersBasic";
+    private const string BasicShares = "WeightedAverageNumberOfSharesOutstandingBasic";
+
     private static FiledFigure Year(
         string accession,
         string filed,

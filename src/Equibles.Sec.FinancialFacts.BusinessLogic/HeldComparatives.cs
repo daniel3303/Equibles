@@ -39,6 +39,8 @@ public sealed record FiledFigure(
 /// count, which puts every per-share figure and share count of that filing's year on another basis.
 /// An annual comparative that repeats the figure of the year's own report is held back too where its
 /// filing stamps it as a fourth quarter: it says nothing new, and that stamp belongs to the filing.
+/// So is an annual comparative its own filing contradicts, where no own report of the year states its
+/// tag: with nothing in that year beside it, a figure tagged at the wrong scale would be the year's.
 /// Any other restatement takes its own year, where the latest filing wins. A quarter or another span
 /// shorter than a year is never moved, so there is nothing of it to hold.
 /// </para>
@@ -58,6 +60,35 @@ public static class HeldComparatives
 
     // A year is 52 or 53 weeks long, so two spans this close cover the same length.
     private const int SameLengthDays = 15;
+
+    private const decimal Contradiction = 100m;
+
+    // No ordinary share earns this much a year; the few that do are not a hundred times their own income.
+    private const decimal SuspectPerShare = 1_000m;
+
+    private const decimal HalfACent = 0.005m;
+
+    private static readonly string[] CommonIncomeTags =
+    [
+        "NetIncomeLossAvailableToCommonStockholdersBasic",
+        "NetIncomeLossAvailableToCommonStockholdersDiluted",
+    ];
+
+    private static readonly string[] NetIncomeTags = ["NetIncomeLoss", "ProfitLoss"];
+
+    private static readonly string[] PerShareTags =
+    [
+        "EarningsPerShareBasic",
+        "EarningsPerShareDiluted",
+        "EarningsPerShareBasicAndDiluted",
+    ];
+
+    private static readonly string[] WeightedShareTags =
+    [
+        "WeightedAverageNumberOfSharesOutstandingBasic",
+        "WeightedAverageNumberOfDilutedSharesOutstanding",
+        "WeightedAverageNumberOfShareOutstandingBasicAndDiluted",
+    ];
 
     private static readonly string[] WeightedShareLines =
     [
@@ -90,7 +121,7 @@ public static class HeldComparatives
             .Select(filing => (Accession: filing.Key, Period: PeriodOf(filing)))
             .Where(filing => filing.Period != null)
             .ToDictionary(filing => filing.Accession, filing => filing.Period.Value);
-        var ownReports = figures
+        var annualReports = figures
             .Where(figure => figure.IsAnnualReport && figure.End <= figure.Filed)
             .GroupBy(figure => (figure.Filed, figure.Accession))
             .Select(report =>
@@ -104,6 +135,8 @@ public static class HeldComparatives
                         .Max(f => f.End)
                 )
             )
+            .ToList();
+        var ownReports = annualReports
             .GroupBy(report => report.End)
             .ToDictionary(year => year.Key, year => year.Min());
         var own = ownReports.Values.Select(report => report.Accession).ToHashSet();
@@ -134,6 +167,18 @@ public static class HeldComparatives
             .SelectMany(figure => LinesOf(figure).Select(line => (line, figure.Unit, figure.End)))
             .ToHashSet();
 
+        // The figures the income tests of a contradiction read, by the filing and period that state them.
+        var beside = figures
+            .Where(figure =>
+                figure.Taxonomy == FactTaxonomy.UsGaap
+                && (
+                    CommonIncomeTags.Contains(figure.Tag)
+                    || NetIncomeTags.Contains(figure.Tag)
+                    || WeightedShareTags.Contains(figure.Tag)
+                )
+            )
+            .ToLookup(figure => (figure.Accession, figure.Start, figure.End));
+
         var byConcept = figures
             .Where(figure => IsBalance(figure) || IsYear(figure))
             .ToLookup(figure => (figure.Taxonomy, figure.Tag, figure.Unit));
@@ -155,6 +200,12 @@ public static class HeldComparatives
                 figure.FilingPeriod == SecFiscalPeriod.Q4
                 && IsYear(figure)
                 && RepeatsOwnReport(figure);
+            if (IsContradicted(figure))
+            {
+                // As before the year end was recovered, whatever that label is.
+                held[index] = before[figure].Value;
+                continue;
+            }
             if (
                 !HadItsOwnYear(figure)
                 && (
@@ -234,6 +285,26 @@ public static class HeldComparatives
                 && (IsSuspectMove(shown.Value, figure.Value) || RepeatsAnotherPeriod(figure, shown))
             || IsOnRestatedShares(figure);
 
+        // An annual comparative the recovery would newly place in a year no own report of which states its tag.
+        bool IsContradicted(FiledFigure figure) =>
+            figure.Taxonomy == FactTaxonomy.UsGaap
+            && (CommonIncomeTags.Contains(figure.Tag) || PerShareTags.Contains(figure.Tag))
+            && IsYear(figure)
+            && before[figure] is { } label
+            && calendar.Resolve(figure.Start, figure.End) is { } placed
+            && placed != label
+            && !annualReports.Exists(report =>
+                IsNear(report.End, figure.End)
+                && byConcept[(figure.Taxonomy, figure.Tag, figure.Unit)]
+                    .Any(f =>
+                        f.Accession == report.Accession && IsYear(f) && IsNear(f.End, figure.End)
+                    )
+            )
+            && ContradictedBy(
+                figure,
+                beside[(figure.Accession, figure.Start, figure.End)].ToList()
+            );
+
         // The figure readers show for the year before this comparative joins it: that of the latest
         // filing already labelled like the year's own report, which is the report itself or an
         // amendment, and a periodic report before the 8-K that recasts it.
@@ -294,6 +365,45 @@ public static class HeldComparatives
                 && !stated.Exists(f => (f.Taxonomy, f.Tag) == (figure.Taxonomy, figure.Tag))
                 && !stated.Exists(f => before[f] == before[figure]);
         }
+    }
+
+    // Three tests, on absolute values of one filing and period: income available to common holders at least a
+    // hundred times all its net income; a per-share figure of a thousand or more and at least a hundred times the
+    // income a share that filing's own figures give; and income available to common holders that is that income a
+    // share, a per-share figure under a money tag.
+    private static bool ContradictedBy(FiledFigure figure, List<FiledFigure> beside)
+    {
+        var value = Math.Abs(figure.Value);
+        List<decimal> Values(string[] tags, string unit) =>
+            [
+                .. beside
+                    .Where(f => tags.Contains(f.Tag) && f.Unit == unit && f.Value != 0m)
+                    .Select(f => Math.Abs(f.Value)),
+            ];
+        var shares = Values(WeightedShareTags, "shares");
+        if (PerShareTags.Contains(figure.Tag))
+        {
+            var currency = figure.Unit.Split('/')[0];
+            var income = Values([.. NetIncomeTags, .. CommonIncomeTags], currency);
+            return value >= SuspectPerShare
+                && income.Count > 0
+                && shares.Count > 0
+                && value >= Contradiction * income.Max() / shares.Min();
+        }
+        var netIncome = Values(NetIncomeTags, figure.Unit);
+        return netIncome.Count > 0
+            && (
+                value >= Contradiction * netIncome.Max()
+                || value != 0m
+                    // A single unit or share makes the income a share the income itself.
+                    && !netIncome.Exists(income => IsSameFigure(income, value))
+                    && netIncome.Exists(income =>
+                        shares.Exists(count =>
+                            Math.Abs(value - income / count)
+                            <= Math.Max(HalfACent, SameFigure * value)
+                        )
+                    )
+            );
     }
 
     // The latest period a filing states, the shortest one that ends then.
