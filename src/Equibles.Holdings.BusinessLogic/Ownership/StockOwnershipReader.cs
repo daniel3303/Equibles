@@ -156,7 +156,7 @@ public class StockOwnershipReader
         var today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
         var listedTicker =
             SecondaryTickerPolicy.ResolveListedTicker(stock, requestedTicker)
-            ?? stock.Presentation.Listing.Ticker;
+            ?? UsEquityDirectory.MainLine(stock).Ticker;
         var exactListing = SecondaryTickerPolicy.RequiresExactListingScope(stock, listedTicker);
         var anchor = await timings.Time(
             "anchor",
@@ -459,7 +459,7 @@ public class StockOwnershipReader
             ";",
             new[]
             {
-                $"{stock.Presentation?.EquityListingId}:{stock.Presentation?.Listing?.Ticker}",
+                $"{UsEquityDirectory.MainLine(stock)?.Id}:{UsEquityDirectory.MainLine(stock)?.Ticker}",
             }.Concat(
                 stock
                     .Securities.OrderBy(security => security.Id)
@@ -821,7 +821,18 @@ public class StockOwnershipReader
             cancellationToken
         );
         if (shares is not > 0)
-            return (null, "no shares outstanding count is on record");
+        {
+            var evidence = await _sharesOutstandingProvider.GetCurrentSharesEvidence(
+                scope.Stock,
+                cancellationToken
+            );
+            return (
+                null,
+                evidence?.Unproven == null
+                    ? "no shares outstanding count is on record"
+                    : "the issuer's latest report does not state a reliable count of its common shares"
+            );
+        }
         if (await _sharesOutstandingProvider.IsForeignPrivateIssuer(scope.Stock, cancellationToken))
             return (
                 null,

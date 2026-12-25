@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Data;
 using Equibles.Sec.Data.Models.Chunks;
 using Equibles.Sec.Repositories;
@@ -44,14 +45,16 @@ public class ChunkTickerConvergenceService(
         return documentRepository
             .GetAll()
             .Where(document =>
-                document.Issuer.Presentation.Listing.Ticker != null
-                && document.Issuer.Presentation.Listing.Ticker.Length <= Chunk.TickerMaxLength
+                UsEquityDirectory.MainLine(document.Issuer).Ticker != null
+                && UsEquityDirectory.MainLine(document.Issuer).Ticker.Length
+                    <= Chunk.TickerMaxLength
                 && chunks.Any(chunk =>
                     chunk.DocumentId == document.Id
                     && chunk.Index == 0
                     && (
                         chunk.Ticker == null
-                        || chunk.Ticker != document.Issuer.Presentation.Listing.Ticker.ToUpper()
+                        || chunk.Ticker
+                            != UsEquityDirectory.MainLine(document.Issuer).Ticker.ToUpper()
                     )
                 )
             )
@@ -68,7 +71,7 @@ public class ChunkTickerConvergenceService(
         var ticker = await documentRepository
             .GetAll()
             .Where(document => document.Id == documentId)
-            .Select(document => document.Issuer.Presentation.Listing.Ticker)
+            .Select(document => UsEquityDirectory.MainLine(document.Issuer).Ticker)
             .FirstOrDefaultAsync(cancellationToken);
         // A symbol the chunk column cannot hold stays out, as it does when the document is chunked.
         if (string.IsNullOrWhiteSpace(ticker) || ticker.Length > Chunk.TickerMaxLength)

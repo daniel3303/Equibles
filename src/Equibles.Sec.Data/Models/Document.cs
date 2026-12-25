@@ -249,6 +249,12 @@ public class Document
     /// </summary>
     public int XbrlFactsAttempts { get; set; }
 
+    /// <summary>
+    /// Extractor version whose failures <see cref="XbrlFactsAttempts"/> counts. A version that must
+    /// re-read every report gives one an earlier version gave up on a fresh retry budget.
+    /// </summary>
+    public int XbrlFactsAttemptVersion { get; set; }
+
     /// <summary>Retry ceiling for <see cref="XbrlFactsAttempts"/>.</summary>
     public const int MaxXbrlFactsAttempts = 5;
 

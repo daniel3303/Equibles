@@ -88,6 +88,8 @@ public partial class Program
         // mirrors the MCP host; without it SecDocumentSearchProvider can't resolve HybridChunkSearcher
         // and service-provider validation fails at startup.
         builder.Services.AutoWireServicesFrom<Equibles.Sec.BusinessLogic.Search.RagManager>();
+        // A search inside one filing ranks that filing's own passages instead of asking the index.
+        builder.Services.AddSingleton(Equibles.Sec.BusinessLogic.Search.PassageWordCounts.Shipped);
         builder.Services.Configure<Equibles.Sec.BusinessLogic.Embeddings.EmbeddingConfig>(
             builder.Configuration.GetSection("Embedding")
         );

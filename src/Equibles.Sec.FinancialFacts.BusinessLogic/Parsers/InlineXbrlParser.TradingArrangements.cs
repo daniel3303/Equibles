@@ -185,10 +185,7 @@ public partial class InlineXbrlParser
                         group.Amounts.Add(amount);
                     break;
                 case "MtrlTermsOfTrdArrTextBlock" when !numeric:
-                    continuations ??= FindByLocalName(document, ContinuationLocalName)
-                        .Where(c => !string.IsNullOrEmpty(c.GetAttribute("id")))
-                        .GroupBy(c => c.GetAttribute("id"), StringComparer.Ordinal)
-                        .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+                    continuations ??= BuildContinuationMap(document);
                     group.Terms.Add(ReadContinuedText(element, continuations));
                     break;
             }
@@ -390,6 +387,12 @@ public partial class InlineXbrlParser
             )
             && days > 0;
     }
+
+    private static Dictionary<string, IElement> BuildContinuationMap(IDocument document) =>
+        FindByLocalName(document, ContinuationLocalName)
+            .Where(c => !string.IsNullOrEmpty(c.GetAttribute("id")))
+            .GroupBy(c => c.GetAttribute("id"), StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
     // A text block split across the page continues in ix:continuation fragments; a break in the
     // chain leaves half a passage, which is not returned as the arrangement's terms.

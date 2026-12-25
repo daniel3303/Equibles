@@ -24,6 +24,9 @@ public static class StatementFourthQuarter
     /// <param name="conceptIdByKey">The concept id of each tag the lines name.</param>
     /// <param name="rejectNegativeConceptIds">Concepts whose worked-out quarter is dropped below zero.</param>
     /// <param name="fiscalYear">The fiscal stamp of the requested year.</param>
+    /// <param name="asFirstFiledConceptIds">Concepts whose quarter is read as first filed where a later annual report restates the year without its quarters (<see cref="FirstFiledFourthQuarter"/>); null or empty keeps it withheld.</param>
+    /// <param name="laterReports">Those concepts' figures under the next fiscal stamp, which show a report to be a later year's.</param>
+    /// <param name="refusedStandIns">Filled with the concepts that may not stand in for the line whose preferred one the first-filed reading withholds: they state its year at another figure, so they measure a part of it, or state it only since it was restated and nothing since then states their quarters. Withheld is a year that changed basis with nothing to prove its quarters on it, asked for as first filed or not. A line that names such a concept as its own keeps it.</param>
     public static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlyCollection<FinancialFact> annualEvidence,
@@ -31,7 +34,10 @@ public static class StatementFourthQuarter
         IEnumerable<StatementLine> lines,
         IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIdByKey,
         IReadOnlySet<Guid> rejectNegativeConceptIds,
-        int fiscalYear
+        int fiscalYear,
+        IReadOnlySet<Guid> asFirstFiledConceptIds = null,
+        IReadOnlyCollection<FinancialFact> laterReports = null,
+        ISet<Guid> refusedStandIns = null
     )
     {
         var own = facts.Where(f => f.FiscalYear == fiscalYear).ToList();
@@ -74,23 +80,109 @@ public static class StatementFourthQuarter
             )
             // A reported fourth quarter of a line wins over a worked-out one, whatever the
             // priority of the tags.
-            .Where(concepts => !concepts.Any(reportedFourth.Contains));
-        result.AddRange(
-            lineConcepts
-                .SelectMany(c => c)
-                .Distinct()
-                .Select(conceptId =>
-                    Derive(
-                        conceptId,
-                        years[conceptId],
-                        own,
-                        vintages,
-                        rejectNegativeConceptIds?.Contains(conceptId) == true
+            .Where(concepts => !concepts.Any(reportedFourth.Contains))
+            .ToList();
+        // Each concept is read alone, but its report may state the year, or the one before, under another
+        // tag of the line too.
+        List<FinancialFact> reports =
+        [
+            .. laterReports ?? [],
+            .. years
+                .SelectMany(year => year)
+                .Concat(vintages)
+                .Where(f => IsAsked(f.FinancialConceptId)),
+        ];
+        FinancialFact Work(Guid conceptId, bool asFirstFiled) =>
+            Derive(
+                conceptId,
+                years[conceptId],
+                own,
+                vintages,
+                rejectNegativeConceptIds?.Contains(conceptId) == true,
+                asFirstFiled,
+                reports
+            );
+        bool IsAsked(Guid conceptId) => asFirstFiledConceptIds?.Contains(conceptId) == true;
+        var derived = lineConcepts
+            .SelectMany(c => c)
+            .Distinct()
+            .Select(conceptId => Work(conceptId, IsAsked(conceptId)))
+            .Where(fact => fact != null)
+            .ToList();
+        result.AddRange(derived);
+        if (refusedStandIns == null)
+            return result;
+
+        var workedOut = derived.Select(f => f.FinancialConceptId).ToHashSet();
+        foreach (var concepts in lineConcepts.Where(concepts => concepts.All(IsAsked)))
+        {
+            var withheld = concepts
+                .TakeWhile(conceptId => !workedOut.Contains(conceptId))
+                .FirstOrDefault(conceptId =>
+                    Work(conceptId, false) != null || ChangedBasis(conceptId)
+                );
+            if (withheld != Guid.Empty)
+                refusedStandIns.UnionWith(
+                    concepts.Where(conceptId =>
+                        workedOut.Contains(conceptId) && !StandsIn(conceptId, withheld)
                     )
-                )
-                .Where(derived => derived != null)
-        );
+                );
+        }
         return result;
+
+        bool ChangedBasis(Guid conceptId) =>
+            FiledUnder(conceptId) is { } figures
+            && FilingVintage.ChangesBasis(figures.Versions, figures.Year);
+
+        // A tag that states the year only since the withheld one restated it has its old quarters beside the
+        // restated year, the mix the reading refuses, unless a filing since then states them alike.
+        bool StandsIn(Guid conceptId, Guid withheldId)
+        {
+            if (
+                FiledUnder(conceptId) is not { } figures
+                || FiledUnder(withheldId) is not { } withheld
+                || !FilingVintage.Agree(figures.Year.Value, withheld.Year.Value)
+            )
+                return false;
+            return FirstFiledFourthQuarter.RestatedOn(withheld.Year, withheld.Versions)
+                    is not { } restated
+                || FirstFiledFourthQuarter.StatesYearBefore(
+                    restated,
+                    figures.Year,
+                    figures.Versions
+                )
+                || FirstFiledFourthQuarter.QuartersStandSince(
+                    restated,
+                    figures.Year,
+                    figures.Quarters,
+                    figures.Versions
+                );
+        }
+
+        (
+            FiledFactVersion Year,
+            List<FiledFactVersion> Quarters,
+            List<FiledFactVersion> Versions
+        )? FiledUnder(Guid conceptId)
+        {
+            if (Gather(conceptId, years[conceptId], own, vintages) is not { } figures)
+                return null;
+            var year = figures.Rows[^1];
+            return (
+                new FiledFactVersion(year),
+                [.. figures.Rows.SkipLast(1).Select(f => new FiledFactVersion(f))],
+                [
+                    .. figures
+                        .Stated.Where(f =>
+                            f.Unit == year.Unit
+                            && f.DimensionsKey == year.DimensionsKey
+                            && !StatementQuarterDerivation.IsDerived(f)
+                            && StatementQuarterDerivation.OneBasis(f, year)
+                        )
+                        .Select(f => new FiledFactVersion(f)),
+                ]
+            );
+        }
     }
 
     private static FinancialFact Derive(
@@ -98,7 +190,30 @@ public static class StatementFourthQuarter
         IEnumerable<FinancialFact> yearFacts,
         List<FinancialFact> own,
         IReadOnlyCollection<FinancialFact> vintages,
-        bool rejectNegative
+        bool rejectNegative,
+        bool asFirstFiled,
+        IReadOnlyCollection<FinancialFact> laterReports
+    ) =>
+        Gather(conceptId, yearFacts, own, vintages) is { } figures
+            ? DerivedFourthQuarter
+                .Append(
+                    figures.Rows,
+                    rejectNegative,
+                    figures.Stated,
+                    asFirstFiled: asFirstFiled,
+                    laterReports: laterReports
+                )
+                .Skip(figures.Rows.Count)
+                .SingleOrDefault()
+            : null;
+
+    // The first three quarters and the year as shown, in that order, and every version filed of the
+    // concept; null where one of the four is missing.
+    private static (List<FinancialFact> Rows, List<FinancialFact> Stated)? Gather(
+        Guid conceptId,
+        IEnumerable<FinancialFact> yearFacts,
+        List<FinancialFact> own,
+        IReadOnlyCollection<FinancialFact> vintages
     )
     {
         var year = StatementLineFacts.PickCurrentlyReported(yearFacts, SecFiscalPeriod.FullYear);
@@ -128,14 +243,10 @@ public static class StatementFourthQuarter
         if (quarters.Any(q => q == null))
             return null;
 
-        List<FinancialFact> rows = [.. quarters, year];
-        var stated = concept
-            .Concat(vintages.Where(f => f.FinancialConceptId == conceptId))
-            .ToList();
-        return DerivedFourthQuarter
-            .Append(rows, rejectNegative, stated)
-            .Skip(rows.Count)
-            .SingleOrDefault();
+        return (
+            [.. quarters, year],
+            [.. concept, .. vintages.Where(f => f.FinancialConceptId == conceptId)]
+        );
     }
 
     private static bool IsQuarter(FinancialFact fact) =>

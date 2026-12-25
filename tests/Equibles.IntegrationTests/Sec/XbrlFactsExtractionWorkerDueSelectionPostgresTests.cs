@@ -1,6 +1,7 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
@@ -27,7 +28,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         var due = XbrlFactsExtractionWorker.SelectDueDocuments(
             new DocumentRepository(DbContext).GetByXbrlStatus(XbrlCaptureStatus.Captured),
             DbContext.Set<FinancialFactsSyncStatus>(),
-            DbContext.Set<IssuerSecurityRegistration>()
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>()
         );
 
         (await due.Select(d => d.Id).ToListAsync())
@@ -60,7 +62,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         var due = XbrlFactsExtractionWorker.SelectDueDocuments(
             new DocumentRepository(DbContext),
             DbContext.Set<FinancialFactsSyncStatus>(),
-            DbContext.Set<IssuerSecurityRegistration>()
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>()
         );
 
         (await due.Select(d => d.Id).ToListAsync()).Should().Equal(live.Id);
@@ -85,6 +88,30 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         esef.XbrlType = XbrlType.JsonXbrl;
         read.DocumentType = DocumentType.TenQ;
         read.XbrlFactsVersion = XbrlFactExtractionService.PrecisionReplayVersion;
+        // Without a cover count stored the cover replay would read it once more.
+        var cover = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        DbContext.AddRange(
+            cover,
+            new FinancialFact
+            {
+                EquityIssuerId = read.EquityIssuerId,
+                FinancialConceptId = cover.Id,
+                DocumentId = read.Id,
+                Unit = "shares",
+                Value = 40_000_000m,
+                PeriodType = FactPeriodType.Instant,
+                PeriodStart = read.ReportingDate,
+                PeriodEnd = read.ReportingDate,
+                FiledDate = read.ReportingDate,
+                Form = DocumentType.TenQ,
+                AccessionNumber = read.AccessionNumber,
+                DimensionsKey = "",
+            }
+        );
         foreach (var document in new[] { annual, interim, esef, esefInterim, eightK })
         {
             document.XbrlFactsVersion = XbrlFactExtractionService.PrecisionReplayVersion - 1;
@@ -94,7 +121,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         var due = XbrlFactsExtractionWorker.SelectDueDocuments(
             new DocumentRepository(DbContext),
             DbContext.Set<FinancialFactsSyncStatus>(),
-            DbContext.Set<IssuerSecurityRegistration>()
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>()
         );
 
         (await due.Select(d => d.Id).ToListAsync())
@@ -133,10 +161,58 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         var due = XbrlFactsExtractionWorker.SelectDueDocuments(
             new DocumentRepository(DbContext),
             DbContext.Set<FinancialFactsSyncStatus>(),
-            DbContext.Set<IssuerSecurityRegistration>()
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>()
         );
 
         (await due.Select(d => d.Id).ToListAsync()).Should().Equal(right.Id);
+    }
+
+    [Fact]
+    public async Task SelectDueDocuments_FilingBehindAStoredSplitTitle_IsDue()
+    {
+        var splitTrailingWord = await SeedCapturedFiling("WTFCN", "0000000011-26-000001");
+        var bareDepositary = await SeedCapturedFiling("BWBBP", "0000000012-26-000001");
+        var unclosedParen = await SeedCapturedFiling("RILYL", "0000000013-26-000001");
+        var complete = await SeedCapturedFiling("WHOLE", "0000000014-26-000001");
+        foreach (
+            var (document, title) in new[]
+            {
+                (
+                    splitTrailingWord,
+                    "Depositary Shares, Each Representing a 1/125th Interest in a Share of"
+                ),
+                (bareDepositary, "Depositary Shares"),
+                (unclosedParen, "6.75% Senior Notes due 2024 ("),
+                (complete, "Common Stock, par value $1.00 per share"),
+            }
+        )
+        {
+            document.XbrlFactsVersion = XbrlFactExtractionService.SplitTitleReplayVersion - 1;
+            DbContext.Add(
+                new IssuerSecurityRegistration
+                {
+                    EquityIssuerId = document.EquityIssuerId,
+                    TradingSymbol = "ACME",
+                    Title = title,
+                    AccessionNumber = document.AccessionNumber,
+                    FiledDate = document.ReportingDate,
+                }
+            );
+        }
+        await DbContext.SaveChangesAsync();
+
+        var due = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new DocumentRepository(DbContext),
+            DbContext.Set<FinancialFactsSyncStatus>(),
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>()
+        );
+
+        (await due.Select(d => d.Id).ToListAsync())
+            .Should()
+            .BeEquivalentTo([splitTrailingWord.Id, bareDepositary.Id, unclosedParen.Id]);
+        due.ToQueryString().Should().NotContain("\"AccessionNumber\" IS NULL");
     }
 
     [Fact]
