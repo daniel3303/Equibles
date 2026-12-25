@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
@@ -13,6 +14,7 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
+using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -30,8 +32,19 @@ namespace Equibles.IntegrationTests.Sec;
 public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
 {
     // American DG Energy's annual reports for 2011 to 2016. SEC labels its 10-Ks for 2014 and 2015
-    // with fiscal year 2013.
+    // with fiscal year 2013, so all six reports do not settle how the company names its years; the
+    // four others do.
     private const string AmericanDg = "companyfacts-american-dg-annual-reports.json";
+
+    private static readonly string[] LabelledWrong =
+    [
+        "0001378706-15-000003",
+        "0001378706-16-000176",
+    ];
+
+    private static bool LabelledRight(CompanyFactValue value) =>
+        !LabelledWrong.Contains(value.Accn);
+
     private const string Cik = "0001378706";
 
     private readonly ParadeDbFixture _fixture;
@@ -48,51 +61,78 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         return Task.CompletedTask;
     }
 
+    // A flow the next report repeats unchanged is that report's; every other figure takes its own year.
     [Fact]
     public async Task Import_NoRecordedYearEnd_RecoversItAndStoresEachYearUnderItsOwn()
     {
         var stock = await Seed();
 
-        await Import(stock, Recorded());
+        await Import(stock, Recorded(LabelledRight));
 
         stock.FiscalYearEndMonth.Should().Be(12);
         var stored = await StoredIssuer(stock);
         (stored.FiscalYearEndMonth, stored.FiscalYearEndDay).Should().Be((12, 31));
         stored.FiscalYearEndMonthChangedAt.Should().NotBeNull();
         stored.FiscalYearEndMonthBeforeChange.Should().BeNull();
-        (await Facts(stock))
+        var facts = await Facts(stock);
+        facts
             .Should()
-            .HaveCount(48)
-            .And.OnlyContain(fact =>
-                fact.FiscalYear == fact.PeriodEnd.Year
-                && fact.FiscalPeriod == SecFiscalPeriod.FullYear
+            .HaveCount(32)
+            .And.OnlyContain(fact => fact.FiscalPeriod == SecFiscalPeriod.FullYear);
+        facts
+            .Where(fact => fact.FiscalYear != fact.PeriodEnd.Year)
+            .Select(fact => (fact.AccessionNumber, fact.PeriodEnd.Year, fact.FiscalYear))
+            .Distinct()
+            .Should()
+            .BeEquivalentTo([
+                ("0001378706-13-000006", 2011, 2012),
+                ("0001378706-14-000002", 2012, 2013),
+            ]);
+    }
+
+    // With the two reports SEC labels 2013 the naming is unsettled, so nothing is recovered and each row
+    // has its filing's label.
+    [Fact]
+    public async Task Import_ReportsDisagreeOnTheNaming_RecoversNothing()
+    {
+        var stock = await Seed();
+
+        await Import(stock, Recorded());
+
+        var stored = await StoredIssuer(stock);
+        stored.FiscalYearEndMonth.Should().BeNull();
+        stored.FiscalYearEndMonthChangedAt.Should().BeNull();
+        stored.FiscalYearLabelOffset.Should().BeNull();
+        (await Facts(stock))
+            .GroupBy(fact => fact.AccessionNumber)
+            .Should()
+            .HaveCount(6)
+            .And.OnlyContain(report =>
+                report.Select(fact => fact.FiscalYear).Distinct().Count() == 1
             );
     }
 
-    // One report gives no year end, so its two years land on the filing's 2013. The next import sees
+    // One report gives no year end, so its two years land on the filing's 2016. The next import sees
     // the others: the stored rows move to their own years in place, and a further pass moves nothing.
     [Fact]
     public async Task Import_LaterReportSettlesTheYearEnd_RelabelsTheStoredRowsOnce()
     {
         var stock = await Seed();
-        await Import(stock, Recorded(value => value.Accn == "0001378706-16-000176"));
+        const string last = "0001378706-17-000008";
+        await Import(stock, Recorded(value => value.Accn == last));
         var before = await Facts(stock);
-        before.Should().OnlyContain(fact => fact.FiscalYear == 2013);
+        before.Should().OnlyContain(fact => fact.FiscalYear == 2016);
 
-        await Import(stock, Recorded());
+        await Import(stock, Recorded(LabelledRight));
         var after = await Facts(stock);
-        await Import(stock, Recorded());
+        await Import(stock, Recorded(LabelledRight));
 
-        after.Should().HaveCount(48);
+        after.Should().HaveCount(32);
         after
-            .Where(fact => fact.AccessionNumber == "0001378706-16-000176")
+            .Where(fact => fact.AccessionNumber == last)
             .Select(fact => (fact.Id, fact.FiscalYear))
             .Should()
             .BeEquivalentTo(before.Select(fact => (fact.Id, fact.PeriodEnd.Year)));
-        after
-            .GroupBy(fact => (fact.FinancialConceptId, fact.PeriodStart, fact.PeriodEnd, fact.Unit))
-            .Should()
-            .OnlyContain(period => period.Select(fact => fact.FiscalYear).Distinct().Count() == 1);
         (await Facts(stock))
             .Select(fact => (fact.Id, fact.FiscalYear, fact.FiscalPeriod, fact.Value))
             .Should()
@@ -228,11 +268,7 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
                 .ExecuteUpdateAsync(set => set.SetProperty(status => status.ImporterVersion, 0));
         await Import(stock, response);
 
-        first
-            .Where(fact => fact.FiscalYear == 2022)
-            .Select(fact => fact.Value)
-            .Should()
-            .Equal(25_888_000_000m, 25_888_000_000m);
+        first.Single(fact => fact.FiscalYear == 2022).Value.Should().Be(25_888_000_000m);
         first.Single(fact => fact.Value == 104_000_000m).FiscalYear.Should().Be(2023);
         (await Facts(stock))
             .Select(fact => (fact.Id, fact.FiscalYear, fact.FiscalPeriod))
@@ -288,8 +324,97 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
             .BeNull("a quarter keeps its filing's label");
     }
 
+    // A January year end. The first company calls the year that ended in January 2017 fiscal 2016, as
+    // Chico's does, and the second changes its mind between reports. Its quarters keep the SEC's year, so
+    // its years keep it too: nothing is recovered and every row has its filing's label. The third names
+    // its years for their end, and each year moves to its own.
+    [Theory]
+    [InlineData(-1, -1, false)]
+    [InlineData(0, -1, false)]
+    [InlineData(0, 0, true)]
+    public async Task Import_YearEnd_IsRecoveredOnlyWhereTheCompanyNamesItsYearsForTheirEnd(
+        int earlierNaming,
+        int laterNaming,
+        bool recovered
+    )
+    {
+        var stock = await Seed();
+        CompanyFactValue Year(int ends, int report, int naming, decimal value) =>
+            new()
+            {
+                Start = new DateOnly(ends - 1, 2, 1),
+                End = new DateOnly(ends, 1, 31),
+                Val = value,
+                Accn = $"0000897429-{report - 2000}-000012",
+                Fy = report + naming,
+                Fp = "FY",
+                Form = "10-K",
+                Filed = new DateOnly(report, 3, 8),
+            };
+
+        await Import(
+            stock,
+            NetIncome([
+                Year(2016, 2016, earlierNaming, 1_945_000m),
+                Year(2017, 2017, laterNaming, 91_229_000m),
+                Year(2016, 2017, laterNaming, 2_945_000m),
+            ])
+        );
+
+        var stored = await StoredIssuer(stock);
+        stored.FiscalYearEndMonth.Should().Be(recovered ? 1 : null);
+        stored.FiscalYearEndMonthChangedAt.HasValue.Should().Be(recovered);
+        stored.FiscalYearLabelOffset.Should().Be(recovered ? 0 : null);
+        (await Facts(stock))
+            .Select(fact => (fact.Value, fact.FiscalYear))
+            .Should()
+            .BeEquivalentTo([
+                (1_945_000m, 2016 + earlierNaming),
+                (91_229_000m, 2017 + laterNaming),
+                (2_945_000m, recovered ? 2016 : 2017 + laterNaming),
+            ]);
+    }
+
+    // The company record can state a year end after one was read from the annual reports. It stands, the
+    // company is read like any other with a recorded year end, and no import puts the first one back.
+    [Fact]
+    public async Task Import_CompanyRecordLaterStatesAnotherYearEnd_IsReadByThatOne()
+    {
+        var recorded = await Seed(month: 6, day: 30);
+        await Import(recorded, Recorded(LabelledRight));
+        var expected = (await Facts(recorded))
+            .Select(fact => (fact.AccessionNumber, fact.PeriodEnd, fact.Value, fact.FiscalYear))
+            .ToList();
+        await _fixture.ResetAsync();
+        var stock = await Seed();
+        await Import(stock, Recorded(LabelledRight));
+        stock.FiscalYearEndFromReports.Should().BeTrue();
+
+        await using (var context = _fixture.CreateDbContext())
+        {
+            var repository = new EquityIssuerRepository(context);
+            await new EquityIdentityManager(repository, Substitute.For<IBus>()).SetFiscalYearEnd(
+                await repository.GetByIds([stock.Id]).SingleAsync(),
+                6,
+                30
+            );
+            stock = await repository.GetByIds([stock.Id]).AsNoTracking().SingleAsync();
+        }
+        await Import(stock, Recorded(LabelledRight));
+
+        var stored = await StoredIssuer(stock);
+        (stored.FiscalYearEndMonth, stored.FiscalYearEndDay).Should().Be((6, 30));
+        stored.FiscalYearEndFromReports.Should().BeFalse();
+        stored.FiscalYearsFromReports.Should().BeFalse();
+        (await Facts(stock))
+            .Select(fact => (fact.AccessionNumber, fact.PeriodEnd, fact.Value, fact.FiscalYear))
+            .Should()
+            .BeEquivalentTo(expected);
+    }
+
     // Foundation Building Materials' reports for 2017 to 2019. A quarter a later 10-Q repeats keeps
-    // that filing's label, while the years and the balance beside it take their own; a second import,
+    // that filing's label, while the years and the balance beside it take their own unless the year is
+    // repeated unchanged; a second import,
     // with the year end stored, moves nothing.
     [Fact]
     public async Task Import_InterimComparative_KeepsItsFilingsLabelOnEveryImport()
@@ -360,7 +485,11 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
                 .Where(fact => fact.FiscalPeriod == SecFiscalPeriod.FullYear)
                 .Should()
                 .HaveCount(6)
-                .And.OnlyContain(fact => fact.FiscalYear == fact.PeriodEnd.Year);
+                .And.OnlyContain(fact =>
+                    fact.FiscalYear == fact.PeriodEnd.Year
+                    || fact.PeriodEnd.Year == 2017 && fact.AccessionNumber == for2018
+                    || fact.PeriodEnd.Year == 2018 && fact.AccessionNumber == for2019
+                );
             facts
                 .Where(fact =>
                     fact.FiscalPeriod == SecFiscalPeriod.Q1 && fact.Value != 376_809_000m

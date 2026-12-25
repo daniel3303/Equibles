@@ -408,7 +408,8 @@ public class FinancialFactsTools
                     revenueTotals,
                     asOriginallyReported,
                     formFilter,
-                    derived
+                    derived,
+                    stock.FiscalYearsFromReports
                 );
                 // A year a later annual report restates under another tag shows that report's figure
                 // (LaterReportRevenue), read after the quarters are worked out so they keep the year as
@@ -570,7 +571,8 @@ public class FinancialFactsTools
                             revenueTotals,
                             false,
                             null,
-                            new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance)
+                            new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
+                            stock.FiscalYearsFromReports
                         );
                         onRecord = [.. onRecord, .. HalfYearRows(onRecord, false, null)];
                     }
@@ -671,7 +673,12 @@ public class FinancialFactsTools
                 // operating income is named, and the statement shows the derived figure.
                 var tagWarning = GrossProfitMistag.IsGrossProfit(conceptRefs)
                     ? GrossProfitMistag.Warning(
-                        await MistaggedGrossProfitRows(issuerFacts, shown, asOriginallyReported),
+                        await MistaggedGrossProfitRows(
+                            issuerFacts,
+                            shown,
+                            asOriginallyReported,
+                            stock.FiscalYearsFromReports
+                        ),
                         stock.FiscalYearLabelOffset
                     )
                     : null;
@@ -720,7 +727,8 @@ public class FinancialFactsTools
         ComparableRevenueTotals revenueTotals,
         bool asOriginallyReported,
         DocumentType formFilter,
-        HashSet<FinancialFact> derived
+        HashSet<FinancialFact> derived,
+        bool yearsFromReports
     )
     {
         if (FinancialConceptAliases.IsInstant(concept))
@@ -729,7 +737,7 @@ public class FinancialFactsTools
         {
             // The host's own worked-out quarters stand for the ones this tool would work
             // out, so a quarter the host holds back stays absent; a form filter drops them.
-            var picked = PickFlowRows(facts, conceptPriority, false, formFilter);
+            var picked = PickFlowRows(facts, conceptPriority, false, formFilter, yearsFromReports);
             derived.UnionWith(picked.Where(hostNetIncome.Derived.Contains));
             return picked;
         }
@@ -745,9 +753,16 @@ public class FinancialFactsTools
                     FinancialConceptAliases.Canonical(concept)
                 ),
                 revenueTotals,
-                derived
+                derived,
+                yearsFromReports
             );
-        return PickFlowRows(facts, conceptPriority, asOriginallyReported, formFilter);
+        return PickFlowRows(
+            facts,
+            conceptPriority,
+            asOriginallyReported,
+            formFilter,
+            yearsFromReports
+        );
     }
 
     // Why an alias answered no rows, read only then: the filters cut every row it holds, the
@@ -846,15 +861,29 @@ public class FinancialFactsTools
     // A flow is one row per fiscal period. Reported discrete fourth quarters hide under fp=FY, so
     // they are promoted first; the alias's full history is the transition-stub corroboration context.
     // The picks are deduped by reporting span, since a bucket can hold only a comparative re-report.
+    // Where the company's own annual reports place its fiscal years, a late year takes no fourth quarter
+    // from another year's rows (LateYearFourthQuarter).
     private static List<FinancialFact> PickFlowRows(
         List<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
         bool asOriginallyReported,
-        DocumentType formFilter
+        DocumentType formFilter,
+        bool yearsFromReports
     ) =>
         FinancialFactSeriesShaper.DedupeByReportingSpan(
             ReportedQuarterPromotion
-                .WithPromotedFourthQuarters(facts)
+                .WithPromotedFourthQuarters(
+                    facts,
+                    yearsFromReports
+                        ? year =>
+                            FinancialFactSeriesShaper.PickBestFact(
+                                year,
+                                conceptPriority,
+                                asOriginallyReported,
+                                facts
+                            )
+                        : null
+                )
                 .Where(f => formFilter == null || StatementTableForms.Filed(f.Form) == formFilter)
                 .GroupBy(f => (f.FiscalYear, f.FiscalPeriod))
                 .Select(g =>
@@ -877,7 +906,8 @@ public class FinancialFactsTools
         IReadOnlyDictionary<Guid, int> conceptPriority,
         bool nonNegative,
         ComparableRevenueTotals revenueTotals,
-        HashSet<FinancialFact> derived
+        HashSet<FinancialFact> derived,
+        bool yearsFromReports
     )
     {
         var filed = new HashSet<FinancialFact>(facts, ReferenceEqualityComparer.Instance);
@@ -889,7 +919,7 @@ public class FinancialFactsTools
             )
             .ToList();
         derived.UnionWith(withQuarters.Where(f => !filed.Contains(f)));
-        var picked = PickFlowRows(withQuarters, conceptPriority, false, null);
+        var picked = PickFlowRows(withQuarters, conceptPriority, false, null, yearsFromReports);
         var shown = new HashSet<FinancialFact>(picked, ReferenceEqualityComparer.Instance);
         var withFourth = DerivedFourthQuarter.Append(
             picked,
@@ -897,6 +927,20 @@ public class FinancialFactsTools
             withQuarters,
             revenueTotals
         );
+        if (yearsFromReports)
+            withFourth.RemoveAll(
+                LateYearFourthQuarter
+                    .Withheld(
+                        withFourth,
+                        year =>
+                            FinancialFactSeriesShaper.PickBestFact(
+                                year,
+                                conceptPriority,
+                                corroborationContext: withQuarters
+                            )
+                    )
+                    .Contains
+            );
         derived.UnionWith(withFourth.Where(f => !shown.Contains(f)));
         return withFourth;
     }
@@ -1840,7 +1884,8 @@ public class FinancialFactsTools
     private async Task<List<FinancialFact>> MistaggedGrossProfitRows(
         IQueryable<FinancialFact> issuerFacts,
         List<FinancialFact> shown,
-        bool asOriginallyReported
+        bool asOriginallyReported,
+        bool yearsFromReports
     )
     {
         var components = await ResolveGrossProfitComponents();
@@ -1855,7 +1900,8 @@ public class FinancialFactsTools
                     facts.Where(f => c.Ids.Contains(f.FinancialConceptId)).ToList(),
                     c.Priority,
                     asOriginallyReported,
-                    formFilter: null
+                    formFilter: null,
+                    yearsFromReports
                 )
             )
             .ToList();

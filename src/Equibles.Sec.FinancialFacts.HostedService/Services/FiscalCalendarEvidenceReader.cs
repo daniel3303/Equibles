@@ -31,7 +31,9 @@ public class FiscalCalendarEvidenceReader(
         Guid issuerId,
         IReadOnlyCollection<(DateOnly Start, DateOnly End)> incomingAnnualPeriods,
         CancellationToken cancellationToken,
-        AnnualReportEvidence incomingAnnualReports = null
+        AnnualReportEvidence incomingAnnualReports = null,
+        // Whether the company names its years for the calendar year they end in; null reads the stored naming.
+        bool? namesYearsForTheirEnd = null
     )
     {
         using var scope = scopeFactory.CreateScope();
@@ -177,6 +179,7 @@ public class FiscalCalendarEvidenceReader(
         }
         var eras =
             stock.FiscalYearEndMonth == null
+            && (namesYearsForTheirEnd ?? stock.FiscalYearLabelOffset == 0)
                 ? (await StoredAnnualReports(db, stock.Id, cancellationToken))
                     .With(incomingAnnualReports ?? AnnualReportEvidence.None)
                     .Eras()

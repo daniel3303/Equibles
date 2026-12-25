@@ -186,7 +186,16 @@ public class FinancialFactsImportService
             .Distinct()
             .ToArray();
         var annualReportEvidence = AnnualReportEvidenceOf(responses);
-        await RecoverFiscalYearEnd(stock, annualReportEvidence, cancellationToken);
+        // Only where the company names its years for the calendar year they end in. Its quarters keep the
+        // SEC's year, which is the company's own name for them, so years moved onto the calendar's number
+        // would stand one apart from them under any other naming.
+        var readsYearsFromReports = NamesYearsForTheirEnd(
+            stock,
+            annualReportValues,
+            annualReportEvidence
+        );
+        if (readsYearsFromReports)
+            await RecoverFiscalYearEnd(stock, annualReportEvidence, cancellationToken);
         HistoricalFiscalCalendar calendar;
         try
         {
@@ -203,7 +212,8 @@ public class FinancialFactsImportService
                         stock.Id,
                         incomingAnnualPeriods,
                         cancellationToken,
-                        annualReportEvidence
+                        annualReportEvidence,
+                        readsYearsFromReports
                     );
         }
         catch (InvalidDataException ex)
@@ -217,7 +227,13 @@ public class FinancialFactsImportService
         }
         // Ahead of every return below: a company that files nothing new is still read, so the
         // naming fills on the first sync after this ships and needs no replay of stored facts.
-        await RecordFiscalYearNaming(stock, annualReportValues, calendar, cancellationToken);
+        await RecordFiscalYearNaming(
+            stock,
+            annualReportValues,
+            calendar,
+            readsYearsFromReports,
+            cancellationToken
+        );
 
         var parsed = responses
             .SelectMany(response => ParseFacts(response, stock, calendar))
@@ -284,6 +300,32 @@ public class FinancialFactsImportService
             calendar.Fingerprint,
             cancellationToken
         );
+    }
+
+    // Whether the annual reports of a company without a recorded year end show when its years close and
+    // that it names them for the calendar year they end in. Where they show another naming, or none
+    // settled, the company keeps the labels its filings give.
+    private static bool NamesYearsForTheirEnd(
+        EquityIssuer stock,
+        IReadOnlyCollection<CompanyFactValue> annualReportValues,
+        AnnualReportEvidence evidence
+    )
+    {
+        if (stock.FiscalYearEndMonth != null)
+            return false;
+        var yearEnd = evidence.YearEnd();
+        var eras = yearEnd == null ? evidence.Eras() : [];
+        if (yearEnd == null && eras.Count == 0)
+            return false;
+        var calendar = new HistoricalFiscalCalendar(
+            [],
+            [],
+            yearEnd?.Month,
+            yearEnd?.Day,
+            eras: eras,
+            yearEndFromReports: yearEnd != null
+        );
+        return FiscalYearNaming.Read(AnnualReportFiscalYears(annualReportValues, calendar)) == 0;
     }
 
     // Fills a blank year end from the company's own annual reports, ahead of the calendar, so this
@@ -354,18 +396,22 @@ public class FinancialFactsImportService
 
     // Stores how the company names its fiscal year (FiscalYearNaming), read from the annual
     // reports in the payload. A payload without one says nothing, so a stored naming stands;
-    // reports that contradict each other clear it, and readers then print the stored year.
+    // reports that contradict each other clear it, and readers then print the stored year. Years read
+    // from the annual reports are only read under one naming, so there the naming stays as it was read.
     private async Task RecordFiscalYearNaming(
         EquityIssuer stock,
         IReadOnlyCollection<CompanyFactValue> annualReportValues,
         HistoricalFiscalCalendar calendar,
+        bool readsYearsFromReports,
         CancellationToken cancellationToken
     )
     {
+        if (stock.FiscalYearEndFromReports && !readsYearsFromReports)
+            return;
         var reports = AnnualReportFiscalYears(annualReportValues, calendar);
         if (reports.Count == 0)
             return;
-        var naming = FiscalYearNaming.Read(reports);
+        var naming = readsYearsFromReports ? 0 : FiscalYearNaming.Read(reports);
         if (naming == stock.FiscalYearLabelOffset)
             return;
 

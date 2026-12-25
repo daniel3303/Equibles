@@ -108,6 +108,69 @@ public class ReportedQuarterPromotionHistoryTests
         result.Should().BeSameAs(facts, "an inception-to-date fact cannot authenticate Q4");
     }
 
+    // Steelcase's fourth quarter of fiscal 2019 is 912.4M in that year's own report. The 10-K for fiscal
+    // 2021 repeats a fourth quarter of 946.2M whose year carries the stamp 2019 as well.
+    [Fact]
+    public void WithPromotedFourthQuarters_YearsFromReports_AQuarterUnderTheYearsOwnLabelStands()
+    {
+        var own = (Start: new DateOnly(2018, 11, 24), End: new DateOnly(2019, 2, 22));
+        var next = (Start: new DateOnly(2019, 11, 23), End: new DateOnly(2020, 2, 28));
+        List<FinancialFact> facts =
+        [
+            MakeFullYearFlow(2019, 3_443.2m, new DateOnly(2018, 2, 24), own.End),
+            MakeFullYearFlow(2019, 912.4m, own.Start, own.End),
+            MakeFullYearFlow(2019, 3_723.7m, new DateOnly(2019, 2, 23), next.End),
+            MakeFullYearFlow(2021, 946.2m, next.Start, next.End),
+        ];
+
+        FourthQuarters(facts, yearsFromReports: false).Should().Equal(912.4m, 946.2m);
+        FourthQuarters(facts, yearsFromReports: true).Should().Equal(912.4m);
+    }
+
+    // A year whose figure comes from a report filed long after it, and a quarter that carries another
+    // year's label: the two may stand on different bases, so the year shows no fourth quarter. Either
+    // alone leaves it, and so does a company with a recorded year end.
+    [Theory]
+    [InlineData(600, 2019, true, false)]
+    [InlineData(600, 2018, true, true)]
+    [InlineData(400, 2019, true, true)]
+    [InlineData(600, 2019, false, true)]
+    public void WithPromotedFourthQuarters_LateYear_NeedsAQuarterUnderItsOwnLabel(
+        int yearFiledAfterDays,
+        int quarterLabel,
+        bool yearsFromReports,
+        bool shown
+    )
+    {
+        var yearEnd = new DateOnly(2018, 12, 31);
+        var year = MakeFullYearFlow(2018, 400m, new DateOnly(2018, 1, 1), yearEnd);
+        year.FiledDate = yearEnd.AddDays(yearFiledAfterDays);
+        List<FinancialFact> facts =
+        [
+            year,
+            MakeFullYearFlow(quarterLabel, 100m, new DateOnly(2018, 10, 1), yearEnd),
+        ];
+
+        FourthQuarters(facts, yearsFromReports).Should().Equal(shown ? [100m] : []);
+    }
+
+    private static List<decimal> FourthQuarters(List<FinancialFact> facts, bool yearsFromReports) =>
+        [
+            .. ReportedQuarterPromotion
+                .WithPromotedFourthQuarters(
+                    facts,
+                    yearsFromReports
+                        ? year =>
+                            FinancialFactSeriesShaper.PickBestFact(
+                                year,
+                                new Dictionary<Guid, int>()
+                            )
+                        : null
+                )
+                .Where(fact => fact.FiscalPeriod == SecFiscalPeriod.Q4)
+                .Select(fact => fact.Value),
+        ];
+
     private static FinancialFact MakeFullYearFlow(
         int fiscalYear,
         decimal value,

@@ -141,9 +141,18 @@ public class HeldComparativesTests
                 "SalesRevenueNet",
                 "2015-01-01",
                 "2015-12-31",
-                2013
+                2013,
+                value: 8_578_000m
             ),
-            Figure(later, "2017-03-21", "SalesRevenueNet", "2015-01-01", "2015-12-31", 2016),
+            Figure(
+                later,
+                "2017-03-21",
+                "SalesRevenueNet",
+                "2015-01-01",
+                "2015-12-31",
+                2016,
+                value: 7_890_000m
+            ),
             Figure(later, "2017-03-21", "NetIncomeLoss", "2015-01-01", "2015-12-31", 2016),
             Figure(later, "2017-03-21", "NetIncomeLoss", "2016-01-01", "2016-12-31", 2016),
         ];
@@ -386,6 +395,30 @@ public class HeldComparativesTests
         HeldComparatives.Find(figures, YearEnd(12, 31)).Count.Should().Be(held ? 1 : 0);
     }
 
+    // National Security Group's 10-K for 2017 repeats 2015's earnings per share, which says nothing new,
+    // and restates its investments. In 2015 the repeated figure would only give the year a later filing
+    // date. Two tenths of a percent apart is one figure in two roundings.
+    [Theory]
+    [InlineData(1.87, true)]
+    [InlineData(1.8735, true)]
+    [InlineData(1.88, false)]
+    public void Find_LaterReportRepeatsTheOwnReportsYear_StaysWithThatReport(
+        double repeated,
+        bool held
+    )
+    {
+        const string perShare = "EarningsPerShareBasic";
+        const string later = "0000865058-18-000005";
+        FiledFigure[] figures =
+        [
+            Year("0000865058-16-000056", "2016-03-24", perShare, 2015, 1.87m, 2015, "USD/shares"),
+            Year(later, "2018-03-23", perShare, 2015, (decimal)repeated, 2017, "USD/shares"),
+            Year(later, "2018-03-23", perShare, 2017, -0.44m, 2017, "USD/shares"),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().Equal(held ? Held(1, 2017) : []);
+    }
+
     // The amendment is what readers show for the year, so the later comparative that repeats it moves
     // nothing, however far it is from the first report.
     [Fact]
@@ -429,7 +462,17 @@ public class HeldComparativesTests
             Income(later, "2021-01-13", 2020, 981_438m, 2020),
         ];
 
-        HeldComparatives.Find(figures, YearEnd(9, 30)).Should().Equal(Held(3, 2020));
+        HeldComparatives
+            .Find(figures, YearEnd(9, 30))
+            .Should()
+            .Equal(
+                new Dictionary<int, (int, SecFiscalPeriod)>
+                {
+                    [1] = (2019, SecFiscalPeriod.FullYear),
+                    [3] = (2020, SecFiscalPeriod.FullYear),
+                    [4] = (2020, SecFiscalPeriod.FullYear),
+                }
+            );
     }
 
     // Energen's 10-K for 2014 restates capital expenditure of 2012 and 2013 without its gas utility, and

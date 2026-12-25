@@ -37,6 +37,8 @@ public sealed record FiledFigure(
 /// it moves the figure readers show for the year tenfold, across zero or to or from zero; it repeats
 /// what its own filing states for another period; or its filing restates the year's weighted share
 /// count, which puts every per-share figure and share count of that filing's year on another basis.
+/// An annual comparative that repeats the figure of the year's own report is held back too: it says
+/// nothing new, and in its own year it would only replace the report's filing date with a later one.
 /// Any other restatement takes its own year, where the latest filing wins. A quarter or another span
 /// shorter than a year is never moved, so there is nothing of it to hold.
 /// </para>
@@ -154,7 +156,8 @@ public static class HeldComparatives
                 && (
                     IsBalance(figure)
                         ? IsOffTheYearEnd(figure) || IsRetagged(figure) || IsSuspect(figure)
-                        : IsYear(figure) && (IsRetagged(figure) || IsSuspect(figure))
+                        : IsYear(figure)
+                            && (IsRetagged(figure) || RepeatsOwnReport(figure) || IsSuspect(figure))
                 )
                 && LabelOf(figure) is { } label
             )
@@ -208,6 +211,19 @@ public static class HeldComparatives
             && report.Accession != figure.Accession
             && figure.Filed > report.Filed
             && LinesOf(figure).Any(line => WouldReplace(figure, report, line));
+
+        bool RepeatsOwnReport(FiledFigure figure) =>
+            OwnReport(figure) is { } report
+            && report.Accession != figure.Accession
+            && figure.Filed > report.Filed
+            && byConcept[(figure.Taxonomy, figure.Tag, figure.Unit)]
+                .Any(f =>
+                    f.Accession == report.Accession
+                    && IsYear(f)
+                    && IsNear(f.End, figure.End)
+                    && IsNear(f.Start, figure.Start)
+                    && IsSameFigure(f.Value, figure.Value)
+                );
 
         bool IsSuspect(FiledFigure figure) =>
             Shown(figure) is { } shown
