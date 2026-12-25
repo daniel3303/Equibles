@@ -15,6 +15,7 @@ public sealed class FirstFiledReleaseChecks
     private readonly bool _showsAll;
     private readonly IReadOnlyCollection<FinancialFact> _shownOtherwise;
 
+    /// <summary>The checks of one issuer, from what its releases state.</summary>
     /// <param name="stated">The issuer's looked-up years; null where the host stores none.</param>
     /// <param name="figures">Figures the issuer's releases state, each placed on a tag by that tag's own past values.</param>
     /// <param name="showsUnchecked">Whether a quarter no release states is shown.</param>
@@ -152,10 +153,13 @@ public sealed class FirstFiledReleaseChecks
         bool quarterOnly = false
     )
     {
+        // A row without both figures states no total to compare.
+        if (row.Quarter is not { } statedQuarter || row.Year is not { } statedYear)
+            return FirstFiledReleaseOutcome.Unchecked;
         var (stated, measure) = filed.Year is { } year
-            ? (row.Year.Value, year)
-            : (row.Quarter.Value, filed.Quarter);
-        if (row.Quarter.Value == 0m || row.Year.Value == 0m)
+            ? (statedYear, year)
+            : (statedQuarter, filed.Quarter);
+        if (statedQuarter == 0m || statedYear == 0m)
             return FirstFiledReleaseOutcome.Unchecked;
         var scale = ReleaseScales
             .All.Where(one => Math.Abs(stated) * one >= Math.Abs(measure) * SmallestShareOfFiled)
@@ -164,13 +168,17 @@ public sealed class FirstFiledReleaseChecks
         var quarterSlack = row.QuarterRounding * scale + filed.QuarterRounding;
         var yearSlack = row.YearRounding * scale + filed.Unit / 2m;
         if (
-            quarterSlack > Math.Abs(row.Quarter.Value) * scale * LargestSlack
-            || !quarterOnly && yearSlack > Math.Abs(row.Year.Value) * scale * LargestSlack
+            quarterSlack > Math.Abs(statedQuarter) * scale * LargestSlack
+            || !quarterOnly && yearSlack > Math.Abs(statedYear) * scale * LargestSlack
         )
             return FirstFiledReleaseOutcome.Unchecked;
         return
-            Math.Abs(row.Quarter.Value * scale - filed.Quarter) <= quarterSlack
-            && (quarterOnly || Math.Abs(row.Year.Value * scale - filed.Year.Value) <= yearSlack)
+            Math.Abs(statedQuarter * scale - filed.Quarter) <= quarterSlack
+            && (
+                quarterOnly
+                || filed.Year is { } filedYear
+                    && Math.Abs(statedYear * scale - filedYear) <= yearSlack
+            )
             ? FirstFiledReleaseOutcome.Agrees
             : FirstFiledReleaseOutcome.Disagrees;
     }
