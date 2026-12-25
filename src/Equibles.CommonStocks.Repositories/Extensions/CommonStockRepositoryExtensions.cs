@@ -203,7 +203,7 @@ public static class CommonStockRepositoryExtensions
     }
 
     /// <summary>
-    /// <see cref="ResolveByTicker"/> and <see cref="SecondaryTickerPolicy.ResolveListedTicker"/> for a list, in one read:
+    /// <see cref="ResolveByTicker"/> and <see cref="SecondaryTickerPolicy.ResolveListedTicker"/> for a list, in two reads:
     /// the exact US line of each ticker that one company alone claims and that names one active line of it. A ticker
     /// left out is not unknown, only not settled here (two claimants, a retired line, a dotted ticker claimed in both
     /// spellings, a symbol outside the US), so its caller asks ResolveByTicker.
@@ -232,14 +232,17 @@ public static class CommonStockRepositoryExtensions
             .SelectMany(ticker => new[] { ticker.Typed, ticker.Dashed })
             .Distinct(StringComparer.Ordinal)
             .ToList();
-        var holderIds = repository
+        // Every holder of a spelling, whatever its line's flags and state: the claims are counted below, because the
+        // same conditions in SQL make PostgreSQL read whole tables. So does this read inside the next one: together
+        // they join more tables than the planner reorders.
+        var holderIds = await repository
             .GetListings()
             .Where(listing =>
                 listing.MarketCountryCode == "US" && spellings.Contains(listing.Ticker)
             )
-            .Select(listing => listing.Security.EquityIssuerId);
-        // Every holder of a spelling, whatever its line's flags and state: the claims are counted below, because the
-        // same conditions in SQL make PostgreSQL read whole tables.
+            .Select(listing => listing.Security.EquityIssuerId)
+            .Distinct()
+            .ToListAsync();
         var holders = await repository
             .GetCurrentUsListedCompanies()
             .Where(issuer => holderIds.Contains(issuer.Id))

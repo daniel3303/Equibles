@@ -280,7 +280,7 @@ public class StockPriceToolsLatestPricesListTests(ParadeDbFixture fixture)
     }
 
     [Fact]
-    public async Task GetLatestClosingPrices_FullList_AsksTheDatabaseAsOftenAsOneTicker()
+    public async Task GetLatestClosingPrices_FullList_AsksTheDatabaseAsOftenAsTwoTickers()
     {
         var tickers = Enumerable.Range(1, 25).Select(number => $"T{number:00}").ToArray();
         foreach (var ticker in tickers)
@@ -292,12 +292,12 @@ public class StockPriceToolsLatestPricesListTests(ParadeDbFixture fixture)
             );
         await DbContext.SaveChangesAsync();
 
-        var one = await Reads([tickers[0]]);
+        var two = await Reads(tickers[..2]);
         var all = await Reads(tickers);
 
-        one.Rows.Should().ContainSingle();
+        two.Rows.Should().HaveCount(2);
         all.Rows.Should().HaveCount(25).And.OnlyContain(row => row.Contains("| 12.00 | +1.00 |"));
-        all.Statements.Should().Be(one.Statements);
+        all.Statements.Should().Be(two.Statements);
     }
 
     private async Task<(List<string> Rows, int Statements)> Reads(string[] tickers)
