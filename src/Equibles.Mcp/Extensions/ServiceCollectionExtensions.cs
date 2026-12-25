@@ -31,7 +31,8 @@ public static class ServiceCollectionExtensions
 
     // The SDK's argument binder throws before any tool body runs, so per-tool
     // try/catch can't reach it — every registered tool is decorated instead (see
-    // InvalidParamsTranslatingTool).
+    // InvalidParamsTranslatingTool). The replaced-symbol reading sits inside it, so the tool it
+    // runs is still the one whose argument errors and faults are translated.
     private static void WrapToolsWithInvalidParamsTranslation(IServiceCollection services)
     {
         for (var i = 0; i < services.Count; i++)
@@ -46,7 +47,10 @@ public static class ServiceCollectionExtensions
             services[i] = ServiceDescriptor.Describe(
                 typeof(McpServerTool),
                 provider => new InvalidParamsTranslatingTool(
-                    ResolveInner(provider, inner),
+                    new ReplacedListingTool(
+                        ResolveInner(provider, inner),
+                        provider.GetRequiredService<ILogger<ReplacedListingTool>>()
+                    ),
                     provider.GetRequiredService<ILogger<InvalidParamsTranslatingTool>>(),
                     provider.GetService<IHttpContextAccessor>()
                 ),

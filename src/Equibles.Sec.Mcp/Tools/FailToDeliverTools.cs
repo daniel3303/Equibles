@@ -118,7 +118,7 @@ public class FailToDeliverTools
                 var table = MarkdownTable.Render(
                     records.OrderBy(f => f.SettlementDate).ToList(),
                     $"No FTD data found for {listedTicker} in the specified date range.",
-                    $"Fails-to-deliver for {listedTicker} ({(listedTicker == stock.Presentation.Listing.Ticker ? stock.Name : listedTicker)}):",
+                    $"Fails-to-deliver for {listedTicker} ({(listedTicker == UsEquityDirectory.MainLine(stock).Ticker ? stock.Name : listedTicker)}):",
                     footnote,
                     "| Settlement Date | Quantity | Prior Close | Value |",
                     "|----------------|---------|-------------|-------|",

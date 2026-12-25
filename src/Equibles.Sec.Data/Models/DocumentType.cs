@@ -19,11 +19,26 @@ public sealed class DocumentType
     /// </summary>
     public bool HiddenFromFilingLists { get; }
 
-    public DocumentType(string value, string displayName = null, bool hiddenFromFilingLists = false)
+    /// <summary>
+    /// When true, the source states no publication date, and <see cref="Document.ReportingDate"/> holds
+    /// the day the file was first stored instead. Such a document is never dated "filed" or "published",
+    /// and it is no new filing on that day. A host that registers such a type hides it from every query
+    /// with the <see cref="Document.FirstSeenFilter"/> query filter, so only a reader that asks for these
+    /// documents by name, and therefore labels them, receives one.
+    /// </summary>
+    public bool DatedByFirstSeen { get; }
+
+    public DocumentType(
+        string value,
+        string displayName = null,
+        bool hiddenFromFilingLists = false,
+        bool datedByFirstSeen = false
+    )
     {
         Value = value;
         DisplayName = displayName ?? value;
         HiddenFromFilingLists = hiddenFromFilingLists;
+        DatedByFirstSeen = datedByFirstSeen;
     }
 
     public static readonly DocumentType TenK = new("TenK", "10-K");
@@ -135,7 +150,10 @@ public sealed class DocumentType
         hiddenFromFilingLists: true
     );
 
-    public bool IsEsef() => this == EsefAnnualReport || this == EsefReport;
+    /// <summary>Every type <see cref="IsEsef"/> accepts, for a query to name.</summary>
+    public static readonly IReadOnlyList<DocumentType> Esef = [EsefAnnualReport, EsefReport];
+
+    public bool IsEsef() => Esef.Contains(this);
 
     public static readonly DocumentType Other = new("Other", "Other");
 

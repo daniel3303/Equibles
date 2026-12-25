@@ -71,11 +71,43 @@ public class InstitutionalHoldingsToolsTopHoldersCaptureTests
         capture.TotalValue.Should().Be(10_000);
         capture.CallShares.Should().Be(300);
         capture.PutShares.Should().Be(0);
+        capture.ShareTotals.OutrightShares.Should().Be(700);
         capture.Stock.Id.Should().Be(stock.Id);
         text.Should()
             .Contain("% of common shares held by 13F filers |")
             .And.Contain("| Large Holder | 0002012383 | Common | 600 | 0.0 | 85.71% |")
             .And.Contain("| Middle Holder | 0000093751 | Call | 300 | 0.0 | — |");
+    }
+
+    [Fact]
+    public async Task GetTopHolders_FilteredSecondPage_KeepsThePercentagesOfEveryInstitution()
+    {
+        await using var db = NewDb();
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "NVDA",
+            Name: "Nvidia Corp",
+            Cik: "0001045810"
+        );
+        var adviser = new InstitutionalHolder { Cik = "0000000001", Name = "Adviser" };
+        var largeBank = new InstitutionalHolder { Cik = "0000000002", Name = "Large Bank" };
+        var smallBank = new InstitutionalHolder { Cik = "0000000003", Name = "Small Bank" };
+        db.AddRange(stock, adviser, largeBank, smallBank);
+        db.AddRange(Profile(largeBank), Profile(smallBank));
+        db.Add(Holding(adviser, stock, 500, 5_000, "a"));
+        db.Add(Holding(largeBank, stock, 300, 3_000, "b"));
+        db.Add(Holding(smallBank, stock, 200, 2_000, "c"));
+        var put = Holding(adviser, stock, 9_000, 90_000, "d");
+        put.OptionType = OptionType.Put;
+        db.Add(put);
+        await db.SaveChangesAsync();
+
+        using var scope = McpResultCapture.Begin();
+        await NewTools(db).GetTopHolders("NVDA", maxResults: 1, offset: 1, holderTypes: ["bank"]);
+
+        var capture = scope.Get<TopHoldersCapture>();
+        capture.Rows.Should().ContainSingle().Which.Name.Should().Be("Small Bank");
+        capture.Rows[0].PercentOfTotal.Should().BeApproximately(20, 1e-9);
+        capture.ShareTotals.Should().Be(new HeldShareTotals(10_000, 0, 9_000));
     }
 
     [Fact]
@@ -121,6 +153,17 @@ public class InstitutionalHoldingsToolsTopHoldersCaptureTests
         ctx.Database.EnsureCreated();
         return ctx;
     }
+
+    private static InstitutionalHolderProfile Profile(InstitutionalHolder holder) =>
+        new()
+        {
+            InstitutionalHolderId = holder.Id,
+            EntityType = HolderEntityType.Bank,
+            EntityTypeSource = HolderEvidenceSource.FormAdvRoster,
+            EntityTypeSourceKey = "1",
+            EntityTypeAsOf = QuarterEnd,
+            DerivationVersion = 1,
+        };
 
     private static InstitutionalHolding Holding(
         InstitutionalHolder holder,

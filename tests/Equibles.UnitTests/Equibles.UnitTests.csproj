@@ -143,11 +143,14 @@
     <ProjectReference Include="..\Equibles.FinancialFactsReplay\Equibles.FinancialFactsReplay.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../Shared/ManualTimeProvider.cs" Link="Helpers/ManualTimeProvider.cs" />
     <Compile Include="../Shared/FakeObjectStore.cs" Link="Helpers/FakeObjectStore.cs" />
     <Compile Include="../Shared/NativeListingSeed.cs" Link="Helpers/NativeListingSeed.cs" />
     <Compile Include="../Shared/EquityIssuerSeed.cs" Link="Helpers/EquityIssuerSeed.cs" />
     <Compile Include="../Shared/CareTrustRelease.cs" Link="Helpers/CareTrustRelease.cs" />
     <Compile Include="../Shared/YearEndReleases.cs" Link="Helpers/YearEndReleases.cs" />
+    <Compile Include="../Shared/RecordedHalfYears.cs" Link="Helpers/RecordedHalfYears.cs" />
+    <Compile Include="../Shared/EsefPerShareReport.cs" Link="Helpers/EsefPerShareReport.cs" />
     <Compile
       Include="../Shared/FinancialDimensionSeed.cs"
       Link="Helpers/FinancialDimensionSeed.cs"

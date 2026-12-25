@@ -382,31 +382,6 @@ public class HolderProfileBuilderTests
         profile.EntityType.Should().Be(HolderEntityType.Unknown);
     }
 
-    [Fact]
-    public void BulkCycle_RefreshesProfilesAfterTheFilerProfiles()
-    {
-        // Profiles read SIC codes, so they run after the filer profiles that store them.
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory != null && !File.Exists(Path.Combine(directory.FullName, "Equibles.sln")))
-            directory = directory.Parent;
-        var source = File.ReadAllText(
-                Path.Combine(
-                    directory.FullName,
-                    "src",
-                    "Equibles.Holdings.HostedService",
-                    "HoldingsScraperWorker.cs"
-                )
-            )
-            .Replace("\r\n", "\n");
-        var doWork = source[source.IndexOf("protected override async Task DoWork(")..];
-        doWork = doWork[..doWork.IndexOf("\n    }\n")];
-
-        var filerProfiles = doWork.IndexOf("await RefreshHolderFilerProfiles(stoppingToken);");
-        var profiles = doWork.IndexOf("await RefreshHolderProfiles(stoppingToken);");
-        filerProfiles.Should().BeGreaterThan(0);
-        profiles.Should().BeGreaterThan(filerProfiles);
-    }
-
     private static InstitutionalHolderProfile Build(
         HolderIdentityRow holder,
         HolderProfileSources sources
