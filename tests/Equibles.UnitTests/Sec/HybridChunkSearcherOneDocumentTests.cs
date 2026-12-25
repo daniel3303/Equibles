@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using Equibles.Sec.BusinessLogic.Embeddings;
 using Equibles.Sec.BusinessLogic.Search;
 using Equibles.Sec.Data.Models;
@@ -230,19 +231,11 @@ public class HybridChunkSearcherOneDocumentTests
     [Fact]
     public async Task Search_ReadTakesTooLong_IsLeftToTheIndex()
     {
-        var passages = Passages("the steakhouse");
-        var searcher = NewSearcher(new DocumentRepository(_ => Slowly()));
+        var searcher = NewSearcher(new DocumentRepository(_ => new UnansweredRead<Chunk>()));
 
         var results = await searcher.Search("steakhouse", 5, documentId: Document);
 
         Assert.Equal(FromTheIndex, Text(results));
-
-        IEnumerable<Chunk> Slowly()
-        {
-            Thread.Sleep(1100);
-            foreach (var passage in passages)
-                yield return passage;
-        }
     }
 
     // A document whose text was replaced meanwhile has new passages under new ids.
@@ -353,7 +346,11 @@ public class HybridChunkSearcherOneDocumentTests
         public int Reads { get; private set; }
 
         public override IQueryable<Chunk> GetAll() =>
-            new TestAsyncEnumerable<Chunk>(passages(Reads++));
+            passages(Reads++) switch
+            {
+                IQueryable<Chunk> read => read,
+                var answer => new TestAsyncEnumerable<Chunk>(answer),
+            };
 
         public override Task<List<Chunk>> HybridSearch(
             string searchText,
@@ -368,6 +365,28 @@ public class HybridChunkSearcherOneDocumentTests
             int? commandTimeoutSeconds = null,
             CancellationToken cancellationToken = default
         ) => Task.FromResult(Passages(FromTheIndex));
+    }
+
+    // A read whose answer does not come before the caller gives up, however late a busy machine
+    // fires the caller's timer. Half a minute ends a test whose caller never does.
+    private sealed class UnansweredRead<T>()
+        : EnumerableQuery<T>([]),
+            IQueryable<T>,
+            IQueryProvider,
+            IAsyncEnumerable<T>
+    {
+        IQueryProvider IQueryable.Provider => this;
+
+        IQueryable<TElement> IQueryProvider.CreateQuery<TElement>(Expression expression) =>
+            new UnansweredRead<TElement>();
+
+        public async IAsyncEnumerator<T> GetAsyncEnumerator(
+            CancellationToken cancellationToken = default
+        )
+        {
+            await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
+            yield break;
+        }
     }
 
     private sealed class CapturingLogger : ILogger<HybridChunkSearcher>
