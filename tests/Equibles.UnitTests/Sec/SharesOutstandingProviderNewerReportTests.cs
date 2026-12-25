@@ -457,6 +457,30 @@ public class SharesOutstandingProviderNewerReportTests
         (await filer.Evidence()).Shares.Should().Be(10_338_401);
     }
 
+    // Reinsurance Group of America, 10-Q for March 2020: the line for the outstanding shares states the issued ones,
+    // which three months before stood 16.5 million own shares above them.
+    [Theory]
+    [InlineData(79_137_758, 62_583_958)]
+    // The same company had it retired its own shares: issued and outstanding are one number, and rightly so.
+    [InlineData(61_646_343, 61_646_343)]
+    public async Task ASheetThatCallsItsIssuedSharesOutstanding_ReplacesNoCoverThatLeftTheOwnOnesOut(
+        long issued,
+        long expected
+    )
+    {
+        await using var filer = new Filer();
+        DateOnly december = new(2025, 12, 31);
+        DateOnly march = new(2026, 3, 31);
+        filer.Report(december, filed: new(2026, 2, 27), cover: 62_583_958, sheet: 62_656_102);
+        filer.Stated("CommonStockSharesIssued", december, filed: new(2026, 2, 27), 79_137_758);
+        filer.Stated("TreasuryStockShares", december, filed: new(2026, 2, 27), 16_481_656);
+        filer.Report(march, filed: new(2026, 5, 7), cover: null, sheet: issued);
+        filer.Stated("CommonStockSharesIssued", march, filed: new(2026, 5, 7), issued);
+        filer.Stated("TreasuryStockShares", march, filed: new(2026, 5, 7), 0);
+
+        (await filer.Evidence()).Shares.Should().Be(expected);
+    }
+
     private sealed class Filer : IAsyncDisposable
     {
         private readonly EquiblesFinancialDbContext _db;
@@ -506,6 +530,7 @@ public class SharesOutstandingProviderNewerReportTests
         private long? _size = 5_000_000;
 
         private readonly Dictionary<DateOnly, Document> _documents = [];
+        private readonly Dictionary<string, FinancialConcept> _others = [];
 
         // How far the reader got with the reports added from here on; without a version no document is stored.
         public void ReadAs(int? version, long? size = 5_000_000) =>
@@ -539,6 +564,17 @@ public class SharesOutstandingProviderNewerReportTests
                 Add(_cover, period, filed, coverAsOf, shares, null, [(axis, member)]);
             foreach (var (member, shares) in sheet)
                 Add(_sheet, period, filed, period, shares, null, [(axis, member)]);
+        }
+
+        // Any other line of the report's sheet.
+        public void Stated(string tag, DateOnly period, DateOnly filed, long shares)
+        {
+            if (!_others.TryGetValue(tag, out var concept))
+                _db.Add(
+                    _others[tag] = concept =
+                        new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = tag }
+                );
+            Add(concept, period, filed, period, shares, null, []);
         }
 
         // The line of the report's sheet that proves the class to be preferred stock.

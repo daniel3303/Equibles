@@ -94,7 +94,8 @@ public class SplitShareCountEvidenceReconciler
     // Each filing's cover-page count: its consolidated fact, or, when it states none, the sum of
     // its common classes on one class-of-stock axis, each class once. Multi-class issuers state
     // only the per-class counts; without their sum a spin-off factor at such an issuer has no
-    // witness and restates its share counts as if it were a split.
+    // witness and restates its share counts as if it were a split. The counts stay as the cover pages state them: a
+    // correction (OutsideOwnersShareCount) proven on one side of a split alone would pass for a move of the count.
     private async Task<ILookup<Guid, ShareCountObservation>> CoverPageCounts(
         Guid[] issuerIds,
         List<Guid> conceptIds,
@@ -144,10 +145,7 @@ public class SplitShareCountEvidenceReconciler
                 && !ShareClassTotal.ExcludedMembers.Contains(fact.Member)
             )
             .ToListAsync(cancellationToken);
-        var notCommon = await new NonCommonShareClassReader(
-            _factRepository,
-            _conceptRepository
-        ).Read(
+        var proven = await new NonCommonShareClassReader(_factRepository, _conceptRepository).Read(
             perClass.Select(fact => new NonCommonShareClassReader.ClassCount(
                 new ShareReport(fact.EquityIssuerId, fact.FiledDate, fact.Form),
                 fact.Member,
@@ -155,6 +153,8 @@ public class SplitShareCountEvidenceReconciler
             )),
             cancellationToken
         );
+        // A class left out on one side of a split alone would pass for a move of the count.
+        var notCommon = proven.InEveryReport(DateOnly.MaxValue);
 
         var statedTotals = consolidated
             .Select(fact => (fact.EquityIssuerId, fact.AccessionNumber, fact.PeriodEnd))

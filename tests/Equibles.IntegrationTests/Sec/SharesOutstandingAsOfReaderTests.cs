@@ -71,7 +71,8 @@ public class SharesOutstandingAsOfReaderTests(ParadeDbFixture fixture)
 
         var counts = await new SharesOutstandingAsOfReader(
             new FinancialFactRepository(DbContext),
-            new FinancialConceptRepository(DbContext)
+            new FinancialConceptRepository(DbContext),
+            new StockSplitRepository(DbContext)
         ).Read(AsOf.AddDays(30));
 
         counts[issuer.Id]
@@ -119,7 +120,8 @@ public class SharesOutstandingAsOfReaderTests(ParadeDbFixture fixture)
 
         var counts = await new SharesOutstandingAsOfReader(
             new FinancialFactRepository(DbContext),
-            new FinancialConceptRepository(DbContext)
+            new FinancialConceptRepository(DbContext),
+            new StockSplitRepository(DbContext)
         ).Read(AsOf.AddDays(30));
 
         counts[ares.Id].Shares.Should().Be(326_828_022);

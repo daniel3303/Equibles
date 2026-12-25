@@ -277,8 +277,12 @@ public class SharesOutstandingProviderNonCommonClassTests
 
     // Every cover page of the issuer is read by the same rule: were an older one still to count the
     // notes, the newest would look like a collapse beside it.
-    [Fact]
-    public async Task GetCurrentSharesOutstanding_AnOlderReportCountsTheClassToo_KeepsTheNewestCount()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // the older report does not prove it itself
+    public async Task GetCurrentSharesOutstanding_AnOlderReportCountsTheClassToo_KeepsTheNewestCount(
+        bool olderProvesItToo
+    )
     {
         await using var db = NewDb();
         var stock = Stock();
@@ -290,7 +294,13 @@ public class SharesOutstandingProviderNonCommonClassTests
             ("us-gaap:LongtermDebtTypeAxis", notes)
         );
         Report(db, stock, [(Common, 9_000_000m), (notes, 225_000_000m)], [debt], months: 0);
-        Report(db, stock, [(Common, 9_100_000m), (notes, 225_000_000m)], [debt], months: -3);
+        Report(
+            db,
+            stock,
+            [(Common, 9_100_000m), (notes, 225_000_000m)],
+            olderProvesItToo ? [debt] : [],
+            months: -3
+        );
         await db.SaveChangesAsync();
 
         (await Provider(db).GetCurrentSharesOutstanding(stock)).Should().Be(9_000_000);
@@ -332,6 +342,65 @@ public class SharesOutstandingProviderNonCommonClassTests
         await db.SaveChangesAsync();
 
         (await Provider(db).ReadOwnershipInputsVersion(stock, default)).Should().NotBe(before);
+    }
+
+    [Fact]
+    public async Task ReadOwnershipInputsVersion_AnEarlierReportComesToProveTheClass_Changes()
+    {
+        await using var db = NewDb();
+        var stock = Stock();
+        db.Add(stock);
+        const string preferred = "test:SeriesAPreferredStockMember";
+        Report(db, stock, [(ClassA, 40_000_000m), (preferred, 500_000m)], [], months: -3);
+        Report(db, stock, [(ClassA, 41_000_000m), (preferred, 500_000m)], [], months: 0);
+        await db.SaveChangesAsync();
+        var before = await Provider(db).ReadOwnershipInputsVersion(stock, default);
+        Report(db, stock, [], [new("PreferredStockValue", 1_000m, (ClassAxis, preferred))], -3);
+        await db.SaveChangesAsync();
+
+        (await Provider(db).ReadOwnershipInputsVersion(stock, default)).Should().NotBe(before);
+        (await Provider(db).GetCurrentSharesOutstanding(stock)).Should().Be(41_000_000);
+    }
+
+    // Alcoa: the annual report states the class as preferred stock, the quarterly one after it only on its cover page.
+    [Theory]
+    [InlineData(true, false, 258_902_338)]
+    [InlineData(false, false, 262_944_327)]
+    [InlineData(true, true, 262_944_327)] // the quarterly report itself states it as common stock
+    public async Task GetCurrentSharesOutstanding_OnlyAnEarlierReportCanProveTheClass_IsLeftOutWhenItDoes(
+        bool proven,
+        bool statedAsCommon,
+        long expected
+    )
+    {
+        await using var db = NewDb();
+        var stock = Stock();
+        db.Add(stock);
+        const string preferred = "aa:SeriesAConvertiblePreferredStockMember";
+        Figure StatedAs(string tag) => new(tag, 4_041_989m, (ClassAxis, preferred));
+        Report(
+            db,
+            stock,
+            [(Common, 258_884_337m), (preferred, 4_041_989m)],
+            proven ? [StatedAs("PreferredStockSharesOutstanding")] : [],
+            months: -3
+        );
+        Report(
+            db,
+            stock,
+            [(Common, 258_902_338m), (preferred, 4_041_989m)],
+            statedAsCommon ? [StatedAs("CommonStockSharesOutstanding")] : [],
+            months: 0
+        );
+        await db.SaveChangesAsync();
+        var asOf = new SharesOutstandingAsOfReader(
+            new FinancialFactRepository(db),
+            new FinancialConceptRepository(db),
+            new StockSplitRepository(db)
+        );
+
+        (await Provider(db).GetCurrentSharesOutstanding(stock)).Should().Be(expected);
+        (await asOf.Read(new DateOnly(2026, 12, 31)))[stock.Id].Shares.Should().Be(expected);
     }
 
     private static async Task<long?> Count(Case recorded)

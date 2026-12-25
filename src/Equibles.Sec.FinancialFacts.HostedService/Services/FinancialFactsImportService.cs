@@ -348,7 +348,8 @@ public class FinancialFactsImportService
     // ownership percentages (#3575/#2503). Takes the more-recently-filed of the single-class
     // consolidated fact (#3575) and the summed per-class facts (#2503), so a dual-class issuer
     // whose classless series ended years ago is not frozen on a stale consolidated value (#5158).
-    // No-ops when neither is on record or the value is unchanged.
+    // No-ops when neither is on record or the value is unchanged. An unproven count clears the stored one with its cap:
+    // the number that stood before would pass for the company's current count.
     private async Task UpdateSharesOutstanding(
         EquityIssuer stock,
         CancellationToken cancellationToken
@@ -365,7 +366,13 @@ public class FinancialFactsImportService
         using var scope = _scopeFactory.CreateScope();
         var sharesProvider = scope.ServiceProvider.GetRequiredService<ISharesOutstandingProvider>();
         var shares = await sharesProvider.GetCurrentSharesOutstanding(stock, cancellationToken);
-        if (shares == null)
+        var unproven =
+            shares == null
+                ? (
+                    await sharesProvider.GetCurrentSharesEvidence(stock, cancellationToken)
+                )?.Unproven
+                : null;
+        if (shares == null && unproven == null)
             return;
 
         // A foreign private issuer (20-F/40-F filer) reports its cover-page count in ordinary
@@ -399,7 +406,7 @@ public class FinancialFactsImportService
             .FirstOrDefaultAsync(company => company.Id == stock.Id, cancellationToken);
         if (
             tracked == null
-            || tracked.Presentation.Listing.Security.SharesOutstanding == shares.Value
+            || tracked.Presentation.Listing.Security.SharesOutstanding == (shares ?? 0)
         )
             return;
 
@@ -418,7 +425,7 @@ public class FinancialFactsImportService
         // base confirms it plausible.
         if (
             ShareBasisPlausibility.IsUnitMismatch(
-                shares.Value,
+                shares ?? (long)unproven.CoverShares,
                 tracked.Presentation.Listing.Security.SharesOutstanding
             )
             && ShareBasisPlausibility.ImpliesPlausibleSharePrice(
@@ -430,9 +437,17 @@ public class FinancialFactsImportService
 
         // Never leave a new share count paired with a market cap computed on the old share count;
         // withhold the inconsistent cap until restatement prices the new count on a valid close.
-        tracked.Presentation.Listing.Security.SharesOutstanding = shares.Value;
+        var stored = tracked.Presentation.Listing.Security.SharesOutstanding;
+        tracked.Presentation.Listing.Security.SharesOutstanding = shares ?? 0;
         tracked.Presentation.Listing.Security.MarketCapitalization = 0;
         await stockRepository.SaveChanges();
+        await sharesProvider.LogNewCorrection(
+            _logger,
+            stock,
+            stored,
+            shares ?? 0,
+            cancellationToken
+        );
     }
 
     private async Task PersistFacts(

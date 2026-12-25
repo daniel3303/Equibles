@@ -30,14 +30,20 @@ internal static class NonCommonShareClass
         "CommonUnitIssued",
     ];
 
+    // A charter authorizes shares of a stock. Warrants and rights stand among the classes too, but never have such a count.
+    internal static readonly string[] AuthorizedCounts =
+    [
+        "CommonStockSharesAuthorized",
+        "CommonUnitAuthorized",
+    ];
+
     private static readonly string[] CommonConcepts =
     [
         .. CommonCounts,
-        "CommonStockSharesAuthorized",
+        .. AuthorizedCounts,
         "CommonStockValue",
         "CommonStockParOrStatedValuePerShare",
         "CommonStockNoParValue",
-        "CommonUnitAuthorized",
         "LimitedPartnersCapitalAccountUnitsOutstanding",
         "LimitedPartnersCapitalAccountUnitsIssued",
     ];
@@ -116,11 +122,9 @@ internal static class NonCommonShareClass
         IReadOnlyCollection<ReportFigure> report
     )
     {
-        if (!IsInDoubt(member))
+        if (!IsInDoubt(member) || StatesAsCommon(member, report))
             return false;
         var onMember = report.Where(figure => figure.Names(member)).ToList();
-        if (onMember.Exists(figure => CommonConcepts.Contains(figure.Tag)))
-            return false;
         if (
             onMember.Exists(figure =>
                 PreferredTerms.Contains(figure.Tag)
@@ -154,6 +158,20 @@ internal static class NonCommonShareClass
             );
     }
 
+    /// <summary>Whether the report states a figure for the class that only common stock has.</summary>
+    public static bool StatesAsCommon(string member, IEnumerable<ReportFigure> report) =>
+        report.Any(figure => CommonConcepts.Contains(figure.Tag) && figure.Names(member));
+
+    /// <summary>
+    /// Whether the report itself proves the class to be common stock, which adding it to a count needs. A class can be
+    /// proven neither way.
+    /// </summary>
+    public static bool IsProvenCommon(string member, IEnumerable<ReportFigure> report) =>
+        CommonMembers.Contains(member, StringComparer.Ordinal)
+        || report.Any(figure =>
+            AuthorizedCounts.Contains(figure.Tag) && figure.Value > 0 && figure.Names(member)
+        );
+
     /// <summary>The figures that state <paramref name="count"/>: itself, or its thousands from half a million on.</summary>
     internal static IEnumerable<decimal> StatedAs(decimal count)
     {
@@ -178,6 +196,10 @@ internal sealed record ReportFigure(
     IReadOnlyList<(string Axis, string Member)> Pairs
 )
 {
+    public string Unit { get; init; }
+    public DateOnly PeriodStart { get; init; }
+    public DateOnly PeriodEnd { get; init; }
+
     public bool Names(string member) => Pairs.Any(pair => pair.Member == member);
 
     public bool Names(string member, string[] axes) =>
