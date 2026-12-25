@@ -261,8 +261,8 @@ public class FinancialStatementTools
                         ? await AnnualFactRows.Read(_annualFactsReader, [stock])
                         : AnnualFactRows.Empty;
 
-                // A bank's revenue is its own tag or its bank sum by its whole history, so the line takes the
-                // figure the fact series shows for the period (BankRevenueSeries).
+                // Whether a bank's sum stands for its revenue is read from its whole history, so where the fact
+                // series shows that sum for the period, the line takes it (BankRevenueSeries).
                 var bankRevenue = statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts))
                     ? await BankRevenueSeries.Load(
                         knownFacts,
@@ -745,12 +745,14 @@ public class FinancialStatementTools
                 return (Line: line, Concept: concept, Fact: fact);
             })
             .ToList();
-        // The series can hold no row for a period the statement does show; the period's own lines then stand. So
-        // does a quarter the filing states through its parts beside one the series reads as first filed.
+        // Only the bank sum of the series is taken: a row under any revenue tag of the bank's own can be a part of
+        // it, and the series can hold no row for the period at all. The period's own lines then stand, as they do
+        // for a quarter the filing states through its parts beside one the series reads as first filed.
         var statementEnd = LatestDurationEnd(latestByConcept);
         if (
             bankRevenue.FirstOrDefault(row =>
-                row.FiscalYear == selectedYear
+                row.FinancialConceptId == BankTopLine.ConceptId
+                && row.FiscalYear == selectedYear
                 && row.FiscalPeriod == selectedPeriod
                 && row.PeriodEnd == statementEnd
             ) is
