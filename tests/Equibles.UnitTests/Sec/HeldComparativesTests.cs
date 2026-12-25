@@ -7,6 +7,11 @@ namespace Equibles.UnitTests.Sec;
 // Figures and SEC's fiscal labels as filed.
 public class HeldComparativesTests
 {
+    private const SecFiscalPeriod Q1 = SecFiscalPeriod.Q1;
+    private const SecFiscalPeriod Q2 = SecFiscalPeriod.Q2;
+    private const SecFiscalPeriod Q3 = SecFiscalPeriod.Q3;
+    private const SecFiscalPeriod Q4 = SecFiscalPeriod.Q4;
+    private const string Income = "NetIncomeLoss";
     private const string Contracts = "RevenueFromContractWithCustomerExcludingAssessedTax";
 
     private static DateOnly Day(string value) =>
@@ -33,6 +38,7 @@ public class HeldComparativesTests
             accession,
             Day(filed),
             filingPeriod == SecFiscalPeriod.FullYear,
+            IsPeriodicReport: true,
             filingYear,
             filingPeriod
         );
@@ -624,6 +630,293 @@ public class HeldComparativesTests
         ];
 
         HeldComparatives.Find(figures, YearEnd(12, 31)).Should().BeEmpty();
+    }
+
+    // Maxim's 10-K for 2017 moves its fiscal 2015 income between quarters: the first turns from $100.0
+    // million into a loss of $72.1 million and the second the other way. The third and fourth move by
+    // 76% and 6% on the same shift, so they stay with that report too. The year, unmoved, takes its own.
+    [Fact]
+    public void Find_OneQuarterChangesSign_HoldsTheFilingsWholeLineForThatYear()
+    {
+        var first = new Report("0000743316-14-000043", "2014-10-24", 2015, Q1);
+        var second = new Report("0000743316-15-000006", "2015-02-04", 2015, Q2);
+        var third = new Report("0000743316-15-000015", "2015-04-24", 2015, Q3);
+        var annual = new Report("0000743316-15-000029", "2015-08-18", 2015);
+        var later = new Report("0000743316-17-000028", "2017-08-11", 2017);
+        FiledFigure[] figures =
+        [
+            Span(first, Income, "2014-06-29", "2014-09-27", 99_980_000m),
+            Span(second, Income, "2014-09-28", "2014-12-27", -72_034_000m),
+            Span(third, Income, "2014-12-28", "2015-03-28", 79_433_000m),
+            Span(annual, Income, "2015-03-29", "2015-06-27", 98_659_000m),
+            Span(annual, Income, "2014-06-29", "2015-06-27", 206_038_000m),
+            Span(later, Income, "2014-06-29", "2014-09-27", -72_143_000m),
+            Span(later, Income, "2014-09-28", "2014-12-27", 67_469_000m),
+            Span(later, Income, "2014-12-28", "2015-03-28", 139_810_000m),
+            Span(later, Income, "2015-03-29", "2015-06-27", 92_339_000m),
+            Span(later, Income, "2014-06-29", "2015-06-27", 206_038_000m),
+            Span(later, Income, "2016-06-26", "2017-06-24", 571_613_000m),
+        ];
+
+        HeldComparatives
+            .Find(figures, YearEnd(6, 27))
+            .Should()
+            .Equal(
+                Enumerable
+                    .Range(5, 4)
+                    .ToDictionary(index => index, _ => (2017, SecFiscalPeriod.FullYear))
+            );
+    }
+
+    // PDC Energy's 10-K for 2013 turns the operating loss of the last quarter of 2012 into a profit. The
+    // second quarter moves with it by 37%, as it does in the 10-Q before, which states no other quarter.
+    [Fact]
+    public void Find_TrippedQuarter_LeavesOtherYearsAndFilingsAlone()
+    {
+        const string income = "OperatingIncomeLoss";
+        var first = new Report("0000077877-12-000086", "2012-08-02", 2012, Q2);
+        var annual = new Report("0000077877-13-000017", "2013-02-27", 2012);
+        var following = new Report("0000077877-13-000104", "2013-08-01", 2013, Q2);
+        var later = new Report("0000077877-14-000013", "2014-02-21", 2013);
+        FiledFigure[] figures =
+        [
+            Span(first, income, "2012-04-01", "2012-06-30", 28_884_000m),
+            Span(annual, income, "2012-10-01", "2012-12-31", -164_107_000m),
+            Span(following, income, "2012-04-01", "2012-06-30", 39_444_000m),
+            Span(following, income, "2013-04-01", "2013-06-30", 39_379_000m),
+            Span(later, income, "2012-04-01", "2012-06-30", 39_444_000m),
+            Span(later, income, "2012-10-01", "2012-12-31", 8_318_000m),
+            Span(later, income, "2013-04-01", "2013-06-30", 39_379_000m),
+            Span(later, income, "2013-01-01", "2013-12-31", 10_159_000m),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Keys.Should().BeEquivalentTo([4, 5]);
+    }
+
+    // Spirit AeroSystems' 10-Q for the third quarter of 2011 loses the millions. The next year's states
+    // the span in dollars: a true correction, held all the same, as the rule cannot tell which is wrong.
+    [Fact]
+    public void Find_YearToDateRestatedTenfold_StaysWithItsReport()
+    {
+        var first = new Report("0000950123-11-095323", "2011-11-04", 2011, Q3);
+        var later = new Report("0001104659-12-074220", "2012-11-05", 2012, Q3);
+        FiledFigure[] figures =
+        [
+            Span(first, Income, "2011-01-01", "2011-09-29", 132m),
+            Span(later, Income, "2011-01-01", "2011-09-29", 132_000_000m),
+            Span(later, Income, "2012-06-29", "2012-09-27", -134_400_000m),
+        ];
+
+        HeldComparatives
+            .Find(figures, YearEnd(12, 31))
+            .Should()
+            .Equal(new Dictionary<int, (int, SecFiscalPeriod)> { [1] = (2012, Q3) });
+    }
+
+    // Electro Scientific's 10-Q of September 2014 tags the sales of a year earlier, for the quarter and
+    // the half year, to the year before that as well.
+    [Theory]
+    [InlineData("2012-07-01", "2013-06-30", 80_152_000, 59_647_000)]
+    [InlineData("2012-04-01", "2013-03-31", 139_121_000, 105_819_000)]
+    public void Find_InterimFigureTaggedToTwoYears_StaysWithItsReport(
+        string start,
+        string nextStart,
+        int stated,
+        int repeated
+    )
+    {
+        const string sales = "SalesRevenueNet";
+        var first = new Report("0001193125-12-456782", "2012-11-07", 2012, Q2);
+        var later = new Report("0000726514-14-000102", "2014-11-03", 2015, Q2);
+        FiledFigure[] figures =
+        [
+            Span(first, sales, start, "2012-09-29", stated),
+            Span(later, sales, start, "2012-09-29", repeated),
+            Span(later, sales, nextStart, "2013-09-28", repeated),
+            Span(later, sales, "2014-06-29", "2014-09-27", 42_856_000m),
+        ];
+
+        HeldComparatives
+            .Find(figures, YearEnd(3, 31))
+            .Should()
+            .Equal(new Dictionary<int, (int, SecFiscalPeriod)> { [1] = (2015, Q2) });
+    }
+
+    // Taronis' 10-Q of September 2017 follows a one-for-ten reverse split and restates the share count of
+    // each span it states. Its net loss is no per-share figure.
+    [Theory]
+    [InlineData("2016-07-01", 50_361_516, 5_036_152, -0.08, -0.81, -4_067_678)]
+    [InlineData("2016-01-01", 47_235_587, 4_723_559, -0.23, -2.29, -10_839_326)]
+    public void Find_SpansOwnShareCountRestated_HoldsItsPerShareFigures(
+        string start,
+        int count,
+        int restatedCount,
+        double loss,
+        double restatedLoss,
+        int income
+    )
+    {
+        const string shares = "WeightedAverageNumberOfShareOutstandingBasicAndDiluted";
+        const string eps = "EarningsPerShareBasicAndDiluted";
+        var first = new Report("0001144204-16-133686", "2016-11-14", 2016, Q3);
+        var later = new Report("0001493152-17-013425", "2017-11-16", 2017, Q3);
+        FiledFigure[] figures =
+        [
+            Span(first, shares, start, "2016-09-30", count, "shares"),
+            Span(first, eps, start, "2016-09-30", (decimal)loss, "USD/shares"),
+            Span(first, Income, start, "2016-09-30", income),
+            Span(later, shares, start, "2016-09-30", restatedCount, "shares"),
+            Span(later, eps, start, "2016-09-30", (decimal)restatedLoss, "USD/shares"),
+            Span(later, Income, start, "2016-09-30", income),
+            Span(later, Income, "2017-07-01", "2017-09-30", -3_125_055m),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Keys.Should().BeEquivalentTo([3, 4]);
+    }
+
+    // PetroQuest's 10-K for 2016 follows a one-for-four reverse split. Its quarterly table states no
+    // share count, so the year's decides. The other two cases are made up: where the filing states the
+    // quarter's own count, only that one counts.
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(64_774_000, false)]
+    [InlineData(16_194_000, true)]
+    public void Find_YearsShareCountRestated_DecidesOnlyWithoutTheQuartersOwn(
+        int? quarterly,
+        bool held
+    )
+    {
+        const string shares = "WeightedAverageNumberOfDilutedSharesOutstanding";
+        const string eps = "EarningsPerShareDiluted";
+        var first = new Report("0000872248-15-000047", "2015-05-06", 2015, Q1);
+        var annual = new Report("0000872248-16-000132", "2016-03-04", 2015);
+        var later = new Report("0000872248-17-000019", "2017-03-09", 2016);
+        List<FiledFigure> figures =
+        [
+            Span(first, shares, "2015-01-01", "2015-03-31", 64_774_000m, "shares"),
+            Span(first, eps, "2015-01-01", "2015-03-31", -1.89m, "USD/shares"),
+            Span(annual, shares, "2015-01-01", "2015-12-31", 65_022_000m, "shares"),
+            Span(later, eps, "2015-01-01", "2015-03-31", -7.55m, "USD/shares"),
+            Span(later, shares, "2015-01-01", "2015-12-31", 16_256_000m, "shares"),
+            Span(later, shares, "2016-01-01", "2016-12-31", 18_354_000m, "shares"),
+        ];
+        if (quarterly is { } count)
+            figures.Add(Span(later, shares, "2015-01-01", "2015-03-31", count, "shares"));
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).ContainsKey(3).Should().Be(held);
+    }
+
+    // SunLink's 10-Q of December 2012 adds Revenues, which ranks first, beside the SalesRevenueNet its
+    // first report states the line with, and restates the latter by 22%. The line stays there as a whole.
+    [Theory]
+    [InlineData("2011-10-01", 37_038_000, 31_401_000, 29_025_000)]
+    [InlineData("2011-07-01", 72_555_000, 60_957_000, 55_202_000)]
+    public void Find_InterimFigureUnderAnotherTag_HoldsTheLine(
+        string start,
+        int stated,
+        int added,
+        int restated
+    )
+    {
+        var first = new Report("0001193125-12-241628", "2012-05-21", 2012, Q2);
+        var later = new Report("0001193125-13-060336", "2013-02-14", 2013, Q2);
+        FiledFigure[] figures =
+        [
+            Span(first, "SalesRevenueNet", start, "2011-12-31", stated),
+            Span(later, "Revenues", start, "2011-12-31", added),
+            Span(later, "SalesRevenueNet", start, "2011-12-31", restated),
+            Span(later, "Revenues", "2012-10-01", "2012-12-31", 30_385_000m),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(6, 30)).Keys.Should().BeEquivalentTo([1, 2]);
+    }
+
+    // Severn Bancorp's first tagged report is for June 2011, so no report of the first quarter is on file.
+    // What the June report says of that quarter is a comparative like the next year's.
+    [Fact]
+    public void Find_QuarterWithoutAReportOfItsOwn_IsNotHeldBack()
+    {
+        const string income = "NetIncomeLossAvailableToCommonStockholdersBasic";
+        var june = new Report("0000868271-11-000028", "2011-08-12", 2011, Q2);
+        var later = new Report("0000868271-12-000018", "2012-05-09", 2012, Q1);
+        FiledFigure[] figures =
+        [
+            Span(june, income, "2011-01-01", "2011-03-31", -1_276_000m),
+            Span(june, income, "2011-01-01", "2011-06-30", -1_259_000m),
+            Span(later, income, "2011-01-01", "2011-03-31", 17_000m),
+            Span(later, income, "2012-01-01", "2012-03-31", 42_000m),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().BeEmpty();
+    }
+
+    // Virgin Orbit's first 10-Q is that of the blank-check company it merged with, formed on 11 January
+    // 2021. The next year's states the operating company's quarter.
+    [Fact]
+    public void Find_FirstReportStartsDaysIntoTheQuarter_IsTheQuartersOwn()
+    {
+        var first = new Report("0001213900-21-029181", "2021-05-26", 2021, Q1);
+        var later = new Report("0001843388-22-000008", "2022-05-12", 2022, Q1);
+        FiledFigure[] figures =
+        [
+            Span(first, Income, "2021-01-11", "2021-03-31", -664_970m),
+            Span(later, Income, "2021-01-01", "2021-03-31", -32_325_000m),
+            Span(later, Income, "2022-01-01", "2022-03-31", -62_570_000m),
+        ];
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Keys.Should().Equal(1);
+    }
+
+    // SEC labels Catalent's 10-K for 2016 Q4. Under the full year its earnings a share for the fourth
+    // quarter of 2015, stated with the wrong sign, would be read as that quarter's.
+    [Fact]
+    public void Find_AnnualReportLabelledAsAQuarter_KeepsItsQuartersThere()
+    {
+        const string eps = "EarningsPerShareDiluted";
+        var annual = new Report("0001596783-15-000026", "2015-09-02", 2015);
+        var later = new Report("0001596783-16-000114", "2016-08-29", 2016, Q4, IsAnnual: true);
+        FiledFigure[] figures =
+        [
+            Span(annual, eps, "2015-04-01", "2015-06-30", 1.22m, "USD/shares"),
+            Span(later, eps, "2015-04-01", "2015-06-30", -1.22m, "USD/shares"),
+            Span(later, eps, "2015-07-01", "2016-06-30", 0.89m, "USD/shares"),
+        ];
+
+        HeldComparatives
+            .Find(figures, YearEnd(6, 30))
+            .Should()
+            .Equal(new Dictionary<int, (int, SecFiscalPeriod)> { [1] = (2016, Q4) });
+    }
+
+    private sealed record Report(
+        string Accession,
+        string Filed,
+        int Year,
+        SecFiscalPeriod Period = SecFiscalPeriod.FullYear,
+        bool IsAnnual = false
+    );
+
+    private static FiledFigure Span(
+        Report report,
+        string tag,
+        string start,
+        string end,
+        decimal value,
+        string unit = "USD"
+    )
+    {
+        var figure = Figure(
+            report.Accession,
+            report.Filed,
+            tag,
+            start,
+            end,
+            report.Year,
+            report.Period,
+            value,
+            unit
+        );
+        return figure with { IsAnnualReport = figure.IsAnnualReport || report.IsAnnual };
     }
 
     private static FiledFigure Year(
