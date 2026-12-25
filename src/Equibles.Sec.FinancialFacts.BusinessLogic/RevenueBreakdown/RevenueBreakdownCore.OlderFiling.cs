@@ -51,8 +51,14 @@ public static partial class RevenueBreakdownCore
 
         var incomeIsOlder = income.FiledDate < revenue.FiledDate;
         var (older, newer) = incomeIsOlder ? (income, revenue) : (revenue, income);
-        // An amount added up from several filings belongs to none of them.
-        if (older.DocumentIds.Length > 1 || newer.Qualified is not bool basis)
+        // On either side, an amount added up from several filings belongs to none of them, and one without a
+        // known basis may mix both: neither can be compared with a single filing's own pair.
+        if (
+            older.DocumentIds.Length > 1
+            || newer.DocumentIds.Length > 1
+            || older.Qualified == null
+            || newer.Qualified is not bool basis
+        )
         {
             return false;
         }

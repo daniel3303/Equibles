@@ -105,6 +105,17 @@ public class RevenueBreakdownOlderFilingMarginTests
         );
     }
 
+    // Revenue rolled up from facts on both measures of one filing has one document and no known measure.
+    [Fact]
+    public void UnknownMeasureOnTheOlderAmount_KeepsTheMargin()
+    {
+        AssertCloudMargin(
+            [Row(1000m, Older, qualified: null)],
+            [Row(200m, Newer), Row(100m, Older)],
+            20m
+        );
+    }
+
     [Theory]
     [InlineData(1000, 500, false)]
     [InlineData(500, 1000, true)]
@@ -160,6 +171,19 @@ public class RevenueBreakdownOlderFilingMarginTests
         AssertCloudMargin(
             [Row(500m, Newer), Row(1000m, Older)],
             [Row(100m, Older, documents: [Filing(Older), Filing(Older.AddDays(-30))])],
+            20m
+        );
+    }
+
+    [Fact]
+    public void NewerAmountAddedUpFromSeveralFilings_KeepsTheMargin()
+    {
+        AssertCloudMargin(
+            [
+                Row(500m, Newer, documents: [Filing(Newer), Filing(Newer.AddDays(-30))]),
+                Row(1000m, Older),
+            ],
+            [Row(100m, Older)],
             20m
         );
     }
