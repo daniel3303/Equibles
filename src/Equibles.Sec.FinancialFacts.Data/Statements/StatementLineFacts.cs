@@ -431,19 +431,29 @@ public static class StatementLineFacts
         // stated quarter always does.
         if (
             picked.Fact?.AsFirstFiled == true
-            && StatedTopLine() is { } stated
-            && !StatementQuarterDerivation.IsDerived(stated)
+            && StatedBankSum(conceptIdByKey, factByConceptId) is { } stated
         )
             return (null, stated);
         return ReferenceEquals(topLine, picked.Fact) ? picked : (null, topLine);
-
-        FinancialFact StatedTopLine() =>
-            BankTopLine.PickForPeriod(
-                null,
-                PickAliasFact(BankTopLine.NetInterestIncomeAlias, conceptIdByKey, factByConceptId),
-                PickAliasFact(BankTopLine.NoninterestIncomeAlias, conceptIdByKey, factByConceptId)
-            );
     }
+
+    /// <summary>
+    /// The bank sum of the two parts the period's filings state, or null where either is missing or was
+    /// worked out from longer figures.
+    /// </summary>
+    public static FinancialFact StatedBankSum(
+        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIdByKey,
+        IReadOnlyDictionary<Guid, FinancialFact> factByConceptId
+    ) =>
+        BankTopLine.PickForPeriod(
+            null,
+            PickAliasFact(BankTopLine.NetInterestIncomeAlias, conceptIdByKey, factByConceptId),
+            PickAliasFact(BankTopLine.NoninterestIncomeAlias, conceptIdByKey, factByConceptId)
+        )
+            is { } sum
+        && !StatementQuarterDerivation.IsDerived(sum)
+            ? sum
+            : null;
 
     /// <summary>
     /// True when the company reported one of the line's concepts in some period. The revenue line

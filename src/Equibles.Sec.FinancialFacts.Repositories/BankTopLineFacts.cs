@@ -19,7 +19,7 @@ public static class BankTopLineFacts
     )
     {
         /// <summary>Whether the issuer states both parts of the sum, so that revenue can read it at all.</summary>
-        public bool AreABanks => NetInterestIncome.Count > 0 && NoninterestIncome.Count > 0;
+        public bool StatesBothParts => NetInterestIncome.Count > 0 && NoninterestIncome.Count > 0;
 
         /// <summary><see cref="BankTopLine.Fold"/> over the revenue alias's facts of the same history.</summary>
         public (List<FinancialFact> Facts, Dictionary<Guid, int> Priority) Fold(
@@ -44,33 +44,54 @@ public static class BankTopLineFacts
         CancellationToken cancellationToken = default
     )
     {
-        var netInterest = PairsOf(BankTopLine.NetInterestIncomeAlias);
-        var noninterest = PairsOf(BankTopLine.NoninterestIncomeAlias);
-        var interestExpense = PairsOf(BankTopLine.InterestExpenseAlias);
-        var pairs = netInterest.Concat(noninterest).Concat(interestExpense).ToHashSet();
-        // Resolve returns the taxonomy x tag cross product; narrow to the exact pairs.
-        var pairById = (
+        var pairs = Parts().SelectMany(part => part).ToHashSet();
+        return await Load(
+            financialFactRepository,
             await financialConceptRepository.Resolve(
                 pairs.Select(p => p.Taxonomy).Distinct().ToList(),
                 pairs.Select(p => p.Tag).Distinct().ToList(),
                 cancellationToken
-            )
-        )
-            .Where(c => pairs.Contains((c.Taxonomy, c.Tag)))
+            ),
+            issuerId,
+            cancellationToken
+        );
+    }
+
+    /// <summary>The same parts for a caller that already read the concepts of its lines.</summary>
+    /// <param name="concepts">Holds the concepts of the three parts; any other is left out.</param>
+    public static async Task<Components> Load(
+        FinancialFactRepository financialFactRepository,
+        IReadOnlyCollection<ConceptKey> concepts,
+        Guid issuerId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var parts = Parts();
+        var pairById = concepts
+            .Where(c => parts.Any(part => part.Contains((c.Taxonomy, c.Tag))))
             .ToDictionary(c => c.Id, c => (c.Taxonomy, c.Tag));
-        var ids = pairById.Keys.ToList();
         var facts =
-            ids.Count == 0
+            pairById.Count == 0
                 ? []
                 : await financialFactRepository
-                    .GetConsolidatedByIssuerId(issuerId)
-                    .Where(f => ids.Contains(f.FinancialConceptId))
+                    .GetConsolidatedByIssuerId(
+                        issuerId,
+                        concepts.Where(c => pairById.ContainsKey(c.Id)).ToList()
+                    )
                     .ToListAsync(cancellationToken);
-        return new Components(Of(netInterest), Of(noninterest), Of(interestExpense));
+        return new Components(Of(parts[0]), Of(parts[1]), Of(parts[2]));
 
         List<FinancialFact> Of(HashSet<(FactTaxonomy, string)> part) =>
             facts.Where(f => part.Contains(pairById[f.FinancialConceptId])).ToList();
     }
+
+    // In the order of Components.
+    private static HashSet<(FactTaxonomy Taxonomy, string Tag)>[] Parts() =>
+        [
+            PairsOf(BankTopLine.NetInterestIncomeAlias),
+            PairsOf(BankTopLine.NoninterestIncomeAlias),
+            PairsOf(BankTopLine.InterestExpenseAlias),
+        ];
 
     private static HashSet<(FactTaxonomy Taxonomy, string Tag)> PairsOf(string alias) =>
         FinancialConceptAliases.TryResolve(alias, out var refs)
