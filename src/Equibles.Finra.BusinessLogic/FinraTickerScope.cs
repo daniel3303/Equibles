@@ -20,7 +20,7 @@ public static class FinraTickerScope
 
         var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, requestedTicker);
         return $"No exact {dataset} series is available for {listedTicker}. It is a separate "
-            + $"listing on the same SEC filer as {stock.Presentation.Listing.Ticker} ({stock.Name}); {stock.Presentation.Listing.Ticker}'s "
+            + $"listing on the same SEC filer as {UsEquityDirectory.MainLine(stock).Ticker} ({stock.Name}); {UsEquityDirectory.MainLine(stock).Ticker}'s "
             + "FINRA rows are not substituted.";
     }
 

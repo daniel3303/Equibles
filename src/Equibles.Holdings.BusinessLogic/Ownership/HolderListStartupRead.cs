@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Holdings.Repositories;
 using Microsoft.EntityFrameworkCore;
@@ -90,7 +91,7 @@ public sealed class HolderListStartupRead(
                 .GetByIds([id])
                 .FirstOrDefaultAsync(cancellationToken)
             : null;
-        if (stock?.Presentation?.Listing == null)
+        if (UsEquityDirectory.MainLine(stock) == null)
         {
             logger.LogInformation(
                 "Holder list start-up read skipped in {ElapsedMs} ms: no stored 13F quarter names a listing",
@@ -99,7 +100,7 @@ public sealed class HolderListStartupRead(
             return HolderListStartupOutcome.Skipped;
         }
 
-        var ticker = stock.Presentation.Listing.Ticker;
+        var ticker = UsEquityDirectory.MainLine(stock).Ticker;
         var reader = services.GetRequiredService<StockOwnershipReader>();
         var changes = services.GetService<HolderListChangeRepository>();
         Task Read() =>

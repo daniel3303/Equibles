@@ -6,13 +6,11 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Holdings.Repositories;
 using Equibles.Sec.Data.Models;
-using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Repositories;
-using Equibles.Sec.HostedService.Models;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 
-namespace Equibles.Sec.HostedService.Services;
+namespace Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
 
 /// <summary>
 /// Reads what the handover rules weigh. Small tables are read whole, so the rules can follow a
@@ -22,6 +20,9 @@ namespace Equibles.Sec.HostedService.Services;
 [Service]
 public partial class CusipHandoverEvidenceLoader
 {
+    /// <summary>8-K item 1.03, bankruptcy or receivership.</summary>
+    public const string BankruptcyItem = "1.03";
+
     private const string UnitedStates = "US";
     private const string InvestmentCompany = "investment";
     private const int SymbolsPerQuery = 900;
@@ -75,7 +76,7 @@ public partial class CusipHandoverEvidenceLoader
             .GetIssuerRows()
             .AsNoTracking()
             .Where(issuer =>
-                issuer.Presentation.Listing.MarketCountryCode == UnitedStates
+                UsEquityDirectory.MainLine(issuer).MarketCountryCode == UnitedStates
                 && (issuer.EntityType == null || issuer.EntityType.ToLower() != InvestmentCompany)
             )
             .Select(issuer => new
@@ -83,9 +84,9 @@ public partial class CusipHandoverEvidenceLoader
                 issuer.Id,
                 issuer.Cik,
                 issuer.SecondaryCiks,
-                issuer.Presentation.Listing.Ticker,
-                issuer.Presentation.Listing.EquitySecurityId,
-                issuer.Presentation.Listing.Security.Cusip,
+                UsEquityDirectory.MainLine(issuer).Ticker,
+                UsEquityDirectory.MainLine(issuer).EquitySecurityId,
+                UsEquityDirectory.MainLine(issuer).Security.Cusip,
             })
             .ToListAsync(cancellationToken);
         var issuers = presentations.ToDictionary(
@@ -93,7 +94,7 @@ public partial class CusipHandoverEvidenceLoader
             row => new CusipHandoverIssuer(
                 row.Ticker,
                 row.Cusip?.ToUpperInvariant(),
-                (row.SecondaryCiks ?? []).Append(row.Cik).Where(cik => cik != null).ToList()
+                CusipHandoverIssuer.CiksOf(row.Cik, row.SecondaryCiks)
             )
         );
         var mainSecurities = presentations.Select(row => row.EquitySecurityId).ToHashSet();
@@ -458,7 +459,7 @@ public partial class CusipHandoverEvidenceLoader
             {
                 document.EquityIssuerId,
                 document.ReportingDate,
-                Bankruptcy = document.Items.Contains(CusipHandoverFilingLists.BankruptcyItem),
+                Bankruptcy = document.Items.Contains(BankruptcyItem),
             })
             .Distinct()
             .ToListAsync(cancellationToken);

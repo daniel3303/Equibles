@@ -283,4 +283,33 @@ public class NativeDividendCaptureTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             .Currency.Should()
             .Be("USD");
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Admission_ListingWithoutDenomination_AdoptsItOnlyWithAnAdmittedPayment(
+        bool admits
+    )
+    {
+        var issuer = await Seed();
+        var listing = issuer.Presentation.Listing;
+        listing.TradingCurrency = null;
+        await DbContext.SaveChangesAsync();
+
+        var changes = await Capture()
+            .CaptureForListing(
+                issuer.Id,
+                listing.Id,
+                listing.Ticker,
+                [Payment()],
+                admission: (_, stated, _) => Task.FromResult(admits ? stated : [])
+            );
+
+        changes.Should().Be(admits ? 1 : 0);
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<EquityListing>().SingleAsync(row => row.Id == listing.Id))
+            .TradingCurrency.Should()
+            .Be(admits ? "USD" : null);
+        (await DbContext.Set<CashDividend>().CountAsync()).Should().Be(admits ? 1 : 0);
+    }
 }

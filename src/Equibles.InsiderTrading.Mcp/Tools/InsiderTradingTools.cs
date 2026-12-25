@@ -270,7 +270,7 @@ public class InsiderTradingTools
                 // An offset inside a day an earlier page finished owns no day of its own; the
                 // next page starts after that day, never at a lower offset.
                 if (transactions.Count == 0 && page.FinishedDay is { } passedDay)
-                    return $"Recent insider transactions for {stock.Name} ({stock.Presentation.Listing.Ticker}):\n"
+                    return $"Recent insider transactions for {stock.Name} ({UsEquityDirectory.MainLine(stock).Ticker}):\n"
                         + $"_Rows {offset + 1}-{Math.Min(offset + maxResults, total)} fall inside {passedDay:yyyy-MM-dd}, a trade day an earlier page shows whole; "
                         + (
                             page.Start < total
@@ -282,8 +282,8 @@ public class InsiderTradingTools
                 if (transactions.Count == 0)
                 {
                     var none = filtered
-                        ? $"No insider transactions found for {stock.Presentation.Listing.Ticker} matching the given filters."
-                        : $"No insider transactions found for {stock.Presentation.Listing.Ticker}.";
+                        ? $"No insider transactions found for {UsEquityDirectory.MainLine(stock).Ticker} matching the given filters."
+                        : $"No insider transactions found for {UsEquityDirectory.MainLine(stock).Ticker}.";
                     // A company listed outside the US too may report its insiders only there: point to those listings.
                     var elsewhere =
                         _listingSource == null
@@ -303,13 +303,13 @@ public class InsiderTradingTools
                     .ToListAsync();
                 splits = ShareCountSplitScope.ForListedSeries(
                     splits,
-                    stock.Presentation.Listing.Ticker,
-                    stock.Presentation.Listing.Ticker
+                    UsEquityDirectory.MainLine(stock).Ticker,
+                    UsEquityDirectory.MainLine(stock).Ticker
                 );
 
                 var sb = new StringBuilder();
                 sb.AppendLine(
-                    $"Recent insider transactions for {stock.Name} ({stock.Presentation.Listing.Ticker}):"
+                    $"Recent insider transactions for {stock.Name} ({UsEquityDirectory.MainLine(stock).Ticker}):"
                 );
                 sb.AppendLine(
                     $"Showing transactions {page.Start + 1}-{page.Start + transactions.Count} of {total}"
@@ -375,7 +375,7 @@ public class InsiderTradingTools
                 McpResultCapture.Record(
                     new InsiderTransactionsCapture(
                         stock.Name,
-                        stock.Presentation.Listing.Ticker,
+                        UsEquityDirectory.MainLine(stock).Ticker,
                         rows,
                         page.Start,
                         total,
@@ -498,8 +498,8 @@ public class InsiderTradingTools
                     .ToListAsync();
                 splits = ShareCountSplitScope.ForListedSeries(
                     splits,
-                    stock.Presentation.Listing.Ticker,
-                    stock.Presentation.Listing.Ticker
+                    UsEquityDirectory.MainLine(stock).Ticker,
+                    UsEquityDirectory.MainLine(stock).Ticker
                 );
                 var positions = await new InsiderOwnershipPositionCalculator(
                     _transactionRepository
@@ -519,11 +519,11 @@ public class InsiderTradingTools
                 if (ranked.Count == 0 && offset > 0)
                     return $"No results at offset {offset} - only {positions.Count} insiders on file; lower offset.";
                 if (ranked.Count == 0)
-                    return $"No insider ownership data found for {stock.Presentation.Listing.Ticker}.";
+                    return $"No insider ownership data found for {UsEquityDirectory.MainLine(stock).Ticker}.";
 
                 var sb = new StringBuilder();
                 sb.AppendLine(
-                    $"Insider ownership summary for {stock.Name} ({stock.Presentation.Listing.Ticker}):"
+                    $"Insider ownership summary for {stock.Name} ({UsEquityDirectory.MainLine(stock).Ticker}):"
                 );
                 sb.AppendLine($"Showing {ranked.Count} insiders with most recent data");
                 sb.AppendLine(
@@ -623,8 +623,8 @@ public class InsiderTradingTools
                 if (totalCount == 0)
                 {
                     if (fromDay.HasValue || toDay.HasValue)
-                        return $"No Form 144 proposed sales match the requested filing-date range for {stock.Presentation.Listing.Ticker} (fromDate={fromDay?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "unbounded"}, toDate={toDay?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "unbounded"}).";
-                    return $"No Form 144 proposed sales found for {stock.Presentation.Listing.Ticker}.";
+                        return $"No Form 144 proposed sales match the requested filing-date range for {UsEquityDirectory.MainLine(stock).Ticker} (fromDate={fromDay?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "unbounded"}, toDate={toDay?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "unbounded"}).";
+                    return $"No Form 144 proposed sales found for {UsEquityDirectory.MainLine(stock).Ticker}.";
                 }
 
                 offset = McpLimit.ClampOffset(offset);
@@ -651,11 +651,11 @@ public class InsiderTradingTools
                 var allSplits = splits;
                 splits = ShareCountSplitScope.ForListedSeries(
                     allSplits,
-                    stock.Presentation.Listing.Ticker,
-                    stock.Presentation.Listing.Ticker
+                    UsEquityDirectory.MainLine(stock).Ticker,
+                    UsEquityDirectory.MainLine(stock).Ticker
                 );
                 var result = MarkdownTable.Start(
-                    $"Recent proposed sales (Form 144) for {stock.Name} ({stock.Presentation.Listing.Ticker}):",
+                    $"Recent proposed sales (Form 144) for {stock.Name} ({UsEquityDirectory.MainLine(stock).Ticker}):",
                     $"Showing notices {offset + 1}-{offset + filings.Count} of {totalCount}, newest first",
                     "| Filed | Seller | Relationship | Shares | Market Value | % Outstanding | Approx. Sale Date | Broker | Remarks |",
                     "|-------|--------|--------------|--------|--------------|---------------|-------------------|--------|---------|"
@@ -673,7 +673,7 @@ public class InsiderTradingTools
                         // the complete filed text — a plan disclosure can occur at the end.
                         var percentOfOutstanding = PriceSeriesSplitScope.HasUnresolvedBasis(
                             allSplits,
-                            stock.Presentation.Listing.Ticker,
+                            UsEquityDirectory.MainLine(stock).Ticker,
                             f.FilingDate
                         )
                             ? "-"
@@ -683,7 +683,7 @@ public class InsiderTradingTools
                                     f.FilingDate,
                                     splits
                                 ),
-                                stock.Presentation.Listing.Security.SharesOutstanding
+                                UsEquityDirectory.MainLine(stock).Security.SharesOutstanding
                             );
                         return $"| {f.FilingDate:yyyy-MM-dd} | {MarkdownTable.EscapeCell(f.SellerName, "-")} | {MarkdownTable.EscapeCell(f.RelationshipToIssuer, "-")} | {McpFormat.WholeNumber(f.SharesToBeSold)} | ${McpFormat.WholeNumber(f.AggregateMarketValue)} | {percentOfOutstanding} | {approxSaleDate} | {MarkdownTable.EscapeCell(f.BrokerName, "-")} | {MarkdownTable.EscapeCell(f.Remarks, "-")} |";
                     }
@@ -693,7 +693,7 @@ public class InsiderTradingTools
                     filings.Any(f =>
                         PriceSeriesSplitScope.HasUnresolvedBasis(
                             allSplits,
-                            stock.Presentation.Listing.Ticker,
+                            UsEquityDirectory.MainLine(stock).Ticker,
                             f.FilingDate
                         )
                     )
@@ -871,7 +871,7 @@ public class InsiderTradingTools
                         var company =
                             latestByOwner.TryGetValue(insider.Id, out var transaction)
                             && transaction.Issuer != null
-                                ? $"{transaction.Issuer.Name} ({transaction.Issuer.Presentation?.Listing?.Ticker})"
+                                ? $"{transaction.Issuer.Name} ({UsEquityDirectory.MainLine(transaction.Issuer)?.Ticker})"
                                 : "-";
                         var location = string.Join(
                             ", ",

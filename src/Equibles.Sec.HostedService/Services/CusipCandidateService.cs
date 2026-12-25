@@ -6,7 +6,7 @@ using Equibles.Core.AutoWiring;
 using Equibles.Holdings.Repositories;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
-using Equibles.Sec.HostedService.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 

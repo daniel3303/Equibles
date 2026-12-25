@@ -330,7 +330,8 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
             XbrlFactsExtractionWorker.SelectDueDocuments(
                 DbContext.Set<Document>(),
                 DbContext.Set<FinancialFactsSyncStatus>(),
-                DbContext.Set<IssuerSecurityRegistration>()
+                DbContext.Set<IssuerSecurityRegistration>(),
+                DbContext.Set<FinancialFact>()
             );
         (await Due().CountAsync()).Should().Be(0);
         checkpoint.CalendarEvidenceFingerprint = new string('b', 64);
