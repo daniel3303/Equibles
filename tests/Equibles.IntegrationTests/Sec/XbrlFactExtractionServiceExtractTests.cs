@@ -289,7 +289,8 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                             .Set<Document>()
                             .Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
                         DbContext.Set<FinancialFactsSyncStatus>(),
-                        DbContext.Set<IssuerSecurityRegistration>()
+                        DbContext.Set<IssuerSecurityRegistration>(),
+                        DbContext.Set<FinancialFact>()
                     )
                     .CountAsync()
             )
@@ -872,6 +873,122 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             .Be(0);
     }
 
+    // The cover page of the same 10-Q states 40,796,083 shares as of 24 July 2026.
+    [Fact]
+    public async Task Extract_TenQCompanyFactsLacks_FillsItsCoverShareCount()
+    {
+        var document = await SeedChefQuarter(coverCount: true);
+
+        (await BuildSut().Extract(document, CancellationToken.None)).Should().Be(6);
+        (await BuildSut().Extract(document, CancellationToken.None)).Should().Be(6);
+
+        var count = await CoverCounts(document).SingleAsync();
+        count.Value.Should().Be(40_796_083m);
+        count.PeriodEnd.Should().Be(new DateOnly(2026, 7, 24));
+        count.Unit.Should().Be("shares");
+        count.DimensionsKey.Should().BeEmpty();
+        count.Source.Should().Be(FinancialFactSource.FilingXbrl);
+        count.FiledDate.Should().Be(new DateOnly(2026, 7, 29));
+        count.Form.Should().Be(DocumentType.TenQ);
+    }
+
+    // After a fiscal-year change only the report states the calendar its period follows, and its cover counts the shares
+    // on a day weeks after that period.
+    [Fact]
+    public async Task Extract_CoverCountAfterAFiscalYearChange_TakesTheReportsOwnPeriod()
+    {
+        var document = await SeedChefQuarter(coverCount: true);
+        var annual = new Document
+        {
+            Issuer = document.Issuer,
+            Content = document.Content,
+            DocumentType = DocumentType.TenK,
+            ReportingForDate = new(2025, 6, 27),
+            ReportingDate = new(2025, 8, 20),
+            AccessionNumber = "0001517175-25-000001",
+        };
+        DbContext.Add(annual);
+        DbContext.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = document.EquityIssuerId,
+                FinancialConcept = new() { Taxonomy = FactTaxonomy.UsGaap, Tag = "NetIncomeLoss" },
+                Document = annual,
+                Unit = "USD",
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = new(2024, 6, 29),
+                PeriodEnd = new(2025, 6, 27),
+                FiscalYear = 2025,
+                FiscalPeriod = SecFiscalPeriod.FullYear,
+                Value = 100m,
+                Form = DocumentType.TenK,
+                FiledDate = annual.ReportingDate,
+                AccessionNumber = annual.AccessionNumber,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        await BuildSut(true).Extract(document, CancellationToken.None);
+
+        var count = await CoverCounts(document).SingleAsync();
+        count.Value.Should().Be(40_796_083m);
+        count.PeriodEnd.Should().Be(new DateOnly(2026, 7, 24));
+        (count.FiscalYear, count.FiscalPeriod).Should().Be((2026, SecFiscalPeriod.Q2));
+    }
+
+    // Company Facts can carry a filing's statements and omit its cover count: that one figure is filled, and the
+    // statements stay the API's.
+    [Fact]
+    public async Task Extract_CompanyFactsCoversTheFilingWithoutItsCoverCount_FillsOnlyThatCount()
+    {
+        var document = await SeedChefQuarter(coverCount: true);
+        await SeedCompanyFactsCoverage(document);
+
+        (await BuildSut().Extract(document, CancellationToken.None)).Should().Be(1);
+        (await BuildSut().Extract(document, CancellationToken.None)).Should().Be(1);
+
+        var filled = await DbContext
+            .Set<FinancialFact>()
+            .Where(f =>
+                f.EquityIssuerId == document.EquityIssuerId
+                && f.Source == FinancialFactSource.FilingXbrl
+            )
+            .SingleAsync();
+        filled.Value.Should().Be(40_796_083m);
+        (await CoverCounts(document).CountAsync()).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Extract_CompanyFactsStatesTheCoverCount_LeavesItsRowAlone()
+    {
+        var document = await SeedChefQuarter(coverCount: true);
+        await SeedCompanyFactsCoverage(document);
+        await SeedCompanyFactsCoverCount(document);
+
+        (await BuildSut().Extract(document, CancellationToken.None)).Should().Be(0);
+
+        var count = await CoverCounts(document).SingleAsync();
+        count.Source.Should().Be(FinancialFactSource.CompanyFacts);
+        count.Value.Should().Be(40_796_083m);
+    }
+
+    // A combined filing's cover count belongs to the registrant its context names, never to the co-registrant
+    // that stores another copy of the filing.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Extract_CoverCountOfAnotherRegistrant_IsNeverFilled(bool covered)
+    {
+        var document = await SeedChefQuarter(coverCount: true);
+        document.Issuer.Cik = "0000320193";
+        await DbContext.SaveChangesAsync();
+        if (covered)
+            await SeedCompanyFactsCoverage(document);
+
+        (await BuildSut().Extract(document, CancellationToken.None)).Should().Be(0);
+        (await CoverCounts(document).CountAsync()).Should().Be(0);
+    }
+
     // Company Facts coverage means a consolidated standard row on this accession: extension and
     // dimensional rows (which predate Source and read CompanyFacts) and the issuer's other
     // accessions never stand in for it.
@@ -1007,7 +1124,8 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                         .Set<Document>()
                         .Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
                     DbContext.Set<FinancialFactsSyncStatus>(),
-                    DbContext.Set<IssuerSecurityRegistration>()
+                    DbContext.Set<IssuerSecurityRegistration>(),
+                    DbContext.Set<FinancialFact>()
                 )
                 .CountAsync()
         )
@@ -1158,7 +1276,7 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         return fact;
     }
 
-    private async Task<Document> SeedChefQuarter()
+    private async Task<Document> SeedChefQuarter(bool coverCount = false)
     {
         var context = (string id, string period) =>
             $"<xbrli:context id=\"{id}\"><xbrli:entity><xbrli:identifier scheme=\"http://www.sec.gov/CIK\">0001517175</xbrli:identifier></xbrli:entity><xbrli:period>{period}</xbrli:period></xbrli:context>";
@@ -1171,8 +1289,11 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             + "xmlns:ix=\"http://www.xbrl.org/2013/inlineXBRL\" "
             + "xmlns:xbrli=\"http://www.xbrl.org/2003/instance\" "
             + "xmlns:iso4217=\"http://www.xbrl.org/2003/iso4217\" "
+            + "xmlns:dei=\"http://xbrl.sec.gov/dei/2025\" "
             + "xmlns:us-gaap=\"http://fasb.org/us-gaap/2025\">"
             + "<body><div style=\"display:none\"><ix:header><ix:resources>"
+            + context("Cover", "<xbrli:instant>2026-07-24</xbrli:instant>")
+            + "<xbrli:unit id=\"shares\"><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unit>"
             + context("Q2", duration("2026-03-28", "2026-06-26"))
             + context("H1", duration("2025-12-27", "2026-06-26"))
             + context("PriorQ2", duration("2025-03-29", "2025-06-27"))
@@ -1182,6 +1303,13 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             + "<xbrli:unit id=\"usdPerShare\"><xbrli:divide><xbrli:unitNumerator><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unitNumerator>"
             + "<xbrli:unitDenominator><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unitDenominator></xbrli:divide></xbrli:unit>"
             + "</ix:resources></ix:header></div>"
+            + (
+                coverCount
+                    ? "<ix:nonFraction name=\"dei:EntityCommonStockSharesOutstanding\" contextRef=\"Cover\" "
+                        + "unitRef=\"shares\" decimals=\"INF\" scale=\"0\">40,796,083</ix:nonFraction>"
+                        + "<ix:nonNumeric name=\"dei:CurrentFiscalYearEndDate\" contextRef=\"H1\">--12-25</ix:nonNumeric>"
+                    : ""
+            )
             + fact(
                 "RevenueFromContractWithCustomerExcludingAssessedTax",
                 "Q2",
@@ -1211,6 +1339,41 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         document.ReportingForDate = new DateOnly(2026, 6, 26);
         await DbContext.SaveChangesAsync();
         return document;
+    }
+
+    private IQueryable<FinancialFact> CoverCounts(Document document) =>
+        DbContext
+            .Set<FinancialFact>()
+            .AsNoTracking()
+            .Where(f =>
+                f.EquityIssuerId == document.EquityIssuerId
+                && f.FinancialConcept.Taxonomy == FactTaxonomy.Dei
+            );
+
+    private async Task SeedCompanyFactsCoverCount(Document document)
+    {
+        var concept = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        DbContext.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = document.EquityIssuerId,
+                FinancialConcept = concept,
+                Unit = "shares",
+                PeriodType = FactPeriodType.Instant,
+                PeriodStart = new DateOnly(2026, 7, 24),
+                PeriodEnd = new DateOnly(2026, 7, 24),
+                Value = 40_796_083m,
+                Form = document.DocumentType,
+                FiledDate = document.ReportingDate,
+                AccessionNumber = document.AccessionNumber,
+                Source = FinancialFactSource.CompanyFacts,
+            }
+        );
+        await DbContext.SaveChangesAsync();
     }
 
     // A consolidated standard fact Company Facts wrote under the document's accession: the API
