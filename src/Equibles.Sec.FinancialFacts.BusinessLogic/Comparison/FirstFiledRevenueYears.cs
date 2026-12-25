@@ -60,12 +60,23 @@ public static class FirstFiledRevenueYears
                     priority,
                     StatementQuarterDerivation.IsNonNegative(BankTopLine.RevenueAlias),
                     reading,
+                    revenue,
                     new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
                     FirstFiledReleaseChecks.ToLookUp
                 )
             );
-            var stamped = reading
-                .Read(revenue)
+            var stamped = Stamped(reading.Read(revenue));
+            var removed = Stamped(reading.RemovedFrom(revenue));
+            foreach (var fiscalYear in stamped)
+                Add(StatementQuarters(fiscalYear.Key, stamped, removed));
+        }
+        return [.. ends];
+
+        void Add(IEnumerable<FinancialFact> rows) =>
+            ends.UnionWith(rows.Where(row => row.AsFirstFiled).Select(row => row.PeriodEnd));
+
+        static ILookup<int, FinancialFact> Stamped(IEnumerable<FinancialFact> flows) =>
+            flows
                 .Where(f =>
                     f.PeriodType == FactPeriodType.Duration
                     && f.PeriodEnd.DayNumber - f.PeriodStart.DayNumber
@@ -73,15 +84,12 @@ public static class FirstFiledRevenueYears
                             and <= StatementLineFacts.MaxSupportedDurationDays
                 )
                 .ToLookup(f => f.FiscalYear);
-            foreach (var fiscalYear in stamped)
-                Add(StatementQuarters(fiscalYear.Key, stamped));
-        }
-        return [.. ends];
 
-        void Add(IEnumerable<FinancialFact> rows) =>
-            ends.UnionWith(rows.Where(row => row.AsFirstFiled).Select(row => row.PeriodEnd));
-
-        List<FinancialFact> StatementQuarters(int fiscalYear, ILookup<int, FinancialFact> stamped)
+        List<FinancialFact> StatementQuarters(
+            int fiscalYear,
+            ILookup<int, FinancialFact> stamped,
+            ILookup<int, FinancialFact> removed
+        )
         {
             var asked = revenueIds.ToHashSet();
             var idByKey = conceptsById.ToDictionary(
@@ -100,7 +108,8 @@ public static class FirstFiledRevenueYears
                 fiscalYear,
                 asked,
                 FirstFiledReleaseChecks.ToLookUp,
-                [.. stamped[fiscalYear + 1]]
+                [.. stamped[fiscalYear + 1]],
+                removed: [.. removed[fiscalYear], .. removed[fiscalYear - 1]]
             );
         }
     }

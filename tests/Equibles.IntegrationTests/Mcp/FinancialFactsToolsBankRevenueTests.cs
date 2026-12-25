@@ -412,6 +412,64 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         statement.Should().Contain($"| Revenue | {shown}");
     }
 
+    // A report that states the parts in rand and, as a convenience, in dollars ties the two sums, and the series
+    // settles the tie by name. The statement's other lines are in rand, so its revenue stays in rand.
+    [Fact]
+    public async Task GetFinancialStatement_TheSeriesReadsAnotherCurrency_KeepsItsOwn()
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "RAND",
+            Name: "Rand Example Bank",
+            Cik: "0000999002"
+        );
+        DbContext.Set<EquityIssuer>().Add(stock);
+        FinancialConcept[] parts =
+        [
+            Concept("InterestIncomeExpenseNet"),
+            Concept("NoninterestIncome"),
+        ];
+        FinancialConcept[] others = [Concept("NetIncomeLoss"), Concept("IncomeTaxExpenseBenefit")];
+        AddFiling(
+            stock,
+            [.. parts, .. others],
+            2024,
+            SecFiscalPeriod.FullYear,
+            1,
+            12,
+            "2025-03-20",
+            600_000,
+            300_000,
+            200_000,
+            50_000
+        );
+        foreach (var fact in DbContext.Set<FinancialFact>().Local)
+            fact.Unit = "ZAR";
+        AddFiling(
+            stock,
+            parts,
+            2024,
+            SecFiscalPeriod.FullYear,
+            1,
+            12,
+            "2025-03-20",
+            32_000,
+            16_000
+        );
+        await DbContext.SaveChangesAsync();
+
+        var series = await FactsSut().GetFinancialFact("RAND", "revenue");
+        var statement = await StatementSut()
+            .GetFinancialStatement("RAND", statement: "income", year: 2024, period: "FY");
+
+        series.Should().Contain("| 2024 | FY | $48,000,000 | USD |");
+        statement
+            .Split('\n')
+            .Single(line => line.StartsWith("| Revenue |"))
+            .Should()
+            .Contain("900,000,000 | ZAR |");
+    }
+
     [Fact]
     public async Task GetFinancialStatement_RevenuesIsAFeeSlice_RevenueLineIsTheBankTopLine()
     {

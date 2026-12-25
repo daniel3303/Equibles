@@ -417,6 +417,7 @@ public class FinancialFactsTools
                     conceptPriority,
                     hostNetIncome,
                     revenueTotals,
+                    filedFacts,
                     asOriginallyReported,
                     formFilter,
                     derived,
@@ -590,6 +591,7 @@ public class FinancialFactsTools
                             conceptPriority,
                             hostNetIncome,
                             revenueTotals,
+                            filedFacts,
                             false,
                             null,
                             new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
@@ -747,6 +749,7 @@ public class FinancialFactsTools
         IReadOnlyDictionary<Guid, int> conceptPriority,
         NetIncomeReading hostNetIncome,
         ComparableRevenueTotals revenueTotals,
+        List<FinancialFact> filedFacts,
         bool asOriginallyReported,
         DocumentType formFilter,
         HashSet<FinancialFact> derived,
@@ -775,6 +778,7 @@ public class FinancialFactsTools
                     FinancialConceptAliases.Canonical(concept)
                 ),
                 revenueTotals,
+                filedFacts,
                 derived,
                 firstFiled
             );

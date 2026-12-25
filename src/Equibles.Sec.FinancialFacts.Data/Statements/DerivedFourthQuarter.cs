@@ -23,7 +23,7 @@ public static class DerivedFourthQuarter
     /// <paramref name="firstFiled"/> reads the quarter of a year restated without its quarters as first
     /// filed, marked <see cref="FinancialFact.AsFirstFiled"/>, where the company's release allows it; that one
     /// adds up with the three quarters to the year first filed, not to the one shown. <paramref name="laterReports"/> is as
-    /// <see cref="FourthQuarterProof.Read"/> takes it.
+    /// <see cref="FourthQuarterProof.Read"/> takes it, and so is <paramref name="removed"/>.
     /// </summary>
     public static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> picked,
@@ -31,7 +31,8 @@ public static class DerivedFourthQuarter
         IReadOnlyCollection<FinancialFact> stated = null,
         ComparableRevenueTotals totals = null,
         FirstFiledReleaseChecks firstFiled = null,
-        IReadOnlyCollection<FinancialFact> laterReports = null
+        IReadOnlyCollection<FinancialFact> laterReports = null,
+        IReadOnlyCollection<FinancialFact> removed = null
     )
     {
         var result = picked.ToList();
@@ -62,7 +63,8 @@ public static class DerivedFourthQuarter
                 rows,
                 (stated ?? []).Concat(rows).Append(year),
                 firstFiled,
-                laterReports
+                laterReports,
+                removed
             );
             if (reading == null)
                 continue;

@@ -21,6 +21,7 @@ public class SharesOutstandingProviderNewerReportTests
     private const string CommonStock = "us-gaap:CommonStockMember";
     private const string ClassA = "us-gaap:CommonClassAMember";
     private const string ClassB = "us-gaap:CommonClassBMember";
+    private const string Preferred = "test:SeriesAPreferredStockMember";
     private static readonly DateOnly June = new(2026, 6, 30);
     private static readonly DateOnly September = new(2026, 9, 30);
 
@@ -272,6 +273,55 @@ public class SharesOutstandingProviderNewerReportTests
         evidence.AsOf.Should().Be(June, "the cover's own day is impossible and never used");
     }
 
+    // The day is impossible again, and the cover lists preferred stock and a total beside its classes. The total holds
+    // the preferred shares or not, and counts nothing either way.
+    [Theory]
+    [InlineData(35_624_024)]
+    [InlineData(36_124_024)]
+    public async Task ACoverThatListsPreferredStockAndATotal_CompletesTheSheetWithItsCommonClassesOnly(
+        long total
+    )
+    {
+        await using var filer = new Filer();
+        var filed = new DateOnly(2026, 11, 9);
+        filer.Report(June, filed: new(2026, 8, 6), cover: 35_000_000, sheet: null);
+        filer.ClassReport(
+            September,
+            filed,
+            coverAsOf: new(2026, 9, 2),
+            cover:
+            [
+                (ClassA, 29_167_292),
+                (ClassB, 6_456_732),
+                (Preferred, 500_000),
+                (CommonStock, total),
+            ],
+            sheet: [(ClassA, 29_255_152)]
+        );
+        filer.PreferredStockValue(September, filed, Preferred);
+
+        (await filer.Evidence()).Shares.Should().Be(29_255_152 + 6_456_732);
+    }
+
+    [Fact]
+    public async Task ACoverThatCountsOnlyPreferredStock_LeavesTheCommonCountToItsSheet()
+    {
+        await using var filer = new Filer();
+        var filed = new DateOnly(2026, 11, 12);
+        filer.Report(June, filed: new(2026, 8, 13), cover: 570_552_341, sheet: 529_838_610);
+        filer.Report(September, filed, cover: null, sheet: 590_159_870);
+        filer.ClassReport(
+            September,
+            filed,
+            coverAsOf: new(2026, 11, 2),
+            cover: [(Preferred, 500_000)],
+            sheet: []
+        );
+        filer.PreferredStockValue(September, filed, Preferred);
+
+        (await filer.Evidence()).Shares.Should().Be(590_159_870);
+    }
+
     // A blank-check company's sheet leaves out the redeemable shares its cover counts.
     [Fact]
     public async Task ASheetThatContradictsItsOwnCover_ReplacesNothing()
@@ -407,6 +457,30 @@ public class SharesOutstandingProviderNewerReportTests
         (await filer.Evidence()).Shares.Should().Be(10_338_401);
     }
 
+    // Reinsurance Group of America, 10-Q for March 2020: the line for the outstanding shares states the issued ones,
+    // which three months before stood 16.5 million own shares above them.
+    [Theory]
+    [InlineData(79_137_758, 62_583_958)]
+    // The same company had it retired its own shares: issued and outstanding are one number, and rightly so.
+    [InlineData(61_646_343, 61_646_343)]
+    public async Task ASheetThatCallsItsIssuedSharesOutstanding_ReplacesNoCoverThatLeftTheOwnOnesOut(
+        long issued,
+        long expected
+    )
+    {
+        await using var filer = new Filer();
+        DateOnly december = new(2025, 12, 31);
+        DateOnly march = new(2026, 3, 31);
+        filer.Report(december, filed: new(2026, 2, 27), cover: 62_583_958, sheet: 62_656_102);
+        filer.Stated("CommonStockSharesIssued", december, filed: new(2026, 2, 27), 79_137_758);
+        filer.Stated("TreasuryStockShares", december, filed: new(2026, 2, 27), 16_481_656);
+        filer.Report(march, filed: new(2026, 5, 7), cover: null, sheet: issued);
+        filer.Stated("CommonStockSharesIssued", march, filed: new(2026, 5, 7), issued);
+        filer.Stated("TreasuryStockShares", march, filed: new(2026, 5, 7), 0);
+
+        (await filer.Evidence()).Shares.Should().Be(expected);
+    }
+
     private sealed class Filer : IAsyncDisposable
     {
         private readonly EquiblesFinancialDbContext _db;
@@ -419,6 +493,11 @@ public class SharesOutstandingProviderNewerReportTests
         {
             Taxonomy = FactTaxonomy.UsGaap,
             Tag = "CommonStockSharesOutstanding",
+        };
+        private readonly FinancialConcept _preferredValue = new()
+        {
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = "PreferredStockValue",
         };
 
         public Filer()
@@ -437,7 +516,7 @@ public class SharesOutstandingProviderNewerReportTests
                 }
             );
             _db.Database.EnsureCreated();
-            _db.AddRange(Issuer, _cover, _sheet);
+            _db.AddRange(Issuer, _cover, _sheet, _preferredValue);
         }
 
         public EquityIssuer Issuer { get; } =
@@ -451,6 +530,7 @@ public class SharesOutstandingProviderNewerReportTests
         private long? _size = 5_000_000;
 
         private readonly Dictionary<DateOnly, Document> _documents = [];
+        private readonly Dictionary<string, FinancialConcept> _others = [];
 
         // How far the reader got with the reports added from here on; without a version no document is stored.
         public void ReadAs(int? version, long? size = 5_000_000) =>
@@ -485,6 +565,29 @@ public class SharesOutstandingProviderNewerReportTests
             foreach (var (member, shares) in sheet)
                 Add(_sheet, period, filed, period, shares, null, [(axis, member)]);
         }
+
+        // Any other line of the report's sheet.
+        public void Stated(string tag, DateOnly period, DateOnly filed, long shares)
+        {
+            if (!_others.TryGetValue(tag, out var concept))
+                _db.Add(
+                    _others[tag] = concept =
+                        new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = tag }
+                );
+            Add(concept, period, filed, period, shares, null, []);
+        }
+
+        // The line of the report's sheet that proves the class to be preferred stock.
+        public void PreferredStockValue(DateOnly period, DateOnly filed, string member) =>
+            Add(
+                _preferredValue,
+                period,
+                filed,
+                period,
+                1_000,
+                null,
+                [("us-gaap:StatementClassOfStockAxis", member)]
+            );
 
         public void Sheet(
             DateOnly asOf,

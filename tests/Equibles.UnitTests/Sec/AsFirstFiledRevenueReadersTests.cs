@@ -350,6 +350,51 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             .Match<FinancialFactCaptureRow>(row => row.Value == 28_000_000m && !row.AsFirstFiled);
     }
 
+    // The report states the fourth quarter's interest income and its amendment the other income, so no one filing
+    // gives the series their sum: it works the quarter out as first filed, and the stated one stays. So does a
+    // Revenues tag that states the same sum, which the bank's later fee slice keeps out of the series.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Statement_TwoFilingsStateTheParts_KeepsTheStatedQuarter(bool tagsTheSum)
+    {
+        var issuer = Issuer("TWICE");
+        var parts = new[] { Concept("InterestIncomeExpenseNet"), Concept("NoninterestIncome") };
+        foreach (
+            var (part, filed, form) in parts.Zip(
+                ["2024-02-14", "2024-03-20"],
+                [DocumentType.TenK, DocumentType.TenKa]
+            )
+        )
+        {
+            SeedQuarters(issuer, part, 2023, share: 0.5m);
+            Year(issuer, part, 50m, 2023, "2024-02-14");
+            Year(issuer, part, 45m, 2023, "2025-02-14");
+            Year(issuer, part, 60m, 2024, "2025-02-14");
+            Fact(issuer, part, 14m, "2023-10-01", "2023-12-31", SecFiscalPeriod.Q4, filed, form);
+        }
+        if (tagsTheSum)
+        {
+            Fact(
+                issuer,
+                _revenue,
+                28m,
+                "2023-10-01",
+                "2023-12-31",
+                SecFiscalPeriod.Q4,
+                "2024-03-20",
+                DocumentType.TenKa
+            );
+            Year(issuer, _revenue, 30m, 2024, "2025-02-14");
+        }
+        await _db.SaveChangesAsync();
+
+        (await Facts(optedIn: true).GetFinancialFact("TWICE", "revenue")).Should().Contain(Marked);
+        (await RevenueLine("TWICE", optedIn: true))
+            .Should()
+            .Match<FinancialFactCaptureRow>(row => row.Value == 28_000_000m && !row.AsFirstFiled);
+    }
+
     // Parts that are worked out themselves state no quarter, so they do not displace the revenue line.
     [Fact]
     public async Task Statement_ThePartsAreWorkedOutToo_KeepsTheRevenueLine()

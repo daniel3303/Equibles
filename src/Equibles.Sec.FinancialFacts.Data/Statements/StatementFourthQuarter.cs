@@ -28,6 +28,7 @@ public static class StatementFourthQuarter
     /// <param name="firstFiled">What the company's releases say of those quarters; without it only a quarter the line shows at the same figure anyway is.</param>
     /// <param name="laterReports">Those concepts' figures under the next fiscal stamp, which show a report to be a later year's.</param>
     /// <param name="refusedStandIns">Filled with the concepts that may not stand in for the line whose preferred one the first-filed reading withholds: they state its year at another figure, so they measure a part of it, or state it only since it was restated and nothing since then states their quarters. Withheld is a year that changed basis with nothing to prove its quarters on it, asked for as first filed or not. A line that names such a concept as its own keeps it.</param>
+    /// <param name="removed">As <see cref="FourthQuarterProof.Read"/> takes it, for the year and the one before.</param>
     public static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlyCollection<FinancialFact> annualEvidence,
@@ -39,9 +40,11 @@ public static class StatementFourthQuarter
         IReadOnlySet<Guid> asFirstFiledConceptIds = null,
         FirstFiledReleaseChecks firstFiled = null,
         IReadOnlyCollection<FinancialFact> laterReports = null,
-        ISet<Guid> refusedStandIns = null
+        ISet<Guid> refusedStandIns = null,
+        IReadOnlyCollection<FinancialFact> removed = null
     )
     {
+        removed ??= [];
         var own = facts.Where(f => f.FiscalYear == fiscalYear).ToList();
         // A discrete quarter filed under the year's stamp ending where the year ends is the
         // reported fourth quarter; a transition stub or a stale comparative is not promoted.
@@ -102,7 +105,8 @@ public static class StatementFourthQuarter
                 vintages,
                 rejectNegativeConceptIds?.Contains(conceptId) == true,
                 checks,
-                reports
+                reports,
+                removed
             );
         bool IsAsked(Guid conceptId) => asFirstFiledConceptIds?.Contains(conceptId) == true;
         // The line shows its first tag with a worked-out quarter, whichever tag is then read as first filed.
@@ -191,7 +195,8 @@ public static class StatementFourthQuarter
                 [.. figures.Rows.SkipLast(1).Select(f => new FiledFactVersion(f))],
                 [
                     .. figures
-                        .Stated.Where(f =>
+                        .Stated.Concat(removed.Where(f => f.FinancialConceptId == conceptId))
+                        .Where(f =>
                             f.Unit == year.Unit
                             && f.DimensionsKey == year.DimensionsKey
                             && !StatementQuarterDerivation.IsDerived(f)
@@ -210,7 +215,8 @@ public static class StatementFourthQuarter
         IReadOnlyCollection<FinancialFact> vintages,
         bool rejectNegative,
         FirstFiledReleaseChecks firstFiled,
-        IReadOnlyCollection<FinancialFact> laterReports
+        IReadOnlyCollection<FinancialFact> laterReports,
+        IReadOnlyCollection<FinancialFact> removed
     ) =>
         Gather(conceptId, yearFacts, own, vintages) is { } figures
             ? DerivedFourthQuarter
@@ -219,7 +225,8 @@ public static class StatementFourthQuarter
                     rejectNegative,
                     figures.Stated,
                     firstFiled: firstFiled,
-                    laterReports: laterReports
+                    laterReports: laterReports,
+                    removed: removed
                 )
                 .Skip(figures.Rows.Count)
                 .SingleOrDefault()
