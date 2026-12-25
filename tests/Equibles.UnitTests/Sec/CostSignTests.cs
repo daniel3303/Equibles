@@ -139,13 +139,357 @@ public class CostSignTests
         onePeriod.Facts.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    [InlineData(int.MaxValue)]
+    public void Read_RoundRevenueProvingCreditBesideAlternateRevenueProvingCost_KeepsTheTaggedFigure(
+        int? decimals
+    )
+    {
+        var cost = Fact(Cost, -50_123m, decimals: decimals);
+
+        var reading = CostSign.Read(
+            [cost],
+            [
+                Fact(Revenue, 1_000_000m, decimals: decimals),
+                Fact(OtherRevenue, 1_100_246m, decimals: decimals),
+                Fact(GrossProfit, 1_050_123m, decimals: decimals),
+            ],
+            Evidence
+        );
+
+        reading.Facts.Should().Equal(cost);
+        reading.Negated.Should().BeEmpty();
+        reading.Credits.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(0, 1_050_123, -50_123, true)]
+    [InlineData(int.MaxValue, 1_050_123, -50_123, true)]
+    [InlineData(0, 949_877, 50_123, false)]
+    [InlineData(int.MaxValue, 949_877, 50_123, false)]
+    public void Read_ExplicitPrecisionOnRoundRevenue_ProvesCostInsideInferredRounding(
+        int decimals,
+        int grossProfit,
+        int expected,
+        bool isCredit
+    )
+    {
+        var cost = Fact(Cost, -50_123m, decimals: decimals);
+
+        var reading = CostSign.Read(
+            [cost],
+            [
+                Fact(Revenue, 1_000_000m, decimals: decimals),
+                Fact(GrossProfit, grossProfit, decimals: decimals),
+            ],
+            Evidence
+        );
+
+        var read = reading.Facts.Should().ContainSingle().Subject;
+        read.Value.Should().Be(expected);
+        reading.Credits.Contains(read).Should().Be(isCredit);
+        reading.Negated.Contains(read).Should().Be(!isCredit);
+    }
+
+    [Fact]
+    public void Read_SupersedingAmendmentRestatesCostWithoutProof_WithholdsThePeriod()
+    {
+        DateOnly yearStart = new(2023, 1, 1);
+        DateOnly yearEnd = new(2023, 12, 31);
+        const string originalAccession = "0000000000-24-000001";
+        const string amendedAccession = "0000000000-24-000002";
+        var originalCost = Fact(
+            Cost,
+            -4_000_000m,
+            originalAccession,
+            yearEnd,
+            start: yearStart,
+            form: DocumentType.TenK,
+            filed: new DateOnly(2024, 3, 1)
+        );
+        var originalSegment = Fact(
+            Cost,
+            1_500_000m,
+            originalAccession,
+            yearEnd,
+            start: yearStart,
+            form: DocumentType.TenK,
+            filed: new DateOnly(2024, 3, 1)
+        );
+        originalSegment.DimensionsKey = "srt:ProductOrServiceAxis=x";
+        var amendedCost = Fact(
+            Cost,
+            -5_000_000m,
+            amendedAccession,
+            yearEnd,
+            start: yearStart,
+            form: DocumentType.TenKa,
+            filed: new DateOnly(2024, 5, 1)
+        );
+        List<FinancialFact> evidence =
+        [
+            Fact(
+                Revenue,
+                10_000_000m,
+                originalAccession,
+                yearEnd,
+                start: yearStart,
+                form: DocumentType.TenK,
+                filed: new DateOnly(2024, 3, 1)
+            ),
+            Fact(
+                GrossProfit,
+                6_000_000m,
+                originalAccession,
+                yearEnd,
+                start: yearStart,
+                form: DocumentType.TenK,
+                filed: new DateOnly(2024, 3, 1)
+            ),
+            Fact(
+                Revenue,
+                10_000_000m,
+                amendedAccession,
+                yearEnd,
+                start: yearStart,
+                form: DocumentType.TenKa,
+                filed: new DateOnly(2024, 5, 1)
+            ),
+        ];
+
+        var reading = CostSign.Read(
+            [originalCost, originalSegment, amendedCost],
+            evidence,
+            Evidence
+        );
+
+        reading.Facts.Should().BeEmpty();
+        reading.Negated.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Read_SupersedingAmendmentProvesCostAfterUncheckedOriginal_ReadsTheAmendment()
+    {
+        DateOnly yearStart = new(2023, 1, 1);
+        DateOnly yearEnd = new(2023, 12, 31);
+        const string originalAccession = "0000000000-24-000001";
+        const string amendedAccession = "0000000000-24-000002";
+        var originalCost = Fact(
+            Cost,
+            -4_000_000m,
+            originalAccession,
+            yearEnd,
+            start: yearStart,
+            form: DocumentType.TenK,
+            filed: new DateOnly(2024, 3, 1)
+        );
+        var amendedCost = Fact(
+            Cost,
+            -5_000_000m,
+            amendedAccession,
+            yearEnd,
+            start: yearStart,
+            form: DocumentType.TenKa,
+            filed: new DateOnly(2024, 5, 1)
+        );
+        List<FinancialFact> evidence =
+        [
+            Fact(
+                Revenue,
+                10_000_000m,
+                amendedAccession,
+                yearEnd,
+                start: yearStart,
+                form: DocumentType.TenKa,
+                filed: new DateOnly(2024, 5, 1)
+            ),
+            Fact(
+                GrossProfit,
+                5_000_000m,
+                amendedAccession,
+                yearEnd,
+                start: yearStart,
+                form: DocumentType.TenKa,
+                filed: new DateOnly(2024, 5, 1)
+            ),
+        ];
+
+        var reading = CostSign.Read([originalCost, amendedCost], evidence, Evidence);
+
+        var read = reading.Facts.Should().ContainSingle().Subject;
+        read.AccessionNumber.Should().Be(amendedAccession);
+        read.Value.Should().Be(5_000_000m);
+        reading.Negated.Should().ContainSingle().Which.Should().BeSameAs(read);
+    }
+
+    [Fact]
+    public void Read_LowerRankedFilingWithoutProofAfterProvenAnnualReport_KeepsTheAnnualReport()
+    {
+        DateOnly yearStart = new(2023, 1, 1);
+        DateOnly yearEnd = new(2023, 12, 31);
+        const string annualAccession = "0000000000-24-000001";
+        const string currentReportAccession = "0000000000-24-000002";
+        var annualCost = Fact(
+            Cost,
+            -4_000_000m,
+            annualAccession,
+            yearEnd,
+            start: yearStart,
+            form: DocumentType.TenK,
+            filed: new DateOnly(2024, 3, 1)
+        );
+        var currentReportCost = Fact(
+            Cost,
+            -5_000_000m,
+            currentReportAccession,
+            yearEnd,
+            start: yearStart,
+            form: DocumentType.EightK,
+            filed: new DateOnly(2024, 5, 1)
+        );
+        List<FinancialFact> evidence =
+        [
+            Fact(
+                Revenue,
+                10_000_000m,
+                annualAccession,
+                yearEnd,
+                start: yearStart,
+                form: DocumentType.TenK,
+                filed: new DateOnly(2024, 3, 1)
+            ),
+            Fact(
+                GrossProfit,
+                6_000_000m,
+                annualAccession,
+                yearEnd,
+                start: yearStart,
+                form: DocumentType.TenK,
+                filed: new DateOnly(2024, 3, 1)
+            ),
+        ];
+
+        var reading = CostSign.Read([annualCost, currentReportCost], evidence, Evidence);
+
+        var read = reading.Facts.Should().ContainSingle().Subject;
+        read.AccessionNumber.Should().Be(annualAccession);
+        read.Value.Should().Be(4_000_000m);
+    }
+
+    [Fact]
+    public void IncludesNegated_TracesWorkedOutInputsAndPromotedFourthQuartersOnly()
+    {
+        var q1 = Fact(
+            Cost,
+            100m,
+            "0000000000-23-000001",
+            new DateOnly(2023, 3, 31),
+            start: new DateOnly(2023, 1, 1),
+            period: SecFiscalPeriod.Q1
+        );
+        var h1 = Fact(
+            Cost,
+            250m,
+            "0000000000-23-000002",
+            new DateOnly(2023, 6, 30),
+            start: new DateOnly(2023, 1, 1),
+            period: SecFiscalPeriod.Q2
+        );
+        var q3 = Fact(
+            Cost,
+            -200m,
+            "0000000000-23-000003",
+            new DateOnly(2023, 9, 30),
+            start: new DateOnly(2023, 7, 1),
+            period: SecFiscalPeriod.Q3
+        );
+        var annual = Fact(
+            Cost,
+            800m,
+            "0000000000-24-000004",
+            new DateOnly(2023, 12, 31),
+            start: new DateOnly(2023, 1, 1),
+            period: SecFiscalPeriod.FullYear
+        );
+        var q4UnderFullYear = Fact(
+            Cost,
+            -350m,
+            "0000000000-24-000004",
+            new DateOnly(2023, 12, 31),
+            start: new DateOnly(2023, 10, 1),
+            period: SecFiscalPeriod.FullYear
+        );
+        List<FinancialFact> evidence =
+        [
+            Fact(
+                Revenue,
+                500m,
+                "0000000000-23-000003",
+                new DateOnly(2023, 9, 30),
+                start: new DateOnly(2023, 7, 1),
+                period: SecFiscalPeriod.Q3
+            ),
+            Fact(
+                GrossProfit,
+                300m,
+                "0000000000-23-000003",
+                new DateOnly(2023, 9, 30),
+                start: new DateOnly(2023, 7, 1),
+                period: SecFiscalPeriod.Q3
+            ),
+            Fact(
+                Revenue,
+                900m,
+                "0000000000-24-000004",
+                new DateOnly(2023, 12, 31),
+                start: new DateOnly(2023, 10, 1),
+                period: SecFiscalPeriod.FullYear
+            ),
+            Fact(
+                GrossProfit,
+                550m,
+                "0000000000-24-000004",
+                new DateOnly(2023, 12, 31),
+                start: new DateOnly(2023, 10, 1),
+                period: SecFiscalPeriod.FullYear
+            ),
+        ];
+
+        var reading = CostSign.Read([q1, h1, q3, annual, q4UnderFullYear], evidence, Evidence);
+        var withDerived = StatementQuarterDerivation.AppendDerived(reading.Facts);
+        var derivedQ2 = withDerived.Single(fact =>
+            fact.FiscalPeriod == SecFiscalPeriod.Q2 && StatementQuarterDerivation.IsDerived(fact)
+        );
+        var promotedQ4 = ReportedQuarterPromotion
+            .PromotedFourthQuartersForYearSlice(reading.Facts)
+            .Single();
+        var negatedQ3 = reading.Facts.Single(fact => fact.FiscalPeriod == SecFiscalPeriod.Q3);
+        var derivedFromNegated = DerivedFourthQuarter
+            .Append(
+                [q1, derivedQ2, negatedQ3, annual],
+                rejectNegative: false,
+                stated: [q1, h1, negatedQ3, annual]
+            )
+            .Single(StatementQuarterDerivation.IsDerived);
+
+        reading.IncludesNegated(derivedQ2).Should().BeFalse();
+        reading.IncludesNegated(promotedQ4).Should().BeTrue();
+        reading.IncludesNegated(derivedFromNegated).Should().BeTrue();
+    }
+
     private static FinancialFact Fact(
         Guid concept,
         decimal value,
         string accession = "0001292814-24-003610",
         DateOnly? end = null,
         string unit = "USD",
-        DateOnly? start = null
+        DateOnly? start = null,
+        int? decimals = null,
+        DocumentType form = null,
+        DateOnly? filed = null,
+        SecFiscalPeriod period = SecFiscalPeriod.Q2
     ) =>
         new()
         {
@@ -156,10 +500,11 @@ public class CostSignTests
             PeriodStart = start ?? Start,
             PeriodEnd = end ?? End,
             Value = value,
+            Decimals = decimals,
             FiscalYear = 2023,
-            FiscalPeriod = SecFiscalPeriod.Q2,
-            Form = DocumentType.SixKa,
-            FiledDate = new DateOnly(2024, 9, 1),
+            FiscalPeriod = period,
+            Form = form ?? DocumentType.SixKa,
+            FiledDate = filed ?? new DateOnly(2024, 9, 1),
             AccessionNumber = accession,
         };
 }

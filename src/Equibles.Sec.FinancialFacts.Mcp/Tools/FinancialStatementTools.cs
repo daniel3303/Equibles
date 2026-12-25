@@ -929,13 +929,7 @@ public class FinancialStatementTools
             costNegated |=
                 costSign != null
                 && CostSign.IsCostOfRevenue(line.Concepts)
-                && (
-                    costSign.Negated.Contains(fact)
-                    || derivedQuarter
-                        && costSign.Negated.Any(n =>
-                            n.FiscalYear == fact.FiscalYear && n.Unit == fact.Unit
-                        )
-                );
+                && costSign.IncludesNegated(fact);
             var filed = annual.FiledDateOf(fact);
             // A figure a host states that no one filing states is not shown as reported: its basis is left empty.
             var statedWithoutFiling =

@@ -76,7 +76,7 @@ public static class CostSign
         var signs = new Dictionary<FinancialFact, Sign>(ReferenceEqualityComparer.Instance);
         foreach (var fact in lineFacts.Concat(costHistory ?? []).Where(IsJudged))
             signs[fact] = ProvenSign(
-                fact.Value,
+                fact,
                 filings[PeriodOfAFiling(fact)].ToList(),
                 evidenceConcepts
             );
@@ -89,10 +89,27 @@ public static class CostSign
             && sign == Sign.Unproven
             && bracketedUnits.Contains(fact.Unit);
 
-        // A period left without a consolidated figure leaves whole, so no segment's cost stands in.
-        var stated = lineFacts
-            .Where(fact => fact.DimensionsKey == "" && !Leaves(fact))
-            .Select(Period)
+        // Only the authoritative filing for a period and concept can keep it stated; a superseding
+        // filing that leaves withholds the period instead of reviving an earlier superseded figure,
+        // and a withheld period leaves whole so no segment's cost stands in.
+        var consolidatedSpans = lineFacts
+            .Where(fact => fact.DimensionsKey == "" && OwnersProfitSign.IsSpan(fact))
+            .ToList();
+        var withheldConcepts = consolidatedSpans
+            .GroupBy(fact => (Period(fact), fact.FinancialConceptId))
+            .Where(group => CurrentFiling(group).All(Leaves))
+            .Select(group => group.Key)
+            .ToHashSet();
+        var stated = consolidatedSpans
+            .GroupBy(Period)
+            .Where(group =>
+                CurrentFiling(group)
+                    .Any(fact =>
+                        !Leaves(fact)
+                        && !withheldConcepts.Contains((group.Key, fact.FinancialConceptId))
+                    )
+            )
+            .Select(group => group.Key)
             .ToHashSet();
         var withheld = lineFacts
             .Where(Leaves)
@@ -104,7 +121,19 @@ public static class CostSign
         var read = new List<FinancialFact>();
         foreach (var fact in lineFacts)
         {
-            if (Leaves(fact) || (OwnersProfitSign.IsSpan(fact) && withheld.Contains(Period(fact))))
+            if (
+                Leaves(fact)
+                || (
+                    OwnersProfitSign.IsSpan(fact)
+                    && (
+                        withheld.Contains(Period(fact))
+                        || (
+                            fact.DimensionsKey == ""
+                            && withheldConcepts.Contains((Period(fact), fact.FinancialConceptId))
+                        )
+                    )
+                )
+            )
                 continue;
             var sign = signs.GetValueOrDefault(fact, Sign.Unproven);
             if (sign == Sign.AsTagged)
@@ -126,7 +155,29 @@ public static class CostSign
         List<FinancialFact> Facts,
         IReadOnlySet<FinancialFact> Negated,
         IReadOnlySet<FinancialFact> Credits
-    );
+    )
+    {
+        /// <summary>
+        /// True when <paramref name="fact"/> is in <see cref="Negated"/>, re-homed from one by
+        /// <see cref="FinancialFact.Restamped"/>, or worked out from one (<see cref="FinancialFact.WorkedOutFrom"/>).
+        /// </summary>
+        public bool IncludesNegated(FinancialFact fact)
+        {
+            if (fact == null || Negated.Count == 0)
+                return false;
+            for (var current = fact; current != null; current = SameFigureOrigin(current))
+            {
+                if (Negated.Contains(current))
+                    return true;
+                if (current.WorkedOutFrom is { } inputs && inputs.Any(IncludesNegated))
+                    return true;
+            }
+            return false;
+        }
+
+        private static FinancialFact SameFigureOrigin(FinancialFact fact) =>
+            fact.RestampedFrom is { } origin && origin.Value == fact.Value ? origin : null;
+    }
 
     private enum Sign
     {
@@ -136,38 +187,94 @@ public static class CostSign
     }
 
     // Any revenue figure of the filing can carry the proof, since one filing tags a part beside the
-    // whole; two that prove opposite signs prove nothing. A figure inside the rounding would satisfy
-    // both identities.
+    // whole; two that prove opposite signs prove nothing, including an exact match that inferred
+    // rounding would otherwise skip. A figure inside the rounding would satisfy both identities.
     private static Sign ProvenSign(
-        decimal cost,
+        FinancialFact cost,
         List<FinancialFact> filing,
         IReadOnlyDictionary<Guid, (FactTaxonomy Taxonomy, string Tag)> evidenceConcepts
     )
     {
-        var byLine = filing.ToLookup(
-            fact => GrossProfitPairs.Contains(evidenceConcepts[fact.FinancialConceptId]),
-            fact => fact.Value
+        var byLine = filing.ToLookup(fact =>
+            GrossProfitPairs.Contains(evidenceConcepts[fact.FinancialConceptId])
         );
-        var grossProfits = byLine[true].Distinct().ToList();
-        if (grossProfits.Count != 1)
+        var grossProfits = byLine[true].ToList();
+        var grossProfitValues = grossProfits.Select(fact => fact.Value).Distinct().ToList();
+        if (grossProfitValues.Count != 1)
             return Sign.Unproven;
-        var grossProfit = grossProfits[0];
+        var grossProfit = grossProfitValues[0];
+        var costHalf = HalfUnit(cost.Value, cost.Decimals);
+        var grossProfitHalf = HalfUnit(grossProfit, grossProfits.Max(fact => fact.Decimals));
         var asTagged = false;
         var opposite = false;
-        foreach (var revenue in byLine[false].Distinct())
+        var exactAsTagged = false;
+        var exactOpposite = false;
+        foreach (var revenueGroup in byLine[false].GroupBy(fact => fact.Value))
         {
-            // Each figure is rounded by up to half its unit.
-            var rounding =
-                1.5m * new[] { cost, grossProfit, revenue }.Max(GrossProfitMistag.RoundingUnit);
-            if (Math.Abs(cost) <= rounding || Math.Abs(revenue) <= rounding)
+            var revenue = revenueGroup.Key;
+            if (revenue != 0m)
+            {
+                exactAsTagged |= revenue - cost.Value == grossProfit;
+                exactOpposite |= revenue + cost.Value == grossProfit;
+            }
+            // Each figure is rounded by up to half its declared or inferred unit.
+            if (
+                costHalf is not { } c
+                || grossProfitHalf is not { } g
+                || HalfUnit(revenue, revenueGroup.Max(fact => fact.Decimals)) is not { } r
+            )
                 continue;
-            asTagged |= Math.Abs(revenue - cost - grossProfit) <= rounding;
-            opposite |= Math.Abs(revenue + cost - grossProfit) <= rounding;
+            var rounding = c + g + r;
+            if (Math.Abs(cost.Value) <= rounding || Math.Abs(revenue) <= rounding)
+                continue;
+            asTagged |= Math.Abs(revenue - cost.Value - grossProfit) <= rounding;
+            opposite |= Math.Abs(revenue + cost.Value - grossProfit) <= rounding;
         }
-        if (asTagged == opposite)
+        if (asTagged == opposite || (opposite && exactAsTagged) || (asTagged && exactOpposite))
             return Sign.Unproven;
         return opposite ? Sign.Opposite : Sign.AsTagged;
     }
+
+    private static decimal? HalfUnit(decimal value, int? decimals)
+    {
+        if (decimals is not { } stated)
+            return 0.5m * GrossProfitMistag.RoundingUnit(value);
+        if (stated >= 28)
+            return 0m;
+        if (stated < -27)
+            return null;
+        var power = 1m;
+        for (var i = Math.Abs(stated); i > 0; i--)
+            power *= 10m;
+        return stated >= 0 ? 0.5m / power : 0.5m * power;
+    }
+
+    private static IEnumerable<FinancialFact> CurrentFiling(IEnumerable<FinancialFact> facts)
+    {
+        var ordered = facts
+            .OrderBy(FormRank)
+            .ThenByDescending(fact => fact.FiledDate)
+            .ThenByDescending(fact => fact.AccessionNumber ?? "", StringComparer.Ordinal)
+            .ToList();
+        if (ordered.Count == 0)
+            return [];
+        var lead = ordered[0];
+        var leadRank = FormRank(lead);
+        return ordered.TakeWhile(fact =>
+            FormRank(fact) == leadRank
+            && fact.FiledDate == lead.FiledDate
+            && string.Equals(
+                fact.AccessionNumber ?? "",
+                lead.AccessionNumber ?? "",
+                StringComparison.Ordinal
+            )
+        );
+    }
+
+    private static int FormRank(FinancialFact fact) =>
+        fact.PeriodEnd.DayNumber - fact.PeriodStart.DayNumber >= FiscalPeriodSpanDays.MinAnnual
+            ? FinancialFactSourcePriority.StatementRank(fact.Form, SecFiscalPeriod.FullYear)
+            : FinancialFactSourcePriority.Rank(fact.Form);
 
     private static (string, DateOnly, DateOnly, string) PeriodOfAFiling(FinancialFact fact) =>
         (fact.AccessionNumber, fact.PeriodStart, fact.PeriodEnd, fact.Unit);
