@@ -220,7 +220,7 @@ internal static class NportDerivativeParser
     )
     {
         row.ReferenceOtherIdentifier = other.Value;
-        row.ReferenceOtherIdentifierDescription = other.Description;
+        row.ReferenceOtherDescription = other.Description;
     }
 
     private static XElement SwapLeg(XElement contract, string suffix) =>
