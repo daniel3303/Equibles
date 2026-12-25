@@ -127,10 +127,9 @@ public class HeldComparativesTests
             );
     }
 
-    // The same tag restated is the restatement a year has to show, and a line the year's own report
-    // does not state replaces nothing.
+    // The same tag restated is the restatement a year has to show.
     [Fact]
-    public void Find_SameTagOrNewLine_IsNotHeldBack()
+    public void Find_SameTag_IsNotHeldBack()
     {
         const string later = "0001378706-17-000008";
         FiledFigure[] figures =
@@ -153,8 +152,7 @@ public class HeldComparativesTests
                 2016,
                 value: 7_890_000m
             ),
-            Figure(later, "2017-03-21", "NetIncomeLoss", "2015-01-01", "2015-12-31", 2016),
-            Figure(later, "2017-03-21", "NetIncomeLoss", "2016-01-01", "2016-12-31", 2016),
+            Figure(later, "2017-03-21", "SalesRevenueNet", "2016-01-01", "2016-12-31", 2016),
         ];
 
         HeldComparatives.Find(figures, YearEnd(12, 31)).Should().BeEmpty();
@@ -702,8 +700,14 @@ public class HeldComparativesTests
                 2016,
                 stated,
                 2016
-            ),
-            Year(own, "2017-03-30", "NetIncomeLoss", 2016, -398_000m, 2016),
+            ) with
+            {
+                IsAnnualReport = ownReportStatesTheTag,
+            },
+            Year(own, "2017-03-30", "NetIncomeLoss", 2016, -398_000m, 2016) with
+            {
+                IsAnnualReport = ownReportStatesTheTag,
+            },
             Year(later, "2018-03-30", "NetIncomeLoss", 2016, -398_000m, 2017),
             Year(later, "2018-03-30", CommonIncome, 2016, stated, 2017),
             Year(later, "2018-03-30", "NetIncomeLoss", 2017, -12_677_000m, 2017),
@@ -731,7 +735,10 @@ public class HeldComparativesTests
         const string perShare = "EarningsPerShareBasicAndDiluted";
         FiledFigure[] figures =
         [
-            Year(own, "2018-04-13", "NetIncomeLoss", 2017, -8_157_000m, 2017),
+            Year(own, "2018-04-13", "NetIncomeLoss", 2017, -8_157_000m, 2017) with
+            {
+                IsAnnualReport = ownReportStatesTheTag,
+            },
             Year(
                 own,
                 "2018-04-13",
@@ -742,11 +749,18 @@ public class HeldComparativesTests
                 stated,
                 2017,
                 "USD/shares"
-            ),
+            ) with
+            {
+                IsAnnualReport = ownReportStatesTheTag,
+            },
             Year(later, "2019-04-01", "NetIncomeLoss", 2017, -8_157_000m, 2018),
             Year(later, "2019-04-01", BasicShares, 2017, shares, 2018, "shares"),
             Year(later, "2019-04-01", perShare, 2017, stated, 2018, "USD/shares"),
             Year(later, "2019-04-01", "NetIncomeLoss", 2018, -5_000_000m, 2018),
+            Year(own, "2018-04-13", BasicShares, 2017, shares, 2017, "shares") with
+            {
+                IsAnnualReport = ownReportStatesTheTag,
+            },
         ];
 
         HeldComparatives.Find(figures, YearEnd(12, 31)).Should().Equal(held ? Held(4, 2018) : []);
@@ -769,7 +783,10 @@ public class HeldComparativesTests
         const string later = "0001304280-24-000024";
         FiledFigure[] figures =
         [
-            Year("0001304280-23-000027", "2023-05-10", "NetIncomeLoss", 2022, netIncome, 2022),
+            Year("0001304280-23-000027", "2023-05-10", "NetIncomeLoss", 2022, netIncome, 2022) with
+            {
+                IsAnnualReport = false,
+            },
             Year(later, "2024-05-06", "NetIncomeLoss", 2022, netIncome, 2023),
             Year(later, "2024-05-06", BasicShares, 2022, shares, 2023, "shares"),
             Year(later, "2024-05-06", CommonIncome, 2022, (decimal)stated, 2023),
@@ -777,6 +794,32 @@ public class HeldComparativesTests
         ];
 
         HeldComparatives.Find(figures, YearEnd(12, 31)).Should().Equal(held ? Held(3, 2023) : []);
+    }
+
+    // Skechers' 10-K for 2017 states its sales as SalesRevenueNet; the one for 2018 repeats the year as contract
+    // revenue. Where the year's own report states the tag, or no report of the year is on file, nothing is held.
+    [Theory]
+    [InlineData("2018-03-01", "SalesRevenueNet", true)]
+    [InlineData("2018-03-01", Contracts, false)]
+    [InlineData(null, null, false)]
+    public void Find_YearsOwnReportDoesNotStateTheTag_StaysWithItsFiling(
+        string ownFiled,
+        string ownTag,
+        bool held
+    )
+    {
+        const string own = "0001564590-18-004130";
+        const string later = "0001564590-19-005220";
+        List<FiledFigure> figures =
+        [
+            Year(later, "2019-02-28", Contracts, 2017, 4_164_160_000m, 2018),
+            Year(later, "2019-02-28", Contracts, 2018, 4_642_068_000m, 2018),
+            Year(later, "2019-02-28", "NetIncomeLoss", 2018, 301_041_000m, 2018),
+        ];
+        if (ownFiled != null)
+            figures.Add(Year(own, ownFiled, ownTag, 2017, 4_164_160_000m, 2017));
+
+        HeldComparatives.Find(figures, YearEnd(12, 31)).Should().Equal(held ? Held(0, 2018) : []);
     }
 
     private const string CommonIncome = "NetIncomeLossAvailableToCommonStockholdersBasic";

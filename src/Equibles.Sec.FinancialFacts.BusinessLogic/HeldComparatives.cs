@@ -39,6 +39,7 @@ public sealed record FiledFigure(
 /// count, which puts every per-share figure and share count of that filing's year on another basis.
 /// An annual comparative that repeats the figure of the year's own report is held back too where its
 /// filing stamps it as a fourth quarter: it says nothing new, and that stamp belongs to the filing.
+/// So is an annual comparative whose tag the year's own report does not state at all.
 /// So is an annual comparative its own filing contradicts, where no own report of the year states its
 /// tag: with nothing in that year beside it, a figure tagged at the wrong scale would be the year's.
 /// Any other restatement takes its own year, where the latest filing wins. A quarter or another span
@@ -167,6 +168,10 @@ public static class HeldComparatives
             .SelectMany(figure => LinesOf(figure).Select(line => (line, figure.Unit, figure.End)))
             .ToHashSet();
 
+        var tagsByReport = figures
+            .Where(figure => figure.IsAnnualReport)
+            .Select(figure => (figure.Accession, figure.Taxonomy, figure.Tag))
+            .ToHashSet();
         // The figures the income tests of a contradiction read, by the filing and period that state them.
         var beside = figures
             .Where(figure =>
@@ -200,7 +205,7 @@ public static class HeldComparatives
                 figure.FilingPeriod == SecFiscalPeriod.Q4
                 && IsYear(figure)
                 && RepeatsOwnReport(figure);
-            if (IsContradicted(figure))
+            if (IsContradicted(figure) || IsMissingFromOwnReport(figure))
             {
                 // As before the year end was recovered, whatever that label is.
                 held[index] = before[figure].Value;
@@ -285,14 +290,30 @@ public static class HeldComparatives
                 && (IsSuspectMove(shown.Value, figure.Value) || RepeatsAnotherPeriod(figure, shown))
             || IsOnRestatedShares(figure);
 
+        // An annual comparative the recovery would newly place in a year whose own reports state no figure at all
+        // for its tag: what a later report adds to a year already reported can be another measure or scale.
+        bool IsMissingFromOwnReport(FiledFigure figure)
+        {
+            if (!IsYear(figure) || !IsNewlyPlaced(figure))
+                return false;
+            var reports = annualReports.FindAll(report => IsNear(report.End, figure.End));
+            return reports.Count > 0
+                && !reports.Exists(report =>
+                    tagsByReport.Contains((report.Accession, figure.Taxonomy, figure.Tag))
+                );
+        }
+
+        bool IsNewlyPlaced(FiledFigure figure) =>
+            before[figure] is { } label
+            && calendar.Resolve(figure.Start, figure.End) is { } placed
+            && placed != label;
+
         // An annual comparative the recovery would newly place in a year no own report of which states its tag.
         bool IsContradicted(FiledFigure figure) =>
             figure.Taxonomy == FactTaxonomy.UsGaap
             && (CommonIncomeTags.Contains(figure.Tag) || PerShareTags.Contains(figure.Tag))
             && IsYear(figure)
-            && before[figure] is { } label
-            && calendar.Resolve(figure.Start, figure.End) is { } placed
-            && placed != label
+            && IsNewlyPlaced(figure)
             && !annualReports.Exists(report =>
                 IsNear(report.End, figure.End)
                 && byConcept[(figure.Taxonomy, figure.Tag, figure.Unit)]
