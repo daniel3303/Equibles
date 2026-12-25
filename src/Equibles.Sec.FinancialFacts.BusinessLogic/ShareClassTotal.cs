@@ -18,36 +18,58 @@ internal static class ShareClassTotal
     ];
 
     /// <summary>
-    /// The sum of the classes, each member once (its first count), or null when none is a class.
+    /// The sum of <see cref="Classes"/>, or null when none is a common class.
     /// </summary>
-    public static decimal? Of(IEnumerable<(string Member, decimal Value)> counts) =>
-        Classes(counts) is { Count: > 0 } classes ? classes.Sum(member => member.Value) : null;
+    public static decimal? Of(
+        IEnumerable<(string Member, decimal Value)> counts,
+        IReadOnlySet<string> notCommon = null
+    ) =>
+        Classes(counts, notCommon) is { Count: > 0 } classes
+            ? classes.Sum(member => member.Value)
+            : null;
 
     /// <summary>
-    /// The classes the counts state, each member once (its first count), without one that is only the total of the
-    /// others. The total is recognised among one page's own numbers, so take the classes before mixing in another's.
+    /// The common classes the counts state, each member once (its first count), without one that is only the total of
+    /// the others. The total is recognised among one page's own numbers, so take the classes before mixing in another's.
+    /// <paramref name="notCommon"/> holds the members the report proves to be another security.
     /// </summary>
     public static IReadOnlyList<(string Member, decimal Value)> Classes(
-        IEnumerable<(string Member, decimal Value)> counts
+        IEnumerable<(string Member, decimal Value)> counts,
+        IReadOnlySet<string> notCommon = null
     )
     {
-        var classes = counts
+        var stated = counts
             .Where(count => !ExcludedMembers.Contains(count.Member, StringComparer.Ordinal))
             .GroupBy(count => count.Member, StringComparer.Ordinal)
             .Select(member => (Member: member.Key, member.First().Value))
             .ToList();
-        var total = classes.Sum(member => member.Value);
+        var common = stated.Where(member => notCommon?.Contains(member.Member) != true).ToList();
+        if (common.Count < 2)
+            return common;
 
-        // A member equal to the sum of the others is their roll-up, and counting it doubles the
-        // total. Filers use the common-stock member for it, or for their main class beside the
-        // others; any other member needs two beside it, since two equal classes prove nothing.
-        var rollUp = classes.FindIndex(member =>
-            member.Value * 2 == total
-            && (member.Member == CommonStockMember ? classes.Count >= 2 : classes.Count >= 3)
-        );
-        if (rollUp >= 0)
-            classes.RemoveAt(rollUp);
-        return classes;
+        // A filer's total may include the securities left out or not, so it is looked for among all of them and then
+        // among the common ones alone: a preferred line beside it must not hide it.
+        var rollUp = RollUp(stated, notCommon) ?? RollUp(common, notCommon);
+        return common.Where(member => member.Member != rollUp).ToList();
+    }
+
+    // A member equal to the sum of the others is their roll-up, and counting it doubles the
+    // total. Filers use the common-stock member for it, or for their main class beside the
+    // others; any other member needs two beside it, since two equal classes prove nothing.
+    private static string RollUp(
+        List<(string Member, decimal Value)> classes,
+        IReadOnlySet<string> notCommon
+    )
+    {
+        var total = classes.Sum(member => member.Value);
+        return classes
+            .Where(member =>
+                notCommon?.Contains(member.Member) != true
+                && member.Value * 2 == total
+                && (member.Member == CommonStockMember ? classes.Count >= 2 : classes.Count >= 3)
+            )
+            .Select(member => member.Member)
+            .FirstOrDefault();
     }
 
     /// <summary>

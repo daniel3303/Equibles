@@ -21,6 +21,7 @@ public class SharesOutstandingProviderNewerReportTests
     private const string CommonStock = "us-gaap:CommonStockMember";
     private const string ClassA = "us-gaap:CommonClassAMember";
     private const string ClassB = "us-gaap:CommonClassBMember";
+    private const string Preferred = "test:SeriesAPreferredStockMember";
     private static readonly DateOnly June = new(2026, 6, 30);
     private static readonly DateOnly September = new(2026, 9, 30);
 
@@ -272,6 +273,55 @@ public class SharesOutstandingProviderNewerReportTests
         evidence.AsOf.Should().Be(June, "the cover's own day is impossible and never used");
     }
 
+    // The day is impossible again, and the cover lists preferred stock and a total beside its classes. The total holds
+    // the preferred shares or not, and counts nothing either way.
+    [Theory]
+    [InlineData(35_624_024)]
+    [InlineData(36_124_024)]
+    public async Task ACoverThatListsPreferredStockAndATotal_CompletesTheSheetWithItsCommonClassesOnly(
+        long total
+    )
+    {
+        await using var filer = new Filer();
+        var filed = new DateOnly(2026, 11, 9);
+        filer.Report(June, filed: new(2026, 8, 6), cover: 35_000_000, sheet: null);
+        filer.ClassReport(
+            September,
+            filed,
+            coverAsOf: new(2026, 9, 2),
+            cover:
+            [
+                (ClassA, 29_167_292),
+                (ClassB, 6_456_732),
+                (Preferred, 500_000),
+                (CommonStock, total),
+            ],
+            sheet: [(ClassA, 29_255_152)]
+        );
+        filer.PreferredStockValue(September, filed, Preferred);
+
+        (await filer.Evidence()).Shares.Should().Be(29_255_152 + 6_456_732);
+    }
+
+    [Fact]
+    public async Task ACoverThatCountsOnlyPreferredStock_LeavesTheCommonCountToItsSheet()
+    {
+        await using var filer = new Filer();
+        var filed = new DateOnly(2026, 11, 12);
+        filer.Report(June, filed: new(2026, 8, 13), cover: 570_552_341, sheet: 529_838_610);
+        filer.Report(September, filed, cover: null, sheet: 590_159_870);
+        filer.ClassReport(
+            September,
+            filed,
+            coverAsOf: new(2026, 11, 2),
+            cover: [(Preferred, 500_000)],
+            sheet: []
+        );
+        filer.PreferredStockValue(September, filed, Preferred);
+
+        (await filer.Evidence()).Shares.Should().Be(590_159_870);
+    }
+
     // A blank-check company's sheet leaves out the redeemable shares its cover counts.
     [Fact]
     public async Task ASheetThatContradictsItsOwnCover_ReplacesNothing()
@@ -420,6 +470,11 @@ public class SharesOutstandingProviderNewerReportTests
             Taxonomy = FactTaxonomy.UsGaap,
             Tag = "CommonStockSharesOutstanding",
         };
+        private readonly FinancialConcept _preferredValue = new()
+        {
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = "PreferredStockValue",
+        };
 
         public Filer()
         {
@@ -437,7 +492,7 @@ public class SharesOutstandingProviderNewerReportTests
                 }
             );
             _db.Database.EnsureCreated();
-            _db.AddRange(Issuer, _cover, _sheet);
+            _db.AddRange(Issuer, _cover, _sheet, _preferredValue);
         }
 
         public EquityIssuer Issuer { get; } =
@@ -485,6 +540,18 @@ public class SharesOutstandingProviderNewerReportTests
             foreach (var (member, shares) in sheet)
                 Add(_sheet, period, filed, period, shares, null, [(axis, member)]);
         }
+
+        // The line of the report's sheet that proves the class to be preferred stock.
+        public void PreferredStockValue(DateOnly period, DateOnly filed, string member) =>
+            Add(
+                _preferredValue,
+                period,
+                filed,
+                period,
+                1_000,
+                null,
+                [("us-gaap:StatementClassOfStockAxis", member)]
+            );
 
         public void Sheet(
             DateOnly asOf,
