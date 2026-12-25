@@ -126,6 +126,25 @@ public class BankTopLineFoldTests
             );
     }
 
+    // The sum declares the coarser of its parts' precisions, and none where a part declares none.
+    [Theory]
+    [InlineData(-6, -3, -6)]
+    [InlineData(-3, -5, -5)]
+    [InlineData(null, -3, null)]
+    [InlineData(-3, null, null)]
+    public void Fold_TheBankSum_IsAsRoundAsItsCoarserPart(int? interest, int? other, int? sum)
+    {
+        var (first, second) = (Q1(NetInterest, 662m), Q1(Noninterest, 187m));
+        (first.Decimals, second.Decimals) = (interest, other);
+
+        var (facts, _) = BankTopLine.Fold([], [first], [second], RevenuePriority);
+
+        facts
+            .Single(fact => fact.FinancialConceptId == BankTopLine.ConceptId)
+            .Decimals.Should()
+            .Be(sum);
+    }
+
     // A filer with no bank lines still passes the fold, which drops the year its own filing shows is
     // a slice of the top line (RevenueSlices): the year reads the tag stating the whole.
     [Fact]

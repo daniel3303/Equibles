@@ -93,8 +93,8 @@ public static class FirstFiledFourthQuarter
     /// <summary>
     /// The figures first filed that a fourth quarter worked out as <paramref name="year"/> less
     /// <paramref name="quarters"/> already comes from: the year at its own annual report's figure, and
-    /// quarters that have not moved since; null where it is another quarter. For a caller that shows the year another way, as a later report under
-    /// another tag does (<see cref="LaterReportRevenue"/>).
+    /// quarters that have not moved since; null where it is another quarter. For a caller that shows the year
+    /// another way, as a later report under another tag does (<see cref="LaterReportRevenue"/>).
     /// </summary>
     public static FirstFiledYear<T> AsFirstFiled<T>(
         T year,

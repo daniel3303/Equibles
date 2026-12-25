@@ -57,14 +57,26 @@ public static partial class ReleaseFourthQuarterReader
     [GeneratedRegex(@"\b(costs?|expenses?|charges)\b", RegexOptions.IgnoreCase)]
     private static partial Regex CostPattern();
 
-    // The currencies a subsidiary's own statement most often names over its columns.
-    private static readonly (string Unit, Regex Named)[] Currencies =
+    // The currencies a statement most often names over its columns, by the units each sign can stand for.
+    private static readonly (string[] Units, Regex Named)[] Currencies =
     [
-        ("EUR", new(@"€|\beuros?\b", RegexOptions.IgnoreCase)),
-        ("GBP", new(@"£|\bpounds sterling\b", RegexOptions.IgnoreCase)),
-        ("JPY", new(@"¥|\byen\b", RegexOptions.IgnoreCase)),
-        ("CNY", new(@"¥|\b(rmb|renminbi)\b", RegexOptions.IgnoreCase)),
-        ("CHF", new(@"\b(chf|swiss francs?)\b", RegexOptions.IgnoreCase)),
+        (
+            ["USD"],
+            new(
+                @"\b(u\.?\s?s\.?|united states)\s+dollars?\b|\bu\.?\s?s\.?\s?\$|\busd\b",
+                RegexOptions.IgnoreCase
+            )
+        ),
+        (
+            ["CAD"],
+            new(@"\bcanadian\s+(dollars?\b|\$)|\bc\$|\bcdn\b|\bcad\b", RegexOptions.IgnoreCase)
+        ),
+        (["EUR"], new(@"€|\beuros?\b", RegexOptions.IgnoreCase)),
+        (["GBP"], new(@"£|\bpounds sterling\b", RegexOptions.IgnoreCase)),
+        (["JPY", "CNY"], new("¥")),
+        (["JPY"], new(@"\byen\b", RegexOptions.IgnoreCase)),
+        (["CNY"], new(@"\b(rmb|renminbi)\b", RegexOptions.IgnoreCase)),
+        (["CHF"], new(@"\b(chf|swiss francs?)\b", RegexOptions.IgnoreCase)),
     ];
 
     /// <summary>
@@ -72,7 +84,7 @@ public static partial class ReleaseFourthQuarterReader
     /// statement leaves open whether its row is the whole: a wrong reading would let a wrong quarter through.
     /// </summary>
     /// <param name="currency">
-    /// The unit the company files in. A statement in another one is a subsidiary's or a translation.
+    /// The unit the company files in. A statement that names another one is a subsidiary's or a translation.
     /// </param>
     public static ReleaseFourthQuarterRevenue ReadRevenue(
         string releaseText,
@@ -188,14 +200,13 @@ public static partial class ReleaseFourthQuarterReader
         row.Quarter.Value - reading.Quarter > row.Quarter.HalfUnit + reading.QuarterRounding
         || row.Year.Value - reading.Year > row.Year.HalfUnit + reading.YearRounding;
 
-    private static bool IsInAnotherCurrency(Statement statement, string currency)
-    {
-        var named = Currencies
-            .Where(one => statement.Titles.Concat(statement.Headers).Any(one.Named.IsMatch))
-            .Select(one => one.Unit)
-            .ToList();
-        return currency != null && named.Count > 0 && !named.Contains(currency);
-    }
+    // One that names two currencies may state its row in either.
+    private static bool IsInAnotherCurrency(Statement statement, string currency) =>
+        currency != null
+        && Currencies.Any(one =>
+            !one.Units.Contains(currency)
+            && statement.Titles.Concat(statement.Headers).Any(one.Named.IsMatch)
+        );
 
     // "Total" alone names what its heading does.
     private static bool IsRevenue(Row row)

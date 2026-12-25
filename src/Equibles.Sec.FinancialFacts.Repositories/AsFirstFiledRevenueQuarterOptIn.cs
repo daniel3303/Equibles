@@ -12,10 +12,10 @@ namespace Equibles.Sec.FinancialFacts.Repositories;
 /// Each quarter is checked against the company's own release before it shows
 /// (<see cref="FirstFiledReleaseChecks"/>), so the host also has to register
 /// <see cref="ReleaseStatedRevenueRepository"/> and run the release lane that fills it. A tool built without
-/// that repository shows no such quarter (<see cref="FirstFiledReleaseOutcome.NoReleaseStore"/>), and a year
-/// the lane has not reached yet shows none either (<see cref="FirstFiledReleaseOutcome.NotLookedUp"/>).
+/// that repository neither adds nor labels one (<see cref="FirstFiledReleaseOutcome.NoReleaseStore"/>), and
+/// neither does any tool in a year the lane has not reached yet (<see cref="FirstFiledReleaseOutcome.NotLookedUp"/>).
 /// The registration only adds quarters or labels one: a figure a reader shows without it never goes blank and never
 /// changes, also where a release states another (<see cref="FirstFiledReleaseChecks.TakesOver"/>).
 /// </remarks>
-/// <param name="ShowsUnchecked">Whether a quarter whose release states no total revenue, or of which no release is stored, is shown and marked. Off, the reader answers as without the registration.</param>
+/// <param name="ShowsUnchecked">Whether a quarter whose release states no total revenue, or of which no release is stored, is added, or labelled where the reader shows the same figure anyway. Off, the reader answers for such a quarter as without the registration.</param>
 public sealed record AsFirstFiledRevenueQuarterOptIn(bool ShowsUnchecked = false);

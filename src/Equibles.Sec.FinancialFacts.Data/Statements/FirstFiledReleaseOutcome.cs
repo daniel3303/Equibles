@@ -7,16 +7,16 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// </summary>
 public enum FirstFiledReleaseOutcome
 {
-    /// <summary>Not added: the reader was given no store of releases, so no quarter can be checked.</summary>
+    /// <summary>Neither added nor labelled: the reader was given no store of releases, so no quarter can be checked.</summary>
     NoReleaseStore,
 
-    /// <summary>Not added: the release lane has not looked this year up yet.</summary>
+    /// <summary>Neither added nor labelled: the release lane has not looked this year up yet.</summary>
     NotLookedUp,
 
     /// <summary>Neither added nor labelled: a release states another figure for the quarter or for the year.</summary>
     Disagrees,
 
-    /// <summary>Added: the release's total revenue is the quarter's and the year's, as far as it prints them.</summary>
+    /// <summary>Added, or labelled: the release's total revenue is the quarter's and the year's, as far as it prints them.</summary>
     Agrees,
 
     /// <summary>The releases state no total revenue for the quarter in its currency, or none is stored; the host decides (<see cref="FirstFiledReleaseChecks.ShowsUnchecked"/>).</summary>

@@ -25,9 +25,17 @@ public static class StatementFourthQuarter
     /// <param name="rejectNegativeConceptIds">Concepts whose worked-out quarter is dropped below zero.</param>
     /// <param name="fiscalYear">The fiscal stamp of the requested year.</param>
     /// <param name="asFirstFiledConceptIds">Concepts whose quarter is read as first filed where a later annual report restates the year without its quarters (<see cref="FirstFiledFourthQuarter"/>); null or empty keeps it withheld.</param>
-    /// <param name="firstFiled">What the company's releases say of those quarters; without it only a quarter the line shows at the same figure anyway is. A quarter of the concept that does not need it stays (<see cref="DerivedFourthQuarter.Append"/>).</param>
+    /// <param name="firstFiled">What the company's releases say of those quarters; without it none is read as first filed. A quarter of the concept that does not need it stays (<see cref="DerivedFourthQuarter.Append"/>).</param>
     /// <param name="laterReports">Those concepts' figures under the next fiscal stamp, which show a report to be a later year's.</param>
-    /// <param name="refusedStandIns">Filled with the concepts that may not stand in for the line whose preferred one the first-filed reading withholds: they state its year at another figure, so they measure a part of it, or state it only since it was restated and nothing since then states their quarters. Withheld is a year that changed basis with nothing to prove its quarters on it. It holds for a quarter as first filed only: one the line shows without that reading stays. A line that names such a concept as its own keeps it.</param>
+    /// <param name="refusedStandIns">
+    /// Filled with the concepts that may not stand in, as first filed, for the line's preferred one where that one is
+    /// withheld: its year changed basis with nothing to prove its quarters on it.
+    /// <para>
+    /// Refused is a concept that states another figure for the year, so it measures a part of it, or that states the
+    /// year only since it was restated, with nothing since then to state its quarters.
+    /// </para>
+    /// <para>A quarter the line shows without that reading stays, and so does a line that names the concept as its own.</para>
+    /// </param>
     /// <param name="removed">As <see cref="FourthQuarterProof.Read"/> takes it, for the year and the one before.</param>
     public static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> facts,
@@ -109,26 +117,10 @@ public static class StatementFourthQuarter
                 removed
             );
         bool IsAsked(Guid conceptId) => asFirstFiledConceptIds?.Contains(conceptId) == true;
-        // The line shows its first tag with a worked-out quarter, whichever tag is then read as first filed.
-        FirstFiledReleaseChecks ChecksOf(List<Guid> concepts) =>
-            concepts.Exists(IsAsked)
-                ? (firstFiled ?? FirstFiledReleaseChecks.NoStore).Beside(
-                    concepts
-                        .Select(conceptId => Work(conceptId, null))
-                        .Where(fact => fact != null)
-                        .Take(1)
-                )
-                : null;
         var derived = lineConcepts
-            .SelectMany(concepts =>
-            {
-                var checks = ChecksOf(concepts);
-                return concepts.Select(conceptId =>
-                    (Id: conceptId, Checks: IsAsked(conceptId) ? checks : null)
-                );
-            })
-            .DistinctBy(concept => concept.Id)
-            .Select(concept => Work(concept.Id, concept.Checks))
+            .SelectMany(concepts => concepts)
+            .Distinct()
+            .Select(conceptId => Work(conceptId, IsAsked(conceptId) ? firstFiled : null))
             .Where(fact => fact != null)
             .ToList();
         result.AddRange(derived);

@@ -18,7 +18,6 @@ using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.TestSupport;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Equibles.UnitTests.Sec;
@@ -119,16 +118,23 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
     )
     {
         await SeedRestatedYear(withFourthQuarter: false);
+        // Figures as round as the seed's allow for too much to be checked, so these show thousands.
+        foreach (var fact in await _db.Set<FinancialFact>().ToListAsync())
+            if (fact.AccessionNumber == OwnReport)
+                fact.Value += 3_000m;
+            else if (fact.FiscalPeriod != SecFiscalPeriod.FullYear)
+                fact.Value += 1_000m;
         if (lookedUp)
             _db.Add(
                 new ReleaseStatedRevenue
                 {
                     EquityIssuerId = (await _db.Set<EquityIssuer>().SingleAsync()).Id,
                     PeriodEnd = new(2023, 12, 31),
+                    Version = ReleaseStatedRevenue.CurrentVersion,
                     TextsFingerprint = "one",
                     Unit = "USD",
                     Quarter = stated,
-                    Year = stated == null ? null : 120m,
+                    Year = stated == null ? null : 120.003m,
                 }
             );
         await _db.SaveChangesAsync();
@@ -477,24 +483,10 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
                 new CommonStocksModuleConfiguration(),
                 new CorporateActionsModuleConfiguration(),
                 new FinancialFactsTestModuleConfiguration(),
-                new ReportedStatementsModule(),
+                new ReportedStatementsTestModuleConfiguration(),
             }
         );
         db.Database.EnsureCreated();
         return db;
-    }
-
-    private sealed class ReportedStatementsModule : IModuleConfiguration
-    {
-        public void ConfigureEntities(ModelBuilder builder) =>
-            builder
-                .Entity<ReportedFinancialStatement>()
-                .Property(e => e.Form)
-                .HasConversion(
-                    new ValueConverter<DocumentType, string>(
-                        v => v.Value,
-                        v => DocumentType.FromValue(v) ?? new DocumentType(v)
-                    )
-                );
     }
 }

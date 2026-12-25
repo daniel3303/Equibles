@@ -13,7 +13,6 @@ public sealed class FirstFiledReleaseChecks
     private readonly IReadOnlyCollection<ReleaseStatedRevenue> _stated;
     private readonly IReadOnlyCollection<ReleaseStatementFigure> _figures;
     private readonly bool _showsAll;
-    private readonly IReadOnlyCollection<FinancialFact> _shownOtherwise;
 
     /// <summary>The checks of one issuer, from what its releases state.</summary>
     /// <param name="stated">The issuer's looked-up years; null where the host stores none.</param>
@@ -24,21 +23,19 @@ public sealed class FirstFiledReleaseChecks
         IReadOnlyCollection<ReleaseStatementFigure> figures = null,
         bool showsUnchecked = false
     )
-        : this(stated, figures, showsUnchecked, showsAll: false, shownOtherwise: []) { }
+        : this(stated, figures, showsUnchecked, showsAll: false) { }
 
     private FirstFiledReleaseChecks(
         IReadOnlyCollection<ReleaseStatedRevenue> stated,
         IReadOnlyCollection<ReleaseStatementFigure> figures,
         bool showsUnchecked,
-        bool showsAll,
-        IReadOnlyCollection<FinancialFact> shownOtherwise
+        bool showsAll
     )
     {
         _stated = stated;
         _figures = figures ?? [];
         ShowsUnchecked = showsUnchecked;
         _showsAll = showsAll;
-        _shownOtherwise = shownOtherwise;
     }
 
     /// <summary>For a reader without a store of releases: it adds no quarter.</summary>
@@ -49,23 +46,9 @@ public sealed class FirstFiledReleaseChecks
     /// up for. Never for a surface.
     /// </summary>
     public static FirstFiledReleaseChecks ToLookUp { get; } =
-        new(null, null, false, showsAll: true, shownOtherwise: []);
+        new(null, null, false, showsAll: true);
 
     public bool ShowsUnchecked { get; }
-
-    /// <summary>
-    /// The same checks for a reader that shows <paramref name="rows"/> without them. A quarter read as first
-    /// filed at the very figure of one of these is only labelled, which needs no release, only none that
-    /// contradicts it.
-    /// </summary>
-    public FirstFiledReleaseChecks Beside(IEnumerable<FinancialFact> rows) =>
-        new(
-            _stated,
-            _figures,
-            ShowsUnchecked,
-            _showsAll,
-            [.. _shownOtherwise, .. rows.Where(row => row is { FiscalPeriod: SecFiscalPeriod.Q4 })]
-        );
 
     /// <summary>
     /// Whether the releases let a quarter be read as first filed on their own word: they agree, or state nothing
@@ -79,15 +62,6 @@ public sealed class FirstFiledReleaseChecks
             FirstFiledReleaseOutcome.Unchecked => ShowsUnchecked,
             _ => false,
         };
-
-    public bool Shows(FirstFiledYear<FiledFactVersion> year) =>
-        Passes(year)
-        || Of(year) != FirstFiledReleaseOutcome.Disagrees
-            && _shownOtherwise.Any(row =>
-                row.PeriodEnd == year.Year.PeriodEnd
-                && row.Unit == year.Year.Fact.Unit
-                && row.Value == year.FourthQuarter
-            );
 
     /// <summary>
     /// Whether a quarter as first filed takes the place of <paramref name="today"/>, the one the reader shows
@@ -207,8 +181,9 @@ public sealed class FirstFiledReleaseChecks
         {
             var filed = year.Subtracted.Prepend(year.Year).Select(period => period.Fact).ToList();
             var shared = SharedUnit(filed.ConvertAll(fact => fact.Value));
+            // A filer can declare exact what it rounds all the same, so the coarser of the two counts.
             var roundings = filed.ConvertAll(fact =>
-                (fact.Decimals is { } decimals ? DeclaredUnit(decimals) : shared)
+                Math.Max(shared, fact.Decimals is { } decimals ? DeclaredUnit(decimals) : 1m)
                 * (fact.FinancialConceptId == BankTopLine.ConceptId ? 2 : 1)
                 / 2m
             );
@@ -216,7 +191,7 @@ public sealed class FirstFiledReleaseChecks
         }
     }
 
-    // The unit a filer says its figure is rounded to. An exact one still counts as rounded to one.
+    // The unit a filer says its figure is rounded to, one for an exact figure.
     private static decimal DeclaredUnit(int decimals)
     {
         var unit = 1m;
@@ -227,7 +202,7 @@ public sealed class FirstFiledReleaseChecks
 
     private const int MostRoundedPlaces = 12;
 
-    // Without that, the unit the figures are rounded to as far as their last digits show it.
+    // The unit the figures are rounded to as far as their last digits show it.
     private static decimal SharedUnit(IReadOnlyCollection<decimal> figures) =>
         new[] { 1_000_000m, 100_000m, 10_000m, 1_000m }.FirstOrDefault(
             unit => figures.All(value => value % unit == 0m),

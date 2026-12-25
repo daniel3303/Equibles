@@ -35,7 +35,7 @@ public class FirstFiledReleaseChecksTests
         var checks = new FirstFiledReleaseChecks([Stated(quarter, year)], showsUnchecked: true);
 
         checks.Of(Judged()).Should().Be(expected);
-        checks.Shows(Judged()).Should().Be(expected == FirstFiledReleaseOutcome.Agrees);
+        checks.Passes(Judged()).Should().Be(expected == FirstFiledReleaseOutcome.Agrees);
     }
 
     // Zeros and coarsely printed figures fit almost any filed one, so they neither confirm nor refuse it.
@@ -87,35 +87,45 @@ public class FirstFiledReleaseChecksTests
     }
 
     // Each of the four filed figures of a bank's sum is two rounded ones, so the quarter can miss the printed one
-    // by twice as much.
+    // by twice as much, in the unit its digits show or in the one declared.
     [Theory]
-    [InlineData(false, "30422", FirstFiledReleaseOutcome.Agrees)]
-    [InlineData(false, "30424", FirstFiledReleaseOutcome.Disagrees)]
-    [InlineData(true, "30424", FirstFiledReleaseOutcome.Agrees)]
-    [InlineData(true, "30425", FirstFiledReleaseOutcome.Disagrees)]
+    [InlineData(false, null, "30422", FirstFiledReleaseOutcome.Agrees)]
+    [InlineData(false, null, "30424", FirstFiledReleaseOutcome.Disagrees)]
+    [InlineData(true, null, "30424", FirstFiledReleaseOutcome.Agrees)]
+    [InlineData(true, null, "30425", FirstFiledReleaseOutcome.Disagrees)]
+    [InlineData(false, -4, "30440", FirstFiledReleaseOutcome.Agrees)]
+    [InlineData(false, -4, "30441", FirstFiledReleaseOutcome.Disagrees)]
+    [InlineData(true, -4, "30460", FirstFiledReleaseOutcome.Agrees)]
+    [InlineData(true, -4, "30461", FirstFiledReleaseOutcome.Disagrees)]
     public void Of_ABanksSum_CountsTheRoundingOfBothItsParts(
         bool bankSum,
+        int? decimals,
         string quarter,
         FirstFiledReleaseOutcome expected
     )
     {
         var judged = Judged();
-        if (bankSum)
-            foreach (var period in judged.Subtracted.Prepend(judged.Year))
+        foreach (var period in judged.Subtracted.Prepend(judged.Year))
+        {
+            period.Fact.Decimals = decimals;
+            if (bankSum)
                 period.Fact.FinancialConceptId = BankTopLine.ConceptId;
+        }
 
         new FirstFiledReleaseChecks([Stated(quarter, "100437")]).Of(judged).Should().Be(expected);
     }
 
-    // The unit the filer declares comes before the one the last digits suggest.
+    // The coarser of the unit the filer declares and the one its last digits show: some declare exact what they
+    // round to thousands.
     [Theory]
     [InlineData(null, "30421", FirstFiledReleaseOutcome.Agrees)]
     [InlineData(null, "30430", FirstFiledReleaseOutcome.Disagrees)]
     [InlineData(-3, "30421", FirstFiledReleaseOutcome.Agrees)]
     [InlineData(-4, "30430", FirstFiledReleaseOutcome.Agrees)]
     [InlineData(-4, "30450", FirstFiledReleaseOutcome.Disagrees)]
-    [InlineData(0, "30421", FirstFiledReleaseOutcome.Disagrees)]
-    [InlineData(int.MaxValue, "30421", FirstFiledReleaseOutcome.Disagrees)]
+    [InlineData(0, "30421", FirstFiledReleaseOutcome.Agrees)]
+    [InlineData(0, "30430", FirstFiledReleaseOutcome.Disagrees)]
+    [InlineData(int.MaxValue, "30421", FirstFiledReleaseOutcome.Agrees)]
     public void Of_AFigureOfDeclaredPrecision_IsAsRoundAsItSays(
         int? decimals,
         string quarter,
@@ -163,7 +173,7 @@ public class FirstFiledReleaseChecksTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Shows_NoReleaseStatesTheQuarter_FollowsTheHost(bool showsUnchecked)
+    public void Passes_NoReleaseStatesTheQuarter_FollowsTheHost(bool showsUnchecked)
     {
         var checks = new FirstFiledReleaseChecks(
             [Stated(null, null)],
@@ -171,7 +181,7 @@ public class FirstFiledReleaseChecksTests
         );
 
         checks.Of(Judged()).Should().Be(FirstFiledReleaseOutcome.Unchecked);
-        checks.Shows(Judged()).Should().Be(showsUnchecked);
+        checks.Passes(Judged()).Should().Be(showsUnchecked);
     }
 
     [Fact]
@@ -182,39 +192,12 @@ public class FirstFiledReleaseChecksTests
         var notReached = new FirstFiledReleaseChecks([other], showsUnchecked: true);
 
         notReached.Of(Judged()).Should().Be(FirstFiledReleaseOutcome.NotLookedUp);
-        notReached.Shows(Judged()).Should().BeFalse();
+        notReached.Passes(Judged()).Should().BeFalse();
         FirstFiledReleaseChecks
             .NoStore.Of(Judged())
             .Should()
             .Be(FirstFiledReleaseOutcome.NoReleaseStore);
-        FirstFiledReleaseChecks.NoStore.Shows(Judged()).Should().BeFalse();
-    }
-
-    [Theory]
-    [InlineData(null, null, 30_420_000, true)]
-    [InlineData(null, null, 30_419_000, false)]
-    [InlineData("30420", "100437", 30_419_000, true)]
-    [InlineData("90200", "318700", 30_420_000, false)]
-    public void Shows_TheReaderShowsTheSameFigureAnyway_LabelsItUnlessAReleaseContradictsIt(
-        string quarter,
-        string year,
-        int shownAnyway,
-        bool expected
-    )
-    {
-        var row = Version("2023-10-01", "2023-12-31", shownAnyway).Fact;
-        row.FiscalPeriod = SecFiscalPeriod.Q4;
-
-        new FirstFiledReleaseChecks([Stated(quarter, year)])
-            .Beside([row])
-            .Shows(Judged())
-            .Should()
-            .Be(expected);
-        FirstFiledReleaseChecks
-            .NoStore.Beside([row])
-            .Shows(Judged())
-            .Should()
-            .Be(shownAnyway == 30_420_000);
+        FirstFiledReleaseChecks.NoStore.Passes(Judged()).Should().BeFalse();
     }
 
     // The matcher finds such a figure by the tag's own values: it can refuse the quarter and never confirm it.

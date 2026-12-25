@@ -77,8 +77,7 @@ public static class DerivedFourthQuarter
             var quarter = Fourth(null);
             if (
                 firstFiled != null
-                && Fourth(firstFiled.Beside(quarter == null ? [] : [quarter]))
-                    is { AsFirstFiled: true } first
+                && Fourth(firstFiled) is { AsFirstFiled: true } first
                 && firstFiled.TakesOver(first, quarter)
             )
                 quarter = first;

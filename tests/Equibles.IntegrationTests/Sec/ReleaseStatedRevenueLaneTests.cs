@@ -85,7 +85,7 @@ public class ReleaseStatedRevenueLaneTests : ReleaseStatedRevenueTestBase
     [Theory]
     [InlineData(318_660, 228_465, "$90,195,000", true)]
     [InlineData(56_454, 40_086, "$16,368,000", false)]
-    public async Task GetFinancialFact_TheQuarterIsShownAtTheSameFigureAnyway_AContradictingReleaseTakesOnlyTheLabel(
+    public async Task GetFinancialFact_TheQuarterIsShownAtTheSameFigureAnyway_OnlyAnAgreeingReleaseLabelsIt(
         int year,
         int threeQuarters,
         string quarter,
@@ -98,13 +98,9 @@ public class ReleaseStatedRevenueLaneTests : ReleaseStatedRevenueTestBase
         AddYear(stock, 2023, year, new(2024, 3, 4), Sales);
         AddYear(stock, 2023, year, new(2026, 3, 13), Sales);
         await SeedRelease(stock, YearEndReleases.XponentialRevenue);
-        (await Facts(false).GetFinancialFact("XPOF", "revenue"))
-            .Should()
-            .Contain($"{quarter} (derived)");
-
-        (await Facts(true).GetFinancialFact("XPOF", "revenue"))
-            .Should()
-            .Contain($"{quarter} (derived, as first filed)");
+        var today = await Facts(false).GetFinancialFact("XPOF", "revenue");
+        today.Should().Contain($"{quarter} (derived)");
+        (await Facts(true).GetFinancialFact("XPOF", "revenue")).Should().Be(today);
 
         (await LookUp(stock)).Should().Be(1);
         (await Facts(true).GetFinancialFact("XPOF", "revenue"))
@@ -121,7 +117,7 @@ public class ReleaseStatedRevenueLaneTests : ReleaseStatedRevenueTestBase
     [Theory]
     [InlineData(318_660, 228_465, "$90,195,000", true)]
     [InlineData(56_454, 40_086, "$16,368,000", false)]
-    public async Task GetFinancialStatement_TheQuarterIsShownAtTheSameFigureAnyway_AContradictingReleaseTakesOnlyTheLabel(
+    public async Task GetFinancialStatement_TheQuarterIsShownAtTheSameFigureAnyway_OnlyAnAgreeingReleaseLabelsIt(
         int year,
         int threeQuarters,
         string quarter,
@@ -132,9 +128,9 @@ public class ReleaseStatedRevenueLaneTests : ReleaseStatedRevenueTestBase
         AddQuarters(stock, threeQuarters, Sales);
         AddYear(stock, 2023, year, new(2024, 3, 4), Sales);
         await SeedRelease(stock, YearEndReleases.XponentialRevenue);
-        (await Income(false)).Should().Contain($"{quarter} | USD | Derived quarter |");
-
-        (await Income(true)).Should().Contain($"{quarter} | USD | Derived quarter (as first");
+        var today = await Income(false);
+        today.Should().Contain($"{quarter} | USD | Derived quarter |");
+        (await Income(true)).Should().Be(today);
 
         (await LookUp(stock)).Should().Be(1);
         (await Income(true))
@@ -162,6 +158,31 @@ public class ReleaseStatedRevenueLaneTests : ReleaseStatedRevenueTestBase
             .Should()
             .Be(1);
         (await Income(true)).Should().Be(today);
+    }
+
+    // Two tags state the restated year in two currencies, so the release's figure is in neither for certain.
+    [Fact]
+    public async Task LookUp_AYearFiledInTwoCurrencies_IsStoredWithoutAUnitAndConfirmsNothing()
+    {
+        var stock = await SeedRestatedYear(318_660, 228_465);
+        AddQuarters(stock, 228_465, Sales);
+        AddYear(stock, 2023, 318_660, new(2024, 3, 4), Sales);
+        AddYear(stock, 2023, 317_660, new(2025, 3, 14), Sales);
+        foreach (
+            var fact in DbContext
+                .Set<FinancialFact>()
+                .Local.Where(fact => fact.FinancialConcept == Sales)
+        )
+            fact.Unit = "CAD";
+        await SeedRelease(stock, YearEndReleases.XponentialRevenue);
+
+        (await LookUp(stock)).Should().Be(1);
+
+        var stated = await Stated();
+        stated.Unit.Should().BeNull();
+        stated.Quarter.Should().Be(90_195m);
+        (await Income(true)).Should().NotContain("$90,195,000");
+        (await Income(true, showsUnchecked: true)).Should().Contain("$90,195,000");
     }
 
     [Fact]

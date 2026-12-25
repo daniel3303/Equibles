@@ -183,7 +183,7 @@ public static class FourthQuarterProof
                 return (null, true);
             if (judged.IsAsFirstFiled)
                 return (
-                    firstFiled.Shows(judged)
+                    firstFiled.Passes(judged)
                         ? new FourthQuarterReading(judged.Year.Fact, judged)
                         : null,
                     true

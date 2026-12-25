@@ -326,7 +326,8 @@ public class FinancialStatementTools
                         bankRevenue,
                         firstFiled,
                         requestedPeriod == SecFiscalPeriod.Q4,
-                        annual
+                        annual,
+                        pinned
                     );
                     if (table != null)
                     {
@@ -410,7 +411,8 @@ public class FinancialStatementTools
         (List<FinancialFact> Today, List<FinancialFact> WithFirstFiled) bankRevenue,
         FirstFiledReleaseChecks firstFiled,
         bool explicitFourthQuarter = false,
-        AnnualFactRows annual = null
+        AnnualFactRows annual = null,
+        bool pinned = false
     )
     {
         annual ??= AnnualFactRows.Empty;
@@ -642,7 +644,8 @@ public class FinancialStatementTools
         );
         if (balanceSheetDate == null)
             facts = facts.Where(f => f.FiscalPeriod == selectedPeriod).ToList();
-        if (facts.Count == 0)
+        var statesOwnFigures = facts.Count > 0;
+        if (!statesOwnFigures)
             facts = revenueAsFirstFiled;
 
         if (facts.Count == 0)
@@ -804,20 +807,27 @@ public class FinancialStatementTools
                 ? (null, seriesRow)
                 : Pick(line, factByConceptId);
         // The line is picked without the quarter as first filed, then with it: that one fills an empty line or
-        // labels the figure already there, and otherwise the figure stays.
+        // labels the figure already there, and otherwise the figure stays. Without figures of its own the statement
+        // is read from the first-filed ones, and none of those is a figure it shows without them.
+        var addsRevenue = false;
         (FinancialConceptAliases.ConceptRef Concept, FinancialFact Fact) Revenue(StatementLine line)
         {
-            var today = PickRevenue(line, latestByConcept, bankRevenue.Today);
+            var today = statesOwnFigures
+                ? PickRevenue(line, latestByConcept, bankRevenue.Today)
+                : default;
             if (firstFiled == null || selectedPeriod != SecFiscalPeriod.Q4)
                 return today;
             var withFirstFiled = new Dictionary<Guid, FinancialFact>(latestByConcept);
             foreach (var quarter in revenueAsFirstFiled.Where(f => f.PeriodEnd == statementEnd))
                 withFirstFiled[quarter.FinancialConceptId] = quarter;
             var asked = PickRevenue(line, withFirstFiled, bankRevenue.WithFirstFiled);
-            return
-                asked.Fact is { AsFirstFiled: true } && firstFiled.TakesOver(asked.Fact, today.Fact)
-                ? asked
-                : today;
+            if (
+                asked.Fact is not { AsFirstFiled: true }
+                || !firstFiled.TakesOver(asked.Fact, today.Fact)
+            )
+                return today;
+            addsRevenue |= today.Fact == null;
+            return asked;
         }
         var selected = statementLines
             .Select(line =>
@@ -828,6 +838,14 @@ public class FinancialStatementTools
                 return (Line: line, Concept: concept, Fact: fact);
             })
             .ToList();
+        // An added quarter alone makes no statement unless its year was asked for: the search for the newest year
+        // that renders would stop here instead of at the year it answers with without the quarter.
+        if (
+            !pinned
+            && addsRevenue
+            && selected.TrueForAll(row => row.Fact is null or { AsFirstFiled: true })
+        )
+            selected = [];
         // A fiscal year's line a host states is its figure for the period the statement is anchored to, or no
         // figure: a line it withholds stays empty, never refilled from another concept or a dimensional fact.
         if (selectedPeriod == SecFiscalPeriod.FullYear && !annual.IsEmpty)
