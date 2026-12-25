@@ -51,19 +51,16 @@ public class StockCusipChangedConsumer(
             )
         )
         {
-            var batch = await batches.LockOpen(DateTime.UtcNow, context.CancellationToken);
+            await batches.LockUnfinished(context.CancellationToken);
             var owners = await HoldingsCusipRescanService.LoadOwners(
                 issuers,
                 [request],
                 context.CancellationToken
             );
-            if (
-                batch != null
-                && !await LeaveOutHeld(request, batch, owners, context.CancellationToken)
-            )
+            if (!await LeaveOutHeld(request, owners, context.CancellationToken))
             {
                 logger.LogInformation(
-                    "The open replay batch already holds the 13F rescan of {Ticker}",
+                    "The replay batch already holds the 13F rescan of {Ticker}",
                     message.Ticker
                 );
                 return;
@@ -87,17 +84,15 @@ public class StockCusipChangedConsumer(
     // may be half scanned under the identities before this change. Returns whether anything is left.
     private async Task<bool> LeaveOutHeld(
         HoldingsCusipRescan request,
-        HoldingsReplayBatch batch,
         IReadOnlyDictionary<string, CusipTarget> owners,
         CancellationToken cancellationToken
     )
     {
         var held = await requests
-            .GetAll()
+            .GetHeld(DateTime.UtcNow)
             .AsNoTracking()
             .Where(row =>
                 row.EquityIssuerId == request.EquityIssuerId
-                && row.RequestedAt >= batch.StartedAt
                 && row.CompletedAt == null
                 && row.ScannedThrough == null
             )

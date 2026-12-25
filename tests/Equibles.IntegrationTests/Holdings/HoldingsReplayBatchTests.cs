@@ -4,6 +4,7 @@ using Equibles.CommonStocks.BusinessLogic.CusipHandover;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Configuration;
+using Equibles.Core.Contracts;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
@@ -67,10 +68,13 @@ public class HoldingsReplayBatchTests(ParadeDbFixture fixture) : IAsyncLifetime
     private readonly HoldingsRescanSignal _signal = new();
     private ServiceProvider _services;
 
+    // What the archive files, as a filing of its own.
+    private string _filedCusip = "594918104";
+
     public async Task InitializeAsync()
     {
         await fixture.ResetAsync();
-        _edgar.DownloadStream(Arg.Any<string>()).Returns(_ => Source());
+        _edgar.DownloadStream(Arg.Any<string>()).Returns(_ => Source(_filedCusip));
         await _bus.Publish(Arg.Do<StockCusipChanged>(_published.Add), Arg.Any<CancellationToken>());
         _services = new ServiceCollection()
             .AddLogging()
@@ -87,6 +91,11 @@ public class HoldingsReplayBatchTests(ParadeDbFixture fixture) : IAsyncLifetime
             .AddScoped<HoldingsDataSetClient>()
             .AddScoped<HoldingsCusipRescanService>()
             .AddScoped<HoldingsImportCoverage>()
+            .AddScoped<InstitutionalHolderRepository>()
+            .AddScoped<HoldingsImportService>()
+            .AddScoped<HoldingsArchiveCoverageService>()
+            .AddSingleton(Options.Create(new WorkerOptions()))
+            .AddSingleton(Substitute.For<IStockPriceProvider>())
             .AddScoped<StockCusipChangedConsumer>()
             .AddScoped<ErrorRepository>()
             .AddScoped<ErrorManager>()
@@ -118,6 +127,7 @@ public class HoldingsReplayBatchTests(ParadeDbFixture fixture) : IAsyncLifetime
 
     [Theory]
     [InlineData(null)]
+    [InlineData(HoldingsReplayBatchPhase.Closed)]
     [InlineData(HoldingsReplayBatchPhase.Replaying)]
     [InlineData(HoldingsReplayBatchPhase.Replayed)]
     [InlineData(HoldingsReplayBatchPhase.Expired)]
@@ -246,38 +256,122 @@ public class HoldingsReplayBatchTests(ParadeDbFixture fixture) : IAsyncLifetime
         closed.Phase.Should().Be(HoldingsReplayBatchPhase.Closed);
         closed.ClosedAt.Should().NotBeNull();
         closed.RequestsHeld.Should().Be(2);
-        // A round already past the marker step must not queue the filings the walk brings in.
+        // A round already past the marker step must not queue the filings the walk brings in, those
+        // of an event still on its way at the close included.
+        await Consume(Changed(_unrelated, "02079K909"));
         await Scan();
-        (await Requests()).Should().OnlyContain(row => row.CompletedAt == null).And.HaveCount(2);
+        (await Requests()).Should().OnlyContain(row => row.CompletedAt == null).And.HaveCount(3);
 
         await ReadMarker();
         await SaveImported();
         await Scan();
 
-        (await Requests()).Should().OnlyContain(row => row.CompletedAt != null).And.HaveCount(2);
+        (await Requests()).Should().OnlyContain(row => row.CompletedAt != null).And.HaveCount(3);
     }
 
     [Fact]
-    public async Task EventAfterTheClose_IsScannedByTheOrdinaryPath_AndAddsNothingToTheBatch()
+    public async Task EventAfterTheClose_IsHeldWhileTheMarkerStands_AndScannedOnceItIsTaken()
     {
         var batch = await OpenWithFirstConversion();
         await Consume(_published.Single());
         await Close(batch.Id);
         var closed = (await Batches()).Single();
 
-        // Late in either way: a number of its own, or one the closed batch already has a request for.
+        // Late in either way: a number of its own, or one the batch already has a request for.
         await Consume(Changed(_second, SecondOld));
         await Consume(_published.Single());
         await Scan();
 
         var requests = await Requests();
-        requests.Should().HaveCount(3);
-        requests.Count(row => row.CompletedAt != null).Should().Be(2);
-        requests
-            .Single(row => row.CompletedAt == null)
-            .RequestedAt.Should()
-            .BeBefore(closed.ClosedAt.Value);
+        requests.Select(row => row.EquityIssuerId).Should().BeEquivalentTo([_first.Id, _second.Id]);
+        requests.Should().OnlyContain(row => row.CompletedAt == null && row.ScannedThrough == null);
+        (await Notice(_second)).Should().Contain("being reconciled");
         (await Batches()).Single().Should().BeEquivalentTo(closed);
+
+        await ReadMarker();
+        await SaveImported();
+        await Consume(Changed(_unrelated, "02079K909"));
+        await Scan();
+
+        (await Requests()).Should().OnlyContain(row => row.CompletedAt != null).And.HaveCount(3);
+    }
+
+    // The filing names a converted number whose position is not stored: what the scan would have
+    // queued under its request, the audit records as missing for every issuer.
+    [Theory]
+    [InlineData("requests are held")]
+    [InlineData("no event has arrived yet")]
+    [InlineData("the marker stands")]
+    [InlineData("an expiry no round has recorded")]
+    public async Task CoverageAudit_WhileABatchIsUnread_RecordsNothingAndAddsNoNotice(string state)
+    {
+        _filedCusip = FirstOld;
+        var batch = await OpenWithFirstConversion();
+        if (state != "no event has arrived yet")
+            await Consume(_published.Single());
+        if (state == "the marker stands")
+            await Close(batch.Id);
+        if (state == "an expiry no round has recorded")
+            await PassTimeLimit();
+
+        await Audit();
+
+        (await Failures()).Should().BeEmpty();
+        (await Markers())
+            .Should()
+            .NotContain([
+                ProcessedDataSet.CoverageAuditPendingFileName,
+                ProcessedDataSet.CoverageAuditedFileName,
+            ]);
+        if (state != "the marker stands")
+            (await Notice(_unrelated)).Should().BeNull();
+
+        // The next round after an expiry: the scan queues the filing under its request first.
+        if (state == "the marker stands")
+            return;
+        await PassTimeLimit();
+        await ReadMarker();
+        if (state == "no event has arrived yet")
+            await Consume(_published.Single());
+        await Scan();
+        await Audit();
+
+        (await Markers()).Should().Contain(ProcessedDataSet.CoverageAuditedFileName);
+        (await Failures())
+            .Should()
+            .ContainSingle()
+            .Which.Reason.Should()
+            .Be(HoldingsImportFailureReason.PendingRecovery);
+        (await Notice(_first)).Should().Contain("being reconciled");
+        (await Notice(_unrelated)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CoverageAudit_BatchOpenedWhileItDownloads_StopsAndTakesBackOnlyItsOwnMarker(
+        bool earlierAuditInterrupted
+    )
+    {
+        if (earlierAuditInterrupted)
+            await Save(
+                new ProcessedDataSet { FileName = ProcessedDataSet.CoverageAuditPendingFileName }
+            );
+        _edgar
+            .DownloadStream(Arg.Any<string>())
+            .Returns<Task<Stream>>(async _ =>
+            {
+                await OpenWithFirstConversion();
+                return Source(FirstOld);
+            });
+
+        await Audit();
+
+        (await Failures()).Should().BeEmpty();
+        (await Markers())
+            .Contains(ProcessedDataSet.CoverageAuditPendingFileName)
+            .Should()
+            .Be(earlierAuditInterrupted);
     }
 
     [Fact]
@@ -544,6 +638,13 @@ public class HoldingsReplayBatchTests(ParadeDbFixture fixture) : IAsyncLifetime
                 .Scan(new DateOnly(2020, 1, 1), default)
         );
 
+    private Task Audit() =>
+        In(services =>
+            services
+                .GetRequiredService<HoldingsArchiveCoverageService>()
+                .AuditLatest(new DateOnly(2020, 1, 1), default)
+        );
+
     // Each call stands for a new process: nothing but the database carries over.
     private Task ReadMarker() => Worker().ApplyPendingCusipRescan(default);
 
@@ -647,6 +748,12 @@ public class HoldingsReplayBatchTests(ParadeDbFixture fixture) : IAsyncLifetime
         return await db.Set<HoldingsCusipRescan>().AsNoTracking().ToListAsync();
     }
 
+    private async Task<List<HoldingsImportFailure>> Failures()
+    {
+        await using var db = fixture.CreateDbContext();
+        return await db.Set<HoldingsImportFailure>().AsNoTracking().ToListAsync();
+    }
+
     private async Task<List<HoldingsReplayBatch>> Batches()
     {
         await using var db = fixture.CreateDbContext();
@@ -704,8 +811,7 @@ public class HoldingsReplayBatchTests(ParadeDbFixture fixture) : IAsyncLifetime
             UpdatedAt = DateTime.UtcNow,
         };
 
-    // An archive that names none of the numbers, so what is tested is who reads it and when.
-    private static MemoryStream Source()
+    private static MemoryStream Source(string filedCusip)
     {
         var stream = new MemoryStream();
         using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
@@ -713,12 +819,16 @@ public class HoldingsReplayBatchTests(ParadeDbFixture fixture) : IAsyncLifetime
             using (var writer = new StreamWriter(archive.CreateEntry("INFOTABLE.tsv").Open()))
                 writer.Write(
                     "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
-                        + "other\t594918104\tSH\t\t100\t5000\n"
+                        + $"other\t{filedCusip}\tSH\t\t100\t5000\n"
                 );
             using (var writer = new StreamWriter(archive.CreateEntry("SUBMISSION.tsv").Open()))
                 writer.Write(
                     "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
                         + "other\t0000456\t01-FEB-2023\t31-DEC-2022\t13F-HR\n"
+                );
+            using (var writer = new StreamWriter(archive.CreateEntry("COVERPAGE.tsv").Open()))
+                writer.Write(
+                    "ACCESSION_NUMBER\tISAMENDMENT\tFILINGMANAGER_NAME\nother\tN\tSource manager\n"
                 );
         }
         stream.Position = 0;

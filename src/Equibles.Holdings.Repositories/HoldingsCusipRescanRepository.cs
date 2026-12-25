@@ -30,32 +30,36 @@ public class HoldingsCusipRescanRepository(EquiblesFinancialDbContext dbContext)
         );
 
     /// <summary>
-    /// The requests a scan may read now. Those made since an open replay batch began are left out,
-    /// and so are the ones it closed over until the worker takes the marker: read earlier, each would
-    /// queue its filings one by one just before the replay brings them in. Requests and batch are
-    /// read in one statement, so a batch that opens during it cannot have a request slip through.
+    /// The requests a scan may read now: read earlier, a held one would queue its filings one by one
+    /// just before the replay brings them in. Requests and batch are read in one statement, so a
+    /// batch that opens during it cannot have a request slip through.
     /// </summary>
     public IQueryable<HoldingsCusipRescan> GetReleased(DateTime now)
     {
-        var batches = DbContext.Set<HoldingsReplayBatch>();
-        var markers = DbContext
-            .Set<ProcessedDataSet>()
-            .Where(row => row.FileName == ProcessedDataSet.RescanPendingFileName);
-        return GetAll()
-            .Where(row =>
-                !batches.Any(batch =>
-                    batch.StartedAt <= row.RequestedAt
-                    && (
-                        (batch.Phase == HoldingsReplayBatchPhase.Open && batch.ExpiresAt > now)
-                        || (
-                            batch.Phase == HoldingsReplayBatchPhase.Closed
-                            && row.RequestedAt < batch.ClosedAt
-                            && markers.Any()
-                        )
-                    )
-                )
-            );
+        var holding = HoldingsReplayBatchRepository.Holding(DbContext, now);
+        return GetAll().Where(row => !holding.Any(batch => batch.StartedAt <= row.RequestedAt));
     }
+
+    /// <summary>The requests a replay batch holds now: every one that <see cref="GetReleased"/> leaves out.</summary>
+    public IQueryable<HoldingsCusipRescan> GetHeld(DateTime now)
+    {
+        var holding = HoldingsReplayBatchRepository.Holding(DbContext, now);
+        return GetAll().Where(row => holding.Any(batch => batch.StartedAt <= row.RequestedAt));
+    }
+
+    /// <summary>
+    /// Whether stored positions may lack what a replay batch converted, with no scan yet to say so.
+    /// The batch itself is asked for, since a conversion precedes its request. An expired one counts
+    /// until a new round of the worker records the expiry, as that round scans what it released.
+    /// </summary>
+    public async Task<bool> IsReplayBatchUnread(
+        DateTime now,
+        CancellationToken cancellationToken
+    ) =>
+        await HoldingsReplayBatchRepository.Holding(DbContext, now).AnyAsync(cancellationToken)
+        || await DbContext
+            .Set<HoldingsReplayBatch>()
+            .AnyAsync(batch => batch.Phase == HoldingsReplayBatchPhase.Open, cancellationToken);
 
     /// <summary>The requests other than those the named batch holds; every request once it is not open.</summary>
     public IQueryable<HoldingsCusipRescan> GetNotHeldBy(Guid batchId, DateTime now)

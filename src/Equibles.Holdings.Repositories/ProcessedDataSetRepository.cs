@@ -42,8 +42,14 @@ public class ProcessedDataSetRepository : BaseRepository<ProcessedDataSet>
             .Where(row => ProcessedDataSet.RealtimeReplayMarkers.Contains(row.FileName))
             .MinAsync(row => (DateTime?)row.CreationTime, cancellationToken);
 
-    public Task QueueCoverageAudit(CancellationToken cancellationToken) =>
+    // Returns 0 when an interrupted audit had left its marker.
+    public Task<int> QueueCoverageAudit(CancellationToken cancellationToken) =>
         QueueMarker(ProcessedDataSet.CoverageAuditPendingFileName, cancellationToken);
+
+    /// <summary>Takes back the marker of an audit that stopped before it judged anything.</summary>
+    public Task WithdrawCoverageAudit(CancellationToken cancellationToken) =>
+        GetByFileName(ProcessedDataSet.CoverageAuditPendingFileName)
+            .ExecuteDeleteAsync(cancellationToken);
 
     public async Task CompleteCoverageAudit(CancellationToken cancellationToken)
     {

@@ -18,25 +18,40 @@ public class HoldingsReplayBatchRepository(EquiblesFinancialDbContext dbContext)
             .Where(batch => batch.Phase == HoldingsReplayBatchPhase.Open && batch.ExpiresAt <= now);
 
     /// <summary>
-    /// The open batch, its row locked to the end of the transaction: it cannot close meanwhile, and
-    /// two callers weigh its requests one after the other.
+    /// The batches whose rescan requests, those made since they began, wait: one still open within
+    /// its time limit, or a closed one until the worker takes its marker. Whoever asks whether a
+    /// request is held asks it here, so the scan, the consumer and the coverage audit agree.
     /// </summary>
-    public async Task<HoldingsReplayBatch> LockOpen(
-        DateTime now,
-        CancellationToken cancellationToken
-    ) =>
-        (
-            await GetDbSet()
-                .FromSqlInterpolated(
-                    $"""
-                    SELECT * FROM "HoldingsReplayBatch"
-                    WHERE "Phase" = {(int)HoldingsReplayBatchPhase.Open} AND "ExpiresAt" > {now}
-                    FOR UPDATE
-                    """
-                )
-                .AsNoTracking()
-                .ToListAsync(cancellationToken)
-        ).SingleOrDefault();
+    internal static IQueryable<HoldingsReplayBatch> Holding(
+        EquiblesFinancialDbContext dbContext,
+        DateTime now
+    )
+    {
+        var markers = dbContext
+            .Set<ProcessedDataSet>()
+            .Where(row => row.FileName == ProcessedDataSet.RescanPendingFileName);
+        return dbContext
+            .Set<HoldingsReplayBatch>()
+            .Where(batch =>
+                (batch.Phase == HoldingsReplayBatchPhase.Open && batch.ExpiresAt > now)
+                || (batch.Phase == HoldingsReplayBatchPhase.Closed && markers.Any())
+            );
+    }
+
+    /// <summary>
+    /// Locks the batches that can hold a request to the end of the transaction: none closes and no
+    /// marker is taken meanwhile, and two callers weigh the held requests one after the other.
+    /// </summary>
+    public Task LockUnfinished(CancellationToken cancellationToken) =>
+        DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            SELECT 1 FROM "HoldingsReplayBatch"
+            WHERE "Phase" IN ({(int)HoldingsReplayBatchPhase.Open}, {(int)
+                HoldingsReplayBatchPhase.Closed})
+            FOR UPDATE
+            """,
+            cancellationToken
+        );
 
     /// <summary>Lets one transaction at a time look for an earlier batch and add its own; readers go on.</summary>
     public Task LockForOpening(CancellationToken cancellationToken) =>

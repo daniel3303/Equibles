@@ -47,7 +47,8 @@ public class HoldingsReplayBatchService(
         await batches.LockForOpening(cancellationToken);
         var now = DateTime.UtcNow;
         // An expired batch counts too: a batch that keeps dying would otherwise hold every rescan
-        // for one time limit after another.
+        // for one time limit after another. So after one expiry the rest of a conversion goes
+        // through the queue until the thirty days are over.
         var since = now - Cooldown;
         if (await batches.GetAll().AnyAsync(batch => batch.StartedAt > since, cancellationToken))
             return null;
@@ -102,7 +103,7 @@ public class HoldingsReplayBatchService(
         )
         {
             // Locked first, so the count sees a request whose event was being consumed.
-            await batches.LockOpen(DateTime.UtcNow, cancellationToken);
+            await batches.LockUnfinished(cancellationToken);
             if (await batches.Close(batchId, DateTime.UtcNow, cancellationToken) == 0)
                 return false;
             await processed.QueueFullReplay(cancellationToken);
