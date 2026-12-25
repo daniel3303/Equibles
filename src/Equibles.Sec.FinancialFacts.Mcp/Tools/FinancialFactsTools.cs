@@ -60,6 +60,7 @@ public class FinancialFactsTools
     private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
     private readonly InterimReportForms _interimReportForms;
     private readonly AsFirstFiledRevenueQuarterOptIn _asFirstFiledRevenueOptIn;
+    private readonly ReleaseStatedRevenueRepository _statedRevenueRepository;
     private readonly ILogger<FinancialFactsTools> _logger;
 
     // The document repository is optional: a host without the filings module has no stored
@@ -82,9 +83,11 @@ public class FinancialFactsTools
         ReportedFinancialStatementRepository reportedStatementRepository = null,
         RevenueTotalsOptIn revenueTotalsOptIn = null,
         InterimReportForms interimReportForms = null,
-        AsFirstFiledRevenueQuarterOptIn asFirstFiledRevenueOptIn = null
+        AsFirstFiledRevenueQuarterOptIn asFirstFiledRevenueOptIn = null,
+        ReleaseStatedRevenueRepository statedRevenueRepository = null
     )
     {
+        _statedRevenueRepository = statedRevenueRepository;
         _asFirstFiledRevenueOptIn = asFirstFiledRevenueOptIn;
         _interimReportForms = interimReportForms ?? InterimReportForms.SixKOnly;
         _revenueTotalsOptIn = revenueTotalsOptIn;
@@ -400,8 +403,14 @@ public class FinancialFactsTools
                 // the year) is worked out from that fiscal year's own figures and marked; a form filter
                 // or the as-originally-reported reading asks for filed figures only.
                 var derived = new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
-                var asFirstFiled =
-                    _asFirstFiledRevenueOptIn != null && BankTopLine.IsRevenue(conceptRefs);
+                var firstFiled = BankTopLine.IsRevenue(conceptRefs)
+                    ? await FirstFiledReleaseCheckReader.Load(
+                        _asFirstFiledRevenueOptIn,
+                        _statedRevenueRepository,
+                        _releaseFigureRepository,
+                        stock.Id
+                    )
+                    : null;
                 var picked = PickRows(
                     concept,
                     facts,
@@ -412,7 +421,7 @@ public class FinancialFactsTools
                     asOriginallyReported,
                     formFilter,
                     derived,
-                    asFirstFiled
+                    firstFiled
                 );
                 // A year a later annual report restates under another tag shows that report's figure
                 // (LaterReportRevenue), read after the quarters are worked out so they keep the year as
@@ -450,7 +459,7 @@ public class FinancialFactsTools
                     foreach (var year in picked.Where(annual.IsRestated))
                         restatedYears.Add(year, annual.InOwnReport(year).Value);
                 }
-                if (asFirstFiled && restatedYears.Count > 0)
+                if (firstFiled != null && restatedYears.Count > 0)
                 {
                     picked = LaterReportRevenue.MarkFirstFiledQuarters(
                         picked,
@@ -586,7 +595,7 @@ public class FinancialFactsTools
                             false,
                             null,
                             new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
-                            asFirstFiled
+                            firstFiled
                         );
                         onRecord = [.. onRecord, .. HalfYearRows(onRecord, false, null)];
                     }
@@ -744,7 +753,7 @@ public class FinancialFactsTools
         bool asOriginallyReported,
         DocumentType formFilter,
         HashSet<FinancialFact> derived,
-        bool asFirstFiled
+        FirstFiledReleaseChecks firstFiled
     )
     {
         if (FinancialConceptAliases.IsInstant(concept))
@@ -771,7 +780,7 @@ public class FinancialFactsTools
                 revenueTotals,
                 filedFacts,
                 derived,
-                asFirstFiled
+                firstFiled
             );
         return FlowFactRows.Pick(facts, conceptPriority, asOriginallyReported, formFilter);
     }

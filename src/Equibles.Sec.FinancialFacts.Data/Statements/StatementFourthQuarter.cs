@@ -25,6 +25,7 @@ public static class StatementFourthQuarter
     /// <param name="rejectNegativeConceptIds">Concepts whose worked-out quarter is dropped below zero.</param>
     /// <param name="fiscalYear">The fiscal stamp of the requested year.</param>
     /// <param name="asFirstFiledConceptIds">Concepts whose quarter is read as first filed where a later annual report restates the year without its quarters (<see cref="FirstFiledFourthQuarter"/>); null or empty keeps it withheld.</param>
+    /// <param name="firstFiled">What the company's releases say of those quarters; without it only a quarter the line shows at the same figure anyway is.</param>
     /// <param name="laterReports">Those concepts' figures under the next fiscal stamp, which show a report to be a later year's.</param>
     /// <param name="refusedStandIns">Filled with the concepts that may not stand in for the line whose preferred one the first-filed reading withholds: they state its year at another figure, so they measure a part of it, or state it only since it was restated and nothing since then states their quarters. Withheld is a year that changed basis with nothing to prove its quarters on it, asked for as first filed or not. A line that names such a concept as its own keeps it.</param>
     /// <param name="removed">As <see cref="FourthQuarterProof.Read"/> takes it, for the year and the one before.</param>
@@ -37,6 +38,7 @@ public static class StatementFourthQuarter
         IReadOnlySet<Guid> rejectNegativeConceptIds,
         int fiscalYear,
         IReadOnlySet<Guid> asFirstFiledConceptIds = null,
+        FirstFiledReleaseChecks firstFiled = null,
         IReadOnlyCollection<FinancialFact> laterReports = null,
         ISet<Guid> refusedStandIns = null,
         IReadOnlyCollection<FinancialFact> removed = null
@@ -95,22 +97,38 @@ public static class StatementFourthQuarter
                 .Concat(vintages)
                 .Where(f => IsAsked(f.FinancialConceptId)),
         ];
-        FinancialFact Work(Guid conceptId, bool asFirstFiled) =>
+        FinancialFact Work(Guid conceptId, FirstFiledReleaseChecks checks) =>
             Derive(
                 conceptId,
                 years[conceptId],
                 own,
                 vintages,
                 rejectNegativeConceptIds?.Contains(conceptId) == true,
-                asFirstFiled,
+                checks,
                 reports,
                 removed
             );
         bool IsAsked(Guid conceptId) => asFirstFiledConceptIds?.Contains(conceptId) == true;
+        // The line shows its first tag with a worked-out quarter, whichever tag is then read as first filed.
+        FirstFiledReleaseChecks ChecksOf(List<Guid> concepts) =>
+            concepts.Exists(IsAsked)
+                ? (firstFiled ?? FirstFiledReleaseChecks.NoStore).Beside(
+                    concepts
+                        .Select(conceptId => Work(conceptId, null))
+                        .Where(fact => fact != null)
+                        .Take(1)
+                )
+                : null;
         var derived = lineConcepts
-            .SelectMany(c => c)
-            .Distinct()
-            .Select(conceptId => Work(conceptId, IsAsked(conceptId)))
+            .SelectMany(concepts =>
+            {
+                var checks = ChecksOf(concepts);
+                return concepts.Select(conceptId =>
+                    (Id: conceptId, Checks: IsAsked(conceptId) ? checks : null)
+                );
+            })
+            .DistinctBy(concept => concept.Id)
+            .Select(concept => Work(concept.Id, concept.Checks))
             .Where(fact => fact != null)
             .ToList();
         result.AddRange(derived);
@@ -123,7 +141,7 @@ public static class StatementFourthQuarter
             var withheld = concepts
                 .TakeWhile(conceptId => !workedOut.Contains(conceptId))
                 .FirstOrDefault(conceptId =>
-                    Work(conceptId, false) != null || ChangedBasis(conceptId)
+                    Work(conceptId, null) != null || ChangedBasis(conceptId)
                 );
             if (withheld != Guid.Empty)
                 refusedStandIns.UnionWith(
@@ -196,7 +214,7 @@ public static class StatementFourthQuarter
         List<FinancialFact> own,
         IReadOnlyCollection<FinancialFact> vintages,
         bool rejectNegative,
-        bool asFirstFiled,
+        FirstFiledReleaseChecks firstFiled,
         IReadOnlyCollection<FinancialFact> laterReports,
         IReadOnlyCollection<FinancialFact> removed
     ) =>
@@ -206,7 +224,7 @@ public static class StatementFourthQuarter
                     figures.Rows,
                     rejectNegative,
                     figures.Stated,
-                    asFirstFiled: asFirstFiled,
+                    firstFiled: firstFiled,
                     laterReports: laterReports,
                     removed: removed
                 )

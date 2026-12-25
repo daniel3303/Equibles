@@ -455,7 +455,12 @@ public class FirstFiledFourthQuarterTests
         List<FinancialFact> shown = [.. Shown(stated), third];
 
         var fourth = DerivedFourthQuarter
-            .Append(shown, rejectNegative: true, stated, asFirstFiled: true)
+            .Append(
+                shown,
+                rejectNegative: true,
+                stated,
+                firstFiled: FirstFiledReleaseChecks.ToLookUp
+            )
             .Skip(shown.Count)
             .Single();
 
@@ -619,7 +624,13 @@ public class FirstFiledFourthQuarterTests
 
         Append(stated, asFirstFiled: true).Single().AsFirstFiled.Should().BeTrue();
         DerivedFourthQuarter
-            .Append(Shown(stated), true, stated, asFirstFiled: true, laterReports: later)
+            .Append(
+                Shown(stated),
+                true,
+                stated,
+                firstFiled: FirstFiledReleaseChecks.ToLookUp,
+                laterReports: later
+            )
             .Should()
             .HaveCount(4);
     }
@@ -700,7 +711,12 @@ public class FirstFiledFourthQuarterTests
     {
         var shown = Shown(stated);
         return DerivedFourthQuarter
-            .Append(shown, rejectNegative: true, stated, asFirstFiled: asFirstFiled)
+            .Append(
+                shown,
+                rejectNegative: true,
+                stated,
+                firstFiled: asFirstFiled ? FirstFiledReleaseChecks.ToLookUp : null
+            )
             .Skip(shown.Count)
             .ToList();
     }
