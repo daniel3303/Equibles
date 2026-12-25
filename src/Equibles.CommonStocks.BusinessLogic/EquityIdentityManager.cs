@@ -1584,7 +1584,8 @@ public partial class EquityIdentityManager
     /// Sets the company's fiscal year-end (month 1-12, optional day 1-31),
     /// stored in its recorded form (<see cref="FiscalCalendar.RecordedYearEnd"/>). A
     /// no-op change persists nothing; a change of an already recorded month is stamped, since
-    /// everything labelled under the old month has to be labelled again. Saves directly via the
+    /// everything labelled under the old month has to be labelled again. A year end that was read
+    /// from the annual reports is a recorded one from here on, whatever date is stated. Saves directly via the
     /// repository — like <see cref="SetCusip"/>, this mutates non-key fields and must not
     /// re-run the full ticker/CIK uniqueness validation.
     /// </summary>
@@ -1612,7 +1613,13 @@ public partial class EquityIdentityManager
         }
 
         (month, day) = FiscalCalendar.RecordedYearEnd(month, day);
-        if (commonStock.FiscalYearEndMonth == month && commonStock.FiscalYearEndDay == day)
+        // The same year end is news where the stored one was only read from the annual reports.
+        var fromReports = commonStock.FiscalYearEndFromReports;
+        if (
+            !fromReports
+            && commonStock.FiscalYearEndMonth == month
+            && commonStock.FiscalYearEndDay == day
+        )
         {
             return;
         }
@@ -1625,6 +1632,12 @@ public partial class EquityIdentityManager
             if (before != MonthAsRead(month, day))
             {
                 commonStock.FiscalYearEndMonthChangedAt = DateTime.UtcNow;
+                commonStock.FiscalYearEndMonthBeforeChange = before;
+            }
+            else if (fromReports)
+            {
+                // No label moves with the month, so the stamp stays: as-reported statements parsed before the
+                // year end was filled in still wait for it. The month it replaces ends the reports' reading.
                 commonStock.FiscalYearEndMonthBeforeChange = before;
             }
         }

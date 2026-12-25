@@ -31,7 +31,10 @@ public sealed record FiledFigure(
 /// or the one on an offering's closing date, would replace the closing balance the same way, and so
 /// would the balance that ends a transition period. Each stays with the period of the filing that
 /// states it. A figure the recovery does not move, because it already had the
-/// label of its year's own report, is never held.
+/// label of its year's own report, is never held. Having the year number the recovery arrives at is
+/// not enough: a filing stamped with the year it starts in gives its comparative that number while
+/// the year's own report still has another, so the two compete only once that report moves. Such a
+/// comparative stays subject to the holds, and a held one follows its filing's recovered year.
 /// <para>
 /// A comparative under the same tag is held back where it does what no ordinary restatement does:
 /// it moves the figure readers show for the year tenfold, across zero or to or from zero; it repeats

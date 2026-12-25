@@ -129,6 +129,28 @@ public class HistoricalFiscalCalendarTests
             .NotBe(new HistoricalFiscalCalendar([annual], [first], 12, 31, true).Fingerprint);
     }
 
+    // A year end read from the annual reports labels quarters otherwise than the same one a source states, so
+    // the source's word re-arms the import. The recorded one keeps the fingerprint stored for it before.
+    [Fact]
+    public void Fingerprint_YearEndFromReports_DiffersFromTheSameOneRecorded()
+    {
+        var annual = (new DateOnly(2025, 1, 1), new DateOnly(2025, 12, 31));
+        var recorded = new HistoricalFiscalCalendar([annual], [], 12, 31).Fingerprint;
+
+        new HistoricalFiscalCalendar([annual], [], 12, 31, yearEndFromReports: true)
+            .Fingerprint.Should()
+            .NotBe(recorded);
+        recorded
+            .Should()
+            .Be(
+                Convert.ToHexString(
+                    System.Security.Cryptography.SHA256.HashData(
+                        "12:31:False|A:2025-01-01:2025-12-31"u8
+                    )
+                )
+            );
+    }
+
     [Fact]
     public void OverlappingReportedAnnualCalendarsAbstain()
     {

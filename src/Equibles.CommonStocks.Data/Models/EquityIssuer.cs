@@ -63,7 +63,8 @@ public class EquityIssuer
     /// replaced as lanes read it (an early-January year end was read as December, so storing it
     /// as December is no change); both null while the first value stands. A year end filled in from
     /// the annual reports after statements were stored without one is stamped too, with no month
-    /// before it. Lanes that stored labels under the replaced month read them to redo those labels.
+    /// before it until a source states one: the same month then stands as the one before, and the
+    /// stamp stays. Lanes that stored labels under the replaced month read them to redo those labels.
     /// </summary>
     public DateTime? FiscalYearEndMonthChangedAt { get; set; }
 
@@ -71,7 +72,7 @@ public class EquityIssuer
 
     /// <summary>
     /// Whether the year end was filled in from the company's annual reports and no other source has
-    /// changed its month since.
+    /// stated one since.
     /// </summary>
     [NotMapped]
     public bool FiscalYearEndFromReports =>

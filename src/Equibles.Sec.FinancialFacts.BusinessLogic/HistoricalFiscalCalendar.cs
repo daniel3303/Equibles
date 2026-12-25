@@ -156,6 +156,8 @@ public sealed class HistoricalFiscalCalendar(
                                     )
                                 )
                             )
+                            // Shorter spans are labelled otherwise once a source states the same year end.
+                            .Concat(yearEndFromReports ? ["R"] : Array.Empty<string>())
                     )
                 )
             )

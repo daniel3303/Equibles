@@ -555,6 +555,9 @@ public class XbrlFactExtractionService
             );
             consolidatedFills = consolidatedFills.Where(fact => !verdict.Refuses(fact)).ToList();
         }
+        // Where the annual reports place the company's years, the Company Facts import holds some comparatives
+        // at their filing's label, judged against every other filing. This one filing cannot judge them again.
+        var keepsCompanyFactsLabels = stock.FiscalYearEndFromReports || calendar.HasEras;
         foreach (
             var group in consolidatedFills.GroupBy(fact =>
                 calendar.Resolve(fact.PeriodStart, fact.PeriodEnd) != null
@@ -564,7 +567,13 @@ public class XbrlFactExtractionService
             await BatchPersister.Persist(
                 group.ToList(),
                 _insertBatchSize,
-                items => FlushFacts(items, true, refreshFiscalIdentity: group.Key)
+                items =>
+                    FlushFacts(
+                        items,
+                        true,
+                        refreshFiscalIdentity: group.Key,
+                        keepsCompanyFactsLabels
+                    )
             );
         }
 
@@ -1912,7 +1921,8 @@ public class XbrlFactExtractionService
     private async Task FlushFacts(
         List<FinancialFact> items,
         bool fillOnly,
-        bool refreshFiscalIdentity = true
+        bool refreshFiscalIdentity = true,
+        bool keepsCompanyFactsLabels = false
     )
     {
         using var scope = _scopeFactory.CreateScope();
@@ -1943,6 +1953,31 @@ public class XbrlFactExtractionService
                     (existing, incoming) => new FinancialFact { Decimals = incoming.Decimals }
                 )
                 .UpdateIf(SameValueTakesPrecision)
+                .RunAsync();
+            return;
+        }
+        if (fillOnly && keepsCompanyFactsLabels)
+        {
+            // As below, but only a row this lane stored follows the resolver.
+            await upsert
+                .WhenMatched(
+                    (existing, incoming) =>
+                        new FinancialFact
+                        {
+                            FiscalYear =
+                                existing.Source == FinancialFactSource.CompanyFacts
+                                    ? existing.FiscalYear
+                                    : incoming.FiscalYear,
+                            FiscalPeriod =
+                                existing.Source == FinancialFactSource.CompanyFacts
+                                    ? existing.FiscalPeriod
+                                    : incoming.FiscalPeriod,
+                            Decimals =
+                                existing.Value == incoming.Value
+                                    ? incoming.Decimals
+                                    : existing.Decimals,
+                        }
+                )
                 .RunAsync();
             return;
         }
