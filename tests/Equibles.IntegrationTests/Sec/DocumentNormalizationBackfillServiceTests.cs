@@ -1123,17 +1123,26 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
                 .ReplaceContent(default, default, default);
     }
 
-    // An original whose envelope is past the limit cannot be proven again, so the envelope proven
-    // and stored at import is read instead, and the report reaches the current generation.
+    // The figures copy of such a report has lost its layout, so its text is read from the original.
     [Fact]
-    public async Task Backfill_RetainedOriginalPastTheEnvelopeLimit_ReadsTheEnvelopeStoredAtImport()
+    public async Task Backfill_RetainedOriginalPastTheEnvelopeLimit_ReadsItsTextFromTheOriginal()
     {
         var document = SeedEsef();
         document.NormalizedContentVersion = 1;
-        var prose = new StringBuilder("<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>");
-        while (prose.Length <= EsefReportEnvelope.MaximumEnvelopeBytes)
-            prose.Append("<p class=\"").Append('a', 200).Append("\">Unproven original</p>");
-        var original = Encoding.UTF8.GetBytes(prose.Append("</body></html>").ToString());
+        _company.LegalEntityIdentifier = "969500N6BAT2PU986341";
+        document.ReportingForDate = new DateOnly(2026, 4, 30);
+        document.ReportingDate = new DateOnly(2026, 8, 31);
+        var layout = new StringBuilder(
+            "<p>Printed paragraph</p><p style=\"display: none\">Not printed</p><div>"
+        );
+        while (layout.Length <= EsefReportEnvelope.MaximumEnvelopeBytes)
+            layout.Append("<span class=\"").Append('a', 200).Append("\"></span>");
+        var annual = System.IO.File.ReadAllText(
+            Path.Combine(AppContext.BaseDirectory, "TestAssets/Esef/dila-tff-2026.xhtml")
+        );
+        var original = Encoding.UTF8.GetBytes(
+            annual.Replace("</body>", layout.Append("</div></body>").ToString())
+        );
         var compressed = GzipCompressor.Compress(original);
         var file = new Equibles.Media.Data.Models.File
         {
@@ -1149,12 +1158,6 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
         _dbContext.Add(file);
         _dbContext.SaveChanges();
         _fileManager.OpenRead(file).Returns(_ => new MemoryStream(compressed, writable: false));
-        _fileManager
-            .OpenRead(document.XbrlContent)
-            .Returns(_ => new MemoryStream(
-                document.XbrlContent.FileContent.Bytes,
-                writable: false
-            ));
 
         var result = await BuildSut().Backfill(1);
 
@@ -1168,7 +1171,8 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
             .ReplaceContent(
                 document,
                 Arg.Is<byte[]>(bytes =>
-                    Encoding.UTF8.GetString(bytes).Contains("Retained annual report")
+                    Encoding.UTF8.GetString(bytes).Contains("Printed paragraph")
+                    && !Encoding.UTF8.GetString(bytes).Contains("Not printed")
                 ),
                 Arg.Any<CancellationToken>()
             );
