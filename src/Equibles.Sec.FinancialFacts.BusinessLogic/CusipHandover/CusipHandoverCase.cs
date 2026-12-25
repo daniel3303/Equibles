@@ -1,4 +1,4 @@
-namespace Equibles.Sec.HostedService.Models;
+namespace Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
 
 /// <summary>
 /// One number an issuer holds under a symbol other than its main one. Claims come from the

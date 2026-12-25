@@ -278,8 +278,8 @@ public class HolderSignalsTools
         else
         {
             var floatNote = current.SharesOutstandingAsOf is { } asOf
-                ? $"Shares outstanding {McpFormat.WholeNumber(current.SharesOutstanding ?? 0)} from the cover page dated {FormatDate(asOf)}"
-                : "Shares outstanding from the cover page";
+                ? $"Shares outstanding {McpFormat.WholeNumber(current.SharesOutstanding ?? 0)} (the issuer's reported count of common shares at {FormatDate(asOf)})"
+                : "Shares outstanding is the issuer's reported count of common shares";
             notes.Add(
                 current.InsiderShares is { } insiders
                     ? $"{floatNote}; estimated free float subtracts {McpFormat.WholeNumber(insiders)} insider shares (Forms 3, 4, 5 within two years, 13F filers excluded)."

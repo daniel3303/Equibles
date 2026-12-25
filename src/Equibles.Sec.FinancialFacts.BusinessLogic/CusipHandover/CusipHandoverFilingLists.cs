@@ -3,7 +3,7 @@ using Equibles.Core.AutoWiring;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 
-namespace Equibles.Sec.HostedService.Services;
+namespace Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
 
 /// <summary>
 /// Reads the two facts of the handover rules that only EDGAR's own filing lists hold whole. A list is
@@ -12,9 +12,6 @@ namespace Equibles.Sec.HostedService.Services;
 [Service]
 public class CusipHandoverFilingLists
 {
-    /// <summary>8-K item 1.03, bankruptcy or receivership.</summary>
-    public const string BankruptcyItem = "1.03";
-
     private static readonly string[] EightKForms = ["8-K", "8-K/A"];
 
     // Forms a company files as a registrant. Those others file about it, private placements and draft
@@ -68,8 +65,7 @@ public class CusipHandoverFilingLists
         return new(from, through, dates);
     }
 
-    /// <summary>The date of the first report the company filed; null when it never filed one.</summary>
-    public async Task<DateOnly?> ReadFirstReport(IReadOnlyCollection<string> ciks)
+    public async Task<FirstReportRead> ReadFirstReport(IReadOnlyCollection<string> ciks)
     {
         DateOnly? first = null;
         foreach (var cik in ciks)
@@ -79,13 +75,13 @@ public class CusipHandoverFilingLists
             if (first == null || earliest < first)
                 first = earliest;
         }
-        return first;
+        return new(ciks, first);
     }
 
     private static bool ReportsBankruptcy(FilingData filing) =>
         (filing.Items ?? string.Empty)
             .Split(',', StringSplitOptions.TrimEntries)
-            .Contains(BankruptcyItem);
+            .Contains(CusipHandoverEvidenceLoader.BankruptcyItem);
 
     private static bool IsReport(FilingData filing) =>
         ReportFormFamilies.Any(family =>

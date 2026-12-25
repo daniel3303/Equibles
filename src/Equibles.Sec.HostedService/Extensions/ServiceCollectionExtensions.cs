@@ -3,6 +3,7 @@ using Equibles.CommonStocks.BusinessLogic.Websites;
 using Equibles.Core.AutoWiring;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.XbrlFilings;
+using Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
 using Equibles.Sec.HostedService.Contracts;
 using Equibles.Sec.HostedService.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,6 +18,8 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.AutoWireServicesFrom<DocumentManager>();
         services.AutoWireServicesFrom<Equibles.Integrations.Sec.SecEdgarClient>();
+        services.TryAddScoped<CusipHandoverEvidenceLoader>();
+        services.TryAddScoped<CusipHandoverFilingLists>();
         services.TryAddScoped(provider =>
             (ISecFullTextSearchClient)provider.GetRequiredService<ISecEdgarClient>()
         );

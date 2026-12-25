@@ -58,6 +58,7 @@ public static class BankRevenueSeries
             priority,
             StatementQuarterDerivation.IsNonNegative(BankTopLine.RevenueAlias),
             totals,
+            revenue,
             new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
             asFirstFiled
         );

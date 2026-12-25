@@ -3096,7 +3096,7 @@ public class InstitutionalHoldingsTools
             targetDate == latest
                 ? null
                 : $"Note: the newest measured quarter is {FormatDate(latest)}.",
-            "Note: measured once the quarter's filing window closes, from each filer's own 13F; shares outstanding is the cover-page count dated on or before the quarter end, and a multi-class or foreign issuer, a count more than two quarters old or one below the 13F shares held shows no percentage."
+            "Note: measured once the quarter's filing window closes, from each filer's own 13F; shares outstanding is the issuer's reported count of common shares dated on or before the quarter end, and a multi-class or foreign issuer, a count more than two quarters old or one below the 13F shares held shows no percentage."
         );
         return notes == null ? result.ToString() : $"{result}\n{notes}";
     }

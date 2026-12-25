@@ -42,11 +42,15 @@ public static class FlowFactRows
     /// <paramref name="derived"/>. A fiscal year derives from its own filings only: a later year's restated
     /// comparative would not match the quarter shown.
     /// </summary>
+    /// <param name="filedFacts">
+    /// The alias's rows as filed: one that a proven total stands for still shows that its year was restated.
+    /// </param>
     public static List<FinancialFact> PickWithDerivedQuarters(
         List<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
         bool nonNegative,
         ComparableRevenueTotals revenueTotals,
+        IReadOnlyCollection<FinancialFact> filedFacts,
         HashSet<FinancialFact> derived,
         bool asFirstFiled
     )
@@ -67,7 +71,8 @@ public static class FlowFactRows
             nonNegative,
             withQuarters,
             revenueTotals,
-            asFirstFiled
+            asFirstFiled,
+            removed: revenueTotals.RemovedFrom(filedFacts)
         );
         derived.UnionWith(withFourth.Where(f => !shown.Contains(f)));
         return withFourth;
