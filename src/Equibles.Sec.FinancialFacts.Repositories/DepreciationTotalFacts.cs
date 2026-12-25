@@ -207,7 +207,11 @@ public static class DepreciationTotalFacts
                 var byRole = issuer.ToLookup(f =>
                     totalTags.Contains(tagById[f.FinancialConceptId])
                 );
-                return (Parts: byRole[false].ToList(), Totals: byRole[true].ToList());
+                return (
+                    IssuerId: issuer.Key,
+                    Parts: byRole[false].ToList(),
+                    Totals: byRole[true].ToList()
+                );
             })
             .ToList();
         var accessions = issuers
@@ -218,22 +222,20 @@ public static class DepreciationTotalFacts
             .ToList();
         if (accessions.Count == 0)
             return [];
-        var statements = (
-            await AnchoredStandInFacts.LoadStatements(
-                financialFactRepository,
-                issuerIds,
-                ReportedStatementKind.CashFlow,
-                accessions,
-                cancellationToken
-            )
-        ).ToLookup(s => s.AccessionNumber, s => (s.Payload, s.Scale));
+        var statements = await AnchoredStandInFacts.LoadStatements(
+            financialFactRepository,
+            issuerIds,
+            ReportedStatementKind.CashFlow,
+            accessions,
+            cancellationToken
+        );
         return issuers
             .SelectMany(issuer =>
                 PresentedDepreciationParts.Sums(
                     issuer.Parts,
                     issuer.Totals,
                     tagById,
-                    accession => statements[accession]
+                    accession => statements[(issuer.IssuerId, accession)]
                 )
             )
             .ToList();
