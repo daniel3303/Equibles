@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Congress.Data.Models;
 using Equibles.Data;
@@ -18,7 +19,7 @@ public class CongressionalTradeRepository : BaseRepository<CongressionalTrade>
     {
         var isPrimary = string.Equals(
             listedTicker,
-            stock.Presentation.Listing.Ticker,
+            UsEquityDirectory.MainLine(stock).Ticker,
             StringComparison.OrdinalIgnoreCase
         );
         return GetAll()

@@ -84,6 +84,17 @@ public class ShareClassTotalTests
             .Should()
             .Be(1_000m);
 
+    // The classes of one page are compared with those of another, so a preferred line must not keep the total among them.
+    [Fact]
+    public void Classes_ATotalBesideAMemberLeftOut_AreTheCommonClassesAlone() =>
+        ShareClassTotal
+            .Classes(
+                [(ClassA, 600m), (ClassB, 400m), ("test:PreferredMember", 50m), (Common, 1_000m)],
+                new HashSet<string> { "test:PreferredMember" }
+            )
+            .Should()
+            .Equal((ClassA, 600m), (ClassB, 400m));
+
     // Beside nothing but a preferred class of the same size, the common stock is no total.
     [Fact]
     public void Of_CommonStockEqualToTheMemberLeftOut_IsCounted() =>

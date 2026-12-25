@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories;
@@ -50,7 +51,9 @@ public class InsiderActivityController : BaseController
                 OwnerName = t.InsiderOwner.Name,
                 OwnerCik = t.InsiderOwner.OwnerCik,
                 Ticker =
-                    t.Issuer.Presentation == null ? null : t.Issuer.Presentation.Listing.Ticker,
+                    t.Issuer.Presentation == null
+                        ? null
+                        : UsEquityDirectory.MainLine(t.Issuer).Ticker,
                 TransactionDate = t.TransactionDate,
                 Shares = t.Shares,
                 PricePerShare = t.PricePerShare,
@@ -70,7 +73,9 @@ public class InsiderActivityController : BaseController
                 OwnerName = t.InsiderOwner.Name,
                 OwnerCik = t.InsiderOwner.OwnerCik,
                 Ticker =
-                    t.Issuer.Presentation == null ? null : t.Issuer.Presentation.Listing.Ticker,
+                    t.Issuer.Presentation == null
+                        ? null
+                        : UsEquityDirectory.MainLine(t.Issuer).Ticker,
                 TransactionDate = t.TransactionDate,
                 Shares = t.Shares,
                 PricePerShare = t.PricePerShare,
@@ -88,7 +93,9 @@ public class InsiderActivityController : BaseController
                 OwnerName = t.InsiderOwner.Name,
                 OwnerCik = t.InsiderOwner.OwnerCik,
                 Ticker =
-                    t.Issuer.Presentation == null ? null : t.Issuer.Presentation.Listing.Ticker,
+                    t.Issuer.Presentation == null
+                        ? null
+                        : UsEquityDirectory.MainLine(t.Issuer).Ticker,
                 TransactionDate = t.TransactionDate,
                 Shares = t.Shares,
                 PricePerShare = t.PricePerShare,
