@@ -154,6 +154,20 @@ public class NportFilingReprocessManagerRelationalTests : ParadeDbMcpTestBase
         var contracts = await DbContext.Set<NportDerivative>().AsNoTracking().ToListAsync();
         contracts.Should().HaveCount(11);
         contracts.Sum(c => c.NotionalAmount).Should().BeApproximately(94_525_517_362.96m, 0.01m);
+        contracts
+            .Where(c => c.Category == "SWP")
+            .Should()
+            .HaveCount(10)
+            .And.OnlyContain(c =>
+                c.ReceiveAmount == 0m
+                && c.ReceiveCurrency == "USD"
+                && c.PayAmount == 0m
+                && c.PayCurrency == "USD"
+                && c.UpfrontPaymentAmount == 0m
+                && c.UpfrontPaymentCurrency == "USD"
+                && c.UpfrontReceiptAmount == 0m
+                && c.UpfrontReceiptCurrency == "USD"
+            );
         holdings
             .Where(h => h.Derivatives.Count > 0)
             .Should()

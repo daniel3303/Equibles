@@ -73,6 +73,8 @@ internal static class NportDerivativeParser
         var currency = Text(Val(contract, "curCd"), 8);
         var receive = SwapLeg(contract, "RecDesc");
         var pay = SwapLeg(contract, "PmntDesc");
+        var upfrontPayment = Amount(Val(contract, "upfrontPmnt"));
+        var upfrontReceipt = Amount(Val(contract, "upfrontRcpt"));
 
         return new NportDerivative
         {
@@ -105,12 +107,22 @@ internal static class NportDerivativeParser
             ReceiveFixedRate = Amount(Attr(receive, "fixedRt")),
             ReceiveFloatingIndex = Text(Attr(receive, "floatingRtIndex"), 256),
             ReceiveFloatingSpread = Amount(Attr(receive, "floatingRtSpread")),
+            ReceiveAmount = LegAmount(receive),
+            ReceiveCurrency = Text(Attr(receive, "curCd"), 8),
             ReceiveDescription = LegDescription(receive),
             PayType = Text(Attr(pay, "fixedOrFloating"), 16),
             PayFixedRate = Amount(Attr(pay, "fixedRt")),
             PayFloatingIndex = Text(Attr(pay, "floatingRtIndex"), 256),
             PayFloatingSpread = Amount(Attr(pay, "floatingRtSpread")),
+            PayAmount = LegAmount(pay),
+            PayCurrency = Text(Attr(pay, "curCd"), 8),
             PayDescription = LegDescription(pay),
+            UpfrontPaymentAmount = upfrontPayment,
+            UpfrontPaymentCurrency =
+                upfrontPayment == null ? null : Text(Val(contract, "pmntCurCd"), 8),
+            UpfrontReceiptAmount = upfrontReceipt,
+            UpfrontReceiptCurrency =
+                upfrontReceipt == null ? null : Text(Val(contract, "rcptCurCd"), 8),
             UnrealizedAppreciation = Amount(Val(contract, "unrealizedAppr")),
         };
     }
@@ -142,7 +154,7 @@ internal static class NportDerivativeParser
             row.IndexIdentifier = Text(Val(basket, "indexIdentifier"), 256);
             row.ReferenceDescription = Text(Val(basket, "narrativeDesc"), 512);
             foreach (var component in Els(El(basket, "components"), "component"))
-                rows.Add(ReadComponent(component));
+                AddComponent(rows, component);
         }
 
         var instrument = El(reference, "otherRefInst");
@@ -150,7 +162,7 @@ internal static class NportDerivativeParser
         {
             row.ReferenceName = Text(Val(instrument, "issuerName"), 512);
             row.ReferenceTitle = Text(Val(instrument, "issueTitle"), 512);
-            ReadIdentifiers(row, El(instrument, "identifiers"));
+            ReadIdentifiers(rows, row, El(instrument, "identifiers"));
         }
 
         var nested = El(reference, "nestedDerivInfo")?.Elements().FirstOrDefault();
@@ -158,7 +170,7 @@ internal static class NportDerivativeParser
             AddDerivative(rows, nested, NportDerivativePart.Underlying);
     }
 
-    private static NportDerivative ReadComponent(XElement component)
+    private static void AddComponent(List<NportDerivative> rows, XElement component)
     {
         var row = new NportDerivative
         {
@@ -169,21 +181,56 @@ internal static class NportDerivativeParser
             ComponentValue = Amount(Val(component, "othIndValue")),
             ComponentCurrency = Text(Val(component, "othIndIssCurCd"), 8),
         };
-        ReadIdentifiers(row, El(component, "identifiers"));
-        return row;
+        rows.Add(row);
+        ReadIdentifiers(rows, row, El(component, "identifiers"));
     }
 
-    private static void ReadIdentifiers(NportDerivative row, XElement identifiers)
+    private static void ReadIdentifiers(
+        List<NportDerivative> rows,
+        NportDerivative row,
+        XElement identifiers
+    )
     {
         row.ReferenceCusip = Text(Attr(El(identifiers, "cusip"), "value"), 16);
         row.ReferenceIsin = Text(Attr(El(identifiers, "isin"), "value"), 32);
         row.ReferenceTicker = Text(Attr(El(identifiers, "ticker"), "value"), 64);
+
+        var others = Els(identifiers, "other")
+            .Select(other =>
+                (
+                    Value: Text(Attr(other, "value"), 256),
+                    Description: Text(Attr(other, "otherDesc"), 256)
+                )
+            )
+            .Where(other => other.Value != null)
+            .ToList();
+        if (others.Count > 0)
+            ReadOtherIdentifier(row, others[0]);
+        foreach (var other in others.Skip(1))
+        {
+            var further = new NportDerivative { Part = NportDerivativePart.Identifier };
+            ReadOtherIdentifier(further, other);
+            rows.Add(further);
+        }
+    }
+
+    private static void ReadOtherIdentifier(
+        NportDerivative row,
+        (string Value, string Description) other
+    )
+    {
+        row.ReferenceOtherIdentifier = other.Value;
+        row.ReferenceOtherIdentifierDescription = other.Description;
     }
 
     private static XElement SwapLeg(XElement contract, string suffix) =>
         El(contract, "fixed" + suffix)
         ?? El(contract, "floating" + suffix)
         ?? El(contract, "other" + suffix);
+
+    // Fixed legs attribute the payment as "amount"; floating legs, even received ones, as "pmntAmt".
+    private static decimal? LegAmount(XElement leg) =>
+        Amount(Attr(leg, "amount") ?? Attr(leg, "pmntAmt"));
 
     // A fixed or floating leg states its terms as attributes; only an "Other" leg is prose.
     private static string LegDescription(XElement leg) =>

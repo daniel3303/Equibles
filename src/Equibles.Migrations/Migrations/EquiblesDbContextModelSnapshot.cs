@@ -8961,6 +8961,13 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
+                    b.Property<decimal?>("PayAmount")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("PayCurrency")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
                     b.Property<string>("PayDescription")
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
@@ -9001,6 +9008,13 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(8)
                         .HasColumnType("character varying(8)");
 
+                    b.Property<decimal?>("ReceiveAmount")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("ReceiveCurrency")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
                     b.Property<string>("ReceiveDescription")
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
@@ -9034,6 +9048,14 @@ namespace Equibles.Migrations.Migrations
                     b.Property<string>("ReferenceName")
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
+
+                    b.Property<string>("ReferenceOtherDescription")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("ReferenceOtherIdentifier")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
 
                     b.Property<string>("ReferenceTicker")
                         .HasMaxLength(64)
@@ -9069,6 +9091,20 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<decimal?>("UnrealizedAppreciation")
                         .HasColumnType("numeric");
+
+                    b.Property<decimal?>("UpfrontPaymentAmount")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("UpfrontPaymentCurrency")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<decimal?>("UpfrontReceiptAmount")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("UpfrontReceiptCurrency")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
 
                     b.Property<string>("WrittenOrPurchased")
                         .HasMaxLength(16)
