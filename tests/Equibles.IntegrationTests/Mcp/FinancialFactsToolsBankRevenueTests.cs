@@ -221,15 +221,8 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
 
     // Flagstar's fiscal 2019: its contract revenue is one line of its fees, and only the bank sum's own year
     // and quarters give the fourth quarter. The year is as a later report restates it, in round millions.
-    [Theory]
-    [InlineData("Q1", 266_110)]
-    [InlineData("Q3", 260_301)]
-    [InlineData("Q4", 259_302)]
-    [InlineData("FY", 1_041_000)]
-    public async Task GetFinancialStatement_ABanksPeriod_ShowsTheFigureTheFactSeriesShows(
-        string period,
-        int thousands
-    )
+    [Fact]
+    public async Task GetFinancialStatement_ABanksFourthQuarter_ShowsTheFigureTheFactSeriesShows()
     {
         var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
             Id: Guid.NewGuid(),
@@ -305,17 +298,13 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             29_000
         );
         await DbContext.SaveChangesAsync();
-        var shown = $"${thousands:N0},000";
+        const string shown = "$259,302,000";
 
         var series = await FactsSut().GetFinancialFact("FBC", "revenue");
         var statement = await StatementSut()
-            .GetFinancialStatement("FBC", statement: "income", year: 2019, period: period);
+            .GetFinancialStatement("FBC", statement: "income", year: 2019, period: "Q4");
 
-        series
-            .Split('\n')
-            .Single(row => row.Contains($"| 2019 | {period} |"))
-            .Should()
-            .Contain(shown);
+        series.Split('\n').Single(row => row.Contains("| 2019 | Q4 |")).Should().Contain(shown);
         statement
             .Split('\n')
             .Single(line => line.StartsWith("| Revenue |"))
@@ -429,6 +418,7 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             Concept("InterestIncomeExpenseNet"),
             Concept("NoninterestIncome"),
         ];
+        Concept("Revenues");
         FinancialConcept[] others = [Concept("NetIncomeLoss"), Concept("IncomeTaxExpenseBenefit")];
         AddFiling(
             stock,

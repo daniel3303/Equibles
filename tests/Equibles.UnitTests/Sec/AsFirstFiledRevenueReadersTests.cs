@@ -359,6 +359,7 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
     public async Task Statement_TwoFilingsStateTheParts_KeepsTheStatedQuarter(bool tagsTheSum)
     {
         var issuer = Issuer("TWICE");
+        _db.Add(_revenue);
         var parts = new[] { Concept("InterestIncomeExpenseNet"), Concept("NoninterestIncome") };
         foreach (
             var (part, filed, form) in parts.Zip(
