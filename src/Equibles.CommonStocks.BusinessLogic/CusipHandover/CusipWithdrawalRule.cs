@@ -78,9 +78,11 @@ public static class CusipWithdrawalRule
                     : CusipWithdrawalProof.InDoubt
             );
 
-        // While a list of 8-K items is unread the handover may still be proven.
+        // Without a main number nothing checked whether the two share an issuer number; while a list of
+        // 8-K items is unread the handover may still be proven.
         if (
-            stated.Count > 0
+            string.IsNullOrWhiteSpace(evidence.MainCusip)
+            || stated.Count > 0
             || handover.Outcome == CusipHandoverOutcome.Proven
             || handover.BankruptcyListNeededFrom != null
             || evidence.OldestStoredReportOn <= last

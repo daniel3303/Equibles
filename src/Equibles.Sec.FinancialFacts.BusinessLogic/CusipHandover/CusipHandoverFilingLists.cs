@@ -52,10 +52,12 @@ public class CusipHandoverFilingLists
     private static readonly string[] SuccessionForms = ["8-K12B", "8-K12G3"];
 
     private readonly ISecEdgarClient _secEdgarClient;
+    private readonly TimeProvider _timeProvider;
 
-    public CusipHandoverFilingLists(ISecEdgarClient secEdgarClient)
+    public CusipHandoverFilingLists(ISecEdgarClient secEdgarClient, TimeProvider timeProvider)
     {
         _secEdgarClient = secEdgarClient;
+        _timeProvider = timeProvider;
     }
 
     public async Task<BankruptcyListRead> ReadBankruptcies(
@@ -64,7 +66,7 @@ public class CusipHandoverFilingLists
     )
     {
         // Taken before the reads: a filing made during them is not covered.
-        var through = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-1);
+        var through = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime).AddDays(-1);
         var dates = new List<DateOnly>();
         foreach (var cik in ciks)
         {
@@ -95,7 +97,7 @@ public class CusipHandoverFilingLists
     public async Task<RegistrantFilingList> ReadWhole(string cik)
     {
         // Taken before the read: a filing made during it is not covered.
-        var through = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-1);
+        var through = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime).AddDays(-1);
         var filings = await _secEdgarClient.GetCompanyFilings(cik);
         IReadOnlyCollection<DateOnly> Dates(Func<FilingData, bool> filter) =>
             filings.Where(filter).Select(filing => filing.FilingDate).Distinct().Order().ToList();

@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.BusinessLogic.CusipHandover;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Messaging.Contracts.CommonStocks;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -33,7 +34,7 @@ public partial class EquityIdentityManager
             cancellationToken
         );
         var issuer = await _commonStockRepository.GetForUpdate(issuerId, cancellationToken);
-        var main = issuer?.Presentation?.Listing?.Security;
+        var main = UsEquityDirectory.MainLine(issuer)?.Security;
         if (main == null)
             return PredecessorConversionResult.Gone;
         var predecessors = await judge(cancellationToken);
@@ -70,7 +71,7 @@ public partial class EquityIdentityManager
             cancellationToken
         );
         var issuer = await _commonStockRepository.GetForUpdate(issuerId, cancellationToken);
-        if (issuer?.Presentation?.Listing == null)
+        if (UsEquityDirectory.MainLine(issuer) == null)
             return false;
         var held = await GetCusipClaims(cusip);
         if (
@@ -125,8 +126,13 @@ public partial class EquityIdentityManager
             .ToList();
         if (held.Listings.Count == 0 && retired.Count == 0)
             return PredecessorConversionResult.Gone;
-        // A listing that still trades would be left without a number.
-        if (retired.SelectMany(security => security.Listings).Any(listing => listing.Active))
+        // A listing that still trades would be left without a number; a second line is an unrequested
+        // quote of the retired security, and clearing the number is what withdraws it.
+        if (
+            retired
+                .SelectMany(security => security.Listings)
+                .Any(listing => listing.Active && !listing.IsSecondLine)
+        )
             return PredecessorConversionResult.StillTrading;
 
         foreach (var claim in held.Listings)
@@ -180,12 +186,13 @@ public partial class EquityIdentityManager
         if (transaction != null)
             await transaction.CommitAsync(cancellationToken);
 
+        var mainLine = UsEquityDirectory.MainLine(issuer);
         await _bus.Publish(
             new StockCusipChanged(
                 issuer.Id,
-                issuer.Presentation.Listing.Ticker,
+                mainLine.Ticker,
                 null,
-                issuer.Presentation.Listing.Security.Cusip,
+                mainLine.Security.Cusip,
                 changedCusips
             ),
             cancellationToken

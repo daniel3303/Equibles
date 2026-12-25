@@ -100,6 +100,8 @@ public class FtdImportServiceFullPipelineTests : IAsyncLifetime
                     .Returns(new EquityIdentityManager(new EquityIssuerRepository(ctx), bus));
                 sp.GetService(typeof(FailToDeliverRepository))
                     .Returns(new FailToDeliverRepository(ctx));
+                sp.GetService(typeof(BackfillStateRepository))
+                    .Returns(new BackfillStateRepository(ctx));
                 var errorRepository = new ErrorRepository(ctx);
                 sp.GetService(typeof(ErrorRepository)).Returns(errorRepository);
                 sp.GetService(typeof(ErrorManager)).Returns(new ErrorManager(errorRepository));
@@ -557,6 +559,114 @@ public class FtdImportServiceFullPipelineTests : IAsyncLifetime
         report.Source.Should().Be(ErrorSource.FtdScraper);
         report.Context.Should().Be("FtdImport.SeedCusips");
         report.Message.Should().Contain("Simulated identity-query failure");
+    }
+
+    [Fact]
+    public async Task Import_TickerWithTwoUsListings_SkipsItsRecordsUntilItIsListedOnce()
+    {
+        // One company listed twice under one symbol has no single listing to hold the record. The
+        // file must still import: left unimported, every later cycle would read it again.
+        var settlementDate = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(-1).AddDays(-1);
+        var twice = EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "BTAIQ",
+            Name: "Listed Twice Inc.",
+            Cik: "0001720893"
+        );
+        twice.Presentation.Listing.Security.Listings.Add(
+            new EquityListing
+            {
+                Ticker = "BTAIQ",
+                MarketCountryCode = "US",
+                MarketIdentifierCode = "XNAS",
+                Active = false,
+            }
+        );
+        var apple = EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "AAPL",
+            Name: "Apple Inc.",
+            Cik: "0000320193"
+        );
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            seed.Set<EquityIssuer>().AddRange(twice, apple);
+            await seed.SaveChangesAsync();
+        }
+
+        var csv =
+            "SETTLEMENT DATE|CUSIP|SYMBOL|QUANTITY (FAILS)|DESCRIPTION|PRICE\n"
+            + $"{settlementDate:yyyyMMdd}|09075P105|BTAIQ|999|LISTED TWICE INC|0.10\n"
+            + $"{settlementDate:yyyyMMdd}|037833100|AAPL|12345|APPLE INC|187.50\n";
+        var secEdgarClient = Substitute.For<ISecEdgarClient>();
+        secEdgarClient
+            .DownloadStream(Arg.Any<string>())
+            .Returns(_ => Task.FromResult<Stream>(BuildFtdZipStream(csv)));
+        var scopeFactory = CreateScopeFactory();
+        var sut = new FtdImportService(
+            scopeFactory,
+            secEdgarClient,
+            Substitute.For<ILogger<FtdImportService>>(),
+            new ErrorReporter(scopeFactory, Substitute.For<ILogger<ErrorReporter>>()),
+            Options.Create(
+                new WorkerOptions
+                {
+                    MinSyncDate = settlementDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
+                }
+            )
+        );
+
+        await sut.Import(CancellationToken.None);
+
+        await using (var verify = _fixture.CreateDbContext())
+        {
+            var stored = await verify.Set<FailToDeliver>().SingleAsync();
+            stored.Listing.Security.EquityIssuerId.Should().Be(apple.Id);
+            stored.SettlementDate.Should().Be(settlementDate);
+            stored.Quantity.Should().Be(12345);
+            (await verify.Set<Error>().ToListAsync()).Should().BeEmpty();
+        }
+
+        // The archive replay read past the file long ago, and the ticker is still listed twice.
+        await using (var replayed = _fixture.CreateDbContext())
+        {
+            replayed
+                .Set<BackfillState>()
+                .Add(
+                    new BackfillState
+                    {
+                        Name = FtdImportService.ListedRecordSweepCursorName,
+                        Floor = FtdImportService.FrontierOf(
+                            FtdImportService.GetFileNames(settlementDate)[^1]
+                        ),
+                    }
+                );
+            await replayed.SaveChangesAsync();
+        }
+        await sut.BackfillListedRecords(CancellationToken.None);
+        await using (var verify = _fixture.CreateDbContext())
+        {
+            (await verify.Set<FailToDeliver>().CountAsync()).Should().Be(1);
+        }
+
+        // Listed once, its skipped record comes back although every import has moved past the file.
+        await using (var corrected = _fixture.CreateDbContext())
+        {
+            await corrected.Set<EquityListing>().Where(row => !row.Active).ExecuteDeleteAsync();
+        }
+        await sut.BackfillListedRecords(CancellationToken.None);
+
+        await using (var verify = _fixture.CreateDbContext())
+        {
+            var recovered = await verify
+                .Set<FailToDeliver>()
+                .SingleAsync(row => row.Listing.Security.EquityIssuerId == twice.Id);
+            recovered.SettlementDate.Should().Be(settlementDate);
+            recovered.Quantity.Should().Be(999);
+            (await verify.Set<BackfillState>().Select(state => state.Name).ToListAsync())
+                .Should()
+                .Equal(FtdImportService.ListedRecordSweepCursorName);
+        }
     }
 
     private static Stream BuildFtdZipStream(string csvBody)

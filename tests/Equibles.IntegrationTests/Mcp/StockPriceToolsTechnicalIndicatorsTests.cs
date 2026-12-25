@@ -240,6 +240,41 @@ public class StockPriceToolsTechnicalIndicatorsTests : ParadeDbMcpTestBase
         result.Should().Contain($"Values that reach back across the {Date(10)} split are left out");
     }
 
+    [Theory]
+    [InlineData("AAPL")]
+    [InlineData("XTKS:6758")]
+    public async Task GetTechnicalIndicators_ClosesJudgedToRunThroughTheSplit_KeepsValuesAcrossIt(
+        string symbol
+    )
+    {
+        var stock = await Seed(20, _ => 100m, tokyo: symbol != "AAPL");
+        DbContext
+            .Set<StockSplit>()
+            .Add(
+                new StockSplit
+                {
+                    EquityIssuerId = stock.Id,
+                    EquityListingId = stock.Presentation.Listing.Id,
+                    PriceSeriesTicker = stock.Presentation.Listing.Ticker,
+                    EffectiveDate = Start.AddDays(10),
+                    Numerator = 2m,
+                    Denominator = 1m,
+                    Source = StockSplitSource.ChartFeed,
+                    PriceHistoryEvidence = StockSplitPriceHistoryEvidence.Continuous,
+                    PriceHistoryEvidenceFrom = Start,
+                    PriceHistoryEvidenceTo = Start.AddDays(19),
+                    PriceHistoryEvidenceTime = DateTime.UtcNow,
+                }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut()
+            .GetTechnicalIndicators(symbol, "sma(3)", startDate: Date(0), endDate: Date(20));
+
+        result.Should().Contain($"| {Date(11)} | 100.00 | 100.00 |");
+        result.Should().NotContain("are left out");
+    }
+
     [Fact]
     public async Task GetTechnicalIndicators_UnderNonInvariantCulture_RendersEveryNumberInvariantly()
     {
@@ -279,13 +314,29 @@ public class StockPriceToolsTechnicalIndicatorsTests : ParadeDbMcpTestBase
 
     private static string Date(int day) => Start.AddDays(day).ToString("yyyy-MM-dd");
 
-    private async Task<EquityIssuer> Seed(int days, Func<int, decimal> close = null)
+    private async Task<EquityIssuer> Seed(
+        int days,
+        Func<int, decimal> close = null,
+        bool tokyo = false
+    )
     {
-        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
-            Ticker: "AAPL",
-            Name: "Apple Inc",
-            Cik: "0000320193"
-        );
+        EquityIssuer stock = tokyo
+            ? Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "6758",
+                Name: "Sony Group",
+                MarketCountryCode: "JP",
+                MarketIdentifierCode: "XTKS",
+                IdentityState: EquityIdentityState.Verified,
+                TradingCurrency: "JPY",
+                QuoteUnitMultiplier: 1m
+            )
+            : Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "AAPL",
+                Name: "Apple Inc",
+                Cik: "0000320193"
+            );
+        if (tokyo)
+            stock.Presentation.Listing.IdentitySourceUrl = "https://example.test/venue-directory";
         DbContext.Set<EquityIssuer>().Add(stock);
         for (var i = 0; i < days; i++)
         {
@@ -295,11 +346,13 @@ public class StockPriceToolsTechnicalIndicatorsTests : ParadeDbMcpTestBase
                 .Add(
                     new EquityDailyStockPrice
                     {
-                        Listing = Equibles.TestSupport.NativeListingSeed.ForStock(
-                            DbContext,
-                            stock,
-                            null
-                        ),
+                        Listing = tokyo
+                            ? stock.Presentation.Listing
+                            : Equibles.TestSupport.NativeListingSeed.ForStock(
+                                DbContext,
+                                stock,
+                                null
+                            ),
                         Date = Start.AddDays(i),
                         Open = price,
                         High = price,

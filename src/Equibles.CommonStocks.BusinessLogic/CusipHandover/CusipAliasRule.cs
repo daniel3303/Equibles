@@ -33,17 +33,36 @@ public static class CusipAliasRule
 
     /// <summary>
     /// The last symbol the archive states for the number that a listing, a registration or a cover page
-    /// of the issuer names. The archive closes a retired number under a placeholder, which none does.
+    /// of the issuer names, or null when none does or two named symbols share the latest date. The
+    /// archive closes a retired number under a placeholder, which none does.
     /// </summary>
-    public static CusipSpan LastNamedSpan(CusipHandoverEvidence evidence, string cusip) =>
-        evidence
+    public static CusipSpan LastNamedSpan(CusipHandoverEvidence evidence, string cusip)
+    {
+        var named = evidence
             .Archive.OfCusip(cusip)
             .Where(span => IsNamed(evidence, span.Symbol))
-            .MaxBy(span => span.Last);
+            .ToList();
+        if (named.Count == 0)
+            return null;
+        var last = named.Max(span => span.Last);
+        var latest = named.Where(span => span.Last == last).ToList();
+        return
+            latest
+                .Select(span => TickerNormalizer.ArchiveSymbol(span.Symbol))
+                .Distinct(StringComparer.Ordinal)
+                .Count() == 1
+            ? latest.FirstOrDefault(span =>
+                span.Symbol == TickerNormalizer.ArchiveSymbol(span.Symbol)
+            ) ?? latest[0]
+            : null;
+    }
 
     // Its title need not read: an over-the-counter symbol has none.
-    private static bool IsNamed(CusipHandoverEvidence evidence, string symbol) =>
-        evidence.Listings.Contains(symbol)
-        || evidence.Registrations.ContainsKey(symbol)
-        || evidence.Statements.By(evidence.IssuerId, symbol).Count > 0;
+    private static bool IsNamed(CusipHandoverEvidence evidence, string symbol)
+    {
+        var normalized = TickerNormalizer.ArchiveSymbol(symbol);
+        return evidence.Listings.Contains(normalized)
+            || evidence.Registrations.ContainsKey(normalized)
+            || evidence.Statements.By(evidence.IssuerId, normalized).Count > 0;
+    }
 }

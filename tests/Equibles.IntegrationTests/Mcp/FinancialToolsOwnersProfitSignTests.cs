@@ -225,6 +225,25 @@ public class FinancialToolsOwnersProfitSignTests : ParadeDbMcpTestBase
         unchecked2023.Should().NotContain("34,512,000");
     }
 
+    // The report that proves the tag mis-signed came in 2026. On a day before it nothing does, so 2023 reads as tagged.
+    [Fact]
+    public async Task GetFinancialStatement_AsOfADayBeforeTheProof_KeepsTheTaggedSign()
+    {
+        await Seed();
+
+        var result = await StatementSut()
+            .GetFinancialStatement(
+                "PICS",
+                statement: "income",
+                year: 2023,
+                period: "FY",
+                asOf: "2025-06-30"
+            );
+
+        result.Should().Contain("| Net Income | -34,512,000 | BRL | Reported |");
+        result.Should().NotContain(OwnersProfitSign.WithheldNote);
+    }
+
     [Fact]
     public async Task GetFinancialStatement_QuarterWithheld_KeepsItsReasonWhenAHostStatesTheYear()
     {

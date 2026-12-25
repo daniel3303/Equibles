@@ -1,7 +1,9 @@
 using Equibles.CommonStocks.BusinessLogic.Directory;
 using Equibles.CommonStocks.BusinessLogic.Merge;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Data;
 using Equibles.Holdings.BusinessLogic;
@@ -164,6 +166,10 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             PerShareEvidence = StockSplitPerShareEvidence.Moved,
             PerShareEvidenceAsOf = new DateOnly(2020, 7, 9),
             PerShareEvidenceTime = applied,
+            PriceHistoryEvidence = StockSplitPriceHistoryEvidence.Continuous,
+            PriceHistoryEvidenceFrom = new DateOnly(2019, 1, 2),
+            PriceHistoryEvidenceTo = new DateOnly(2026, 8, 25),
+            PriceHistoryEvidenceTime = applied,
         };
         var retiredRow = await DbContext.Set<EquityIssuer>().SingleAsync(row => row.Id == retired);
         retiredRow.LegalEntityIdentifier = "5493001NTNQJDH60PM02";
@@ -204,13 +210,17 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         var movedSplit = await DbContext.Set<StockSplit>().SingleAsync(row => row.Id == split.Id);
         movedSplit.EquityIssuerId.Should().Be(survivor.Id);
         movedSplit.PriceAdjustmentAppliedTime.Should().Be(applied);
-        // Both verdicts were judged against the retired issuer's filings, so they are judged again.
+        // Every verdict was judged while the retired issuer held the listing, so all are judged again.
         movedSplit.ShareCountEvidence.Should().BeNull();
         movedSplit.ShareCountEvidenceAsOf.Should().BeNull();
         movedSplit.ShareCountEvidenceTime.Should().BeNull();
         movedSplit.PerShareEvidence.Should().BeNull();
         movedSplit.PerShareEvidenceAsOf.Should().BeNull();
         movedSplit.PerShareEvidenceTime.Should().BeNull();
+        movedSplit.PriceHistoryEvidence.Should().BeNull();
+        movedSplit.PriceHistoryEvidenceFrom.Should().BeNull();
+        movedSplit.PriceHistoryEvidenceTo.Should().BeNull();
+        movedSplit.PriceHistoryEvidenceTime.Should().BeNull();
         (await DbContext.Set<CompanyFilingSyncState>().SingleAsync())
             .EquityIssuerId.Should()
             .Be(survivor.Id);
@@ -711,6 +721,41 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
     }
 
     [Fact]
+    public async Task AReplacedLinesClaimFollowsItsCompanyAndStillNamesTheSuccessor()
+    {
+        await using var services = Services();
+        var (retired, survivor, listingId) = await SeedDuplicate(services);
+        var on = new DateOnly(2026, 11, 24);
+        DbContext.Add(
+            new EquityListingSuccession
+            {
+                MarketIdentifierCode = "XHKG",
+                ReplacedIsin = "KYG017191068",
+                Ticker = "01688",
+                EquityListingId = listingId,
+                SuccessorIsin = "KYG017191142",
+                EquityIssuerId = retired,
+                Evidence = EquityListingSuccessionEvidence.ExchangeNotice,
+                EvidenceSource = VenueSource,
+                EffectiveOn = on,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        var evidence = await Evidence();
+
+        var report = await Manager().Merge(Request(retired, survivor.Id, evidence.Id));
+
+        report.Refusals.Should().BeEmpty();
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<EquityListingSuccession>().SingleAsync())
+            .EquityIssuerId.Should()
+            .Be(survivor.Id);
+        (await new EquityIssuerRepository(DbContext).FindReplacedListing("XHKG:01688"))
+            .Should()
+            .Be(new ReplacedListing("XHKG:01688", "XHKG:09988", on));
+    }
+
+    [Fact]
     public async Task ACandidateOfTheRetiredIssuerIsDroppedAndTheSurvivorKeepsItsOwn()
     {
         var retired = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "OLD", Name: "Old");
@@ -775,14 +820,14 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             await DbContext.SaveChangesAsync();
         }
         var books = new Stock13FQuarterSummaryRepository(DbContext);
-        (await books.RefreshBatch(CancellationToken.None)).Published.Should().Be(1);
+        (await books.RefreshBatch(4, CancellationToken.None)).Published.Should().Be(1);
         var evidence = await Evidence();
 
         var report = await Manager().Merge(Request(retired.Id, survivor.Id, evidence.Id));
 
         report.Refusals.Should().BeEmpty();
         (await DbContext.Set<Stock13FQuarterSummary>().CountAsync()).Should().Be(0);
-        (await books.RefreshBatch(CancellationToken.None)).Published.Should().Be(1);
+        (await books.RefreshBatch(4, CancellationToken.None)).Published.Should().Be(1);
         (await books.ReadCurrent(survivor.Id, [quarter], CancellationToken.None))
             .Should()
             .ContainSingle()

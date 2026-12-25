@@ -103,6 +103,12 @@ public class CusipCandidateVerdictServiceTests(ParadeDbFixture fixture) : IAsync
         verdict.MainClass.Should().Be("common (12b)");
         verdict.Unread.Should().Be(CusipUnreadEvidence.None);
         verdict.RuleVersion.Should().Be(UnrecordedVerdictRule.Version);
+
+        // The day of the read itself is not over, so its list covers the day before.
+        await using var context = fixture.CreateDbContext();
+        (await context.Set<RegistrantFilingListRead>().SingleAsync())
+            .ReadThrough.Should()
+            .Be(DateOnly.FromDateTime(_clock.Now.UtcDateTime).AddDays(-1));
     }
 
     [Fact]

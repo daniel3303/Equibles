@@ -223,7 +223,7 @@ public class CusipHandoverConversionService
                         && listing.Security.EquityIssuerId == verdict.EquityIssuerId
                         && listing.Security.Cusip.ToUpper() == verdict.Cusip
                         && listing.EquitySecurityId
-                            != verdict.Issuer.Presentation.Listing.EquitySecurityId
+                            != UsEquityDirectory.MainLine(verdict.Issuer).EquitySecurityId
                     )
                 )
             )
@@ -413,7 +413,7 @@ public class CusipHandoverConversionService
         await using var scope = _scopeFactory.CreateAsyncScope();
         var repository = scope.ServiceProvider.GetRequiredService<CusipHandoverVerdictRepository>();
         var stored = await repository.GetByIssuer(issuerId).ToListAsync(cancellationToken);
-        var now = DateTime.UtcNow;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         foreach (var verdict in stored)
         {
             if (decisions.TryGetValue(new(verdict.ListedTicker, verdict.Cusip), out var decision))

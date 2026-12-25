@@ -19,6 +19,7 @@ using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.Prices.Data.Models;
 using Equibles.Prices.Repositories;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
@@ -58,6 +59,7 @@ public class StockTabService
     private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
     private readonly FinancialConceptCalculationRepository _financialConceptCalculationRepository;
     private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
+    private readonly RevenueTotalsOptIn _revenueTotalsOptIn;
     private readonly IReadOnlyList<IStandInFactSource> _standInSources;
 
     // Data before the configured sync floor is partial — the scrapers only
@@ -106,9 +108,11 @@ public class StockTabService
         FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
         IEnumerable<IStandInFactSource> standInSources = null,
         ReportedFinancialStatementRepository reportedStatementRepository = null,
-        FinancialConceptCalculationRepository financialConceptCalculationRepository = null
+        FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
+        RevenueTotalsOptIn revenueTotalsOptIn = null
     )
     {
+        _revenueTotalsOptIn = revenueTotalsOptIn;
         _reportedStatementRepository = reportedStatementRepository;
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
         _financialConceptCalculationRepository = financialConceptCalculationRepository;
@@ -172,7 +176,7 @@ public class StockTabService
             {
                 AvailableDates = reportDates,
                 SelectedDate = selectedDate,
-                Ticker = stock.Presentation.Listing.Ticker,
+                Ticker = UsEquityDirectory.MainLine(stock).Ticker,
                 IsCombinedAvailable = isCombinedAvailable,
             };
         }
@@ -206,7 +210,7 @@ public class StockTabService
             allPrevious,
             filersWithCurrentQuarterFilings,
             effectiveSplits,
-            stock.Presentation.Listing.Ticker,
+            UsEquityDirectory.MainLine(stock).Ticker,
             filersWithPreviousQuarterFilings
         );
 
@@ -223,7 +227,7 @@ public class StockTabService
         {
             AvailableDates = reportDates,
             SelectedDate = selectedDate,
-            Ticker = stock.Presentation.Listing.Ticker,
+            Ticker = UsEquityDirectory.MainLine(stock).Ticker,
             // Common-share legs only and restated onto today's split basis, so the header
             // stats match the ownership trend's latest point (common shares, restated by
             // MarketActivityShareRestater) and stay comparable to today's SharesOutStanding.
@@ -234,11 +238,11 @@ public class StockTabService
                     HoldingShareRestatement.RestateToToday(
                         h,
                         effectiveSplits,
-                        stock.Presentation.Listing.Ticker
+                        UsEquityDirectory.MainLine(stock).Ticker
                     )
                 ),
             HolderCount = allCurrent.Select(h => h.InstitutionalHolderId).Distinct().Count(),
-            SharesOutstanding = stock.Presentation.Listing.Security.SharesOutstanding,
+            SharesOutstanding = UsEquityDirectory.MainLine(stock).Security.SharesOutstanding,
             OwnershipTrend = await LoadOwnershipTrend(stock),
             GroupedHolders = grouped,
             BucketCounts = bucketCounts,
@@ -267,7 +271,7 @@ public class StockTabService
             return new HoldingsTabViewModel
             {
                 AvailableDates = reportDates,
-                Ticker = stock.Presentation.Listing.Ticker,
+                Ticker = UsEquityDirectory.MainLine(stock).Ticker,
                 IsCombinedView = true,
                 IsCombinedAvailable = false,
             };
@@ -306,7 +310,7 @@ public class StockTabService
                             HoldingShareRestatement.RestateToToday(
                                 h,
                                 effectiveSplits,
-                                stock.Presentation.Listing.Ticker
+                                UsEquityDirectory.MainLine(stock).Ticker
                             )
                         ),
                     CurrentValue = g.Where(h => h.IsCommonShareLeg()).Sum(h => h.Value),
@@ -332,7 +336,7 @@ public class StockTabService
         {
             AvailableDates = reportDates,
             SelectedDate = current,
-            Ticker = stock.Presentation.Listing.Ticker,
+            Ticker = UsEquityDirectory.MainLine(stock).Ticker,
             TotalValue = allCombined.Where(h => h.IsCommonShareLeg()).Sum(h => h.Value),
             TotalShares = allCombined
                 .Where(h => h.IsCommonShareLeg())
@@ -340,11 +344,11 @@ public class StockTabService
                     HoldingShareRestatement.RestateToToday(
                         h,
                         effectiveSplits,
-                        stock.Presentation.Listing.Ticker
+                        UsEquityDirectory.MainLine(stock).Ticker
                     )
                 ),
             HolderCount = holders.Count,
-            SharesOutstanding = stock.Presentation.Listing.Security.SharesOutstanding,
+            SharesOutstanding = UsEquityDirectory.MainLine(stock).Security.SharesOutstanding,
             OwnershipTrend = await LoadOwnershipTrend(stock),
             GroupedHolders = grouped,
             BucketCounts = grouped.ToDictionary(g => g.Key, g => g.Value.Count),
@@ -378,7 +382,7 @@ public class StockTabService
         return new ShortVolumeTabViewModel
         {
             ShortVolumes = shortVolumes,
-            Ticker = stock.Presentation.Listing.Ticker,
+            Ticker = UsEquityDirectory.MainLine(stock).Ticker,
         };
     }
 
@@ -418,7 +422,7 @@ public class StockTabService
         return new ShortInterestTabViewModel
         {
             ShortInterests = shortInterests,
-            Ticker = stock.Presentation.Listing.Ticker,
+            Ticker = UsEquityDirectory.MainLine(stock).Ticker,
         };
     }
 
@@ -428,8 +432,8 @@ public class StockTabService
     private async Task<List<StockSplit>> LoadPrimarySeriesSplits(EquityIssuer stock) =>
         ShareCountSplitScope.ForListedSeries(
             await LoadEffectiveSplits(stock),
-            stock.Presentation.Listing.Ticker,
-            stock.Presentation.Listing.Ticker
+            UsEquityDirectory.MainLine(stock).Ticker,
+            UsEquityDirectory.MainLine(stock).Ticker
         );
 
     public async Task<FtdTabViewModel> LoadFtdTab(EquityIssuer stock)
@@ -442,7 +446,7 @@ public class StockTabService
         return new FtdTabViewModel
         {
             FailsToDeliver = ftds,
-            Ticker = stock.Presentation.Listing.Ticker,
+            Ticker = UsEquityDirectory.MainLine(stock).Ticker,
         };
     }
 
@@ -484,7 +488,7 @@ public class StockTabService
         return new DocumentsTabViewModel
         {
             Documents = documents,
-            Ticker = stock.Presentation.Listing.Ticker,
+            Ticker = UsEquityDirectory.MainLine(stock).Ticker,
         };
     }
 
@@ -502,7 +506,7 @@ public class StockTabService
         return new InsiderTradingTabViewModel
         {
             Transactions = transactions,
-            Ticker = stock.Presentation.Listing.Ticker,
+            Ticker = UsEquityDirectory.MainLine(stock).Ticker,
         };
     }
 
@@ -515,7 +519,7 @@ public class StockTabService
         return new ProposedSalesTabViewModel
         {
             Filings = filings,
-            Ticker = stock.Presentation.Listing.Ticker,
+            Ticker = UsEquityDirectory.MainLine(stock).Ticker,
         };
     }
 
@@ -528,7 +532,7 @@ public class StockTabService
         return new ExemptOfferingsTabViewModel
         {
             Filings = filings,
-            Ticker = stock.Presentation.Listing.Ticker,
+            Ticker = UsEquityDirectory.MainLine(stock).Ticker,
         };
     }
 
@@ -553,7 +557,7 @@ public class StockTabService
         return new FundOperationsTabViewModel
         {
             Filings = filings,
-            Ticker = stock.Presentation.Listing.Ticker,
+            Ticker = UsEquityDirectory.MainLine(stock).Ticker,
         };
     }
 
@@ -565,7 +569,10 @@ public class StockTabService
             .FirstOrDefaultAsync();
 
         if (filing == null)
-            return new FundHoldingsTabViewModel { Ticker = stock.Presentation.Listing.Ticker };
+            return new FundHoldingsTabViewModel
+            {
+                Ticker = UsEquityDirectory.MainLine(stock).Ticker,
+            };
 
         // NPORT-P reports can carry thousands of positions; show the largest by value and
         // report the full count rather than loading the whole schedule into the page.
@@ -578,7 +585,7 @@ public class StockTabService
 
         return new FundHoldingsTabViewModel
         {
-            Ticker = stock.Presentation.Listing.Ticker,
+            Ticker = UsEquityDirectory.MainLine(stock).Ticker,
             Filing = filing,
             Holdings = holdings,
             TotalHoldings = totalHoldings,
@@ -599,12 +606,12 @@ public class StockTabService
         return new CongressionalTradesTabViewModel
         {
             Trades = trades,
-            Ticker = stock.Presentation.Listing.Ticker,
+            Ticker = UsEquityDirectory.MainLine(stock).Ticker,
         };
     }
 
     public Task<PriceTabViewModel> LoadPriceTab(EquityIssuer stock) =>
-        LoadPriceTab(stock, stock.Presentation.Listing.Ticker);
+        LoadPriceTab(stock, UsEquityDirectory.MainLine(stock).Ticker);
 
     public async Task<PriceTabViewModel> LoadPriceTab(EquityIssuer stock, string listedTicker)
     {
@@ -703,7 +710,7 @@ public class StockTabService
 
         var viewModel = new FinancialsTabViewModel
         {
-            Ticker = stock.Presentation.Listing.Ticker,
+            Ticker = UsEquityDirectory.MainLine(stock).Ticker,
             StatementType = statementType,
             AvailablePeriods = availablePeriods,
         };
@@ -891,6 +898,17 @@ public class StockTabService
                 fiscalYear,
                 conceptIdByKey
             );
+        // Revenue reads the total its filing proves where a part is tagged above it, the figure the MCP
+        // statement tool shows (RevenueTotalProof).
+        if (statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts)))
+            facts = (
+                await RevenueTotalFacts.Load(
+                    _revenueTotalsOptIn,
+                    _financialFactRepository,
+                    _financialConceptRepository,
+                    [stock.Id]
+                )
+            ).Read(facts);
         // A foreign filer's owners' profit tagged with the opposite sign reads the sign its filing
         // proves, as the MCP statement tool reads it (OwnersProfitSign).
         if (
@@ -1038,13 +1056,13 @@ public class StockTabService
         };
 
     public Task<KeyMetricsViewModel> LoadKeyMetrics(EquityIssuer stock) =>
-        LoadKeyMetrics(stock, stock.Presentation.Listing.Ticker);
+        LoadKeyMetrics(stock, UsEquityDirectory.MainLine(stock).Ticker);
 
     public async Task<KeyMetricsViewModel> LoadKeyMetrics(EquityIssuer stock, string listedTicker)
     {
         var vm = new KeyMetricsViewModel
         {
-            MarketCapitalization = stock.Presentation.Listing.Security.MarketCapitalization,
+            MarketCapitalization = UsEquityDirectory.DollarMarketCapitalization(stock),
         };
         var resolvedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, listedTicker);
 
@@ -1066,7 +1084,7 @@ public class StockTabService
         if (
             !string.Equals(
                 resolvedTicker,
-                stock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(stock).Ticker,
                 StringComparison.Ordinal
             )
         )
@@ -1105,14 +1123,14 @@ public class StockTabService
             {
                 // A filing states per-share figures on its filing date's share basis; the close is
                 // on today's.
-                var eps = SplitAdjustment.AdjustPerShareValue(
-                    epsFact.Value,
-                    epsFact.FiledDate,
-                    ShareCountSplitScope.ForListing(
+                var eps = FactSplitBasis
+                    .Restate(
+                        epsFact,
+                        FactSplitKind.PerShare,
                         await LoadEffectiveSplits(stock),
-                        stock.Presentation.Listing.Id
+                        UsEquityDirectory.MainLine(stock).Id
                     )
-                );
+                    .Value;
                 vm.EpsDiluted = eps;
                 // A loss has no multiple, and a 20-F or 40-F states earnings per ordinary share
                 // while the listing may be a receipt for several.
@@ -1157,7 +1175,7 @@ public class StockTabService
                 holding.Shares = HoldingShareRestatement.RestateToToday(
                     holding,
                     effectiveSplits,
-                    stock.Presentation.Listing.Ticker
+                    UsEquityDirectory.MainLine(stock).Ticker
                 );
         }
 

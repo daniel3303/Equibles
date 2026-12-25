@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.IntegrationTests.Helpers;
 using Xunit;
 
@@ -170,6 +171,54 @@ public class EquityIssuerVenuePresentationTests : ParadeDbMcpTestBase
         await DbContext.SaveChangesAsync();
 
         (await Presentations())[issuer.Id].MarketIdentifierCode.Should().Be("XHEL");
+    }
+
+    // The stored presentation already is the home listing: its US address must keep leading there, with or without a capture.
+    [Fact]
+    public async Task AHomeListingStandingInForTheUsLineAnswersForItsUsTicker()
+    {
+        var issuer = Canadian("DRYGF", "1001", "DRYG");
+        await Seed(issuer);
+        var us = issuer.Presentation.Listing;
+        var home = us.Security.Listings.Single(listing => listing.MarketCountryCode == "CA");
+        issuer.Presentation.PreviousListing = us;
+        issuer.Presentation.Listing = home;
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var repository = new EquityIssuerRepository(DbContext);
+
+        var venue = (await Presentations())[issuer.Id];
+
+        (venue.ListingId, venue.Ticker, venue.UsTicker).Should().Be((home.Id, "DRYG", "DRYGF"));
+        (await repository.GetUsByTicker("DRYGF")).Id.Should().Be(issuer.Id);
+        (await repository.GetPrimaryUsByTicker("DRYGF")).Id.Should().Be(issuer.Id);
+        (await repository.GetByCikTolerant("1001")).Id.Should().Be(issuer.Id);
+        (await repository.ResolveByTicker("DRYGF")).Stock.Id.Should().Be(issuer.Id);
+        (await repository.GetUsByTicker("DRYG")).Should().BeNull();
+        (await repository.DescribeRetiredUsTicker("DRYGF")).AnyRetired.Should().BeFalse();
+    }
+
+    // An over-the-counter US line yields only to a full line: a Xetra quotation the company never requested is no home,
+    // though an EEA share on an EEA market otherwise is one.
+    [Fact]
+    public async Task ASecondLineIsNeverTheHomeListing()
+    {
+        var issuer = Abroad("CABGY", "1014", "DK0010181759", ("XETR", "DE", "CBGB"));
+        issuer
+            .Presentation.Listing.Security.Listings.Single(line =>
+                line.MarketIdentifierCode == "XETR"
+            )
+            .IsSecondLine = true;
+        await Seed(issuer);
+        Observe("1014", "CABGY", "OTC", Newest, Newest);
+        await DbContext.SaveChangesAsync();
+
+        (await Presentations()).Should().BeEmpty();
+
+        AddLine(issuer, "XCSE", "DK", "CARL-B");
+        await DbContext.SaveChangesAsync();
+
+        (await Presentations())[issuer.Id].MarketIdentifierCode.Should().Be("XCSE");
     }
 
     private Task<

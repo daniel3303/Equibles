@@ -41,6 +41,7 @@ public sealed class SecArchiveResumeState(SecArchiveCheckpoint checkpoint = null
     internal IReadOnlyList<string> ListingIssues { get; set; } =
         checkpoint?.ListingIssues.ToArray() ?? [];
     internal bool HasFreshListing { get; set; } = checkpoint?.HasFreshListing == true;
+    internal SecArchivePartialListing PartialListing { get; set; } = checkpoint?.PartialListing;
     internal HashSet<string> MissingAccessions { get; } =
         new(checkpoint?.MissingAccessions ?? [], StringComparer.Ordinal);
 
@@ -66,6 +67,7 @@ public sealed class SecArchiveResumeState(SecArchiveCheckpoint checkpoint = null
             Listing = Listing?.ToArray(),
             ListingIssues = ListingIssues.ToArray(),
             HasFreshListing = HasFreshListing,
+            PartialListing = PartialListing,
         };
 
     internal void Begin(SecArchiveSelection selection)
@@ -73,18 +75,17 @@ public sealed class SecArchiveResumeState(SecArchiveCheckpoint checkpoint = null
         if (Interlocked.Exchange(ref _inUse, 1) != 0)
             throw new InvalidOperationException("The SEC archive resume state is already in use");
 
-        if (
-            Selection != null
-            && (
-                Selection.FiledFrom != selection.FiledFrom
-                || Selection.FiledThrough != selection.FiledThrough
-                || !Selection.Ciks.SequenceEqual(selection.Ciks, StringComparer.Ordinal)
-                || !Selection.Forms.SequenceEqual(selection.Forms, StringComparer.Ordinal)
-            )
-        )
+        try
+        {
+            if (Selection != null && !Selection.SelectsSame(selection))
+                throw new ArgumentException(
+                    "SEC archive resume state belongs to another selection"
+                );
+        }
+        catch
         {
             End();
-            throw new ArgumentException("SEC archive resume state belongs to another selection");
+            throw;
         }
 
         Selection ??= selection;
@@ -94,6 +95,15 @@ public sealed class SecArchiveResumeState(SecArchiveCheckpoint checkpoint = null
 
     internal SecArchiveCheckpoint.Resolution GetResolution(string accession) =>
         _resolutions.GetValueOrDefault(accession);
+
+    internal IReadOnlyList<string> ResolvedAccessions => _resolutions.Keys.ToArray();
+
+    internal IEnumerable<string> RetriesDue(DateTime now) =>
+        _resolutions.Values.Where(row => IsRetryDue(row, now)).Select(row => row.Accession);
+
+    internal static bool IsRetryDue(SecArchiveCheckpoint.Resolution resolution, DateTime now) =>
+        resolution.Reason == SecArchiveCheckpoint.ResolutionReason.RetryableFailure
+        && resolution.RetryAt <= now;
 
     internal void Resolve(SecArchiveCheckpoint.Resolution resolution)
     {
@@ -116,6 +126,13 @@ public sealed class SecArchiveResumeState(SecArchiveCheckpoint checkpoint = null
         if (!_missingLocators.TryGetValue(accession, out var ciks))
             _missingLocators[accession] = ciks = new(StringComparer.Ordinal);
         ciks.Add(cik);
+    }
+
+    // The accession's row is no longer selected, so nothing is recorded for it.
+    internal void Forget(string accession)
+    {
+        ReopenMissingDocument(accession);
+        _readBounds.Remove(accession);
     }
 
     internal void ReopenMissingDocument(string accession)
@@ -144,6 +161,11 @@ public sealed class SecArchiveResumeState(SecArchiveCheckpoint checkpoint = null
             {
                 Ciks = selection.Ciks.ToArray(),
                 Forms = selection.Forms.ToArray(),
+                RequiredItemsByForm = selection.RequiredItemsByForm?.ToDictionary(
+                    row => row.Key,
+                    row => row.Value,
+                    StringComparer.Ordinal
+                ),
             };
 
     private static SecArchiveCheckpoint.Position NormalizePosition(

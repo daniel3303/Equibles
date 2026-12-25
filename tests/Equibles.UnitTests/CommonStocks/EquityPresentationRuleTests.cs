@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.BusinessLogic.Directory;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.EquityMarkets.Data.Catalog;
 
@@ -114,6 +115,27 @@ public class EquityPresentationRuleTests
             .Should()
             .BeFalse();
         EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
+    }
+
+    // Carlsberg's Copenhagen line is withdrawn: the company waits without a live line rather than being presented by a
+    // Xetra quotation it never requested, and moves to a full line as soon as one trades.
+    [Fact]
+    public void Replacement_SecondLine_IsNeverChosen()
+    {
+        var issuer = Issuer();
+        var home = Line(issuer, "DK0010181759", "DK", "XCSE", "CARL-B", active: false);
+        var xetra = Line(home.Security, "DE", "XETR", "CBGB");
+        xetra.IsSecondLine = true;
+        Present(issuer, home);
+
+        EquityPresentationRule.IsEligible(home.Security, xetra, MilanAfterHours).Should().BeFalse();
+        EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
+
+        var paris = Line(home.Security, "FR", "XPAR", "CARLB");
+        EquityPresentationRule
+            .Replacement(issuer, MilanAfterHours, Currencies)
+            .Should()
+            .BeSameAs(paris);
     }
 
     [Fact]
@@ -603,6 +625,38 @@ public class EquityPresentationRuleTests
         issuer.Presentation.Listing.Should().BeSameAs(presented);
     }
 
+    // The company's Vienna line ended with its ISIN, and the new share's register line takes the page from Xetra. An ended
+    // second line on that market was never the share's home, so it hands nothing over.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void PresentHomeLine_FollowsOnlyAnEndedHomeLineToTheRegistersNewShare(
+        bool secondLine,
+        bool moves
+    )
+    {
+        var issuer = Issuer();
+        var xetra = Line(issuer, "AT0000937503", "DE", "XETR", "VOE");
+        Present(issuer, xetra);
+        var ended = Line(xetra.Security, "AT", "WBAH", "VOE", active: false);
+        ended.DelistedOn = new DateOnly(2026, 12, 19);
+        ended.IsSecondLine = secondLine;
+        ended.SourceIdentifiers.Add(
+            new EquityListingSourceIdentifier
+            {
+                Source = EquityMarketCatalog.RegisterDirectorySource,
+            }
+        );
+        var home = Line(issuer, "AT0000A18XM4", "AT", "WBAH", "VOE");
+
+        EquityPresentationRule
+            .PresentHomeLine(issuer, home, MilanAfterHours, registerLed: true)
+            .Should()
+            .Be(moves);
+
+        issuer.Presentation.Listing.Should().BeSameAs(moves ? home : xetra);
+    }
+
     [Fact]
     public void Apply_PreferredLineBesideItsOrdinaryLine_MovesOnceAndStays()
     {
@@ -712,6 +766,389 @@ public class EquityPresentationRuleTests
         PreferOrdinary(issuer).Should().Be(0);
         issuer.Presentation.Listing.Should().BeSameAs(preferred);
     }
+
+    // The shape of production row 2073972 on 2026-12-22: the presenting US line sits on an unclassified security with no share
+    // count and never held a bar, and the ordinary share trades in Toronto and on a second US line.
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("0002073972", null)]
+    [InlineData(null, 90)]
+    [InlineData("0002073972", 90)]
+    public void SilentUs_LineThatNeverTradedOrStoppedAQuarterAgo_GivesTheCompanyToItsHomeListing(
+        string cik,
+        int? lastTradedDaysAgo
+    )
+    {
+        var issuer = SilentUsIssuer(out var us, out var toronto, cik);
+        us.Security.SharesOutstanding = 7;
+        toronto.Security.SharesOutstanding = 7;
+
+        ApplySilentUs(issuer, (us, lastTradedDaysAgo is { } days ? [days] : []), (toronto, [1]))
+            .Should()
+            .Be(1);
+
+        issuer.Presentation.Listing.Should().BeSameAs(toronto);
+        issuer.Presentation.EquityListingId.Should().Be(toronto.Id);
+        issuer.Presentation.PreviousListing.Should().BeSameAs(us);
+        UsEquityDirectory.MainLine(issuer).Should().BeSameAs(us);
+        // Either count could be the whole company's, so neither survives a move between two securities.
+        us.Security.SharesOutstanding.Should().Be(0);
+        toronto.Security.SharesOutstanding.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(89, 1)]
+    [InlineData(null, 15)]
+    [InlineData(null, null)]
+    public void SilentUs_UsLineThatTradedOrHomeListingThatDidNot_KeepsTheUsPresentation(
+        int? usTradedDaysAgo,
+        int? homeTradedDaysAgo
+    )
+    {
+        var issuer = SilentUsIssuer(out var us, out var toronto);
+
+        ApplySilentUs(
+                issuer,
+                (us, usTradedDaysAgo is { } own ? [own] : []),
+                (toronto, homeTradedDaysAgo is { } home ? [home] : [])
+            )
+            .Should()
+            .Be(0);
+        issuer.Presentation.Listing.Should().BeSameAs(us);
+    }
+
+    [Theory]
+    [InlineData(EquitySecurityKind.DepositaryReceipt)]
+    [InlineData(EquitySecurityKind.PreferredShare)]
+    [InlineData(EquitySecurityKind.TrustUnit)]
+    [InlineData(EquitySecurityKind.ClosedEndFund)]
+    [InlineData(EquitySecurityKind.ExchangeTradedFund)]
+    public void SilentUs_HomeLineOfAnotherKindOfSecurity_NeverTakesTheCompany(
+        EquitySecurityKind kind
+    )
+    {
+        var issuer = SilentUsIssuer(out var us, out var toronto);
+        toronto.Security.SecurityType = kind;
+
+        ApplySilentUs(issuer, (us, []), (toronto, [1])).Should().Be(0);
+    }
+
+    [Fact]
+    public void SilentUs_LineOutsideTheSharesHomeMarket_NeverTakesTheCompany()
+    {
+        var issuer = Issuer();
+        var us = Line(issuer, null, "US", null, "ABCDF", verified: false);
+        var frankfurt = Line(issuer, "CA0000000001", "DE", "XETR", "1AB");
+        Present(issuer, us);
+
+        ApplySilentUs(issuer, (us, []), (frankfurt, [1])).Should().Be(0);
+    }
+
+    // A quotation the company never requested sits in the share's own country and trades: it still presents nobody.
+    [Fact]
+    public void SilentUs_SecondLine_NeverTakesTheCompany()
+    {
+        var issuer = SilentUsIssuer(out var us, out var toronto);
+        toronto.IsSecondLine = true;
+
+        ApplySilentUs(issuer, (us, []), (toronto, [1])).Should().Be(0);
+        issuer.Presentation.Listing.Should().BeSameAs(us);
+
+        toronto.IsSecondLine = false;
+        ApplySilentUs(issuer, (us, []), (toronto, [1])).Should().Be(1);
+        issuer.Presentation.Listing.Should().BeSameAs(toronto);
+    }
+
+    [Fact]
+    public void SilentUs_SecondLineTradesBesideASilentHomeListing_ProvesNoTradingAtHome()
+    {
+        var issuer = SilentUsIssuer(out var us, out var toronto);
+        var second = Line(toronto.Security, "CA", "XTSX", "ABB");
+        second.IsSecondLine = true;
+
+        ApplySilentUs(issuer, (us, []), (toronto, []), (second, [1])).Should().Be(0);
+        issuer.Presentation.Listing.Should().BeSameAs(us);
+    }
+
+    [Fact]
+    public void SilentUs_HomeListingWithdrawnBesideASecondLine_ReturnsToTheUsLine()
+    {
+        var issuer = SilentUsIssuer(out var us, out var toronto);
+        ApplySilentUs(issuer, (us, []), (toronto, [1]));
+        toronto.Active = false;
+        toronto.IsDirectoryListed = false;
+        var second = Line(toronto.Security, "CA", "XTSX", "ABB");
+        second.IsSecondLine = true;
+
+        ApplySilentUs(issuer, (us, []), (toronto, []), (second, [1])).Should().Be(1);
+        issuer.Presentation.Listing.Should().BeSameAs(us);
+    }
+
+    [Fact]
+    public void SilentUs_SeveralTradingHomeLines_FollowTheOrderOfReplacement()
+    {
+        var issuer = Issuer();
+        var us = Line(issuer, "NL0010832176", "US", null, "ARGNF", verified: false);
+        var brussels = Line(us.Security, "BE", "XBRU", "ARGX");
+        var amsterdam = Line(us.Security, "NL", "XAMS", "ARGX");
+        var otherShare = Line(issuer, "NL0000000002", "NL", "XAMS", "ARGB");
+        Present(issuer, us);
+
+        ApplySilentUs(issuer, (us, []), (brussels, [1]), (amsterdam, [9]), (otherShare, [1]))
+            .Should()
+            .Be(1);
+        issuer.Presentation.Listing.Should().BeSameAs(amsterdam);
+    }
+
+    // A line added after its trading was read has no entry: its silence is unknown, not proven.
+    [Fact]
+    public void SilentUs_UsLineThatWasNeverWeighed_KeepsTheCompany()
+    {
+        var issuer = SilentUsIssuer(out _, out var toronto);
+
+        ApplySilentUs(issuer, (toronto, [1])).Should().Be(0);
+    }
+
+    [Fact]
+    public void SilentUs_LineThatTradesAgain_TakesTheCompanyBackOnlyAfterNinetyDays()
+    {
+        var issuer = SilentUsIssuer(out var us, out var toronto);
+        ApplySilentUs(issuer, (us, []), (toronto, [1]));
+
+        // The US line trades every day from the day after the move, the fastest return there can be.
+        var returned = Enumerable
+            .Range(1, 200)
+            .First(days => TradingDaily(issuer, us, toronto, days, days) == us);
+
+        returned.Should().BeInRange(EquityPresentationRule.SilentDays + 1, 120);
+        ApplySilentUs(
+                issuer,
+                Today.AddDays(returned),
+                (us, Enumerable.Range(0, returned).ToArray()),
+                (toronto, [0])
+            )
+            .Should()
+            .Be(1);
+        issuer.Presentation.Listing.Should().BeSameAs(us);
+        UsEquityDirectory.StoodInFor(issuer).Should().BeNull();
+        TradingDaily(issuer, us, toronto, returned, returned).Should().BeNull();
+    }
+
+    // The SEC list names another main US line the day after the move, one that has traded daily for years; or the prices of
+    // the silent line's past arrive late. Neither is trading since the move, so neither ends the stay at home early.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SilentUs_TradingFromBeforeTheMove_NeverReturnsTheCompanyEarly(bool anotherUsLine)
+    {
+        var issuer = SilentUsIssuer(out var us, out var toronto);
+        ApplySilentUs(issuer, (us, []), (toronto, [1]));
+        var main = anotherUsLine ? UsEquityDirectory.SelectPrimary(issuer, "ABCEF") : us;
+        UsEquityDirectory.MainLine(issuer).Should().BeSameAs(main);
+
+        foreach (var days in new[] { 1, 30, EquityPresentationRule.SilentDays })
+            TradingDaily(issuer, main, toronto, days, 200).Should().BeNull();
+        TradingDaily(issuer, main, toronto, 120, 200).Should().BeSameAs(main);
+    }
+
+    // A source can state a session dated ahead of the day it is read on: it is no trading yet, for either line.
+    [Fact]
+    public void SilentUs_SessionDatedAfterToday_CountsForNeitherLine()
+    {
+        var issuer = SilentUsIssuer(out var us, out var toronto);
+
+        ApplySilentUs(issuer, (us, []), (toronto, [-1])).Should().Be(0);
+        ApplySilentUs(issuer, (us, [-1]), (toronto, [1])).Should().Be(1);
+    }
+
+    // One share, one stored pair: the share count holds in both markets, the cap is money in the presented line's currency.
+    [Fact]
+    public void SilentUs_LinesOfOneShareInTwoCurrencies_KeepTheCountAndDropTheCapBothWays()
+    {
+        var issuer = Issuer();
+        issuer.StateOfIncorporation = "A1";
+        var us = Line(issuer, null, "US", null, "ABCDF", verified: false);
+        var toronto = Line(us.Security, "CA", "XTSE", "ABCD", currency: "CAD");
+        Present(issuer, us);
+        us.Security.SharesOutstanding = 1_000;
+        us.Security.MarketCapitalization = 5_000;
+
+        ApplySilentUs(issuer, (us, []), (toronto, [1])).Should().Be(1);
+
+        us.Security.SharesOutstanding.Should().Be(1_000);
+        us.Security.MarketCapitalization.Should().Be(0);
+
+        us.Security.MarketCapitalization = 7_000;
+        ApplySilentUs(
+                issuer,
+                Today.AddDays(120),
+                (us, Enumerable.Range(0, 120).ToArray()),
+                (toronto, [0])
+            )
+            .Should()
+            .Be(1);
+        issuer.Presentation.Listing.Should().BeSameAs(us);
+        us.Security.SharesOutstanding.Should().Be(1_000);
+        us.Security.MarketCapitalization.Should().Be(0);
+    }
+
+    // The other moves cross a currency too: a share's dollar line giving way to its home line, and the SEC list taking a
+    // company back from a home listing that can no longer present it.
+    [Fact]
+    public void Moves_AcrossCurrencies_DropTheCap()
+    {
+        var issuer = Issuer();
+        var dollars = Line(issuer, "FR0000130452", "FR", "XPAR", "FGRD", currency: "USD");
+        var euros = Line(dollars.Security, "FR", "XPAR", "FGR", currency: "EUR");
+        Present(issuer, dollars);
+        dollars.Security.MarketCapitalization = 5_000;
+
+        EquityPresentationRule.Apply([issuer], MilanAfterHours, Currencies).Should().Be(1);
+
+        issuer.Presentation.Listing.Should().BeSameAs(euros);
+        dollars.Security.MarketCapitalization.Should().Be(0);
+
+        var company = Issuer();
+        company.StateOfIncorporation = "A1";
+        var us = Line(company, null, "US", null, "ABCDF", verified: false);
+        var toronto = Line(us.Security, "CA", "XTSE", "ABCD", currency: "CAD");
+        Present(company, us);
+        ApplySilentUs(company, (us, []), (toronto, [1]));
+        us.Security.MarketCapitalization = 7_000;
+        toronto.Active = false;
+
+        UsEquityDirectory.SelectPrimary(company, "ABCDF").Should().BeSameAs(us);
+
+        company.Presentation.Listing.Should().BeSameAs(us);
+        us.Security.MarketCapitalization.Should().Be(0);
+    }
+
+    // One session a week never adds up to a line that trades, however long it goes on.
+    [Fact]
+    public void SilentUs_LineThatTradesNowAndThen_NeverTakesTheCompanyBack()
+    {
+        var issuer = SilentUsIssuer(out var us, out var toronto);
+        ApplySilentUs(issuer, (us, []), (toronto, [1]));
+
+        ApplySilentUs(
+                issuer,
+                (us, Enumerable.Range(0, 17).Select(week => week * 7).ToArray()),
+                (toronto, [0])
+            )
+            .Should()
+            .Be(0);
+        issuer.Presentation.Listing.Should().BeSameAs(toronto);
+    }
+
+    [Fact]
+    public void SilentUs_StandInThatTradesLittle_IsMovedByNoOtherRule()
+    {
+        var issuer = SilentUsIssuer(out var us, out var toronto);
+        var busier = Line(toronto.Security, "CA", "XTSX", "ABB", currency: "CAD");
+        ApplySilentUs(issuer, (us, []), (toronto, [1]));
+
+        EquityPresentationRule
+            .ApplyBusier(
+                [issuer],
+                Activity((busier, Today, 1_000_000)),
+                MilanAfterHours,
+                Today,
+                Currencies
+            )
+            .Should()
+            .Be(0);
+        EquityPresentationRule.Apply([issuer], MilanAfterHours, Currencies).Should().Be(0);
+        ApplySilentUs(issuer, (us, []), (toronto, []), (busier, [1])).Should().Be(0);
+        issuer.Presentation.PreviousListing.Should().BeSameAs(us);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SilentUs_HomeListingWithdrawn_PassesToAnotherHomeLineOrBackToTheUsLine(
+        bool otherHomeLine
+    )
+    {
+        var issuer = SilentUsIssuer(out var us, out var toronto);
+        ApplySilentUs(issuer, (us, []), (toronto, [1]));
+        toronto.Active = false;
+        toronto.IsDirectoryListed = false;
+        var expected = otherHomeLine ? Line(toronto.Security, "CA", "XTSX", "ABB") : us;
+
+        ApplySilentUs(issuer, (us, []), (toronto, [1]), (expected, otherHomeLine ? [1] : []))
+            .Should()
+            .Be(1);
+
+        issuer.Presentation.Listing.Should().BeSameAs(expected);
+        UsEquityDirectory.MainLine(issuer).Should().BeSameAs(us);
+    }
+
+    private static EquityIssuer SilentUsIssuer(
+        out EquityListing us,
+        out EquityListing toronto,
+        string cik = "0002073972"
+    )
+    {
+        var issuer = Issuer();
+        issuer.Cik = cik;
+        issuer.StateOfIncorporation = "A1";
+        us = Line(issuer, null, "US", null, "ABCDF", verified: false);
+        toronto = Line(issuer, null, "CA", "XTSE", "ABCD", currency: "CAD");
+        toronto.Security.SecurityType = EquitySecurityKind.OrdinaryShare;
+        Line(toronto.Security, "US", null, "ABCEF", verified: false);
+        Present(issuer, us);
+        return issuer;
+    }
+
+    // Where the company goes some days after today, its home line trading and its US line trading daily until then.
+    private static EquityListing TradingDaily(
+        EquityIssuer issuer,
+        EquityListing us,
+        EquityListing home,
+        int daysAfterTheMove,
+        int daysTraded
+    ) =>
+        EquityPresentationRule.SilentUsMove(
+            issuer,
+            Sessions(
+                Today.AddDays(daysAfterTheMove),
+                (us, Enumerable.Range(0, daysTraded).ToArray()),
+                (home, [0])
+            ),
+            MilanAfterHours,
+            Today.AddDays(daysAfterTheMove)
+        );
+
+    private static int ApplySilentUs(
+        EquityIssuer issuer,
+        params (EquityListing Line, int[] DaysAgo)[] traded
+    ) => ApplySilentUs(issuer, Today, traded);
+
+    private static int ApplySilentUs(
+        EquityIssuer issuer,
+        DateOnly today,
+        params (EquityListing Line, int[] DaysAgo)[] traded
+    ) =>
+        EquityPresentationRule.ApplySilentUs(
+            [issuer],
+            Sessions(today, traded),
+            MilanAfterHours,
+            today,
+            Currencies
+        );
+
+    private static Dictionary<Guid, IReadOnlyCollection<DateOnly>> Sessions(
+        DateOnly today,
+        params (EquityListing Line, int[] DaysAgo)[] traded
+    ) =>
+        traded
+            .DistinctBy(line => line.Line.Id)
+            .ToDictionary(
+                line => line.Line.Id,
+                line =>
+                    (IReadOnlyCollection<DateOnly>)
+                        line.DaysAgo.Select(days => today.AddDays(-days)).ToList()
+            );
 
     private static int PreferOrdinary(EquityIssuer issuer) =>
         EquityPresentationRule.Apply(

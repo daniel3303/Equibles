@@ -30,8 +30,23 @@ public class LseInstrumentListClient(HttpClient httpClient)
     ) => GetInstruments([sheet], cancellationToken);
 
     // Several sheets of the current list from one download, read as one list (LseInstrumentListParser.Read).
-    public async Task<LseInstrumentList> GetInstruments(
+    public Task<LseInstrumentList> GetInstruments(
         IReadOnlyList<string> sheets,
+        CancellationToken cancellationToken
+    ) =>
+        GetList(
+            bytes => LseInstrumentListParser.Read(bytes, MaxPartBytes, sheets),
+            cancellationToken
+        );
+
+    public Task<LseInstrumentList> GetDirectoryInstruments(CancellationToken cancellationToken) =>
+        GetList(
+            bytes => LseInstrumentListParser.ReadDirectory(bytes, MaxPartBytes),
+            cancellationToken
+        );
+
+    private async Task<LseInstrumentList> GetList(
+        Func<byte[], LseInstrumentList> parse,
         CancellationToken cancellationToken
     )
     {
@@ -45,7 +60,7 @@ public class LseInstrumentListClient(HttpClient httpClient)
             MaxWorkbookBytes,
             timeout.Token
         );
-        var list = LseInstrumentListParser.Read(payload.Bytes, MaxPartBytes, sheets);
+        var list = parse(payload.Bytes);
         list.PageUrl = PublisherPage;
         list.SourceUrl = source;
         list.PublishedOn = publishedOn;
