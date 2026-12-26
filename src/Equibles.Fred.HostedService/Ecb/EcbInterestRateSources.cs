@@ -26,7 +26,7 @@ public static class EcbInterestRateSources
         [
             new(
                 FmDataflow,
-                "FM.D.U2.EUR.4F.KR.DFR.LEV",
+                EcbInterestRates.DepositFacility,
                 "D",
                 "D",
                 EuroAreaCountryCode,
@@ -35,7 +35,7 @@ public static class EcbInterestRateSources
             // MRR_RT carries continuous main refinancing rate history across variable- and fixed-rate tender regimes.
             new(
                 FmDataflow,
-                "FM.D.U2.EUR.4F.KR.MRR_RT.LEV",
+                EcbInterestRates.MainRefinancing,
                 "D",
                 "D",
                 EuroAreaCountryCode,
@@ -43,7 +43,7 @@ public static class EcbInterestRateSources
             ),
             new(
                 FmDataflow,
-                "FM.D.U2.EUR.4F.KR.MLFR.LEV",
+                EcbInterestRates.MarginalLending,
                 "D",
                 "D",
                 EuroAreaCountryCode,
@@ -61,7 +61,7 @@ public static class EcbInterestRateSources
         [
             new(
                 EstDataflow,
-                "EST.B.EU000A2X2A25.WT",
+                EcbInterestRates.EuroShortTerm,
                 "B",
                 "D",
                 EuroAreaCountryCode,
@@ -76,14 +76,7 @@ public static class EcbInterestRateSources
         MonthlyPeriods: false,
         UnitAttribute: "UNIT",
         ExpectedUnit: "PCPA",
-        [
-            SpotRate("2Y", "2-Year"),
-            SpotRate("3Y", "3-Year"),
-            SpotRate("5Y", "5-Year"),
-            SpotRate("7Y", "7-Year"),
-            SpotRate("10Y", "10-Year"),
-            SpotRate("30Y", "30-Year"),
-        ]
+        EcbInterestRates.SpotYears.Select(SpotRate).ToArray()
     );
 
     // All 27 EU member states' monthly 10-year Maastricht convergence bond yields in their current convergence
@@ -95,35 +88,11 @@ public static class EcbInterestRateSources
         MonthlyPeriods: true,
         UnitAttribute: "UNIT",
         ExpectedUnit: "PC",
-        [
-            ConvergenceYield("AT", "Austria", "EUR"),
-            ConvergenceYield("BE", "Belgium", "EUR"),
-            ConvergenceYield("BG", "Bulgaria", "EUR"),
-            ConvergenceYield("CY", "Cyprus", "EUR"),
-            ConvergenceYield("CZ", "Czech Republic", "CZK"),
-            ConvergenceYield("DE", "Germany", "EUR"),
-            ConvergenceYield("DK", "Denmark", "DKK"),
-            ConvergenceYield("EE", "Estonia", "EUR"),
-            ConvergenceYield("ES", "Spain", "EUR"),
-            ConvergenceYield("FI", "Finland", "EUR"),
-            ConvergenceYield("FR", "France", "EUR"),
-            ConvergenceYield("GR", "Greece", "EUR"),
-            ConvergenceYield("HR", "Croatia", "EUR"),
-            ConvergenceYield("HU", "Hungary", "HUF"),
-            ConvergenceYield("IE", "Ireland", "EUR"),
-            ConvergenceYield("IT", "Italy", "EUR"),
-            ConvergenceYield("LT", "Lithuania", "EUR"),
-            ConvergenceYield("LU", "Luxembourg", "EUR"),
-            ConvergenceYield("LV", "Latvia", "EUR"),
-            ConvergenceYield("MT", "Malta", "EUR"),
-            ConvergenceYield("NL", "Netherlands", "EUR"),
-            ConvergenceYield("PL", "Poland", "PLN"),
-            ConvergenceYield("PT", "Portugal", "EUR"),
-            ConvergenceYield("RO", "Romania", "RON"),
-            ConvergenceYield("SE", "Sweden", "SEK"),
-            ConvergenceYield("SI", "Slovenia", "EUR"),
-            ConvergenceYield("SK", "Slovakia", "EUR"),
-        ]
+        EcbInterestRates
+            .Countries.Select(country =>
+                ConvergenceYield(country.Code, country.Name, country.Currency)
+            )
+            .ToArray()
     );
 
     public static readonly IReadOnlyList<EcbInterestRateDataflow> Dataflows =
@@ -236,14 +205,14 @@ public static class EcbInterestRateSources
         return EcbDataPortal.DataUrl(dataflow.Dataflow, key, $"format=jsondata{start}");
     }
 
-    private static EcbRegisteredInterestRate SpotRate(string tenorCode, string tenorLabel) =>
+    private static EcbRegisteredInterestRate SpotRate(int years) =>
         new(
             YcDataflow,
-            $"YC.B.U2.EUR.4F.G_N_A.SV_C_YM.SR_{tenorCode}",
+            EcbInterestRates.SpotKey(years),
             "B",
             "D",
             EuroAreaCountryCode,
-            $"Euro Area AAA Government Bond Spot Rate, {tenorLabel}"
+            FormattableString.Invariant($"Euro Area AAA Government Bond Spot Rate, {years}-Year")
         );
 
     private static EcbRegisteredInterestRate ConvergenceYield(
@@ -253,7 +222,7 @@ public static class EcbInterestRateSources
     ) =>
         new(
             IrsDataflow,
-            $"IRS.M.{countryCode}.L.L40.CI.0000.{currency}.N.Z",
+            EcbInterestRates.ConvergenceKey(countryCode, currency),
             "M",
             "M",
             countryCode,

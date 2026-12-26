@@ -43,11 +43,11 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Get time series data for an economic indicator: FEDFUNDS (fed funds rate), DFF (daily effective federal funds rate, EFFR), DFEDTARU and DFEDTARL (the Federal Reserve's FOMC policy rate target range, upper and lower bound), SOFR, IORB (interest rate on reserve balances), CPIAUCSL (CPI inflation), UNRATE (unemployment), GDP, T10Y2Y (yield spread), VIXCLS (VIX), SP500, MORTGAGE30US, M2SL (money supply) and more. A curated set, not all of FRED, plus Canada (BOC-V39079 policy rate, CORRA, 2- and 10-year bond yields; STATCAN-V41690973 CPI, CPI-trim and CPI-median, unemployment, employment, real GDP), the European Central Bank's daily euro reference rates (ECB-EXR.D.USD.EUR.SP00.A; units of the currency per euro) and the BCRP's daily gold and silver quotations (BCRP-PD04704XD, US$/troy oz). SearchEconomicIndicators finds series."
+        "Read a stored economic series by ID or standard name. US examples include FEDFUNDS, DFF (daily effective federal funds rate, EFFR), DFEDTARU and DFEDTARL (FOMC target range), SOFR, IORB, CPIAUCSL, UNRATE, GDP and T10Y2Y. Canada includes BOC-V39079, CORRA and STATCAN-V41690973. ECB series include daily euro reference rates (currency units per euro), policy rates, €STR, euro-area AAA spot rates and monthly national 10-year convergence yields. Peru's BCRP publishes daily gold and silver quotations in US dollars per troy ounce. Use SearchEconomicIndicators to find the stored ID for a yield or other series."
     )]
     public Task<string> GetEconomicIndicator(
         [Description(
-            "Series ID or indicator name (FEDFUNDS, BOC-V39079, ECB-EXR.D.PLN.EUR.SP00.A, fed funds rate, core CPI, jobless claims)"
+            "Stored series ID or name such as FEDFUNDS, BOC-V39079, ECB-EXR.D.PLN.EUR.SP00.A, core CPI, ECB refi rate or €STR"
         )]
             string seriesId,
         [Description("First day, YYYY-MM-DD (default 1 year before the end date)")]
@@ -256,14 +256,16 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Get the latest values for key economic indicators in one country: the United States by default, Canada with country=CA, the euro area with country=EZ. Covers interest rates, yield spreads, inflation, employment, GDP, money supply, sentiment, housing, exchange rates, market indicators, and government debt and deficits. Each row shows the latest observation with its date (check it for freshness), the previous one with its own date, and the change. Series their publisher no longer updates are left out."
+        "Get the latest and previous observations, their dates and the change for one stored country or area. US is the default. Coverage depends on imports. EZ covers the euro area, while individual countries such as DE have their own yields. Categories include interest rates, inflation, employment, GDP, exchange rates and Commodities (including PE gold and silver). Check the dates for freshness. Discontinued series are omitted."
     )]
     public Task<string> GetLatestEconomicIndicators(
         [Description(
-            "InterestRates, YieldSpreads, CorporateBondSpreads, Inflation, Employment, GdpAndOutput, MoneySupply, Sentiment, Housing, ExchangeRates, Market or GovernmentFinance; omit for all"
+            "InterestRates, YieldSpreads, CorporateBondSpreads, Inflation, Employment, GdpAndOutput, MoneySupply, Sentiment, Housing, ExchangeRates, Market, GovernmentFinance or Commodities. Omit for all"
         )]
             string category = null,
-        [Description("US (default), CA or EZ (euro area); one country per snapshot")]
+        [Description(
+            "One stored country or area code. Examples include US (default), CA, EZ (euro area), DE (Germany) and PE (Peru)."
+        )]
             string country = "US"
     )
     {
@@ -402,11 +404,11 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Search the tracked economic series, not the full FRED catalog: US macro series from FRED, Canadian series from FRED, the Bank of Canada and Statistics Canada, the European Central Bank's euro reference rates, and the Central Reserve Bank of Peru's gold and silver quotations (rates, inflation, employment, GDP, housing, exchange rates, commodities, market indicators). Every word must match the series ID, title or category; any word when none does. Standard names such as fed funds rate, FOMC target range, jobless claims, payrolls, yield curve and core CPI are recognized. Results include seasonal adjustment, the latest observation date (marked when the series is no longer updated) and the UTC time it was last synced."
+        "Find stored US, Canadian, ECB and other economic series across countries, including BCRP gold and silver. Exact IDs take priority. Standard names include fed funds rate, core CPI, jobless claims, payrolls, yield curve (T10Y2Y), ECB deposit rate and €STR. Search ECB policy rates, euro area AAA spot rates or Germany 10Y yield, then pass a returned ID to GetEconomicIndicator. Bund finds Germany's monthly 10-year convergence yield. Missing named series and unsupported qualifiers give no match. Other searches match all words in the ID, title or category, then any word if necessary. Results show country, seasonal adjustment, latest observation and UTC sync time."
     )]
     public Task<string> SearchEconomicIndicators(
         [Description(
-            "Series ID, title keyword or category ('inflation', 'unemployment', 'GDP', 'FEDFUNDS'); empty lists every series"
+            "Series ID, name, category or keywords. Try ECB key rates, euro area AAA 2Y spot rate, Germany 10Y yield or Commodities. Empty lists all stored series."
         )]
             string query,
         [Description("Series to return (default 20, max 500)")] int maxResults = 20
@@ -419,8 +421,7 @@ public class FredTools
 
                 var matches = _seriesRepository.Search(query);
                 var total = await matches.CountAsync();
-                // US series list first, so a capped search keeps the rows it returned before
-                // Canadian series joined the set; Canada's follow within the same cap.
+                // Keep US series first when a cross-country search reaches the cap.
                 var series = await matches
                     .OrderBy(s => s.CountryCode != "US")
                     .ThenBy(s => s.Category)
@@ -434,19 +435,19 @@ public class FredTools
 
                 var table = MarkdownTable.Render(
                     series,
-                    $"No match for '{query}' in the tracked, curated US, Canadian and euro-area macro set. This result describes only the tracked set, not whether FRED publishes such a series. Try fewer words, a category name, or an empty query to list every tracked series.",
+                    $"No match for '{query}' in the curated set of stored indicators. Try a series ID, a category or an empty query to list available series.",
                     title,
                     // Seasonal adjustment decides whether two series are even comparable. The
                     // ObservationEnd dates the newest data point; LastUpdated is the separate
                     // Equibles import clock. Both REST fields are rendered with distinct labels
                     // so a caller never mistakes ingestion freshness for publication recency.
-                    "| Series ID | Title | Category | Frequency | Units | Seasonal Adj | Latest Observation | Last Synced (UTC) |",
-                    "|-----------|-------|----------|-----------|-------|--------------|--------------------|-------------------|",
+                    "| Series ID | Title | Category | Frequency | Units | Seasonal Adj | Latest Observation | Last Synced (UTC) | Country |",
+                    "|-----------|-------|----------|-----------|-------|--------------|--------------------|-------------------|---------|",
                     s =>
                         $"| {MarkdownTable.EscapeCell(s.SeriesId, "-")} | {MarkdownTable.EscapeCell(s.Title, "-")} | {MarkdownTable.EscapeCell(s.Category.ToString(), "-")} | {MarkdownTable.EscapeCell(s.Frequency, "-")} | {MarkdownTable.EscapeCell(s.Units, "-")} "
                         + $"| {MarkdownTable.EscapeCell(s.SeasonalAdjustment, "-")} "
                         + $"| {(s.ObservationEnd == null ? "-" : McpFormat.Invariant(s.ObservationEnd.Value, "yyyy-MM-dd"))}{(s.Discontinued ? " (no longer updated)" : "")} "
-                        + $"| {McpFormat.OrDash(s.LastUpdated?.ToUniversalTime(), "O")} |"
+                        + $"| {McpFormat.OrDash(s.LastUpdated?.ToUniversalTime(), "O")} | {MarkdownTable.EscapeCell(s.CountryCode, "-")} |"
                 );
 
                 var truncation = McpOutput.TruncationNote(series.Count, total);
