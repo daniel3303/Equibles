@@ -18,7 +18,8 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     // every insider trade insert; AddCrowdfundingOfferingsAndMarketWideFormD's FormDFiling columns are written by every
     // Form D insert; AddEquityIssuerPreviousPresentation's column is read by every US ticker lookup;
     // AddInsiderTradingPlans' Document columns are written by every document insert;
-    // AddReportedStatementKindVersion's columns are written by every statement insert.
+    // AddReportedStatementKindVersion's columns are written by every statement insert; AddFilingRegistrantRole's column is
+    // read with every issuer.
     // Current XBRL cover extraction checks SecArchiveDocument when it compares filing copies.
     // Every 13F import records its filings in Form13FSubmission (AddForm13FSubmission).
     // The FTD sweep reads and writes its claim dates and span table on the same historical schema.
@@ -51,6 +52,7 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansAttempts\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansVersion\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"XbrlFactsAttemptVersion\" integer NOT NULL DEFAULT 0;"
+        + "ALTER TABLE \"EquityIssuer\" ADD COLUMN \"FilesAsCoRegistrant\" boolean NULL;"
         + "ALTER TABLE \"FinancialFact\" ADD COLUMN \"Decimals\" integer NULL;"
         + "ALTER TABLE \"ReportedFinancialStatement\" ADD COLUMN \"KindVersion\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"ReportedFinancialStatement\" ADD COLUMN \"IsLimitedScope\" boolean NOT NULL DEFAULT false;"

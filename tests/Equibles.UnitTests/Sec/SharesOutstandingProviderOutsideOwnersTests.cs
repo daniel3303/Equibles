@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
@@ -333,6 +334,72 @@ public class SharesOutstandingProviderOutsideOwnersTests
         );
 
         (await Provider(db).ReadOwnershipInputsVersion(stock, default)).Should().NotBe(before);
+    }
+
+    // Pacific Gas & Electric holds a block of its parent PG&E's shares. The combined filing states that block under the
+    // utility's own member, so it is stored as the utility's own shares, or under the owner axis. Its older reports, not
+    // read again yet, still hold the parent's figures, which prove the parent's count wrong and never the utility's.
+    [Theory]
+    [InlineData(ListedSecurityType.CommonShares, true, true)]
+    [InlineData(ListedSecurityType.CommonShares, false, true)]
+    [InlineData(ListedSecurityType.CommonShares, true, false)]
+    [InlineData(ListedSecurityType.Unknown, true, true)]
+    public async Task CoRegistrantThatHoldsTheBlock_CountsItsOwnCommonOnlyUnderItsOwnTitle(
+        ListedSecurityType title,
+        bool asOwnShares,
+        bool afterParentReports
+    )
+    {
+        const long own = 264_374_809;
+        const long block = 477_743_590;
+        const string utility = "pcg:PacificGasElectricCoMember";
+        var newest = TenQ("2026-07-23", "2026-06-30").Cover(own).Issued(own).Outstanding(own);
+        await using var db = NewDb();
+        var stock = EquityIssuerSeed.Create(
+            Ticker: "PCG-PA",
+            Name: "Pacific Gas & Electric Co",
+            Cik: "0000075488",
+            ListedSecurityType: title
+        );
+        stock.FilesAsCoRegistrant = true;
+        db.Add(stock);
+        Seed(db, stock, asOwnShares ? newest.Own(block) : newest.OwnedBy(utility, block));
+        if (afterParentReports)
+            Seed(
+                db,
+                stock,
+                TenQ("2026-04-23", "2026-03-31")
+                    .Cover(2_679_968_318)
+                    .Outstanding(2_202_224_728)
+                    .Average(2_199_000_000),
+                TenK("2026-02-12", "2025-12-31")
+                    .Cover(2_675_711_544)
+                    .Outstanding(2_197_942_874)
+                    .OwnedBy(utility, block)
+                    .Average(2_197_000_000),
+                TenQ("2025-10-23", "2025-09-30")
+                    .Cover(2_675_700_000)
+                    .Outstanding(2_197_930_000)
+                    .Average(2_197_000_000)
+            );
+        SharesOutstandingProvider provider = new(
+            new FinancialFactRepository(db),
+            new FinancialConceptRepository(db),
+            new StockSplitRepository(db),
+            equityIssuerRepository: new EquityIssuerRepository(db)
+        );
+        long? expected = title == ListedSecurityType.CommonShares ? own : null;
+
+        var evidence = await provider.GetCurrentSharesEvidence(stock);
+
+        (evidence?.Shares).Should().Be(expected);
+        (evidence?.Correction).Should().BeNull();
+        (evidence?.Unproven).Should().BeNull();
+        (await provider.GetCurrentSharesOutstanding(stock)).Should().Be(expected);
+        (await provider.GetCorroboratedSharesOutstanding(stock)).Should().Be(expected);
+        (await provider.GetNewlyCorrectedShares(stock, own)).Should().BeNull();
+        if (expected == null)
+            (await provider.GetSharesEvidenceBeforeNewestReport(stock)).Should().BeNull();
     }
 
     private static EquityIssuer Seed(

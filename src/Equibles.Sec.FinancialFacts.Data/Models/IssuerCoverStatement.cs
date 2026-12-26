@@ -2,14 +2,16 @@ using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Enums;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.FinancialFacts.Data.Models;
 
 /// <summary>
 /// What one periodic report's cover page states about its registrant: the SEC file number it
-/// reports under (<c>dei:EntityFileNumber</c>) and whether it checked the shell-company box
-/// (<c>dei:EntityShellCompany</c>), from the filing's raw XBRL envelope. One row per filing, so
+/// reports under (<c>dei:EntityFileNumber</c>), whether it checked the shell-company box
+/// (<c>dei:EntityShellCompany</c>) and, in a filing several companies make together, which of them
+/// the issuer is, from the filing's raw XBRL envelope. One row per filing, so
 /// every statement keeps its own filing date and accession and a reader can ask what the newest
 /// cover said as of any date; a later report never overwrites an earlier one.
 /// </summary>
@@ -44,4 +46,14 @@ public class IssuerCoverStatement
 
     /// <summary>The decoded <c>dei:EntityShellCompany</c>; null when it is not stated unambiguously.</summary>
     public bool? IsShellCompany { get; set; }
+
+    /// <summary>Which registrant of the filing the issuer is; every copy of a combined filing has its own.</summary>
+    public FilingRegistrantRole RegistrantRole { get; set; }
+
+    /// <summary>
+    /// The <c>dei:LegalEntityAxis</c> member a co-registrant's own figures carry in this filing; null for a filer
+    /// and for a co-registrant the cover ties to no single member.
+    /// </summary>
+    [MaxLength(256)]
+    public string RegistrantMember { get; set; }
 }

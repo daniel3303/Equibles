@@ -105,4 +105,33 @@ public class ParsedXbrlFact
     /// filed as dot-decimal read 116). Null when the text fits its format. Rows stored by such a read still hold it.
     /// </summary>
     public decimal? EarlierReadValue { get; init; }
+
+    /// <summary>The same fact read under other dimensions, by the entity its new context speaks for.</summary>
+    public ParsedXbrlFact WithDimensions(
+        List<ParsedXbrlDimension> dimensions,
+        string consolidatedCik
+    ) =>
+        new()
+        {
+            ConsolidatedCik = consolidatedCik,
+            ConsolidatedLei = ConsolidatedLei,
+            Taxonomy = Taxonomy,
+            Tag = Tag,
+            Namespace = Namespace,
+            Unit = Unit,
+            Value = Value,
+            IsInstant = IsInstant,
+            PeriodStart = PeriodStart,
+            PeriodEnd = PeriodEnd,
+            Dimensions = dimensions,
+            Decimals = Decimals,
+            ChosenAmongRoundings = ChosenAmongRoundings,
+            HasRestatedUnit = HasRestatedUnit,
+            FiledScale = FiledScale,
+            FiledFormat = FiledFormat,
+            FiledFormatIsRegistered = FiledFormatIsRegistered,
+            LoneGroup = LoneGroup,
+            PrintedUnit = PrintedUnit,
+            EarlierReadValue = EarlierReadValue,
+        };
 }
