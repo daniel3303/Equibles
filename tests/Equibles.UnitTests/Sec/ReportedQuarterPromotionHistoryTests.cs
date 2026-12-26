@@ -108,6 +108,85 @@ public class ReportedQuarterPromotionHistoryTests
         result.Should().BeSameAs(facts, "an inception-to-date fact cannot authenticate Q4");
     }
 
+    // Steelcase's own 10-K files the fourth quarter of fiscal 2019 as one: 912.4M. The 10-K for fiscal
+    // 2021 gives the same dates 946.2M, the next year's fourth quarter. A quarter stamped with its year
+    // alone, as most 10-Ks file it, still gives way to the later report that restates it.
+    [Theory]
+    [InlineData(SecFiscalPeriod.Q4, true, false)]
+    [InlineData(SecFiscalPeriod.Q4, false, true)]
+    [InlineData(SecFiscalPeriod.FullYear, true, true)]
+    public void WithPromotedFourthQuarters_FiledAsTheYearsFourthQuarter_StandsWhereYearsComeFromReports(
+        SecFiscalPeriod filedAs,
+        bool yearsFromReports,
+        bool laterReportJoins
+    )
+    {
+        var (start, end) = (new DateOnly(2018, 11, 24), new DateOnly(2019, 2, 22));
+        List<FinancialFact> facts =
+        [
+            MakeFullYearFlow(2019, 3_443.2m, new DateOnly(2018, 2, 24), end),
+            MakeFullYearFlow(2019, 912.4m, start, end).Restamped(2019, filedAs),
+            MakeFullYearFlow(2021, 946.2m, start, end),
+        ];
+
+        FourthQuarters(facts, yearsFromReports)
+            .Should()
+            .Equal(laterReportJoins ? [912.4m, 946.2m] : [912.4m]);
+    }
+
+    // The year's fourth quarter carries another year's label, as a later report's comparative does. It
+    // stands where a filing reports on that very year, however late it is filed; a report on another
+    // year and a quarterly report that states the year are no report of it. The year's own label stands
+    // at any rate, and so does any quarter at a company with a recorded year end.
+    [Theory]
+    [InlineData("TenK", 2018, 600, 2019, true, true)]
+    [InlineData("TenK", 2019, 30, 2019, true, false)]
+    [InlineData("TenQ", 2018, 30, 2019, true, false)]
+    [InlineData("TenQa", 2018, 30, 2019, true, false)]
+    [InlineData("TenK", 2019, 30, 2018, true, true)]
+    [InlineData("TenK", 2019, 30, 2019, false, true)]
+    public void WithPromotedFourthQuarters_QuarterUnderAnotherYearsLabel_NeedsTheYearsOwnReport(
+        string form,
+        int filingReportsOn,
+        int filedAfterDays,
+        int quarterLabel,
+        bool yearsFromReports,
+        bool shown
+    )
+    {
+        var yearEnd = new DateOnly(2018, 12, 31);
+        FinancialFact FiledTogether(FinancialFact fact)
+        {
+            fact.Form = DocumentType.FromValue(form);
+            fact.FiledDate = new DateOnly(filingReportsOn, 12, 31).AddDays(filedAfterDays);
+            fact.AccessionNumber = "0000000000-20-000007";
+            return fact;
+        }
+        List<FinancialFact> facts =
+        [
+            FiledTogether(MakeFullYearFlow(2018, 400m, new DateOnly(2018, 1, 1), yearEnd)),
+            FiledTogether(
+                MakeFullYearFlow(
+                    filingReportsOn,
+                    500m,
+                    new DateOnly(filingReportsOn, 1, 1),
+                    new DateOnly(filingReportsOn, 12, 31)
+                )
+            ),
+            MakeFullYearFlow(quarterLabel, 100m, new DateOnly(2018, 10, 1), yearEnd),
+        ];
+
+        FourthQuarters(facts, yearsFromReports).Should().Equal(shown ? [100m] : []);
+    }
+
+    private static List<decimal> FourthQuarters(List<FinancialFact> facts, bool yearsFromReports) =>
+        [
+            .. ReportedQuarterPromotion
+                .WithPromotedFourthQuarters(facts, yearsFromReports)
+                .Where(fact => fact.FiscalPeriod == SecFiscalPeriod.Q4)
+                .Select(fact => fact.Value),
+        ];
+
     private static FinancialFact MakeFullYearFlow(
         int fiscalYear,
         decimal value,

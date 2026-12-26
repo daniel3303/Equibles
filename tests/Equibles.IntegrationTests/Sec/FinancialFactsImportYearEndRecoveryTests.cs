@@ -1,0 +1,950 @@
+using System.Text;
+using Equibles.CommonStocks.BusinessLogic;
+using Equibles.CommonStocks.BusinessLogic.Merge;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.Data;
+using Equibles.Errors.BusinessLogic;
+using Equibles.Integrations.Sec.Contracts;
+using Equibles.Integrations.Sec.Models.Responses;
+using Equibles.IntegrationTests.Helpers;
+using Equibles.Media.BusinessLogic;
+using Equibles.Media.Data.Models;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.HostedService.Services;
+using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.Repositories;
+using MassTransit;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Newtonsoft.Json;
+using NSubstitute;
+using Xunit;
+using File = Equibles.Media.Data.Models.File;
+
+namespace Equibles.IntegrationTests.Sec;
+
+/// <summary>
+/// A company no source records a fiscal year end for takes it from its own annual reports, so a
+/// later report's comparative is stored under the year it measures and not under the filing's.
+/// </summary>
+[Collection(ParadeDbCollection.Name)]
+public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
+{
+    // American DG Energy's annual reports for 2011 to 2016. SEC labels its 10-Ks for 2014 and 2015
+    // with fiscal year 2013, so all six reports do not settle how the company names its years; the
+    // four others do.
+    private const string AmericanDg = "companyfacts-american-dg-annual-reports.json";
+
+    private static readonly string[] LabelledWrong =
+    [
+        "0001378706-15-000003",
+        "0001378706-16-000176",
+    ];
+
+    private static bool LabelledRight(CompanyFactValue value) =>
+        !LabelledWrong.Contains(value.Accn);
+
+    private const string Cik = "0001378706";
+
+    private readonly ParadeDbFixture _fixture;
+    private readonly List<EquiblesFinancialDbContext> _contexts = [];
+
+    public FinancialFactsImportYearEndRecoveryTests(ParadeDbFixture fixture) => _fixture = fixture;
+
+    public Task InitializeAsync() => _fixture.ResetAsync();
+
+    public Task DisposeAsync()
+    {
+        foreach (var context in _contexts)
+            context.Dispose();
+        return Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task Import_NoRecordedYearEnd_RecoversItAndStoresEachYearUnderItsOwn()
+    {
+        var stock = await Seed();
+
+        await Import(stock, Recorded(LabelledRight));
+
+        stock.FiscalYearEndMonth.Should().Be(12);
+        var stored = await StoredIssuer(stock);
+        (stored.FiscalYearEndMonth, stored.FiscalYearEndDay).Should().Be((12, 31));
+        stored.FiscalYearEndMonthChangedAt.Should().NotBeNull();
+        stored.FiscalYearEndMonthBeforeChange.Should().BeNull();
+        var facts = await Facts(stock);
+        facts
+            .Should()
+            .HaveCount(32)
+            .And.OnlyContain(fact =>
+                fact.FiscalYear == fact.PeriodEnd.Year
+                && fact.FiscalPeriod == SecFiscalPeriod.FullYear
+            );
+    }
+
+    // With the two reports SEC labels 2013 the naming is unsettled, so nothing is recovered and each row
+    // has its filing's label.
+    [Fact]
+    public async Task Import_ReportsDisagreeOnTheNaming_RecoversNothing()
+    {
+        var stock = await Seed();
+
+        await Import(stock, Recorded());
+
+        var stored = await StoredIssuer(stock);
+        stored.FiscalYearEndMonth.Should().BeNull();
+        stored.FiscalYearEndMonthChangedAt.Should().BeNull();
+        stored.FiscalYearLabelOffset.Should().BeNull();
+        (await Facts(stock))
+            .GroupBy(fact => fact.AccessionNumber)
+            .Should()
+            .HaveCount(6)
+            .And.OnlyContain(report =>
+                report.Select(fact => fact.FiscalYear).Distinct().Count() == 1
+            );
+    }
+
+    // One report gives no year end, so its two years land on the filing's 2016. The next import sees
+    // the others: the stored rows move to their own years in place, and a further pass moves nothing.
+    [Fact]
+    public async Task Import_LaterReportSettlesTheYearEnd_RelabelsTheStoredRowsOnce()
+    {
+        var stock = await Seed();
+        const string last = "0001378706-17-000008";
+        await Import(stock, Recorded(value => value.Accn == last));
+        var before = await Facts(stock);
+        before.Should().OnlyContain(fact => fact.FiscalYear == 2016);
+
+        await Import(stock, Recorded(LabelledRight));
+        var after = await Facts(stock);
+        await Import(stock, Recorded(LabelledRight));
+
+        after.Should().HaveCount(32);
+        after
+            .Where(fact => fact.AccessionNumber == last)
+            .Select(fact => (fact.Id, fact.FiscalYear))
+            .Should()
+            .BeEquivalentTo(before.Select(fact => (fact.Id, fact.PeriodEnd.Year)));
+        (await Facts(stock))
+            .Select(fact => (fact.Id, fact.FiscalYear, fact.FiscalPeriod, fact.Value))
+            .Should()
+            .BeEquivalentTo(
+                after.Select(fact => (fact.Id, fact.FiscalYear, fact.FiscalPeriod, fact.Value))
+            );
+    }
+
+    [Fact]
+    public async Task Import_RecordedYearEnd_IsNeverReplaced()
+    {
+        var stock = await Seed(month: 6, day: 30);
+
+        await Import(stock, Recorded());
+
+        var stored = await StoredIssuer(stock);
+        (stored.FiscalYearEndMonth, stored.FiscalYearEndDay).Should().Be((6, 30));
+        stored.FiscalYearEndMonthChangedAt.Should().BeNull();
+    }
+
+    // Implant Sciences' 10-Q of December 2016 states two trailing years; neither closes its June year.
+    [Fact]
+    public async Task Import_TrailingTwelveMonthsInAQuarterlyReport_StayOutOfTheAnnualFigures()
+    {
+        var stock = await Seed();
+        CompanyFactValue Value(
+            int startYear,
+            int startMonth,
+            decimal value,
+            string accession,
+            int fiscalYear,
+            string period,
+            string form,
+            DateOnly filed
+        )
+        {
+            var start = new DateOnly(startYear, startMonth, 1);
+            return new CompanyFactValue
+            {
+                Start = start,
+                End = start.AddYears(1).AddDays(-1),
+                Val = value,
+                Accn = accession,
+                Fy = fiscalYear,
+                Fp = period,
+                Form = form,
+                Filed = filed,
+            };
+        }
+
+        const string for2015 = "0001068874-15-000060";
+        const string for2016 = "0001068874-16-000114";
+        const string quarterly = "0001068874-16-000139";
+        var october2015 = new DateOnly(2015, 10, 5);
+        var october2016 = new DateOnly(2016, 10, 14);
+        var december2016 = new DateOnly(2016, 12, 23);
+        await Import(
+            stock,
+            NetIncome([
+                Value(2013, 7, -21_010_000m, for2015, 2015, "FY", "10-K", october2015),
+                Value(2014, 7, -21_543_000m, for2015, 2015, "FY", "10-K", october2015),
+                Value(2014, 7, -21_543_000m, for2016, 2016, "FY", "10-K", october2016),
+                Value(2015, 7, -10_655_000m, for2016, 2016, "FY", "10-K", october2016),
+                Value(2014, 10, -911_000m, quarterly, 2017, "Q1", "10-Q", december2016),
+                Value(2015, 10, -27_184_000m, quarterly, 2017, "Q1", "10-Q", december2016),
+            ])
+        );
+
+        var facts = await Facts(stock);
+        stock.FiscalYearEndMonth.Should().Be(6);
+        facts
+            .Where(fact => fact.FiscalPeriod == SecFiscalPeriod.FullYear)
+            .Select(fact => (fact.FiscalYear, fact.Value))
+            .Distinct()
+            .Should()
+            .BeEquivalentTo([(2014, -21_010_000m), (2015, -21_543_000m), (2016, -10_655_000m)]);
+        facts
+            .Where(fact => fact.AccessionNumber == quarterly)
+            .Should()
+            .HaveCount(2)
+            .And.OnlyContain(fact => fact.FiscalPeriod == SecFiscalPeriod.Q1);
+    }
+
+    // BNSF's 10-K for 2023 repeats 2022's $25,888 million of contract revenue beside $104 million
+    // tagged Revenues, which outranks it. Fiscal 2022 keeps the figure its own report states, on the
+    // import that recovers the year end and on one that replays the history later.
+    [Fact]
+    public async Task Import_LaterReportAddsABetterRankedTag_StaysOutOfTheEarlierYear()
+    {
+        var stock = await Seed();
+        CompanyFactValue Year(int year, decimal value, int report) =>
+            new()
+            {
+                Start = new DateOnly(year, 1, 1),
+                End = new DateOnly(year, 12, 31),
+                Val = value,
+                Accn = $"0000934612-{report - 1999}-000005",
+                Fy = report,
+                Fp = "FY",
+                Form = "10-K",
+                Filed = new DateOnly(report + 1, 2, 27),
+            };
+        CompanyFactConcept Concept(params CompanyFactValue[] values) =>
+            new()
+            {
+                Label = "Revenue",
+                Units = new() { ["USD"] = [.. values] },
+            };
+        var response = new CompanyFactsResponse
+        {
+            Facts = new()
+            {
+                ["us-gaap"] = new()
+                {
+                    ["RevenueFromContractWithCustomerExcludingAssessedTax"] = Concept(
+                        Year(2022, 25_888_000_000m, 2022),
+                        Year(2022, 25_888_000_000m, 2023),
+                        Year(2023, 23_876_000_000m, 2023)
+                    ),
+                    ["Revenues"] = Concept(
+                        Year(2022, 104_000_000m, 2023),
+                        Year(2023, 107_000_000m, 2023)
+                    ),
+                },
+            },
+        };
+
+        await Import(stock, response);
+        var first = await Facts(stock);
+        await using (var context = _fixture.CreateDbContext())
+            await context
+                .Set<FinancialFactsSyncStatus>()
+                .ExecuteUpdateAsync(set => set.SetProperty(status => status.ImporterVersion, 0));
+        await Import(stock, response);
+
+        first
+            .Where(fact => fact.FiscalYear == 2022)
+            .Select(fact => fact.Value)
+            .Should()
+            .Equal(25_888_000_000m, 25_888_000_000m);
+        first.Single(fact => fact.Value == 104_000_000m).FiscalYear.Should().Be(2023);
+        (await Facts(stock))
+            .Select(fact => (fact.Id, fact.FiscalYear, fact.FiscalPeriod))
+            .Should()
+            .BeEquivalentTo(first.Select(fact => (fact.Id, fact.FiscalYear, fact.FiscalPeriod)));
+    }
+
+    // A filing read on its own states too little to show a change of year end; the annual reports
+    // already stored place it.
+    [Fact]
+    public async Task Read_ChangedYearEnd_PlacesAFilingFromTheStoredReports()
+    {
+        var stock = await Seed();
+        CompanyFactValue Year(string start, string end, string accession, int year, string filed) =>
+            new()
+            {
+                Start = DateOnly.Parse(start),
+                End = DateOnly.Parse(end),
+                Val = 1_000_000m,
+                Accn = accession,
+                Fy = year,
+                Fp = "FY",
+                Form = "10-K",
+                Filed = DateOnly.Parse(filed),
+            };
+        // Charles & Colvard's reports around its move from December to June, as filed.
+        await Import(
+            stock,
+            NetIncome([
+                Year("2015-01-01", "2015-12-31", "0001140361-17-011269", 2016, "2017-03-10"),
+                Year("2016-01-01", "2016-12-31", "0001140361-17-011269", 2016, "2017-03-10"),
+                Year("2016-01-01", "2016-12-31", "0001140361-18-012655", 2017, "2018-03-09"),
+                Year("2017-01-01", "2017-12-31", "0001140361-18-012655", 2017, "2018-03-09"),
+                Year("2017-01-01", "2017-12-31", "0001140361-19-016211", 2019, "2019-09-06"),
+                Year("2018-07-01", "2019-06-30", "0001140361-19-016211", 2019, "2019-09-06"),
+                Year("2018-07-01", "2019-06-30", "0001140361-20-019768", 2020, "2020-09-04"),
+                Year("2019-07-01", "2020-06-30", "0001140361-20-019768", 2020, "2020-09-04"),
+            ])
+        );
+
+        var calendar = await CalendarReader(ScopeFactory())
+            .Read(stock.Id, [], CancellationToken.None);
+
+        stock.FiscalYearEndMonth.Should().BeNull();
+        calendar
+            .Resolve(new DateOnly(2016, 1, 1), new DateOnly(2016, 12, 31))
+            .Should()
+            .Be((2016, SecFiscalPeriod.FullYear));
+        calendar
+            .Resolve(new DateOnly(2019, 7, 1), new DateOnly(2020, 6, 30))
+            .Should()
+            .Be((2020, SecFiscalPeriod.FullYear));
+        calendar
+            .Resolve(new DateOnly(2019, 7, 1), new DateOnly(2019, 9, 30))
+            .Should()
+            .BeNull("a quarter keeps its filing's label");
+    }
+
+    // A January year end. The first company calls the year that ended in January 2017 fiscal 2016, as
+    // Chico's does, and the second changes its mind between reports. Its quarters keep the SEC's year, so
+    // its years keep it too: nothing is recovered and every row has its filing's label. The third names
+    // its years for their end, and each year moves to its own.
+    [Theory]
+    [InlineData(-1, -1, false)]
+    [InlineData(0, -1, false)]
+    [InlineData(0, 0, true)]
+    public async Task Import_YearEnd_IsRecoveredOnlyWhereTheCompanyNamesItsYearsForTheirEnd(
+        int earlierNaming,
+        int laterNaming,
+        bool recovered
+    )
+    {
+        var stock = await Seed();
+        CompanyFactValue Year(int ends, int report, int naming, decimal value) =>
+            new()
+            {
+                Start = new DateOnly(ends - 1, 2, 1),
+                End = new DateOnly(ends, 1, 31),
+                Val = value,
+                Accn = $"0000897429-{report - 2000}-000012",
+                Fy = report + naming,
+                Fp = "FY",
+                Form = "10-K",
+                Filed = new DateOnly(report, 3, 8),
+            };
+
+        await Import(
+            stock,
+            NetIncome([
+                Year(2016, 2016, earlierNaming, 1_945_000m),
+                Year(2017, 2017, laterNaming, 91_229_000m),
+                Year(2016, 2017, laterNaming, 2_945_000m),
+            ])
+        );
+
+        var stored = await StoredIssuer(stock);
+        stored.FiscalYearEndMonth.Should().Be(recovered ? 1 : null);
+        stored.FiscalYearEndMonthChangedAt.HasValue.Should().Be(recovered);
+        stored.FiscalYearLabelOffset.Should().Be(recovered ? 0 : null);
+        (await Facts(stock))
+            .Select(fact => (fact.Value, fact.FiscalYear))
+            .Should()
+            .BeEquivalentTo([
+                (1_945_000m, 2016 + earlierNaming),
+                (91_229_000m, 2017 + laterNaming),
+                (2_945_000m, recovered ? 2016 : 2017 + laterNaming),
+            ]);
+    }
+
+    // A source can state a year end after one was read from the annual reports: another one, the very same, or
+    // another day of the month. It stands, the company is read like any other with a recorded year end, quarters
+    // included, and no import puts the first one back. As-reported statements still wait for their new labels.
+    [Theory]
+    [InlineData(6, 30)]
+    [InlineData(12, 31)]
+    [InlineData(12, 28)]
+    public async Task Import_CompanyRecordLaterStatesAYearEnd_IsReadByThatOne(int month, int day)
+    {
+        var response = FoundationBuildingMaterials();
+        var recorded = await Seed(month: month, day: day);
+        await Import(recorded, response);
+        var expected = (await Facts(recorded)).Select(Labelled).ToList();
+        await _fixture.ResetAsync();
+        var stock = await Seed();
+        await Import(stock, response);
+        stock.FiscalYearEndFromReports.Should().BeTrue();
+        var filled = await StoredIssuer(stock);
+
+        await using (var context = _fixture.CreateDbContext())
+        {
+            var repository = new EquityIssuerRepository(context);
+            await new EquityIdentityManager(repository, Substitute.For<IBus>()).SetFiscalYearEnd(
+                await repository.GetByIds([stock.Id]).SingleAsync(),
+                month,
+                day
+            );
+            stock = await repository.GetByIds([stock.Id]).AsNoTracking().SingleAsync();
+        }
+        await Import(stock, response);
+
+        var stored = await StoredIssuer(stock);
+        (stored.FiscalYearEndMonth, stored.FiscalYearEndDay).Should().Be((month, day));
+        stored.FiscalYearEndFromReports.Should().BeFalse();
+        stored.FiscalYearsFromReports.Should().BeFalse();
+        stored.FiscalYearEndMonthChangedAt.Should().NotBeNull();
+        stored.FiscalYearEndMonthBeforeChange.Should().Be(12);
+        if (month == 12)
+        {
+            stored
+                .FiscalYearEndMonthChangedAt.Should()
+                .Be(filled.FiscalYearEndMonthChangedAt, "no month changed");
+            expected
+                .Where(fact => fact.FiscalPeriod == SecFiscalPeriod.Q1)
+                .Should()
+                .OnlyContain(fact => fact.FiscalYear == fact.PeriodEnd.Year);
+        }
+        (await Facts(stock)).Select(Labelled).Should().BeEquivalentTo(expected);
+    }
+
+    // The filing-XBRL lane reads the captured report again after the import that holds a comparative of it back,
+    // and must leave that label: Optibase's 20-F/A for 2011 states 2010's net income a thousand times above the
+    // next one, and a company that moved its year end (Charles & Colvard's reports, as 20-Fs) repeats a year
+    // a hundred times off. A row only the lane stores takes the label of its dates each time.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Extract_FilingWithAHeldComparative_LeavesTheLabelsOfCompanyFacts(
+        bool yearEndChanged
+    )
+    {
+        var stock = await Seed();
+        CompanyFactValue Year(
+            string start,
+            string end,
+            decimal value,
+            string accession,
+            int year
+        ) =>
+            new()
+            {
+                Start = DateOnly.Parse(start),
+                End = DateOnly.Parse(end),
+                Val = value,
+                Accn = accession,
+                Fy = year,
+                Fp = "FY",
+                Form = accession is "0001178913-12-001655" or "0001178913-13-001075"
+                    ? "20-F/A"
+                    : "20-F",
+                Filed = accession switch
+                {
+                    "0001178913-12-001655" => new DateOnly(2012, 5, 31),
+                    "0001178913-13-001075" => new DateOnly(2013, 4, 11),
+                    "0001178913-14-001463" => new DateOnly(2014, 4, 30),
+                    "0001178913-15-001118" => new DateOnly(2015, 3, 31),
+                    "0001140361-17-011269" => new DateOnly(2017, 3, 10),
+                    "0001140361-18-012655" => new DateOnly(2018, 3, 9),
+                    "0001140361-19-016211" => new DateOnly(2019, 9, 6),
+                    _ => new DateOnly(2020, 9, 4),
+                },
+            };
+        var response = NetIncome(
+            yearEndChanged
+                ?
+                [
+                    Year("2015-01-01", "2015-12-31", 1_000_000m, "0001140361-17-011269", 2016),
+                    Year("2016-01-01", "2016-12-31", 1_000_000m, "0001140361-17-011269", 2016),
+                    Year("2016-01-01", "2016-12-31", 100_000_000m, "0001140361-18-012655", 2017),
+                    Year("2017-01-01", "2017-12-31", 1_000_000m, "0001140361-18-012655", 2017),
+                    Year("2017-01-01", "2017-12-31", 1_000_000m, "0001140361-19-016211", 2019),
+                    Year("2018-07-01", "2019-06-30", 1_000_000m, "0001140361-19-016211", 2019),
+                    Year("2018-07-01", "2019-06-30", 1_000_000m, "0001140361-20-019768", 2020),
+                    Year("2019-07-01", "2020-06-30", 1_000_000m, "0001140361-20-019768", 2020),
+                ]
+                :
+                [
+                    Year("2009-01-01", "2009-12-31", 60_000m, "0001178913-12-001655", 2011),
+                    Year("2010-01-01", "2010-12-31", 4_454_000m, "0001178913-12-001655", 2011),
+                    Year("2011-01-01", "2011-12-31", -239_000m, "0001178913-12-001655", 2011),
+                    Year("2010-01-01", "2010-12-31", 4_454m, "0001178913-13-001075", 2012),
+                    Year("2011-01-01", "2011-12-31", -239m, "0001178913-13-001075", 2012),
+                    Year("2012-01-01", "2012-12-31", 1_577m, "0001178913-13-001075", 2012),
+                    Year("2012-01-01", "2012-12-31", 1_577_000m, "0001178913-14-001463", 2013),
+                    Year("2013-01-01", "2013-12-31", 1_465_000m, "0001178913-14-001463", 2013),
+                    Year("2013-01-01", "2013-12-31", 1_465_000m, "0001178913-15-001118", 2014),
+                    Year("2014-01-01", "2014-12-31", 3_339_000m, "0001178913-15-001118", 2014),
+                ]
+        );
+        var (accession, held, heldAs) = yearEndChanged
+            ? ("0001140361-18-012655", 100_000_000m, 2017)
+            : ("0001178913-12-001655", 4_454_000m, 2011);
+        await Capture(
+            stock,
+            accession,
+            yearEndChanged ? DocumentType.TwentyF : DocumentType.TwentyFa,
+            response
+                .Facts["us-gaap"]["NetIncomeLoss"]
+                .Units["USD"]
+                .Where(value => value.Accn == accession)
+                .ToList()
+        );
+
+        await Import(stock, response);
+        var imported = await Facts(stock);
+        await Extract(accession);
+        var extracted = await Facts(stock);
+        await using (var context = _fixture.CreateDbContext())
+            await context
+                .Set<FinancialFact>()
+                .Where(fact => fact.Source == FinancialFactSource.FilingXbrl)
+                .ExecuteUpdateAsync(set => set.SetProperty(fact => fact.FiscalYear, 1999));
+        await Extract(accession);
+        await Import(stock, response);
+        var last = await Facts(stock);
+
+        (await StoredIssuer(stock)).FiscalYearsFromReports.Should().BeTrue();
+        imported.Single(fact => fact.Value == held).FiscalYear.Should().Be(heldAs);
+        foreach (var facts in new[] { extracted, last })
+        {
+            facts
+                .Where(fact => fact.Source == FinancialFactSource.CompanyFacts)
+                .Select(Labelled)
+                .Should()
+                .BeEquivalentTo(imported.Select(Labelled));
+            facts
+                .Where(fact => fact.Source == FinancialFactSource.FilingXbrl)
+                .Should()
+                .NotBeEmpty()
+                .And.OnlyContain(fact =>
+                    fact.FiscalYear == fact.PeriodEnd.Year
+                    && fact.FiscalPeriod == SecFiscalPeriod.FullYear
+                );
+        }
+    }
+
+    // A US registration without figures takes the ones of the company it merges with, and with them where the
+    // year end came from: a held comparative and the quarters keep their labels on its next import.
+    [Fact]
+    public async Task Import_AfterAnIssuerMerge_KeepsTheLabelsTheFiguresCameWith()
+    {
+        var retired = await Seed();
+        var response = FoundationBuildingMaterials();
+        // Its report for 2019 states 2018 tenfold here, which holds that comparative back.
+        var years = response.Facts["us-gaap"]["NetIncomeLoss"].Units["USD"];
+        years.Single(value => value.Accn == "0001628280-20-002199" && value.End.Year == 2018).Val =
+            -121_830_000m;
+        await Import(retired, response);
+        var before = await Facts(retired);
+        before.Single(fact => fact.Value == -121_830_000m).FiscalYear.Should().Be(2019);
+        EquityIssuer survivor = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "ADGEF",
+            Name: "American DG Energy Inc"
+        );
+        await using (var context = _fixture.CreateDbContext())
+        {
+            await context
+                .Set<EquityIssuer>()
+                .Where(issuer => issuer.Id == retired.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(issuer => issuer.Cik, (string)null));
+            survivor.Cik = Cik;
+            context.Add(survivor);
+            var evidence = new EquityDirectorySourceRecord
+            {
+                Source = "gleif-isin",
+                SourceRecordKey = "US0253981080",
+                PayloadHash = Guid.NewGuid().ToString("N"),
+                PayloadJson = "{}",
+            };
+            context.Add(evidence);
+            await context.SaveChangesAsync();
+            context.ChangeTracker.Clear();
+            var report = await new EquityIssuerMergeManager(
+                context,
+                new EquityIssuerRepository(context),
+                []
+            ).Merge(
+                new EquityIssuerMergeRequest
+                {
+                    RetiredIssuerId = retired.Id,
+                    SurvivingIssuerId = survivor.Id,
+                    EvidenceKind = "gleif-related-isin",
+                    EvidenceSourceRecordIds = [evidence.Id],
+                    MergedBy = "operator@example.org",
+                    Execute = true,
+                }
+            );
+            report.Refusals.Should().BeEmpty();
+            await context
+                .Set<FinancialFactsSyncStatus>()
+                .ExecuteUpdateAsync(set => set.SetProperty(status => status.ImporterVersion, 0));
+        }
+
+        survivor = await StoredIssuer(survivor);
+        survivor.FiscalYearEndFromReports.Should().BeTrue();
+        await Import(survivor, response);
+
+        (await Facts(survivor)).Select(Labelled).Should().BeEquivalentTo(before.Select(Labelled));
+        await using var stored = _fixture.CreateDbContext();
+        (await stored.Set<FinancialFactsSyncStatus>().ToListAsync())
+            .Should()
+            .ContainSingle()
+            .Which.ImporterVersion.Should()
+            .BePositive();
+    }
+
+    // Foundation Building Materials' reports for 2017 to 2019. A quarter a later 10-Q repeats keeps
+    // that filing's label, while the years and the balance beside it take their own; a second import,
+    // with the year end stored, moves nothing.
+    [Fact]
+    public async Task Import_InterimComparative_KeepsItsFilingsLabelOnEveryImport()
+    {
+        var stock = await Seed();
+        var response = FoundationBuildingMaterials();
+
+        await Import(stock, response);
+        var first = await Facts(stock);
+        await using (var context = _fixture.CreateDbContext())
+            await context
+                .Set<FinancialFactsSyncStatus>()
+                .ExecuteUpdateAsync(set => set.SetProperty(status => status.ImporterVersion, 0));
+        await Import(stock, response);
+        var second = await Facts(stock);
+
+        (await StoredIssuer(stock)).FiscalYearEndMonth.Should().Be(12);
+        foreach (var facts in new[] { first, second })
+        {
+            facts
+                .Where(fact => fact.FiscalPeriod == SecFiscalPeriod.FullYear)
+                .Should()
+                .HaveCount(6)
+                .And.OnlyContain(fact => fact.FiscalYear == fact.PeriodEnd.Year);
+            facts
+                .Where(fact =>
+                    fact.FiscalPeriod == SecFiscalPeriod.Q1 && fact.Value != 376_809_000m
+                )
+                .Select(fact => (fact.AccessionNumber, fact.PeriodEnd.Year, fact.FiscalYear))
+                .Should()
+                .BeEquivalentTo([
+                    (First2018, 2017, 2018),
+                    (First2018, 2018, 2018),
+                    (First2019, 2018, 2019),
+                    (First2019, 2019, 2019),
+                ]);
+            facts.Single(fact => fact.Value == 376_809_000m).FiscalYear.Should().Be(2018);
+        }
+        second
+            .Select(fact => (fact.Id, fact.FiscalYear, fact.FiscalPeriod, fact.Value))
+            .Should()
+            .BeEquivalentTo(
+                first.Select(fact => (fact.Id, fact.FiscalYear, fact.FiscalPeriod, fact.Value))
+            );
+    }
+
+    private const string First2018 = "0001628280-18-006377";
+    private const string First2019 = "0001628280-19-006059";
+
+    // Foundation Building Materials' reports for 2017 to 2019, with the first quarters of two 10-Qs.
+    private static CompanyFactsResponse FoundationBuildingMaterials()
+    {
+        static CompanyFactValue Value(
+            string start,
+            string end,
+            decimal value,
+            string accession,
+            int year,
+            string period,
+            string filed
+        ) =>
+            new()
+            {
+                Start = start == null ? null : DateOnly.Parse(start),
+                End = DateOnly.Parse(end),
+                Val = value,
+                Accn = accession,
+                Fy = year,
+                Fp = period,
+                Form = period == "FY" ? "10-K" : "10-Q",
+                Filed = DateOnly.Parse(filed),
+            };
+        const string for2017 = "0001628280-18-002294";
+        const string for2018 = "0001628280-19-002020";
+        const string for2019 = "0001628280-20-002199";
+        var response = NetIncome([
+            Value("2016-01-01", "2016-12-31", -28_370_000m, for2017, 2017, "FY", "2018-02-27"),
+            Value("2017-01-01", "2017-12-31", 82_480_000m, for2017, 2017, "FY", "2018-02-27"),
+            Value("2017-01-01", "2017-12-31", 82_480_000m, for2018, 2018, "FY", "2019-02-27"),
+            Value("2018-01-01", "2018-12-31", -12_183_000m, for2018, 2018, "FY", "2019-02-27"),
+            Value("2018-01-01", "2018-12-31", -12_183_000m, for2019, 2019, "FY", "2020-02-25"),
+            Value("2019-01-01", "2019-12-31", 40_239_000m, for2019, 2019, "FY", "2020-02-25"),
+            Value("2017-01-01", "2017-03-31", 3_929_000m, First2018, 2018, "Q1", "2018-05-09"),
+            Value("2018-01-01", "2018-03-31", -1_053_000m, First2018, 2018, "Q1", "2018-05-09"),
+            Value("2018-01-01", "2018-03-31", -1_053_000m, First2019, 2019, "Q1", "2019-05-07"),
+            Value("2019-01-01", "2019-03-31", 3_482_000m, First2019, 2019, "Q1", "2019-05-07"),
+        ]);
+        response.Facts["us-gaap"]["StockholdersEquity"] = new CompanyFactConcept
+        {
+            Label = "Equity",
+            Units = new()
+            {
+                ["USD"] =
+                [
+                    Value(null, "2018-03-31", 376_809_000m, First2019, 2019, "Q1", "2019-05-07"),
+                ],
+            },
+        };
+        return response;
+    }
+
+    private static CompanyFactsResponse Recorded(Func<CompanyFactValue, bool> keep = null)
+    {
+        var response = JsonConvert.DeserializeObject<CompanyFactsResponse>(
+            System.IO.File.ReadAllText(
+                Path.Combine(AppContext.BaseDirectory, "Sec", "Fixtures", AmericanDg)
+            )
+        );
+        if (keep != null)
+            foreach (var concept in response.Facts.Values.SelectMany(concepts => concepts.Values))
+                concept.Units = concept.Units.ToDictionary(
+                    unit => unit.Key,
+                    unit => unit.Value.Where(keep).ToList()
+                );
+        return response;
+    }
+
+    private static (
+        string AccessionNumber,
+        DateOnly PeriodStart,
+        DateOnly PeriodEnd,
+        decimal Value,
+        int FiscalYear,
+        SecFiscalPeriod FiscalPeriod
+    ) Labelled(FinancialFact fact) =>
+        (
+            fact.AccessionNumber,
+            fact.PeriodStart,
+            fact.PeriodEnd,
+            fact.Value,
+            fact.FiscalYear,
+            fact.FiscalPeriod
+        );
+
+    // The filing as its XBRL envelope: its net income, and the same figures as operating income, which Company
+    // Facts does not state.
+    private async Task Capture(
+        EquityIssuer stock,
+        string accession,
+        DocumentType form,
+        List<CompanyFactValue> years
+    )
+    {
+        var envelope = new StringBuilder(
+            """
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:ix="http://www.xbrl.org/2013/inlineXBRL" xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:us-gaap="http://fasb.org/us-gaap/2024"><body>
+            <xbrli:unit id="usd"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+            """
+        );
+        foreach (var year in years)
+        {
+            var id = $"Y{year.End.Year}";
+            envelope.Append(
+                $"""
+                <xbrli:context id="{id}"><xbrli:entity><xbrli:identifier scheme="http://www.sec.gov/CIK">{Cik}</xbrli:identifier></xbrli:entity>
+                <xbrli:period><xbrli:startDate>{year.Start:yyyy-MM-dd}</xbrli:startDate><xbrli:endDate>{year.End:yyyy-MM-dd}</xbrli:endDate></xbrli:period></xbrli:context>
+                """
+            );
+            foreach (var tag in new[] { "NetIncomeLoss", "OperatingIncomeLoss" })
+                envelope.Append(
+                    $"""
+                    <ix:nonFraction name="us-gaap:{tag}" contextRef="{id}" unitRef="usd" decimals="0"{(
+                        year.Val < 0 ? " sign=\"-\"" : ""
+                    )}>{Math.Abs(year.Val):0}</ix:nonFraction>
+                    """
+                );
+        }
+        var text = envelope.Append("</body></html>").ToString();
+        var compressed = GzipCompressor.Compress(Encoding.UTF8.GetBytes(text));
+        await using var context = _fixture.CreateDbContext();
+        context.Add(
+            new Document
+            {
+                EquityIssuerId = stock.Id,
+                Content = Stored("primary-doc", "txt", [0x20]),
+                DocumentType = form,
+                ReportingDate = years[0].Filed,
+                ReportingForDate = years.Max(year => year.End),
+                AccessionNumber = accession,
+                XbrlStatus = XbrlCaptureStatus.Captured,
+                XbrlType = XbrlType.InlineIxbrl,
+                XbrlContent = Stored("xbrl-envelope", "gz", compressed),
+                XbrlUncompressedSize = text.Length,
+            }
+        );
+        await context.SaveChangesAsync();
+
+        static File Stored(string name, string extension, byte[] bytes) =>
+            new()
+            {
+                Name = name,
+                Extension = extension,
+                ContentType = "application/octet-stream",
+                Size = bytes.Length,
+                FileContent = new FileContent { Bytes = bytes },
+            };
+    }
+
+    private async Task Extract(string accession)
+    {
+        await using var context = _fixture.CreateDbContext();
+        var document = await context
+            .Set<Document>()
+            .Include(row => row.Issuer)
+            .Include(row => row.XbrlContent)
+                .ThenInclude(file => file.FileContent)
+            .SingleAsync(row => row.AccessionNumber == accession);
+        var files = Substitute.For<IFileManager>();
+        files.GetContent(Arg.Any<File>()).Returns(call => ((File)call[0]).FileContent.Bytes);
+        var scopeFactory = ScopeFactory();
+        await new XbrlFactExtractionService(
+            scopeFactory,
+            new InlineXbrlParser(),
+            new StandaloneXbrlParser(),
+            files,
+            Substitute.For<ILogger<XbrlFactExtractionService>>(),
+            CalendarReader(scopeFactory)
+        ).Extract(document, CancellationToken.None);
+    }
+
+    private static CompanyFactsResponse NetIncome(List<CompanyFactValue> values) =>
+        new()
+        {
+            Facts = new()
+            {
+                ["us-gaap"] = new()
+                {
+                    ["NetIncomeLoss"] = new CompanyFactConcept
+                    {
+                        Label = "Net income",
+                        Units = new() { ["USD"] = values },
+                    },
+                },
+            },
+        };
+
+    private async Task<EquityIssuer> Seed(int? month = null, int? day = null)
+    {
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "ADGE",
+            Name: "American DG Energy Inc",
+            Cik: Cik,
+            FiscalYearEndMonth: month,
+            FiscalYearEndDay: day
+        );
+        await using var seed = _fixture.CreateDbContext();
+        seed.Set<EquityIssuer>().Add(stock);
+        await seed.SaveChangesAsync(CancellationToken.None);
+        return stock;
+    }
+
+    private async Task Import(EquityIssuer stock, CompanyFactsResponse response)
+    {
+        var client = Substitute.For<ISecEdgarClient>();
+        client.GetCompanyFacts(Cik).Returns(response);
+        var scopeFactory = ScopeFactory();
+        await new FinancialFactsImportService(
+            scopeFactory,
+            client,
+            Substitute.For<ILogger<FinancialFactsImportService>>(),
+            Substitute.For<ErrorReporter>(
+                Substitute.For<IServiceScopeFactory>(),
+                Substitute.For<ILogger<ErrorReporter>>()
+            ),
+            calendarReader: CalendarReader(scopeFactory)
+        ).Import(stock, CancellationToken.None);
+    }
+
+    private static FiscalCalendarEvidenceReader CalendarReader(IServiceScopeFactory scopeFactory) =>
+        new(scopeFactory, Substitute.For<IFileManager>(), new InlineXbrlParser());
+
+    private async Task<EquityIssuer> StoredIssuer(EquityIssuer stock)
+    {
+        await using var context = _fixture.CreateDbContext();
+        return await context
+            .Set<EquityIssuer>()
+            .Include(issuer => issuer.Presentation.Listing.Security)
+            .AsNoTracking()
+            .SingleAsync(issuer => issuer.Id == stock.Id);
+    }
+
+    private async Task<List<FinancialFact>> Facts(EquityIssuer stock)
+    {
+        await using var context = _fixture.CreateDbContext();
+        return await context
+            .Set<FinancialFact>()
+            .AsNoTracking()
+            .Where(fact => fact.EquityIssuerId == stock.Id)
+            .ToListAsync();
+    }
+
+    private IServiceScopeFactory ScopeFactory()
+    {
+        var sharesProvider = Substitute.For<ISharesOutstandingProvider>();
+        sharesProvider
+            .GetCurrentSharesOutstanding(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<long?>(null));
+        var scopeFactory = Substitute.For<IServiceScopeFactory>();
+        scopeFactory
+            .CreateScope()
+            .Returns(_ =>
+            {
+                var context = _fixture.CreateDbContext();
+                _contexts.Add(context);
+                var provider = Substitute.For<IServiceProvider>();
+                provider.GetService(typeof(EquiblesFinancialDbContext)).Returns(context);
+                provider
+                    .GetService(typeof(FinancialConceptRepository))
+                    .Returns(new FinancialConceptRepository(context));
+                provider
+                    .GetService(typeof(FinancialFactsSyncStatusRepository))
+                    .Returns(new FinancialFactsSyncStatusRepository(context));
+                provider
+                    .GetService(typeof(EquityIssuerRepository))
+                    .Returns(new EquityIssuerRepository(context));
+                provider
+                    .GetService(typeof(EquityListingRepository))
+                    .Returns(new EquityListingRepository(context));
+                provider
+                    .GetService(typeof(DocumentRepository))
+                    .Returns(new DocumentRepository(context));
+                provider.GetService(typeof(ISharesOutstandingProvider)).Returns(sharesProvider);
+                var scope = Substitute.For<IServiceScope>();
+                scope.ServiceProvider.Returns(provider);
+                return scope;
+            });
+        return scopeFactory;
+    }
+}

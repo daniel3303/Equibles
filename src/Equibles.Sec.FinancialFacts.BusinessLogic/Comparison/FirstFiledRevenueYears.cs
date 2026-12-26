@@ -18,10 +18,12 @@ public static class FirstFiledRevenueYears
     /// the whole history and the statement reads each tag by itself off one fiscal stamp, with proven totals or
     /// without, so all of these are asked.
     /// </summary>
+    /// <param name="yearsFromReports">As <see cref="FlowFactRows.Pick"/> takes it.</param>
     public static async Task<List<(DateOnly PeriodEnd, string Currency)>> Load(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
         Guid issuerId,
+        bool yearsFromReports,
         CancellationToken cancellationToken = default
     )
     {
@@ -62,7 +64,8 @@ public static class FirstFiledRevenueYears
                 reading,
                 revenue,
                 new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
-                FirstFiledReleaseChecks.ToLookUp
+                FirstFiledReleaseChecks.ToLookUp,
+                yearsFromReports
             );
             Add(series);
             // The series also labels the quarter of a year whose later report states it under another tag.

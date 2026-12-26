@@ -4,19 +4,35 @@ using System.Text;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.FiscalPeriods;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 
-/// <summary>Uses a reported annual span or exact-period filing metadata before current metadata.</summary>
+/// <summary>
+/// Uses a reported annual span or exact-period filing metadata before current metadata. A company with
+/// no current metadata takes the calendars its annual reports agree on (<see cref="AnnualReportEvidence"/>),
+/// for its full years and balances alone: a shorter span keeps the label it has without them, since most
+/// of the quarters they would place have no report of their own to judge the figure against.
+/// </summary>
 public sealed class HistoricalFiscalCalendar(
     IReadOnlyCollection<(DateOnly Start, DateOnly End)> annualPeriods,
     IReadOnlyCollection<ParsedFiscalYearEnd> reportedYearEnds,
     int? currentMonth,
     int? currentDay,
-    bool requiresHistoricalEvidence = false
+    bool requiresHistoricalEvidence = false,
+    IReadOnlyList<FiscalCalendarEra> eras = null,
+    bool yearEndFromReports = false
 )
 {
     public bool RequiresHistoricalEvidence { get; } = requiresHistoricalEvidence;
+
+    /// <summary>Whether part of the history is placed by calendars read from the annual reports.</summary>
+    public bool HasEras => eras is { Count: > 0 };
+
+    private bool KeepsLabel(DateOnly start, DateOnly end) =>
+        (yearEndFromReports || HasEras)
+        && end.DayNumber - start.DayNumber
+            is not (0 or (>= FiscalPeriodSpanDays.MinAnnual and <= FiscalPeriodSpanDays.MaxAnnual));
 
     // After a calendar change, the newest annual span that already ends on the current calendar shows the change is
     // done, so a period starting after it follows that calendar. A fund that files only N-CSR, N-CSRS and prospectuses
@@ -40,7 +56,7 @@ public sealed class HistoricalFiscalCalendar(
             .Select(p => p.End)
             .Distinct()
             .ToArray();
-        if (annualEnds.Length > 0)
+        if (annualEnds.Length > 0 || KeepsLabel(start, end))
             return annualEnds.Length > 1;
         var calendars = reportedYearEnds
             .Where(p => Applies(p, start, end))
@@ -133,12 +149,39 @@ public sealed class HistoricalFiscalCalendar(
                                         )
                                     )
                             )
+                            .Concat(
+                                (eras ?? []).Select(era =>
+                                    FormattableString.Invariant(
+                                        $"E:{era.From:yyyy-MM-dd}:{era.To:yyyy-MM-dd}:{era.Month}:{era.Day}"
+                                    )
+                                )
+                            )
+                            // Shorter spans are labelled otherwise once a source states the same year end.
+                            .Concat(yearEndFromReports ? ["R"] : Array.Empty<string>())
                     )
                 )
             )
         );
 
-    public (int Year, SecFiscalPeriod Period)? Resolve(DateOnly start, DateOnly end)
+    public (int Year, SecFiscalPeriod Period)? Resolve(DateOnly start, DateOnly end) =>
+        Resolve(start, end, filingsOnly: KeepsLabel(start, end));
+
+    /// <summary>The place of the period a whole filing covers, a quarter included.</summary>
+    public (int Year, SecFiscalPeriod Period)? ResolveFiling(DateOnly start, DateOnly end) =>
+        Resolve(start, end, filingsOnly: false);
+
+    /// <summary>
+    /// The label the stored annual reports alone give a period, as before any year end is recorded or
+    /// read from them.
+    /// </summary>
+    public (int Year, SecFiscalPeriod Period)? ResolveFromFilings(DateOnly start, DateOnly end) =>
+        Resolve(start, end, filingsOnly: true);
+
+    private (int Year, SecFiscalPeriod Period)? Resolve(
+        DateOnly start,
+        DateOnly end,
+        bool filingsOnly
+    )
     {
         var annualEnds = annualPeriods
             .Where(period => start >= period.Start && end <= period.End)
@@ -156,6 +199,9 @@ public sealed class HistoricalFiscalCalendar(
                 classifyInterimInstants: true
             );
 
+        if (filingsOnly)
+            return null;
+
         var sourceCalendars = reportedYearEnds
             .Where(observation => Applies(observation, start, end))
             .Select(observation => (observation.Month, observation.Day))
@@ -172,7 +218,8 @@ public sealed class HistoricalFiscalCalendar(
         var (month, day) =
             sourceCalendars.Length == 1
                 ? ((int?)sourceCalendars[0].Month, (int?)sourceCalendars[0].Day)
-                : (currentMonth, currentDay);
+            : currentMonth == null && EraOf(start, end) is { } era ? (era.Month, era.Day)
+            : (currentMonth, currentDay);
         return ReportedFiscalPeriodResolver.Resolve(
             start,
             end,
@@ -180,6 +227,13 @@ public sealed class HistoricalFiscalCalendar(
             day,
             classifyInterimInstants: true
         );
+    }
+
+    // A period that crosses from one calendar into the next, or that two of them hold, has none.
+    private FiscalCalendarEra EraOf(DateOnly start, DateOnly end)
+    {
+        var holding = (eras ?? []).Where(era => start >= era.From && end <= era.To).ToArray();
+        return holding.Length == 1 ? holding[0] : null;
     }
 
     private static bool Applies(ParsedFiscalYearEnd observation, DateOnly start, DateOnly end) =>

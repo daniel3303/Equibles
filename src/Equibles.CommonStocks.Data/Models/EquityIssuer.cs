@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
 using Equibles.CommonStocks.Data.Models.Taxonomies;
 using Microsoft.EntityFrameworkCore;
 
@@ -60,12 +61,32 @@ public class EquityIssuer
     /// <summary>
     /// When an already recorded <see cref="FiscalYearEndMonth"/> last changed, and the month it
     /// replaced as lanes read it (an early-January year end was read as December, so storing it
-    /// as December is no change); both null while the first value stands. Lanes that stored
-    /// labels under the replaced month read them to redo those labels.
+    /// as December is no change); both null while the first value stands. A year end filled in from
+    /// the annual reports after statements were stored without one is stamped too, with no month
+    /// before it until a source states one: the same month then stands as the one before, and the
+    /// stamp stays. Lanes that stored labels under the replaced month read them to redo those labels.
     /// </summary>
     public DateTime? FiscalYearEndMonthChangedAt { get; set; }
 
     public int? FiscalYearEndMonthBeforeChange { get; set; }
+
+    /// <summary>
+    /// Whether the year end was filled in from the company's annual reports and no other source has
+    /// stated one since.
+    /// </summary>
+    [NotMapped]
+    public bool FiscalYearEndFromReports =>
+        FiscalYearEndMonthChangedAt != null && FiscalYearEndMonthBeforeChange == null;
+
+    /// <summary>
+    /// Whether the company's fiscal years are placed by its own annual reports, no source having
+    /// recorded a year end: one filled in from them, or calendars that changed over its history, which
+    /// leave the year end blank. Both are read only where the company names its years for the calendar
+    /// year they end in.
+    /// </summary>
+    [NotMapped]
+    public bool FiscalYearsFromReports =>
+        FiscalYearEndFromReports || FiscalYearEndMonth == null && FiscalYearLabelOffset == 0;
 
     /// <summary>
     /// How the company names its fiscal year against the calendar year that year ends in: 0 when

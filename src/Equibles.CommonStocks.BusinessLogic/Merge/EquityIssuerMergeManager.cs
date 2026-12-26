@@ -642,7 +642,8 @@ public class EquityIssuerMergeManager
     }
 
     // Figures that followed the merge were labelled against the retired issuer's fiscal year end, so that calendar
-    // follows them; the survivor's own came from a registration that supplied no figures.
+    // follows them, with where it came from: a year end read from the annual reports leaves quarters and held
+    // comparatives at their filings' labels. The survivor's own came from a registration that supplied no figures.
     private async Task AdoptFiscalCalendar(
         EquityIssuer survivor,
         EquityIssuer retired,
@@ -655,7 +656,9 @@ public class EquityIssuerMergeManager
             $"""
             UPDATE "EquityIssuer" SET
                 "FiscalYearEndMonth" = {retired.FiscalYearEndMonth},
-                "FiscalYearEndDay" = {retired.FiscalYearEndDay}
+                "FiscalYearEndDay" = {retired.FiscalYearEndDay},
+                "FiscalYearEndMonthChangedAt" = {retired.FiscalYearEndMonthChangedAt},
+                "FiscalYearEndMonthBeforeChange" = {retired.FiscalYearEndMonthBeforeChange}
             WHERE "Id" = {survivor.Id}
             """,
             token

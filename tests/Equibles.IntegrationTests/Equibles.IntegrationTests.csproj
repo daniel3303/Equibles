@@ -63,7 +63,7 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
-      Include="../Equibles.UnitTests/Sec/Fixtures/*-universe-pharmaceuticals-*.json;../Equibles.UnitTests/Sec/Fixtures/filing-xbrl-trx-gold-*.json;../Equibles.UnitTests/Sec/Fixtures/*-aios-tech-*.json;../Equibles.UnitTests/Sec/Fixtures/companyfacts-hill-rom-balance-sheet.json;../Equibles.UnitTests/Sec/Fixtures/companyfacts-solitron-balance-sheet.json;../Equibles.UnitTests/Sec/Fixtures/reported-income-statement-broadcom-*.json"
+      Include="../Equibles.UnitTests/Sec/Fixtures/*-universe-pharmaceuticals-*.json;../Equibles.UnitTests/Sec/Fixtures/filing-xbrl-trx-gold-*.json;../Equibles.UnitTests/Sec/Fixtures/*-aios-tech-*.json;../Equibles.UnitTests/Sec/Fixtures/companyfacts-hill-rom-balance-sheet.json;../Equibles.UnitTests/Sec/Fixtures/companyfacts-solitron-balance-sheet.json;../Equibles.UnitTests/Sec/Fixtures/companyfacts-american-dg-annual-reports.json;../Equibles.UnitTests/Sec/Fixtures/reported-income-statement-broadcom-*.json"
       Link="Sec/Fixtures/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />

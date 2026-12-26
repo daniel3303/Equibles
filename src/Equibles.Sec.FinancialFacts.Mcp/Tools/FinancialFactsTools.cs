@@ -440,7 +440,8 @@ public class FinancialFactsTools
                     asOriginallyReported,
                     formFilter,
                     derived,
-                    firstFiled
+                    firstFiled,
+                    stock.FiscalYearsFromReports
                 );
                 // A year a later annual report restates under another tag shows that report's figure
                 // (LaterReportRevenue), read after the quarters are worked out so they keep the year as
@@ -608,7 +609,8 @@ public class FinancialFactsTools
                             false,
                             null,
                             new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
-                            firstFiled
+                            firstFiled,
+                            stock.FiscalYearsFromReports
                         );
                         onRecord = [.. onRecord, .. HalfYearRows(onRecord, false, null)];
                     }
@@ -734,7 +736,12 @@ public class FinancialFactsTools
                 // operating income is named, and the statement shows the derived figure.
                 var tagWarning = GrossProfitMistag.IsGrossProfit(conceptRefs)
                     ? GrossProfitMistag.Warning(
-                        await MistaggedGrossProfitRows(issuerFacts, shown, asOriginallyReported),
+                        await MistaggedGrossProfitRows(
+                            issuerFacts,
+                            shown,
+                            asOriginallyReported,
+                            stock.FiscalYearsFromReports
+                        ),
                         stock.FiscalYearLabelOffset
                     )
                     : null;
@@ -785,7 +792,8 @@ public class FinancialFactsTools
         bool asOriginallyReported,
         DocumentType formFilter,
         HashSet<FinancialFact> derived,
-        FirstFiledReleaseChecks firstFiled
+        FirstFiledReleaseChecks firstFiled,
+        bool yearsFromReports
     )
     {
         if (FinancialConceptAliases.IsInstant(concept))
@@ -794,7 +802,13 @@ public class FinancialFactsTools
         {
             // The host's own worked-out quarters stand for the ones this tool would work
             // out, so a quarter the host holds back stays absent; a form filter drops them.
-            var picked = FlowFactRows.Pick(facts, conceptPriority, false, formFilter);
+            var picked = FlowFactRows.Pick(
+                facts,
+                conceptPriority,
+                false,
+                formFilter,
+                yearsFromReports
+            );
             derived.UnionWith(picked.Where(hostNetIncome.Derived.Contains));
             return picked;
         }
@@ -812,9 +826,16 @@ public class FinancialFactsTools
                 revenueTotals,
                 filedFacts,
                 derived,
-                firstFiled
+                firstFiled,
+                yearsFromReports
             );
-        return FlowFactRows.Pick(facts, conceptPriority, asOriginallyReported, formFilter);
+        return FlowFactRows.Pick(
+            facts,
+            conceptPriority,
+            asOriginallyReported,
+            formFilter,
+            yearsFromReports
+        );
     }
 
     // Why an alias answered no rows, read only then: the filters cut every row it holds, the
@@ -1866,7 +1887,8 @@ public class FinancialFactsTools
     private async Task<List<FinancialFact>> MistaggedGrossProfitRows(
         IQueryable<FinancialFact> issuerFacts,
         List<FinancialFact> shown,
-        bool asOriginallyReported
+        bool asOriginallyReported,
+        bool yearsFromReports
     )
     {
         var components = await ResolveGrossProfitComponents();
@@ -1881,7 +1903,8 @@ public class FinancialFactsTools
                     facts.Where(f => c.Ids.Contains(f.FinancialConceptId)).ToList(),
                     c.Priority,
                     asOriginallyReported,
-                    formFilter: null
+                    formFilter: null,
+                    yearsFromReports
                 )
             )
             .ToList();

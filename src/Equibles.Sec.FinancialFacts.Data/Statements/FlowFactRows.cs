@@ -15,15 +15,20 @@ public static class FlowFactRows
     /// first; the alias's full history is the transition-stub corroboration context. The picks are deduped by
     /// reporting span, since a bucket can hold only a comparative re-report.
     /// </summary>
+    /// <param name="yearsFromReports">
+    /// Whether the company's own annual reports place its fiscal years: a year known only from later reports
+    /// then takes no fourth quarter from another year's rows (<see cref="LateYearFourthQuarter"/>).
+    /// </param>
     public static List<FinancialFact> Pick(
         List<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
         bool asOriginallyReported,
-        DocumentType formFilter
+        DocumentType formFilter,
+        bool yearsFromReports
     ) =>
         FinancialFactSeriesShaper.DedupeByReportingSpan(
             ReportedQuarterPromotion
-                .WithPromotedFourthQuarters(facts)
+                .WithPromotedFourthQuarters(facts, yearsFromReports)
                 .Where(f => formFilter == null || StatementTableForms.Filed(f.Form) == formFilter)
                 .GroupBy(f => (f.FiscalYear, f.FiscalPeriod))
                 .Select(g =>
@@ -49,6 +54,7 @@ public static class FlowFactRows
     /// <param name="firstFiled">
     /// As <see cref="FourthQuarterProof.Read"/> takes it; given, a fourth quarter a release contradicts is left out too.
     /// </param>
+    /// <param name="yearsFromReports">As <see cref="Pick"/> takes it.</param>
     public static List<FinancialFact> PickWithDerivedQuarters(
         List<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
@@ -56,7 +62,8 @@ public static class FlowFactRows
         ComparableRevenueTotals revenueTotals,
         IReadOnlyCollection<FinancialFact> filedFacts,
         HashSet<FinancialFact> derived,
-        FirstFiledReleaseChecks firstFiled
+        FirstFiledReleaseChecks firstFiled,
+        bool yearsFromReports
     )
     {
         var filed = new HashSet<FinancialFact>(facts, ReferenceEqualityComparer.Instance);
@@ -68,7 +75,7 @@ public static class FlowFactRows
             )
             .ToList();
         derived.UnionWith(withQuarters.Where(f => !filed.Contains(f)));
-        var picked = Pick(withQuarters, conceptPriority, false, null);
+        var picked = Pick(withQuarters, conceptPriority, false, null, yearsFromReports);
         var shown = new HashSet<FinancialFact>(picked, ReferenceEqualityComparer.Instance);
         // The figures another one stands for still show that a year was restated, to the reading without the checks
         // as well: that one has to be the figure shown today.
@@ -89,6 +96,8 @@ public static class FlowFactRows
             ),
             removed: removed
         );
+        if (yearsFromReports)
+            withFourth.RemoveAll(LateYearFourthQuarter.Withheld(withFourth, withQuarters).Contains);
         derived.UnionWith(withFourth.Where(f => !shown.Contains(f)));
         return firstFiled == null
             ? withFourth

@@ -30,7 +30,10 @@ public class FiscalCalendarEvidenceReader(
     public async Task<HistoricalFiscalCalendar> Read(
         Guid issuerId,
         IReadOnlyCollection<(DateOnly Start, DateOnly End)> incomingAnnualPeriods,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        AnnualReportEvidence incomingAnnualReports = null,
+        // Whether the company names its years for the calendar year they end in; null reads the stored naming.
+        bool? namesYearsForTheirEnd = null
     )
     {
         using var scope = scopeFactory.CreateScope();
@@ -98,9 +101,12 @@ public class FiscalCalendarEvidenceReader(
             );
         // A fund's N-CSR span places the calendar only once the spans show a change, when it gives the year a fund's
         // later filings follow; otherwise it agrees with the stored year end, and leaving it out keeps the fingerprint.
-        var annualPeriods = calendarChanged
-            ? reportedAnnualPeriods
-            : reportedAnnualPeriods.Where(p => companyAnnualDates.Contains(p.End)).ToArray();
+        // Under a year end read from the annual reports it stays out as well, so a quarter keeps the label it had
+        // while the company had none.
+        var annualPeriods =
+            calendarChanged && !stock.FiscalYearEndFromReports
+                ? reportedAnnualPeriods
+                : reportedAnnualPeriods.Where(p => companyAnnualDates.Contains(p.End)).ToArray();
         if (calendarChanged)
         {
             // Retain metadata for gaps between ordinary annual spans, including transition
@@ -171,6 +177,13 @@ public class FiscalCalendarEvidenceReader(
                 }
             }
         }
+        var eras =
+            stock.FiscalYearEndMonth == null
+            && (namesYearsForTheirEnd ?? stock.FiscalYearLabelOffset == 0)
+                ? (await StoredAnnualReports(db, stock.Id, cancellationToken))
+                    .With(incomingAnnualReports ?? AnnualReportEvidence.None)
+                    .Eras()
+                : [];
         // HistoricalFiscalCalendar refuses missing or conflicting evidence per fact;
         // neither condition invalidates independent, source-backed annual spans.
         return new HistoricalFiscalCalendar(
@@ -178,8 +191,57 @@ public class FiscalCalendarEvidenceReader(
             observations,
             stock.FiscalYearEndMonth,
             stock.FiscalYearEndDay,
-            calendarChanged
+            calendarChanged,
+            eras,
+            stock.FiscalYearEndFromReports
         );
+    }
+
+    // What the annual reports already imported state, so a filing read on its own is placed on the
+    // calendar the whole history shows.
+    private static async Task<AnnualReportEvidence> StoredAnnualReports(
+        EquiblesFinancialDbContext db,
+        Guid issuerId,
+        CancellationToken cancellationToken
+    )
+    {
+        var compared = AnnualReportEvidence.ComparedTags;
+        var stored = await db.Set<FinancialFact>()
+            .AsNoTracking()
+            .Where(f =>
+                f.EquityIssuerId == issuerId
+                && f.DimensionsKey == ""
+                && f.Source == FinancialFactSource.CompanyFacts
+                && (
+                    f.Form == DocumentType.TenK
+                    || f.Form == DocumentType.TwentyF
+                    || f.Form == DocumentType.FortyF
+                    || f.Form == DocumentType.TenKa
+                    || f.Form == DocumentType.TwentyFa
+                    || f.Form == DocumentType.FortyFa
+                )
+                && (
+                    compared.Contains(f.FinancialConcept.Tag)
+                    || (
+                        f.PeriodEnd >= f.PeriodStart.AddDays(350)
+                        && f.PeriodEnd <= f.PeriodStart.AddDays(380)
+                    )
+                )
+            )
+            .Select(f => new AnnualReportFigure(
+                f.FinancialConcept.Tag,
+                f.Unit,
+                f.PeriodStart,
+                f.PeriodEnd,
+                f.Value,
+                f.AccessionNumber,
+                f.FiledDate,
+                f.Form == DocumentType.TenKa
+                    || f.Form == DocumentType.TwentyFa
+                    || f.Form == DocumentType.FortyFa
+            ))
+            .ToListAsync(cancellationToken);
+        return new AnnualReportEvidence(stored);
     }
 
     private static bool SameCik(string left, string right) =>
