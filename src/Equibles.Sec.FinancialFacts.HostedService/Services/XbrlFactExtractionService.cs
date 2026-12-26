@@ -126,14 +126,19 @@ public class XbrlFactExtractionService
     // Version 23: a European report's per-share figure filed in pence or cents under a unit of pounds or euros is stored
     // at a hundredth once two proofs agree. The replay is the European reports storing a hundred times what another one
     // of the issuer states (PerShareScaleReplay).
-    // Version 24: a filing several companies make together gives each its own figures (RegistrantOwnership): the
+    // Version 24: Polish EPS rows can prove cents. Only inline reports still holding an
+    // exact hundredfold discrepancy on the affected lines and units need another read.
+    // Version 25: a filing several companies make together gives each its own figures (RegistrantOwnership): the
     // filer keeps the untagged facts, a co-registrant only the ones under its own legal-entity member, and what an
     // earlier read or Company Facts stored of another company's goes. The replay is every periodic report another
     // issuer also stores (RegistrantReplayVersion).
-    public const int CurrentVersion = 24;
+    public const int CurrentVersion = 25;
+
+    /// <summary>Reports below this version still need the original replay, including JSON.</summary>
+    internal const int FirstMinorUnitReplayVersion = 23;
 
     /// <summary>The version the reports holding the larger of two such figures were last re-read at.</summary>
-    public const int MinorUnitReplayVersion = 23;
+    public const int MinorUnitReplayVersion = 24;
 
     /// <summary>
     /// The version every European inline report, and the JSON ones <see cref="PerShareScaleReplay"/> picks, were last
@@ -184,7 +189,7 @@ public class XbrlFactExtractionService
     public const int CoRegistrantReplayVersion = 15;
 
     /// <summary>The version the periodic reports several issuers store were last re-read at for whose figures they are.</summary>
-    public const int RegistrantReplayVersion = 24;
+    public const int RegistrantReplayVersion = 25;
 
     /// <summary>The version every xBRL-JSON document was last re-read at.</summary>
     public const int JsonReplayVersion = 13;
