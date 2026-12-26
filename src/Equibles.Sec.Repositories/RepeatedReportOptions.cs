@@ -4,11 +4,11 @@ namespace Equibles.Sec.Repositories;
 public class RepeatedReportOptions
 {
     /// <summary>
-    /// Runs the daily pass over the stored reports. It sends texts of an earlier converter to the
+    /// Compares stored texts daily and checks all marks. It sends texts of an earlier converter to the
     /// normalization backfill, so that backfill must be able to read every retained original first.
     /// </summary>
     public bool MarkStored { get; set; }
 
-    /// <summary>Lists and searches show each report once. Turn it on after the first pass has finished.</summary>
+    /// <summary>Lists and searches show each report once. Keeps the daily check of marks on even without text comparisons.</summary>
     public bool ListOnce { get; set; }
 }

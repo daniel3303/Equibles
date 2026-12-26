@@ -3,17 +3,22 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Media.Repositories;
+using Equibles.Messaging.Contracts.Sec;
 using Equibles.Sec.BusinessLogic.Embeddings;
 using Equibles.Sec.BusinessLogic.Search;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
+using Equibles.Sec.FinancialFacts.HostedService.Services;
+using Equibles.Sec.HostedService;
 using Equibles.Sec.HostedService.Models;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using Equibles.Sec.Repositories.Models;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using NSubstitute;
 using Xunit;
 
@@ -39,6 +44,90 @@ public class RepeatedReportTests : ParadeDbMcpTestBase
 
     public RepeatedReportTests(ParadeDbFixture fixture)
         : base(fixture) { }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Save_PendingComparison_PublishesOnlyTheCommittedMarkedCopy(bool rollback)
+    {
+        await SeedCompany();
+        var standing = await Save(Text, First);
+        var bus = Substitute.For<IBus>();
+        var reader = Substitute.For<IFileManager>();
+        Guid? inserted = null;
+        Guid? published = null;
+        async Task<Stream> InspectInsert(Equibles.Media.Data.Models.File file)
+        {
+            // The writer is between its insert and the duplicate decision. A separate
+            // connection must not be able to pick the new document up for chunking.
+            inserted = await DbContext
+                .Set<Document>()
+                .Where(d => d.Id != standing)
+                .Select(d => d.Id)
+                .SingleAsync();
+            (await DbContext.Set<RepeatedReport>().AnyAsync()).Should().BeFalse();
+            await using var observer = Fixture.CreateDbContext();
+            (await observer.Set<Document>().Select(d => d.Id).SingleAsync()).Should().Be(standing);
+            if (rollback)
+                throw new InvalidOperationException("Abort comparison");
+            return await Files().OpenRead(file);
+        }
+
+        async Task InspectPublication(DocumentSaved message)
+        {
+            await using var observer = Fixture.CreateDbContext();
+            (
+                await observer
+                    .Set<Document>()
+                    .AnyAsync(d =>
+                        d.Id == message.DocumentId
+                        && observer
+                            .Set<RepeatedReport>()
+                            .Any(m => m.DocumentId == d.Id && m.StandingDocumentId == standing)
+                    )
+            )
+                .Should()
+                .BeTrue();
+            published = message.DocumentId;
+        }
+
+        reader
+            .OpenRead(Arg.Any<Equibles.Media.Data.Models.File>())
+            .Returns(call => InspectInsert(call.Arg<Equibles.Media.Data.Models.File>()));
+        bus.Publish(Arg.Any<DocumentSaved>(), Arg.Any<CancellationToken>())
+            .Returns(call => InspectPublication(call.Arg<DocumentSaved>()));
+        var save = () =>
+            Persistence(bus, reader)
+                .Save(
+                    _company,
+                    Encoding.UTF8.GetBytes(Text),
+                    "report.txt",
+                    DocumentType.EsefAnnualReport,
+                    Later,
+                    Period,
+                    "https://example.test/report",
+                    Guid.NewGuid().ToString("N")
+                );
+
+        if (rollback)
+        {
+            await save.Should()
+                .ThrowAsync<InvalidOperationException>()
+                .WithMessage("Abort comparison");
+            await bus.DidNotReceive()
+                .Publish(Arg.Any<DocumentSaved>(), Arg.Any<CancellationToken>());
+            await using var observer = Fixture.CreateDbContext();
+            (await observer.Set<Document>().Select(d => d.Id).SingleAsync()).Should().Be(standing);
+            (await Marks()).Should().BeEmpty();
+        }
+        else
+        {
+            await save();
+            published.Should().Be(inserted);
+            (await Marks()).Should().BeEquivalentTo([(inserted.Value, standing)]);
+        }
+        inserted.Should().NotBeNull();
+    }
 
     [Fact]
     public async Task Save_EarlierCopyArrivesLater_StandsForTheReport()
@@ -190,6 +279,415 @@ public class RepeatedReportTests : ParadeDbMcpTestBase
             .BeEquivalentTo([older]);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Pass_MarkedCopyLosesPeriodOrLeavesForm_ListsBothDocuments(bool losesPeriod)
+    {
+        await SeedCompany();
+        var standing = await Save(Text, First);
+        var copy = await Save(Text, Later);
+        (await Marks()).Should().BeEquivalentTo([(copy, standing)]);
+
+        if (losesPeriod)
+            await SetDocument(
+                copy,
+                set => set.SetProperty(d => d.ReportingForDate, DateOnly.MinValue)
+            );
+        else
+            await SetDocument(
+                copy,
+                set => set.SetProperty(d => d.DocumentType, DocumentType.FormD)
+            );
+
+        await Pass();
+
+        (await Listed()).Should().BeEquivalentTo([copy, standing]);
+    }
+
+    [Fact]
+    public async Task Pass_ListOnceAlone_ClearsInvalidLinksWithoutComparingOrRebuilding()
+    {
+        await SeedCompany();
+        var standing = await Save(Text, First);
+        var copy = await Save(Text, Later);
+        var chain = await Save(Text, Later.AddDays(1));
+        var self = await Save(Corrected, Later);
+        var wrongPeriod = await Save(Text, Later, Period.AddYears(-1));
+        var wrongForm = await Save(Text, Later, form: DocumentType.EsefReport);
+        var wrongIssuer = await Save(Text, Later.AddDays(2));
+        var other = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "AAA",
+            Name: "Other issuer"
+        );
+        DbContext.Add(other);
+        DbContext.AddRange(
+            new RepeatedReport { DocumentId = self, StandingDocumentId = self },
+            new RepeatedReport { DocumentId = wrongPeriod, StandingDocumentId = standing },
+            new RepeatedReport { DocumentId = wrongForm, StandingDocumentId = standing }
+        );
+        await DbContext.SaveChangesAsync();
+        await SetDocument(wrongIssuer, set => set.SetProperty(d => d.EquityIssuerId, other.Id));
+        await DbContext
+            .Set<RepeatedReport>()
+            .Where(m => m.DocumentId == chain)
+            .ExecuteUpdateAsync(set => set.SetProperty(m => m.StandingDocumentId, copy));
+        var files = Substitute.For<IFileManager>();
+
+        await Pass(markStored: false, listOnce: false, files);
+        (await Marks()).Should().HaveCount(6);
+        for (var pass = 0; pass < 2; pass++)
+        {
+            await Pass(markStored: false, listOnce: true, files);
+            (await Marks()).Should().BeEquivalentTo([(copy, standing)]);
+        }
+        await files.DidNotReceive().OpenRead(Arg.Any<Equibles.Media.Data.Models.File>());
+    }
+
+    [Fact]
+    public async Task Pass_InvalidMarksAcrossPages_DoesNotSkipAfterDeletion()
+    {
+        await SeedCompany();
+        var standing = await Save(Text, First);
+        var content = await DbContext.Set<Document>().Select(d => d.ContentId).SingleAsync();
+        var copies = Enumerable
+            .Range(0, 300)
+            .Select(_ => new Document
+            {
+                EquityIssuerId = _company.Id,
+                DocumentType = DocumentType.EsefAnnualReport,
+                ReportingForDate = Period,
+                ReportingDate = Later,
+                ContentId = content,
+            })
+            .ToArray();
+        DbContext.AddRange(copies);
+        DbContext.AddRange(
+            copies.Select(copy => new RepeatedReport
+            {
+                DocumentId = copy.Id,
+                StandingDocumentId = standing,
+            })
+        );
+        await DbContext.SaveChangesAsync();
+        var ordered = copies.OrderBy(copy => copy.Id).ToArray();
+        foreach (var copy in new[] { ordered[0], ordered[^1] })
+            await SetDocument(
+                copy.Id,
+                set => set.SetProperty(d => d.ReportingForDate, DateOnly.MinValue)
+            );
+
+        await Pass(markStored: false, listOnce: true);
+
+        (await Listed()).Should().BeEquivalentTo([standing, ordered[0].Id, ordered[^1].Id]);
+    }
+
+    [Fact]
+    public async Task Pass_StandingCopyLeavesForm_ComparesTheSurvivorsDirectly()
+    {
+        await SeedCompany();
+        var first = await Save(Text, First);
+        var second = await Save(Text, Later);
+        var third = await Save(Text, Later.AddDays(1));
+        await Replace(third, Corrected);
+        (await Marks()).Should().BeEquivalentTo([(second, first), (third, first)]);
+        await SetDocument(first, set => set.SetProperty(d => d.DocumentType, DocumentType.Other));
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            await Pass();
+            (await Listed()).Should().BeEquivalentTo([first, second, third]);
+        }
+
+        await Replace(third, Text);
+        (await Marks()).Should().BeEquivalentTo([(third, second)]);
+        var correction = await Save(Corrected, Later);
+        (await Listed()).Should().BeEquivalentTo([first, second, correction]);
+    }
+
+    [Fact]
+    public async Task Save_OnlyMatchesARewrittenCopy_CannotHideANewReportBehindItsStandingCopy()
+    {
+        await SeedCompany();
+        var first = await Save(Text, First);
+        var second = await Save(Text, Later);
+        await Replace(second, Corrected);
+        var third = await Save(Corrected, Later.AddDays(1));
+
+        await Pass();
+
+        (await Marks()).Should().BeEquivalentTo([(second, first)]);
+        (await Listed()).Should().BeEquivalentTo([first, third]);
+    }
+
+    [Theory]
+    [InlineData("issuer")]
+    [InlineData("form")]
+    [InlineData("period")]
+    public async Task ReplaceContent_IdentityMovesWhileWaiting_RollsBackTheStaleReplacement(
+        string change
+    )
+    {
+        await SeedCompany();
+        var id = await Save(Text, First);
+        var stale = await new DocumentRepository(DbContext).GetWithContent(id);
+        await using var mover = Fixture.CreateDbContext();
+        await using var transaction = await mover.Database.BeginTransactionAsync();
+        var issuerId = _company.Id;
+        if (change == "issuer")
+        {
+            var other = Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "AAA",
+                Name: "Other issuer"
+            );
+            mover.Add(other);
+            await mover.SaveChangesAsync();
+            issuerId = other.Id;
+        }
+        var period = change == "period" ? Period.AddYears(-1) : Period;
+        var form = change == "form" ? DocumentType.EsefReport : DocumentType.EsefAnnualReport;
+        await mover
+            .Set<Document>()
+            .Where(d => d.Id == id)
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(d => d.EquityIssuerId, issuerId)
+                    .SetProperty(d => d.DocumentType, form)
+                    .SetProperty(d => d.ReportingForDate, period)
+                    .SetProperty(d => d.ChunkAttempts, 2)
+            );
+
+        var replace = Persistence().ReplaceContent(stale, Encoding.UTF8.GetBytes(Corrected));
+        await WaitForBlockedWriter(replace, mover);
+        await transaction.CommitAsync();
+
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => replace);
+        await using var verify = Fixture.CreateDbContext();
+        var current = await verify.Set<Document>().SingleAsync();
+        current.EquityIssuerId.Should().Be(issuerId);
+        current.DocumentType.Should().Be(form);
+        current.ReportingForDate.Should().Be(period);
+        current.ContentId.Should().Be(stale.ContentId);
+        current.ChunkAttempts.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Apply_BatchMoves_ReconcilesBothPeriodsInsideTheGuardedTransaction()
+    {
+        await SeedCompany();
+        var first = await Save(Text, First);
+        var second = await Save(Text, Later);
+        var third = await Save(Text, Later.AddDays(1));
+        await Replace(third, Corrected);
+        var joined = await Save(Text, Later, Period.AddYears(-1));
+        var leaving = await Save(Text, Later.AddDays(2), Period.AddYears(-1));
+        var source = new ReportKey(_company.Id, DocumentType.EsefAnnualReport, Period);
+        var to = source with { ReportingForDate = Period.AddYears(-1) };
+        var withoutPeriod = source with { ReportingForDate = DateOnly.MinValue };
+        var reader = Substitute.For<IFileManager>();
+        reader
+            .OpenRead(Arg.Any<Equibles.Media.Data.Models.File>())
+            .Returns(call =>
+            {
+                DbContext.Database.CurrentTransaction.Should().BeNull();
+                return Files().OpenRead(call.Arg<Equibles.Media.Data.Models.File>());
+            });
+        var prepared = await Marker(reader)
+            .PrepareMoves(
+                [new ReportMove(leaving, to, withoutPeriod), new ReportMove(first, source, to)],
+                CancellationToken.None
+            );
+
+        await using var services = new ServiceCollection()
+            .AddScoped(_ => Fixture.CreateDbContext())
+            .BuildServiceProvider();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var gate = new BalanceSheetRefusalGate(
+            services.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<BalanceSheetRefusalGate>()
+        );
+        await using var lease = await gate.Hold(_company.Id, timeout.Token);
+        await using var transaction = await DbContext.Database.BeginTransactionAsync(timeout.Token);
+        await prepared.Apply(
+            async token =>
+            {
+                await SetDocument(
+                    first,
+                    set => set.SetProperty(d => d.ReportingForDate, to.ReportingForDate)
+                );
+                await SetDocument(
+                    leaving,
+                    set => set.SetProperty(d => d.ReportingForDate, DateOnly.MinValue)
+                );
+            },
+            timeout.Token
+        );
+
+        (await Marks())
+            .Should()
+            .BeEquivalentTo([(second, first), (third, first), (leaving, joined)]);
+        (await Listed()).Should().BeEquivalentTo([first, second, third, leaving]);
+        await transaction.CommitAsync(timeout.Token);
+        (await Marks()).Should().BeEquivalentTo([(joined, first)]);
+        await Pass();
+        (await Marks()).Should().BeEquivalentTo([(joined, first)]);
+    }
+
+    [Theory]
+    [InlineData("member")]
+    [InlineData("content")]
+    [InlineData("version")]
+    [InlineData("mark")]
+    public async Task Apply_ChangedInputs_RefusesBeforeWriting(string change)
+    {
+        await SeedCompany();
+        var first = await Save(Text, First);
+        var copy = await Save(Text, Later);
+        var source = new ReportKey(_company.Id, DocumentType.EsefAnnualReport, Period);
+        var to = source with { DocumentType = DocumentType.EsefReport };
+        var prepared = await Marker()
+            .PrepareMoves([new ReportMove(first, source, to)], CancellationToken.None);
+        switch (change)
+        {
+            case "member":
+                await Save(Text, Later, form: to.DocumentType);
+                break;
+            case "content":
+                await Replace(copy, Corrected);
+                break;
+            case "version":
+                await SetDocument(copy, set => set.SetProperty(d => d.NormalizedContentVersion, 0));
+                break;
+            case "mark":
+                await DbContext
+                    .Set<RepeatedReport>()
+                    .ExecuteUpdateAsync(set =>
+                        set.SetProperty(m => m.ContentVersion, m => m.ContentVersion + 1)
+                    );
+                break;
+        }
+
+        await using var transaction = await DbContext.Database.BeginTransactionAsync();
+        var apply = () =>
+            prepared.Apply(
+                _ => throw new InvalidOperationException("Stale write"),
+                CancellationToken.None
+            );
+        await apply.Should().ThrowAsync<DbUpdateConcurrencyException>();
+        await transaction.RollbackAsync();
+        (await Marks()).Should().BeEquivalentTo([(copy, first)]);
+    }
+
+    [Fact]
+    public async Task Apply_UnexpectedMetadata_RollsBackTheWriteAndKeepsTheLink()
+    {
+        await SeedCompany();
+        var first = await Save(Text, First);
+        var copy = await Save(Text, Later);
+        var source = new ReportKey(_company.Id, DocumentType.EsefAnnualReport, Period);
+        var to = source with { DocumentType = DocumentType.EsefReport };
+        var prepared = await Marker()
+            .PrepareMoves([new ReportMove(first, source, to)], CancellationToken.None);
+        await using var transaction = await DbContext.Database.BeginTransactionAsync();
+
+        var apply = () =>
+            prepared.Apply(
+                _ =>
+                    SetDocument(
+                        first,
+                        set => set.SetProperty(d => d.ReportingForDate, DateOnly.MinValue)
+                    ),
+                CancellationToken.None
+            );
+
+        await apply.Should().ThrowAsync<DbUpdateConcurrencyException>();
+        await transaction.RollbackAsync();
+        (await DbContext.Set<Document>().Select(d => d.ReportingForDate).Distinct().SingleAsync())
+            .Should()
+            .Be(Period);
+        (await Marks()).Should().BeEquivalentTo([(copy, first)]);
+    }
+
+    [Fact]
+    public async Task Pass_DuringMove_WaitsAndKeepsTheNewlyProvenLink()
+    {
+        await SeedCompany();
+        var standing = await Save(Text, First);
+        var copy = await Save(Text, Later);
+        await SetDocument(copy, set => set.SetProperty(d => d.ReportingForDate, DateOnly.MinValue));
+        var to = new ReportKey(_company.Id, DocumentType.EsefAnnualReport, Period);
+        var source = to with { ReportingForDate = DateOnly.MinValue };
+        var prepared = await Marker()
+            .PrepareMoves([new ReportMove(copy, source, to)], CancellationToken.None);
+        await using var transaction = await DbContext.Database.BeginTransactionAsync();
+        await prepared.Apply(
+            _ => SetDocument(copy, set => set.SetProperty(d => d.ReportingForDate, Period)),
+            CancellationToken.None
+        );
+
+        var cleanup = Pass(markStored: false, listOnce: true);
+        await WaitForBlockedWriter(cleanup);
+        await transaction.CommitAsync();
+        await cleanup.WaitAsync(TimeSpan.FromSeconds(30));
+
+        (await Marks()).Should().BeEquivalentTo([(copy, standing)]);
+    }
+
+    [Fact]
+    public async Task Pass_MarkReplacedWhileWaiting_DoesNotDeleteANewerVersion()
+    {
+        await SeedCompany();
+        var first = await Save(Text, First);
+        var copy = await Save(Text, Later);
+        await SetDocument(
+            first,
+            set => set.SetProperty(d => d.ReportingForDate, DateOnly.MinValue)
+        );
+        await using var transaction = await DbContext.Database.BeginTransactionAsync();
+        await DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""SELECT "Id" FROM "Document" WHERE "Id" = {first} FOR UPDATE"""
+        );
+        var cleanup = Pass(markStored: false, listOnce: true);
+        await WaitForBlockedWriter(cleanup);
+        await DbContext
+            .Set<RepeatedReport>()
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(m => m.ContentVersion, m => m.ContentVersion + 1)
+            );
+        await transaction.CommitAsync();
+        await cleanup.WaitAsync(TimeSpan.FromSeconds(30));
+
+        (await Marks()).Should().BeEquivalentTo([(copy, first)]);
+        await Pass(markStored: false, listOnce: true);
+        (await Listed()).Should().BeEquivalentTo([first, copy]);
+    }
+
+    private async Task WaitForBlockedWriter(
+        Task writer,
+        Equibles.Data.EquiblesFinancialDbContext blocker = null
+    )
+    {
+        var pid = ((NpgsqlConnection)(blocker ?? DbContext).Database.GetDbConnection()).ProcessID;
+        await using var observer = Fixture.CreateDbContext();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        while (
+            !await observer
+                .Database.SqlQuery<bool>(
+                    $"""SELECT EXISTS (SELECT FROM pg_stat_activity WHERE {pid} = ANY(pg_blocking_pids(pid))) AS "Value" """
+                )
+                .SingleAsync(timeout.Token)
+        )
+        {
+            writer.IsCompleted.Should().BeFalse("the other transaction still holds the lock");
+            await Task.Delay(20, timeout.Token);
+        }
+    }
+
+    private Task<List<Guid>> Listed() =>
+        new DocumentRepository(DbContext)
+            .EachReportOnce(DbContext.Set<Document>())
+            .Select(d => d.Id)
+            .ToListAsync();
+
     // A later repair can move the standing copy to its proven period or form. The copy it leaves behind is a
     // report of its own again, and the one it joins is a repeat of it.
     [Theory]
@@ -220,14 +718,7 @@ public class RepeatedReportTests : ParadeDbMcpTestBase
             await Pass();
 
             (await Marks()).Should().BeEquivalentTo([(joined, moved), (untouchedCopy, untouched)]);
-            (
-                await new DocumentRepository(DbContext)
-                    .EachReportOnce(DbContext.Set<Document>())
-                    .Select(d => d.Id)
-                    .ToListAsync()
-            )
-                .Should()
-                .BeEquivalentTo([moved, survivor, untouched]);
+            (await Listed()).Should().BeEquivalentTo([moved, survivor, untouched]);
         }
     }
 
@@ -313,24 +804,49 @@ public class RepeatedReportTests : ParadeDbMcpTestBase
 
     private async Task<RepeatedReportResult> Mark()
     {
+        await using var transaction = await DbContext.Database.BeginTransactionAsync();
         var result = await Marker()
             .Mark(
                 ReportKey.Of(_company.Id, DocumentType.EsefAnnualReport, Period),
                 rebuildOlderTexts: true,
                 CancellationToken.None
             );
+        await transaction.CommitAsync();
         DbContext.ChangeTracker.Clear();
         return result;
     }
 
-    private async Task Pass()
+    private async Task Pass(
+        bool markStored = true,
+        bool listOnce = false,
+        IFileManager files = null
+    )
     {
-        var reports = await new RepeatedReportRepository(DbContext)
-            .GetReportsWithCopies()
-            .ToListAsync();
-        foreach (var report in reports)
-            await Marker().Mark(report, rebuildOlderTexts: true, CancellationToken.None);
-        DbContext.ChangeTracker.Clear();
+        await using var services = new ServiceCollection()
+            .AddScoped(_ => Fixture.CreateDbContext())
+            .AddScoped<RepeatedReportRepository>()
+            .AddScoped<FileRepository>()
+            .AddScoped(services =>
+                files
+                ?? FileManagerTestFactory.Create(services.GetRequiredService<FileRepository>())
+            )
+            .AddSingleton(NullLogger<RepeatedReportMarker>())
+            .AddScoped<RepeatedReportMarker>()
+            .BuildServiceProvider();
+        var options = Substitute.For<IOptionsMonitor<RepeatedReportOptions>>();
+        options.CurrentValue.Returns(
+            new RepeatedReportOptions { MarkStored = markStored, ListOnce = listOnce }
+        );
+        using var worker = new Worker(services.GetRequiredService<IServiceScopeFactory>(), options);
+        await worker.Cycle();
+    }
+
+    private sealed class Worker(
+        IServiceScopeFactory scopes,
+        IOptionsMonitor<RepeatedReportOptions> options
+    ) : RepeatedReportWorker(NullLogger<RepeatedReportWorker>(), scopes, null, options)
+    {
+        public Task Cycle() => DoWork(CancellationToken.None);
     }
 
     private async Task<Guid> Save(
@@ -374,15 +890,15 @@ public class RepeatedReportTests : ParadeDbMcpTestBase
 
     private IFileManager Files() => FileManagerTestFactory.Create(new FileRepository(DbContext));
 
-    private RepeatedReportMarker Marker() =>
+    private RepeatedReportMarker Marker(IFileManager files = null) =>
         new(
             new RepeatedReportRepository(DbContext),
             new FileRepository(DbContext),
-            Files(),
+            files ?? Files(),
             NullLogger<RepeatedReportMarker>()
         );
 
-    private DocumentPersistenceService Persistence() =>
+    private DocumentPersistenceService Persistence(IBus bus = null, IFileManager reader = null) =>
         new(
             new DocumentRepository(DbContext),
             new ChunkRepository(DbContext),
@@ -392,8 +908,8 @@ public class RepeatedReportTests : ParadeDbMcpTestBase
                 new FileRepository(DbContext),
                 Substitute.For<IBufferedFileWriter>()
             ),
-            Substitute.For<IBus>(),
-            Marker()
+            bus ?? Substitute.For<IBus>(),
+            Marker(reader)
         );
 
     private async Task SeedCompany()

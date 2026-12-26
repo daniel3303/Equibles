@@ -1,9 +1,11 @@
 namespace Equibles.Sec.Repositories.Models;
 
 /// <summary>One stored copy of a report, with what decides whether and how it is compared.</summary>
-public class ReportCopy
+public record ReportCopy
 {
     public Guid DocumentId { get; set; }
+
+    public ReportKey Key { get; init; }
 
     public Guid ContentId { get; set; }
 

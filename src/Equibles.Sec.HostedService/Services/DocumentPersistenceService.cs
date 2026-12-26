@@ -182,7 +182,9 @@ public class DocumentPersistenceService : IDocumentPersistenceService
                 return false;
         }
 
-        var report = ReportKey.Of(company.Id, documentType, reportingForDate);
+        var report = documentType.IsEsef()
+            ? new ReportKey(company.Id, documentType, reportingForDate)
+            : null;
         if (report != null && _repeatedReports != null)
             await _repeatedReports.Lock(report, cancellationToken);
 
@@ -320,11 +322,14 @@ public class DocumentPersistenceService : IDocumentPersistenceService
             cancellationToken
         );
 
-        var report = ReportKey.Of(
-            document.EquityIssuerId,
-            document.DocumentType,
-            document.ReportingForDate
-        );
+        var report =
+            document.DocumentType?.IsEsef() == true
+                ? new ReportKey(
+                    document.EquityIssuerId,
+                    document.DocumentType,
+                    document.ReportingForDate
+                )
+                : null;
         if (report != null && _repeatedReports != null)
             await _repeatedReports.Lock(report, cancellationToken);
 
@@ -335,11 +340,31 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         var current = await _documentRepository
             .GetAll()
             .Where(d => d.Id == document.Id)
-            .Select(d => new { d.ContentId, d.AsFiledHtmlContentId })
+            .Select(d => new
+            {
+                d.ContentId,
+                d.AsFiledHtmlContentId,
+                d.EquityIssuerId,
+                d.DocumentType,
+                d.ReportingForDate,
+            })
             .SingleOrDefaultAsync(cancellationToken);
         if (current?.ContentId != replacedContentId)
             throw new DbUpdateConcurrencyException(
                 $"The text of document {document.Id} was replaced since it was loaded."
+            );
+        // The text may be unchanged even though the row now belongs to a different report.
+        // Taking that group's lock after the document lock would invert the writers' order.
+        if (
+            (document.DocumentType?.IsEsef() == true || current.DocumentType?.IsEsef() == true)
+            && (
+                current.EquityIssuerId != document.EquityIssuerId
+                || current.DocumentType != document.DocumentType
+                || current.ReportingForDate != document.ReportingForDate
+            )
+        )
+            throw new DbUpdateConcurrencyException(
+                $"Document {document.Id} changed reports since it was loaded."
             );
         if (madeFromAsFiledHtmlId is { } page && current.AsFiledHtmlContentId != page)
             throw new DbUpdateConcurrencyException(
@@ -370,7 +395,7 @@ public class DocumentPersistenceService : IDocumentPersistenceService
 
     // Before the commit: neither a list nor a consumer of the save may see a further copy unmarked.
     private Task MarkRepeated(ReportKey report, CancellationToken cancellationToken) =>
-        report == null || _repeatedReports == null
+        report?.Eligible != true || _repeatedReports == null
             ? Task.CompletedTask
             : _repeatedReports.Mark(report, rebuildOlderTexts: false, cancellationToken);
 

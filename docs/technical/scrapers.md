@@ -28,8 +28,26 @@
 - Historical ingestion is recurring reconciliation: subsequent cycles discover missing periods, and a fully captured issuer makes no report requests.
 - Copies of one report are one row in lists and searches: `RepeatedReportMarker` compares the uncompressed texts of a company's reports of one form and period, inside the transaction that stores or replaces a text, and `RepeatedReport` names the copy that stands for the others (its original can be shown, then the earliest filing date, then the smallest id).
 - `File.ContentHash` cannot decide it, because it covers the compressed bytes. Only the text does: a corrected figure can keep the line count and the length.
-- A mark outlives a rewrite of one copy; it goes only when one newer converter version wrote both texts and they differ. `RepeatedReports:MarkStored` runs the daily pass over stored reports, including a single copy that is still marked after its standing copy moved to another period or form, and `RepeatedReports:ListOnce` turns the readers on once a pass has finished.
+- A valid mark survives a rewrite of one copy. Only a common newer converter version can disprove the pair by producing different texts. A new link always needs a direct match to its standing copy. If the standing copy leaves, different surviving texts appear separately.
+- Both controls default to off. Enable `RepeatedReports:MarkStored` after the normalization backfill can read the retained originals. It compares historical texts daily and queues older versions for rebuilding. Let a pass finish before enabling `RepeatedReports:ListOnce` for lists and searches.
+- Either control enables the daily check of every mark, including copies that lost their period or left the European forms. It rechecks each suspect link in a short transaction without opening any text. Both ends must exist, be distinct and share an issuer, one form (`EsefAnnualReport` or `EsefReport`) and a stated period. A marked document cannot stand for another. Removing an invalid mark preserves both documents and their files. With only `ListOnce` enabled this check continues without historical text comparisons or rebuild requests. With both controls off there is no daily scan.
 - Capturing an XBRL envelope queues existing financial-fact extraction; capture counts alone do not prove published financial coverage.
+
+### Changing a European report's form or period
+
+Prepare the entire batch in a fresh scope before taking any lease. Give each `ReportMove` its document ID and two explicit `ReportKey` values, including the actual form and date for an ineligible end. Use the constructor for these identities because `ReportKey.Of` returns null for an ineligible document. Preparation reads the stored comparisons outside the transaction.
+
+```csharp
+var prepared = await marker.PrepareMoves(moves, token);
+await using var lease = await gate.Hold(issuerId, token);
+await using var transaction = await repository.CreateTransaction(IsolationLevel.ReadCommitted, token);
+await prepared.Apply(WriteGuardedMetadata, token);
+await transaction.CommitAsync(token);
+```
+
+Where financial statements are affected, hold the external `BalanceSheetRefusalGate` lease through commit. For several issuers acquire their leases in issuer order. Use the same scoped financial context for the marker, transaction and callback. Call `Apply` before taking any document locks. It acquires independent transaction locks by sorted issuer, then by issuer and stated period across both forms, then locks all affected documents by ID. Saves, replacements and the daily pass follow the same order.
+
+The callback receives a cancellation token. Recheck the evidence authorizing the change and persist exactly the prepared metadata changes in this transaction. Keep file reads and parsing outside it. `Apply` checks the members, content IDs, converter versions and links, then reconciles both old and new eligible groups before returning. Publish only after commit. Roll back on any failure. On `DbUpdateConcurrencyException`, discard the scope and evaluate the batch again from fresh inputs.
 
 How the `*.HostedService` workers ingest data, how the `Equibles.Integrations.*` HTTP clients talk to upstream APIs, and how the deduplication ledgers keep re-runs idempotent.
 

@@ -37,6 +37,43 @@ public class RepeatedReportMarker
     public Task Lock(ReportKey report, CancellationToken cancellationToken) =>
         _repeatedReports.Lock(report, cancellationToken);
 
+    internal async Task<bool> ClearInvalid(
+        ReportLink candidate,
+        CancellationToken cancellationToken
+    )
+    {
+        await _repeatedReports.Lock(
+            [candidate.Copy, candidate.Standing],
+            [candidate.DocumentId, candidate.StandingDocumentId],
+            cancellationToken
+        );
+        var current = await _repeatedReports
+            .GetLinks(
+                _repeatedReports.GetAll().Where(mark => mark.DocumentId == candidate.DocumentId)
+            )
+            .SingleOrDefaultAsync(cancellationToken);
+
+        // A move, a replacement mark or a cascading delete may have won the wait. Leave
+        // changed inputs to a fresh pass instead of adding new locks to this transaction.
+        return current == candidate
+            && !current.Valid
+            && await _repeatedReports.Clear(current, cancellationToken) == 1;
+    }
+
+    /// <summary>
+    /// Read comparisons before taking the caller's leases or transaction. Apply the whole batch
+    /// through the returned guard, on this scope, before locking or writing any document.
+    /// </summary>
+    public async Task<PreparedReportMoves> PrepareMoves(
+        IReadOnlyCollection<ReportMove> changes,
+        CancellationToken cancellationToken
+    )
+    {
+        var moves = new PreparedReportMoves(this, _repeatedReports, changes);
+        await moves.Prepare(cancellationToken);
+        return moves;
+    }
+
     /// <summary>
     /// Brings the marks of one report in line with its stored copies. The caller owns the transaction, so a
     /// document and its mark appear together. <paramref name="rebuildOlderTexts"/> also sends a text to the
@@ -51,68 +88,107 @@ public class RepeatedReportMarker
     {
         await _repeatedReports.Lock(report, cancellationToken);
         var copies = await _repeatedReports.GetCopies(report).ToListAsync(cancellationToken);
+        if (rebuildOlderTexts && copies.Count > 1)
+        {
+            await _repeatedReports.LockDocuments(
+                copies.Select(copy => copy.DocumentId).ToArray(),
+                cancellationToken
+            );
+            var current = await _repeatedReports.GetCopies(report).ToListAsync(cancellationToken);
+            if (
+                !copies
+                    .OrderBy(copy => copy.DocumentId)
+                    .SequenceEqual(current.OrderBy(copy => copy.DocumentId))
+            )
+                throw new DbUpdateConcurrencyException("Report changed before comparison.");
+        }
+        return await Compare(report, copies, rebuildOlderTexts, null, cancellationToken);
+    }
+
+    internal async Task<RepeatedReportResult> Compare(
+        ReportKey report,
+        List<ReportCopy> copies,
+        bool rebuildOlderTexts,
+        IReadOnlyDictionary<Guid, string> prepared,
+        CancellationToken cancellationToken
+    )
+    {
         var marks = await _repeatedReports.GetByReport(report).ToListAsync(cancellationToken);
-        if (copies.Count < 2 && marks.Count == 0)
+        var byId = copies.ToDictionary(copy => copy.DocumentId);
+        var marked = marks.Select(mark => mark.DocumentId).ToHashSet();
+        // Only the two-ended check can retire an invalid mark. A save in one group does
+        // not hold the other group's locks and cannot use that mark as proof either.
+        var invalid = marks
+            .Where(mark =>
+                !byId.ContainsKey(mark.StandingDocumentId)
+                || marked.Contains(mark.StandingDocumentId)
+            )
+            .Select(mark => mark.DocumentId)
+            .ToHashSet();
+        copies.RemoveAll(copy => invalid.Contains(copy.DocumentId));
+        marks.RemoveAll(mark => invalid.Contains(mark.DocumentId));
+        if (copies.Count < 2)
             return new RepeatedReportResult(0, 0, 0);
 
-        var digests = new Dictionary<Guid, string>();
-        async Task<string> Digest(ReportCopy copy)
-        {
-            if (!digests.TryGetValue(copy.ContentId, out var digest))
-                digests[copy.ContentId] = digest = await ReadDigest(
-                    copy.ContentId,
-                    cancellationToken
-                );
-            return digest;
-        }
+        var digests =
+            prepared
+            ?? await ReadDigests(
+                copies,
+                marks.Select(mark =>
+                    (mark.DocumentId, mark.StandingDocumentId, mark.ContentVersion)
+                ),
+                cancellationToken
+            );
+        string Digest(ReportCopy copy) => digests.GetValueOrDefault(copy.ContentId);
 
-        var byId = copies.ToDictionary(copy => copy.DocumentId);
         var reports = copies.ToDictionary(copy => copy.DocumentId, copy => copy.DocumentId);
-        void Join(Guid one, Guid other)
-        {
-            var (kept, joined) = (reports[one], reports[other]);
-            foreach (var id in copies.Select(copy => copy.DocumentId))
-                if (reports[id] == joined)
-                    reports[id] = kept;
-        }
-
-        // Our own readers rewrite one copy at a time, and two converter versions can write one report
-        // differently, so only texts of one version, newer than the mark's, can undo a mark.
+        var fixedStanding = new HashSet<Guid>();
         foreach (var mark in marks)
         {
-            if (!byId.TryGetValue(mark.StandingDocumentId, out var standing))
-                continue;
             var copy = byId[mark.DocumentId];
+            var standing = byId[mark.StandingDocumentId];
+            var text = Digest(copy);
+            var original = Digest(standing);
+            if (copy.TextSize > 0 && standing.TextSize > 0 && text != null && text == original)
+            {
+                if (
+                    copy.ContentVersion == standing.ContentVersion
+                    && copy.ContentVersion > mark.ContentVersion
+                )
+                    mark.ContentVersion = copy.ContentVersion;
+                continue;
+            }
+
+            // A reader may rewrite just one copy. Only a common newer converter can
+            // disprove the pair, and this exception never proves a link to a third text.
             if (
                 copy.ContentVersion == standing.ContentVersion
                 && copy.ContentVersion > mark.ContentVersion
-                && await Digest(copy) is { } text
-                && await Digest(standing) is { } standingText
+                && text != null
+                && original != null
+                && text != original
             )
-            {
-                if (text != standingText)
-                    continue;
-                mark.ContentVersion = copy.ContentVersion;
-            }
-            Join(standing.DocumentId, copy.DocumentId);
+                continue;
+            reports[copy.DocumentId] = standing.DocumentId;
+            fixedStanding.Add(standing.DocumentId);
         }
 
-        // The stored hash covers the compressed bytes and differs for equal texts, so the text itself is read.
-        // Line count and size only choose what is read.
-        var candidates = copies
-            .Where(copy => copy.TextSize > 0)
-            .GroupBy(copy => (copy.LineCount, copy.TextSize))
-            .Where(same => same.Select(copy => reports[copy.DocumentId]).Distinct().Count() > 1);
-        foreach (var candidate in candidates.ToList())
+        foreach (
+            var same in copies
+                .Where(copy =>
+                    copy.TextSize > 0
+                    && reports[copy.DocumentId] == copy.DocumentId
+                    && Digest(copy) != null
+                )
+                .GroupBy(Digest)
+        )
         {
-            var firstOfText = new Dictionary<string, Guid>();
-            foreach (var copy in candidate)
-            {
-                if (await Digest(copy) is not { } digest)
-                    continue;
-                if (!firstOfText.TryAdd(digest, copy.DocumentId))
-                    Join(firstOfText[digest], copy.DocumentId);
-            }
+            // Moving an existing standing document would make the copies that still
+            // depend on it point at a text they have never matched.
+            var fixedCopies = same.Where(copy => fixedStanding.Contains(copy.DocumentId)).ToList();
+            var first = Standing(fixedCopies.Count > 0 ? fixedCopies : same);
+            foreach (var copy in same.Where(copy => !fixedStanding.Contains(copy.DocumentId)))
+                reports[copy.DocumentId] = first.DocumentId;
         }
 
         var repeated = WriteMarks(copies, reports, marks);
@@ -145,7 +221,7 @@ public class RepeatedReportMarker
         var repeated = 0;
         foreach (var report in copies.GroupBy(copy => reports[copy.DocumentId]))
         {
-            var first = Standing(report);
+            var first = report.Single(copy => copy.DocumentId == report.Key);
             var standing = first.DocumentId;
             foreach (var copy in report.Where(copy => copy.DocumentId != standing))
             {
@@ -194,6 +270,57 @@ public class RepeatedReportMarker
             )
             .Select(copy => copy.DocumentId);
 
+    // File hashes describe compressed bytes. Read the actual text for candidates, and for
+    // previously linked pairs even if a newer converter changed their length.
+    internal async Task<Dictionary<Guid, string>> ReadDigests(
+        IEnumerable<ReportCopy> copies,
+        IEnumerable<(Guid Copy, Guid Standing, int Version)> marks,
+        CancellationToken cancellationToken
+    )
+    {
+        var byId = copies.ToDictionary(copy => copy.DocumentId);
+        var existing = marks.ToDictionary(mark => mark.Copy);
+        var candidates = new HashSet<Guid>();
+        var possible = byId
+            .Values.Where(copy => copy.TextSize > 0)
+            .GroupBy(copy => (copy.Key, copy.LineCount, copy.TextSize));
+        foreach (var same in possible.Where(group => group.Count() > 1))
+        {
+            // Do not reopen every settled report each day. A different preferred copy,
+            // just like a new arrival, needs direct proof before it can stand for others.
+            var first = Standing(same).DocumentId;
+            if (
+                same.Any(copy =>
+                    copy.DocumentId != first
+                    && (
+                        !existing.TryGetValue(copy.DocumentId, out var link)
+                        || link.Standing != first
+                    )
+                )
+            )
+                candidates.UnionWith(same.Select(copy => copy.ContentId));
+        }
+        foreach (var (id, target, version) in existing.Values)
+        {
+            if (
+                byId.TryGetValue(id, out var copy)
+                && byId.TryGetValue(target, out var standing)
+                && copy.Key == standing.Key
+                && copy.ContentVersion == standing.ContentVersion
+                && copy.ContentVersion > version
+            )
+            {
+                candidates.Add(copy.ContentId);
+                candidates.Add(standing.ContentId);
+            }
+        }
+
+        var digests = new Dictionary<Guid, string>();
+        foreach (var contentId in candidates)
+            digests[contentId] = await ReadDigest(contentId, cancellationToken);
+        return digests;
+    }
+
     // Null when the text cannot be read: an unreadable older copy must not refuse the document being saved,
     // and the next pass compares it again.
     private async Task<string> ReadDigest(Guid contentId, CancellationToken cancellationToken)
@@ -202,7 +329,11 @@ public class RepeatedReportMarker
             .GetAll()
             .AsNoTracking()
             .Include(f => f.FileContent)
-            .SingleAsync(f => f.Id == contentId, cancellationToken);
+            .SingleOrDefaultAsync(f => f.Id == contentId, cancellationToken);
+        if (file == null)
+            throw new DbUpdateConcurrencyException(
+                $"The text {contentId} was replaced during comparison."
+            );
         try
         {
             await using var text = await _fileManager.OpenRead(file);
