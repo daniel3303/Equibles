@@ -30,6 +30,17 @@ public static class FinancialConceptAliases
         public string Tag { get; }
     }
 
+    static FinancialConceptAliases()
+    {
+        // These are direct balances only. In particular, issued shares include treasury stock
+        // and must never supply shares outstanding or a valuation based on them.
+        foreach (var line in RegulatorBalances.Aliases)
+        {
+            Map.Add(line.Key, [.. line.Select(tag => new ConceptRef(FactTaxonomy.Custom, tag))]);
+            InstantAliases.Add(line.Key);
+        }
+    }
+
     private static ConceptRef G(string tag) => new(FactTaxonomy.UsGaap, tag);
 
     private static ConceptRef I(string tag) => new(FactTaxonomy.IfrsFull, tag);

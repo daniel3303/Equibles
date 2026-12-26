@@ -2,6 +2,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Migrations.Migrations;
 using Equibles.Prices.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.IntegrationTests.CommonStocks;
@@ -10,6 +11,17 @@ namespace Equibles.IntegrationTests.CommonStocks;
 public class NativeEquityModelTests(HistoricalEquityDbFixture fixture)
     : ParadeDbMcpTestBase(fixture)
 {
+    [Fact]
+    public void FinancialFactSource_IsMappedOnlyOnTheExtendedHistoricalSchema()
+    {
+        using var isolated = fixture.CreateDbContext(null, pinnedSchema: true);
+        var historicalFact = DbContext.Model.FindEntityType(typeof(FinancialFact));
+        var isolatedFact = isolated.Model.FindEntityType(typeof(FinancialFact));
+
+        historicalFact.FindProperty(nameof(FinancialFact.Source)).IsNullable.Should().BeFalse();
+        isolatedFact.FindProperty(nameof(FinancialFact.Source)).Should().BeNull();
+    }
+
     [Fact]
     public async Task ProductionModel_HasNoRetiredStorage_AndMatchesItsMigrationSnapshot()
     {
