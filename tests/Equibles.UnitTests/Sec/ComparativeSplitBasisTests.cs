@@ -610,6 +610,35 @@ public class ComparativeSplitBasisTests
         evaluate.Should().Throw<ArgumentException>();
     }
 
+    [Theory]
+    [InlineData("edinet:SingleClassOrdinarySharesIssued")]
+    [InlineData("dart:SingleClassOrdinarySharesIssued")]
+    public void Evaluate_IssuedCount_CannotServeAsWeightedAverageShares(string tag)
+    {
+        var facts = Pair();
+        Judge(facts, index: 4).Findings.Single().Outcome.Should().Be(SplitBasisOutcome.Reflected);
+        Judge(facts).Findings.Single().Outcome.Should().Be(SplitBasisOutcome.Reflected);
+
+        // Keep the valid duration and exact row so only the concept disqualifies the target.
+        facts[4] = facts[4] with
+        {
+            Taxonomy = FactTaxonomy.Custom,
+            Tag = tag,
+        };
+        Action evaluate = () => Judge(facts, index: 4);
+        var error = evaluate.Should().ThrowExactly<ArgumentException>().Which;
+        error.ParamName.Should().Be("target");
+        error.Message.Should().StartWith("Expected filed EPS or weighted-average shares.");
+
+        // Even matching issued counts in both filings cannot prove the EPS denominator.
+        facts[1] = facts[1] with
+        {
+            Taxonomy = FactTaxonomy.Custom,
+            Tag = tag,
+        };
+        Refused(Judge(facts));
+    }
+
     [Fact]
     public void Evaluate_AmbiguousEpsOrSameDayVersions_RefusesToChooseOne()
     {

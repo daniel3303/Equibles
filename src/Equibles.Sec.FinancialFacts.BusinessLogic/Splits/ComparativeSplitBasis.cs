@@ -11,6 +11,10 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 /// is the start of verified continuous coverage through the candidate, null when unknown.
 /// AsOf selects the destination basis. Only filings known on the target filing day can testify.
 /// </summary>
+/// <remarks>
+/// Callers must verify the issuer and listing, reporting unit, fact scope and split history
+/// coverage. Leave missing evidence unknown. The example tests do not establish historical validation.
+/// </remarks>
 public static class ComparativeSplitBasis
 {
     public const int Version = 2;
