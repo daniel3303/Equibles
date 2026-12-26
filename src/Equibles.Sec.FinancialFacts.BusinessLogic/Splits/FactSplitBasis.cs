@@ -31,17 +31,10 @@ public static class FactSplitBasis
         (FactTaxonomy.IfrsFull, "AdjustedWeightedAverageShares"),
     ];
 
-    // Counts stated as of a date: the cover page's, and the IFRS period-end count, which stays the legal count on its
-    // date because IAS 33 restates only averages and per-share values for a later split.
-    private static readonly HashSet<(
-        FactTaxonomy Taxonomy,
-        string Tag
-    )> ObservedShareCountConcepts = [(FactTaxonomy.IfrsFull, Fold("NumberOfSharesOutstanding"))];
-
     private static readonly HashSet<(FactTaxonomy Taxonomy, string Tag)> CommonShareCountConcepts =
         CommonShareCountAliases
             .SelectMany(alias =>
-                FinancialConceptAliases.TryResolveReported(alias, out var concepts)
+                FinancialConceptAliases.TryResolve(alias, out var concepts)
                     ? concepts
                     : throw new InvalidOperationException($"Unknown share-count alias '{alias}'.")
             )
@@ -103,9 +96,7 @@ public static class FactSplitBasis
             return FactSplitKind.PerShare;
         if (!IsShareUnit(unit) || !CommonShareCountConcepts.Contains((taxonomy, Fold(tag))))
             return FactSplitKind.None;
-        return
-            taxonomy == FactTaxonomy.Dei
-            || ObservedShareCountConcepts.Contains((taxonomy, Fold(tag)))
+        return taxonomy == FactTaxonomy.Dei
             ? FactSplitKind.ObservedShareCount
             : FactSplitKind.StatedShareCount;
     }

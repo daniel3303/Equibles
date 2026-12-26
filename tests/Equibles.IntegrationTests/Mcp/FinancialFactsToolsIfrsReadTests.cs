@@ -10,19 +10,13 @@ using Equibles.Sec.FinancialFacts.Repositories;
 
 namespace Equibles.IntegrationTests.Mcp;
 
-/// <summary>
-/// The IFRS period-end count on the fact tools, against Postgres: it answers shares outstanding for a company that
-/// states no other count, and never for one that counts its shares on its cover page, whose notes use the tag for its
-/// options or one class. The second company's figures are a Brazilian 20-F's: 1,344 million shares, and 931,000 under
-/// the note tag.
-/// </summary>
 [Collection(ParadeDbCollection.Name)]
 [Trait("Category", "Postgres")]
-public class FinancialFactsToolsIfrsShareCountTests : ParadeDbMcpTestBase
+public class FinancialFactsToolsIfrsReadTests : ParadeDbMcpTestBase
 {
     private static readonly DateOnly YearEnd = new(2021, 12, 31);
 
-    public FinancialFactsToolsIfrsShareCountTests(ParadeDbFixture fixture)
+    public FinancialFactsToolsIfrsReadTests(ParadeDbFixture fixture)
         : base(fixture) { }
 
     private FinancialFactsTools Sut() =>
@@ -36,18 +30,19 @@ public class FinancialFactsToolsIfrsShareCountTests : ParadeDbMcpTestBase
         );
 
     [Fact]
-    public async Task GetFinancialFact_OnlyTheIfrsCount_AnswersIt()
+    public async Task GetFinancialFact_OnlyAnAmbiguousCount_ReportsNoShareData()
     {
         await Seed();
 
         var result = await Sut().GetFinancialFact("ONLY", "shares-outstanding");
 
-        result.Should().Contain("93,540,000");
+        result.Should().Contain("No 'shares-outstanding' data");
     }
 
-    // The note count is on another date than the cover count, so priority alone would list it as a date of its own.
+    // A Brazilian 20-F reports 1,344 million on the cover and 931,000 in a note.
+    // Different dates make the note a separate point if the alias admits it.
     [Fact]
-    public async Task GetFinancialFact_CoverCountStated_NeverAnswersTheNoteCount()
+    public async Task GetFinancialFact_CoverCountStated_KeepsOnlyTheCoverCount()
     {
         await Seed();
 
@@ -56,37 +51,83 @@ public class FinancialFactsToolsIfrsShareCountTests : ParadeDbMcpTestBase
         result.Should().Contain("1,344,000,000").And.NotContain("931,000");
     }
 
-    // The cover count sits outside the year compared; the company's whole history still refuses the note count.
     [Fact]
-    public async Task CompareFinancialFact_OneOfEach_ComparesOnlyTheCountThatAnswers()
+    public async Task CompareFinancialFact_OnlyOneBalanceSheetCount_ComparesThatCountAlone()
     {
         await Seed();
 
         var result = await Sut()
             .CompareFinancialFact(
-                ["ONLY", "COVER"],
+                ["ONLY", "SHEET"],
                 "shares-outstanding",
                 fiscalYear: 2021,
                 fiscalPeriod: "FY"
             );
 
-        result.Should().Contain("93,540,000").And.NotContain("931,000");
+        result.Should().Contain("14,061,261").And.NotContain("93,540,000");
+    }
+
+    [Fact]
+    public async Task CurrentInvestments_AnswersTheFactAndComparison_LeavesTheBalanceSheetAlone()
+    {
+        await Seed();
+        var statements = new FinancialStatementTools(
+            new StatementFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            new EquityIssuerRepository(DbContext),
+            new StockSplitRepository(DbContext),
+            ErrorManager,
+            NullLogger<FinancialStatementTools>()
+        );
+
+        var history = await Sut().GetFinancialFact("ONLY", "short-term-investments");
+        var comparison = await Sut()
+            .CompareFinancialFact(
+                ["ONLY", "SHEET"],
+                "short-term-investments",
+                fiscalYear: 2021,
+                fiscalPeriod: "FY"
+            );
+        var sheet = await statements.GetFinancialStatement(
+            "ONLY",
+            "balance",
+            year: 2021,
+            period: "FY"
+        );
+
+        history.Should().Contain("6,770,000,000");
+        comparison.Should().Contain("6,770,000,000").And.Contain("365,946,000");
+        sheet.Should().Contain("1,460,042,000,000").And.NotContain("6,770,000,000");
     }
 
     private async Task Seed()
     {
         var note = Concept(FactTaxonomy.IfrsFull, "NumberOfSharesOutstanding");
         var cover = Concept(FactTaxonomy.Dei, "EntityCommonStockSharesOutstanding");
+        var shares = Concept(FactTaxonomy.UsGaap, "CommonStockSharesOutstanding");
+        var investments = Concept(FactTaxonomy.IfrsFull, "CurrentInvestments");
+        var securities = Concept(FactTaxonomy.UsGaap, "MarketableSecuritiesCurrent");
+        var total = Concept(FactTaxonomy.IfrsFull, "EquityAndLiabilities");
         var only = Stock("ONLY", "0000000001");
         var covered = Stock("COVER", "0000000002");
+        var sheet = Stock("SHEET", "0000000003");
         DbContext.AddRange(
             note,
             cover,
+            shares,
+            investments,
+            securities,
+            total,
             only,
             covered,
-            Count(only, note, YearEnd, 93_540_000m),
-            Count(covered, note, YearEnd, 931_000m),
-            Count(covered, cover, YearEnd.AddYears(1), 1_344_000_000m)
+            sheet,
+            Balance(only, note, YearEnd, 93_540_000m, "shares"),
+            Balance(covered, note, YearEnd, 931_000m, "shares"),
+            Balance(covered, cover, YearEnd.AddYears(1), 1_344_000_000m, "shares"),
+            Balance(sheet, shares, YearEnd, 14_061_261m, "shares"),
+            Balance(only, investments, YearEnd, 6_770_000_000m, "USD"),
+            Balance(only, total, YearEnd, 1_460_042_000_000m, "USD"),
+            Balance(sheet, securities, YearEnd, 365_946_000m, "USD")
         );
         await DbContext.SaveChangesAsync();
     }
@@ -108,18 +149,19 @@ public class FinancialFactsToolsIfrsShareCountTests : ParadeDbMcpTestBase
             Label = tag,
         };
 
-    private static FinancialFact Count(
+    private static FinancialFact Balance(
         EquityIssuer stock,
         FinancialConcept concept,
         DateOnly date,
-        decimal value
+        decimal value,
+        string unit
     ) =>
         new()
         {
             Id = Guid.NewGuid(),
             EquityIssuerId = stock.Id,
             FinancialConceptId = concept.Id,
-            Unit = "shares",
+            Unit = unit,
             PeriodType = FactPeriodType.Instant,
             PeriodStart = date,
             PeriodEnd = date,

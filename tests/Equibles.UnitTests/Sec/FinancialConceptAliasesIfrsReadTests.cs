@@ -47,7 +47,9 @@ public class FinancialConceptAliasesIfrsReadTests
     )]
     [InlineData("comprehensive-income", "ComprehensiveIncome", 10_155_000_000)]
     [InlineData("amortization-of-intangibles", "AdjustmentsForAmortisationExpense", 115_500_000)]
+    [InlineData("amortization-of-intangibles", "AdjustmentsForAmortizationExpense", 115_500_000)]
     [InlineData("amortization-of-intangibles", "AmortisationExpense", 46_000_000)]
+    [InlineData("amortization-of-intangibles", "AmortizationExpense", 46_000_000)]
     [InlineData("operating-expenses", "OperatingExpenseExcludingCostOfSales", 183_700_000)]
     [InlineData("premiums-earned", "NetEarnedPremium", 1_250_000_000)]
     [InlineData(
@@ -79,7 +81,6 @@ public class FinancialConceptAliasesIfrsReadTests
     [InlineData("treasury-stock", "TreasuryShares", 6_704_000_000)]
     [InlineData("total-liabilities-and-equity", "EquityAndLiabilities", 1_460_042_000_000)]
     [InlineData("short-term-investments", "CurrentInvestments", 6_770_000_000)]
-    [InlineData("shares-outstanding", "NumberOfSharesOutstanding", 93_540_000)]
     public void TryResolveReported_IfrsBalance_AnswersThroughTheConcept(
         string alias,
         string tag,
@@ -91,7 +92,47 @@ public class FinancialConceptAliasesIfrsReadTests
             .Be(value);
     }
 
-    // A filer that states both reads the owners' figure, as net income does.
+    [Fact]
+    public void TryResolveReported_SameYearInTwoFilings_KeepsInclusiveUsIncomeAheadOfIfrsOwnersIncome()
+    {
+        var inclusive = Year(
+            new FinancialConceptAliases.ConceptRef(
+                FactTaxonomy.UsGaap,
+                "ComprehensiveIncomeNetOfTaxIncludingPortionAttributableToNoncontrollingInterest"
+            ),
+            2024,
+            10_155_000_000m
+        );
+        inclusive.Row.Form = DocumentType.TenK;
+        inclusive.Row.AccessionNumber = "0000000042-25-000001";
+        inclusive.Row.FiledDate = AnnualReportFiled.AddDays(-10);
+        var owners = Year(
+            I("ComprehensiveIncomeAttributableToOwnersOfParent"),
+            2024,
+            10_110_000_000m
+        );
+
+        ReadYear("comprehensive-income", [owners, inclusive], 2024).Should().Be(10_155_000_000m);
+    }
+
+    [Theory]
+    [InlineData("ShortTermInvestments")]
+    [InlineData("MarketableSecuritiesCurrent")]
+    public void TryResolveReported_SameDateInvestments_KeepsTheUsBalance(string tag)
+    {
+        var us = Balance(
+            new FinancialConceptAliases.ConceptRef(FactTaxonomy.UsGaap, tag),
+            2024,
+            120m
+        );
+        var current = Balance(I("CurrentInvestments"), 2024, 90m);
+
+        ReadBalance("short-term-investments", [current, us], new DateOnly(2024, 12, 31))
+            .Should()
+            .Be(120m);
+    }
+
+    // Within IFRS the owners' figure takes precedence.
     [Fact]
     public void TryResolveReported_ComprehensiveIncomeStatedTwice_ReadsTheOwnersFigure()
     {

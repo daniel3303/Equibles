@@ -104,19 +104,18 @@ public class FactSplitBasisTests
         Kind(FactTaxonomy.UsGaap, tag).Should().Be(FactSplitKind.StatedShareCount);
     }
 
-    // IAS 33 restates averages for a later split, never the count outstanding on a past date: 100 shares on 31 December,
-    // split two for one in January and filed in March, are 200 of today's shares.
+    // An unqualified note may count options or a single class. A raw chart keeps its filed value.
     [Fact]
-    public void Restate_IfrsPeriodEndCount_MovesFromItsOwnDate()
+    public void Restate_IfrsNoteCount_KeepsTheFiledFigureAcrossASplit()
     {
         var kind = Kind(FactTaxonomy.IfrsFull, "NumberOfSharesOutstanding");
-        var fact = Fact(100m, "shares", new DateOnly(2024, 12, 31), new DateOnly(2025, 3, 15));
+        var fact = Fact(931_000m, "shares", new DateOnly(2021, 12, 31), new DateOnly(2022, 3, 15));
 
-        kind.Should().Be(FactSplitKind.ObservedShareCount);
+        kind.Should().Be(FactSplitKind.None);
         FactSplitBasis
-            .Restate(fact, kind, [Split(2025, 1, 20, 2m, ListingId)], ListingId)
+            .Restate(fact, kind, [Split(2022, 1, 20, 2m, ListingId)], ListingId)
             .Value.Should()
-            .Be(200m);
+            .Be(931_000m);
     }
 
     [Fact]

@@ -274,12 +274,6 @@ public class FinancialFactsTools
                     facts = await issuerFacts
                         .Where(f => conceptPriority.Keys.Contains(f.FinancialConceptId))
                         .ToListAsync();
-                if (ReportedShareCountFacts.IsFamily(conceptRefs))
-                    facts = await ReportedShareCountFacts.Read(
-                        _financialFactRepository,
-                        _financialConceptRepository,
-                        facts
-                    );
                 // An alias with anchored stand-ins reads them where its own lines state nothing, each
                 // definition filling what the ones before it leave (AnchoredStandIn).
                 foreach (var anchoredStandIn in standIns)

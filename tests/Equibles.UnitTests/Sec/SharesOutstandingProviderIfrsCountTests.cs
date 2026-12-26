@@ -13,10 +13,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.UnitTests.Sec;
 
-/// <summary>
-/// A read of the reported fact answers shares outstanding with the IFRS period-end count; market values keep the
-/// counts they read before it, so a stated count never moves one.
-/// </summary>
+// Neither an ambiguous note nor a count inferred from paid-up capital proves common shares outstanding.
 public class SharesOutstandingProviderIfrsCountTests
 {
     private static readonly DateOnly Filed = new(2026, 5, 29);
@@ -40,15 +37,8 @@ public class SharesOutstandingProviderIfrsCountTests
                 (FactTaxonomy.Dei, "EntityCommonStockSharesOutstanding"),
                 (FactTaxonomy.UsGaap, "CommonStockSharesOutstanding")
             );
-        // The reported count comes after them, so it only fills dates they leave empty.
-        reported
-            .Select(reference => (reference.Taxonomy, reference.Tag))
-            .Should()
-            .Equal(
-                (FactTaxonomy.Dei, "EntityCommonStockSharesOutstanding"),
-                (FactTaxonomy.UsGaap, "CommonStockSharesOutstanding"),
-                (FactTaxonomy.IfrsFull, "NumberOfSharesOutstanding")
-            );
+        reported.Should().BeSameAs(marketValue);
+        AnchoredStandIns.ForAll(reported).Should().Equal(AnchoredStandIns.SharesOutstanding);
     }
 
     [Fact]

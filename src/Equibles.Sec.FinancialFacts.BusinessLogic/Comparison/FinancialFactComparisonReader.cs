@@ -245,12 +245,6 @@ public class FinancialFactComparisonReader
                     .GetConsolidatedByIssuerIds(stockIds)
                     .Where(f => loadedConceptIds.Contains(f.FinancialConceptId))
                     .ToListAsync();
-                if (ReportedShareCountFacts.IsFamily(conceptRefs))
-                    folded = await ReportedShareCountFacts.Read(
-                        _financialFactRepository,
-                        _financialConceptRepository,
-                        folded
-                    );
                 // Only this slice's periods read their filings' statements (AnchoredStandInFacts.FiscalStamps).
                 var stamps = new AnchoredStandInFacts.FiscalStamps(
                     [year],
@@ -280,12 +274,6 @@ public class FinancialFactComparisonReader
                     )
                     .ToList();
             }
-            else if (ReportedShareCountFacts.IsFamily(conceptRefs))
-                facts = await ReportedShareCountFacts.Read(
-                    _financialFactRepository,
-                    _financialConceptRepository,
-                    facts
-                );
 
             // A foreign filer's owners' profit reads the sign its filing proves, as
             // GetFinancialFact reads it (OwnersProfitSign).

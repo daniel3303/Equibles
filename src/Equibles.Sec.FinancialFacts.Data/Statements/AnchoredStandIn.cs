@@ -41,16 +41,10 @@ public sealed record AnchoredStandIn(
     string Symbol
 )
 {
-    /// <summary>True when <paramref name="concepts"/> is one of the alias's own chains.</summary>
+    /// <summary>True when <paramref name="concepts"/> is the alias's own chain.</summary>
     public bool IsFamily(IReadOnlyList<FinancialConceptAliases.ConceptRef> concepts) =>
-        (
-            FinancialConceptAliases.TryResolve(Alias, out var family)
-            && ReferenceEquals(family, concepts)
-        )
-        || (
-            FinancialConceptAliases.TryResolveReported(Alias, out var reported)
-            && ReferenceEquals(reported, concepts)
-        );
+        FinancialConceptAliases.TryResolve(Alias, out var family)
+        && ReferenceEquals(family, concepts);
 
     /// <summary>True for a figure this definition stands in with.</summary>
     public bool IsStandIn(FinancialFact fact) => fact.FinancialConceptId == ConceptId;

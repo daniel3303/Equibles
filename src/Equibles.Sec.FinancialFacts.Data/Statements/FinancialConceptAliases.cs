@@ -197,14 +197,13 @@ public static class FinancialConceptAliases
             G("ProfitLoss"),
             I("ProfitLoss"),
         ],
-        // The figure including noncontrolling interests last, as ProfitLoss is
-        // for net-income: it only fills periods without the parent-attributable
-        // figure.
+        // Keep both US figures ahead of IFRS for mixed filings. Within each taxonomy the
+        // figure attributable to owners takes precedence over the inclusive total.
         ["comprehensive-income"] =
         [
             G("ComprehensiveIncomeNetOfTax"),
-            I("ComprehensiveIncomeAttributableToOwnersOfParent"),
             G("ComprehensiveIncomeNetOfTaxIncludingPortionAttributableToNoncontrollingInterest"),
+            I("ComprehensiveIncomeAttributableToOwnersOfParent"),
             I("ComprehensiveIncome"),
         ],
         // Filers whose basic and diluted EPS are identical (no dilutive securities) may report
@@ -574,20 +573,13 @@ public static class FinancialConceptAliases
         ["unrecognized-sbc"] = "unrecognized-share-based-compensation",
     };
 
-    // Concepts only a read of the reported fact itself takes (TryResolveReported). Market values, enterprise values and
-    // per-share ratios read these aliases through TryResolve and price a company on them, so a concept added there would
-    // move a valuation, never only fill a line.
-    private static readonly Dictionary<string, IReadOnlyList<ConceptRef>> ReportedOnly = new()
-    {
-        ["short-term-investments"] = [I("CurrentInvestments")],
-        ["shares-outstanding"] = [I("NumberOfSharesOutstanding")],
-    };
-
-    private static readonly Dictionary<string, IReadOnlyList<ConceptRef>> ReportedMap =
-        ReportedOnly.ToDictionary(
-            entry => entry.Key,
-            entry => (IReadOnlyList<ConceptRef>)[.. Map[entry.Key], .. entry.Value]
-        );
+    // Enterprise value subtracts the ordinary alias alongside cash. A reported current investment
+    // can answer a direct question without qualifying for that calculation.
+    private static readonly IReadOnlyList<ConceptRef> ReportedShortTermInvestments =
+    [
+        .. Map["short-term-investments"],
+        I("CurrentInvestments"),
+    ];
 
     // Balance-sheet positions and share counts: each value is as of a date, so a series of
     // them is identified by that date, never by the fiscal period the filing stamped on it.
@@ -701,15 +693,15 @@ public static class FinancialConceptAliases
     }
 
     /// <summary>
-    /// Resolves an alias for a reader that answers with the reported fact itself: <see cref="TryResolve"/>'s concepts,
-    /// then those no market value or valuation ratio may read. An alias with none of those gives
-    /// <see cref="TryResolve"/>'s own list.
+    /// Direct fact histories and comparisons only. Statements, charts and valuation inputs
+    /// use <see cref="TryResolve"/> so a reported investment never changes their totals.
     /// </summary>
     public static bool TryResolveReported(string alias, out IReadOnlyList<ConceptRef> concepts)
     {
         if (!TryResolve(alias, out concepts))
             return false;
-        concepts = ReportedMap.GetValueOrDefault(Canonical(alias), concepts);
+        if (ReferenceEquals(concepts, Map["short-term-investments"]))
+            concepts = ReportedShortTermInvestments;
         return true;
     }
 
