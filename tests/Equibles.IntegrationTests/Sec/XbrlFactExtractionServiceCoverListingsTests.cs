@@ -216,6 +216,30 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task Extract_RetiredSymbol_StillRestampsButCannotSupportANewMatch()
+    {
+        var (stock, document) = await SeedTruncatedTitle(
+            "<ix:continuation id=\"t1\"> </ix:continuation>"
+        );
+        await ExtractAndStamp(document);
+        await DbContext
+            .Set<EquityListing>()
+            .ExecuteUpdateAsync(set => set.SetProperty(line => line.Active, false));
+        await DbContext
+            .Set<EquitySecurity>()
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(security => security.RegistrationType, ListedSecurityType.Other)
+            );
+
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(1);
+        await AssertSavedCommonShares();
+        var matches = await BareCommonTitle.MatchSecurities(DbContext, [stock.Id], default);
+        matches[(stock.Id, stock.Presentation.Listing.EquitySecurityId)]
+            .Should()
+            .Be(BareCommonTitleMatch.NoActiveMatch);
+    }
+
+    [Fact]
     public async Task Extract_UnchangedCommonTitle_ProvesOnlyTheOwnedRowAndOnlyAfterTheStamp()
     {
         var (stock, document) = await SeedTruncatedTitle(

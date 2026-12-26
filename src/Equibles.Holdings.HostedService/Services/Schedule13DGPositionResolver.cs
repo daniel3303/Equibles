@@ -28,13 +28,16 @@ internal static class Schedule13DGPositionResolver
     /// <summary>The CUSIP and shares outstanding of a subject company's only security.</summary>
     public sealed record SubjectSecurity(string Cusip, long SharesOutstanding);
 
-    public readonly record struct PositionResolution(string Cusip, bool MissingTitleProof = false);
+    public readonly record struct PositionResolution(
+        string Cusip,
+        BareCommonTitleMatch? Deferral = null
+    );
 
     /// <summary>
     /// The filed CUSIP when it resolves to a tracked security, else, for a filing with no usable
     /// CUSIP, the subject company's only listed common security when the lead person's
     /// <paramref name="aggregateAmount"/> and <paramref name="percentOfClass"/> agree with its
-    /// shares outstanding. Report missing title proof separately so the importer can defer the filing.
+    /// shares outstanding. Report title deferrals separately so an unusable filed value stays unresolved.
     /// </summary>
     public static async Task<PositionResolution> ResolvePositionCusip(
         EquityIssuerRepository issuers,
@@ -61,14 +64,14 @@ internal static class Schedule13DGPositionResolver
         var canonical = CikNormalizer.Canonicalize(issuerCik);
         if (canonical == null)
             return default;
-        var (bySubject, missingProof) = await SubjectCompanySecurities(
+        var (bySubject, deferred) = await SubjectCompanySecurities(
             issuers,
             dbContext,
             [canonical],
             cancellationToken
         );
-        if (missingProof.Contains(canonical))
-            return new(null, MissingTitleProof: true);
+        if (deferred.TryGetValue(canonical, out var reason))
+            return new(null, reason);
         return
             bySubject.TryGetValue(canonical, out var security)
             && AgreesWithSharesOutstanding(
@@ -120,7 +123,7 @@ internal static class Schedule13DGPositionResolver
     /// </summary>
     public static async Task<(
         Dictionary<string, SubjectSecurity> Matches,
-        HashSet<string> MissingProof
+        Dictionary<string, BareCommonTitleMatch> Deferred
     )> SubjectCompanySecurities(
         EquityIssuerRepository issuers,
         DbContext dbContext,
@@ -173,24 +176,21 @@ internal static class Schedule13DGPositionResolver
             )
             .ToList();
 
-        // A saved kind survives a withdrawn cover. It cannot establish the subject of a new position.
-        var proven = await BareCommonTitle.SecuritiesTitledCommonInFull(
+        var bare = single
+            .Where(pair => BareCommonTitle.Is(pair.Security.RegistrationTitle))
+            .ToList();
+        var matchesBySecurity = await BareCommonTitle.MatchSecurities(
             dbContext,
-            single
-                .Where(pair => BareCommonTitle.Is(pair.Security.RegistrationTitle))
-                .Select(pair => pair.Id)
-                .ToList(),
+            bare.Select(pair => pair.Id).ToList(),
             cancellationToken
         );
-        var missingProof = single
-            .Where(pair =>
-                BareCommonTitle.Is(pair.Security.RegistrationTitle)
-                && !proven.Contains((pair.Id, pair.Security.Id))
+        var deferred = bare.Select(pair =>
+                (pair.Cik, Match: matchesBySecurity.GetValueOrDefault((pair.Id, pair.Security.Id)))
             )
-            .Select(pair => pair.Cik)
-            .ToHashSet();
+            .Where(pair => pair.Match != BareCommonTitleMatch.Active)
+            .ToDictionary(pair => pair.Cik, pair => pair.Match);
         var candidates = single
-            .Where(pair => !missingProof.Contains(pair.Cik))
+            .Where(pair => !deferred.ContainsKey(pair.Cik))
             .ToDictionary(
                 pair => pair.Cik,
                 pair =>
@@ -204,7 +204,7 @@ internal static class Schedule13DGPositionResolver
             );
 
         if (candidates.Count == 0)
-            return ([], missingProof);
+            return ([], deferred);
 
         var claims = await CusipResolution.Load(
             issuers,
@@ -219,6 +219,6 @@ internal static class Schedule13DGPositionResolver
                 && target.CommonStockId == candidate.Value.IssuerId
             )
             .ToDictionary(candidate => candidate.Key, candidate => candidate.Value.Security);
-        return (matches, missingProof);
+        return (matches, deferred);
     }
 }

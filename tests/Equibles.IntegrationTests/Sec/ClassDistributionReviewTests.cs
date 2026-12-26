@@ -244,6 +244,69 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
         (await DbContext.Set<CashDividendRefusal>().AnyAsync()).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData("CENT", false)]
+    [InlineData("CENTA", false)]
+    [InlineData("CENT", true)]
+    [InlineData("CENTA", true)]
+    public async Task Run_InactiveProvenSymbol_DefersEitherLineUntilItReturns(
+        string symbol,
+        bool duringRead
+    )
+    {
+        using var deferrals = new TitleDeferralCounts(
+            "equibles.class_distribution.bare_common.deferrals"
+        );
+        var dividend = await Seed();
+        await BareLine(symbol, true);
+        var line = DbContext.Set<EquityListing>().Local.Single(l => l.Ticker == symbol);
+        // Keep a live alias outside the ordinary pair. It cannot prove the retired symbol.
+        DbContext.Add(
+            new EquityListing
+            {
+                EquitySecurityId = line.EquitySecurityId,
+                MarketCountryCode = "US",
+                Ticker = "OTHER",
+                WasReferenceListed = true,
+            }
+        );
+        line.Active = duringRead;
+        await DbContext.SaveChangesAsync();
+        var retireOnRead = duringRead;
+        Archive(
+            duringRead
+                ? async () =>
+                {
+                    if (!retireOnRead)
+                        return;
+                    retireOnRead = false;
+                    await using var other = Fixture.CreateDbContext();
+                    await other
+                        .Set<EquityListing>()
+                        .Where(l => l.Id == line.Id)
+                        .ExecuteUpdateAsync(set => set.SetProperty(l => l.Active, false));
+                }
+                : null
+        );
+
+        await Review().Run(null, default);
+
+        if (!duringRead)
+            _edgar.ReceivedCalls().Should().BeEmpty();
+        (await Saved()).InKindPerShare.Should().BeNull();
+        (await DbContext.Set<CashDividendRefusal>().AnyAsync()).Should().BeFalse();
+        await DbContext.Entry(line).ReloadAsync();
+        line.Active.Should().BeFalse();
+
+        line.Active = true;
+        await DbContext.SaveChangesAsync();
+        await Review().Run(null, default);
+        deferrals.Counts.Should().Equal(new Dictionary<string, long> { ["NoActiveMatch"] = 1 });
+        var saved = await Saved();
+        saved.Id.Should().Be(dividend.Id);
+        saved.InKindPerShare.Should().Be(Value);
+    }
+
     [Fact]
     public async Task Run_ThirdLineWithUnprovenCommon_StillVetoesThePair()
     {
@@ -260,21 +323,26 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
     public async Task Run_OrdinaryShareDoesNotDependOnItsSavedCommonTitle()
     {
         await Seed();
+        using var deferrals = new TitleDeferralCounts(
+            "equibles.class_distribution.bare_common.deferrals"
+        );
         await BareLine("CENT", false);
-        DbContext
-            .Set<EquityListing>()
-            .Local.Single(line => line.Ticker == "CENT")
-            .Security.SecurityType = EquitySecurityKind.OrdinaryShare;
+        var original = DbContext.Set<EquityListing>().Local.Single(line => line.Ticker == "CENT");
+        original.Security.SecurityType = EquitySecurityKind.OrdinaryShare;
+        original.Active = false;
         await DbContext.SaveChangesAsync();
         Archive();
 
         await Review().Run(null, default);
 
+        deferrals.Counts.Should().BeEmpty();
         (await Saved()).InKindPerShare.Should().Be(Value);
     }
 
-    [Fact]
-    public async Task Run_ProofOnAnAmbiguousSymbol_CannotQualifyEitherSecurity()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Run_ProofOnAnAmbiguousSymbol_CannotQualifyEitherSecurity(bool siblingActive)
     {
         var dividend = await Seed();
         await BareLine("CENTA", true);
@@ -282,6 +350,7 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
             .Set<EquityListing>()
             .Local.Single(line => line.Id == dividend.EquityListingId);
         original.Ticker = "CENT-A";
+        original.Active = siblingActive;
         await DbContext.SaveChangesAsync();
         Archive();
 
@@ -294,6 +363,9 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
     [Fact]
     public async Task Run_UnprovenPairsDoNotConsumeTheBatchOrAdvanceItsCursor()
     {
+        using var deferrals = new TitleDeferralCounts(
+            "equibles.class_distribution.bare_common.deferrals"
+        );
         // Leave an entire page of unproven pairs ahead of the only eligible dividend.
         const int unproven = 32;
         for (var i = 1; i <= unproven; i++)
@@ -301,9 +373,25 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
             var ticker = $"TEST{i}";
             await Seed(ticker: ticker, cik: $"12345{i}", id: new Guid(i, 0, 0, new byte[8]));
             var line = DbContext.Set<EquityListing>().Local.Single(line => line.Ticker == ticker);
-            line.Security.SecurityType = EquitySecurityKind.Unknown;
-            line.Security.RegistrationTitle = "Common";
-            line.Security.RegistrationType = ListedSecurityType.CommonShares;
+            if (i <= 2)
+            {
+                await BareLine(ticker, true);
+                line.Active = false;
+                // The second leg would also fail. Count each dividend once.
+                await BareLine(ticker + "A", false);
+            }
+            else if (i <= 4)
+            {
+                await BareLine(ticker + "A", true);
+                line.Ticker = ticker + "-A";
+                line.Active = false;
+            }
+            else
+            {
+                line.Security.SecurityType = EquitySecurityKind.Unknown;
+                line.Security.RegistrationTitle = "Common";
+                line.Security.RegistrationType = ListedSecurityType.CommonShares;
+            }
         }
         var target = await Seed(id: new Guid(unproven + 1, 0, 0, new byte[8]));
         Archive();
@@ -319,6 +407,16 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
         )
             .Should()
             .Equal(target.Id);
+        deferrals
+            .Counts.Should()
+            .BeEquivalentTo(
+                new Dictionary<string, long>
+                {
+                    ["NoActiveMatch"] = 2,
+                    ["SiblingVeto"] = 2,
+                    ["MissingProof"] = 28,
+                }
+            );
         await _edgar.ReceivedWithAnyArgs(1).GetCompanyFilings(default, default, default, default);
     }
 

@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using Equibles.CommonStocks.BusinessLogic.CusipHandover;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
@@ -29,6 +30,10 @@ public class ClassDistributionReview(
 )
 {
     internal const int BatchSize = 8;
+    private static readonly Meter Meter = new("Equibles.Sec");
+    private static readonly Counter<long> TitleDeferrals = Meter.CreateCounter<long>(
+        "equibles.class_distribution.bare_common.deferrals"
+    );
 
     // An unresolved event stays eligible. Continue beyond it on the next pass.
     public async Task<Guid?> Run(Guid? after, CancellationToken token)
@@ -110,7 +115,7 @@ public class ClassDistributionReview(
         while (true)
         {
             var page = await CandidatePairs(after, id).Take(pageSize).ToListAsync(token);
-            var proven = await BareCommonTitle.SecuritiesTitledCommonInFull(
+            var matches = await BareCommonTitle.MatchSecurities(
                 dbContext,
                 page.Where(pair => pair.OriginalNeedsProof || pair.NewNeedsProof)
                     .Select(pair => pair.IssuerId)
@@ -118,20 +123,29 @@ public class ClassDistributionReview(
                     .ToList(),
                 token
             );
-            selected.AddRange(
-                page.Where(pair =>
-                        (
-                            !pair.OriginalNeedsProof
-                            || proven.Contains((pair.IssuerId, pair.OriginalSecurityId))
-                        )
-                        && (
-                            !pair.NewNeedsProof
-                            || proven.Contains((pair.IssuerId, pair.NewSecurityId))
-                        )
-                    )
-                    .Take(BatchSize - selected.Count)
-            );
-            if (selected.Count == BatchSize || page.Count < pageSize)
+            foreach (var pair in page)
+            {
+                // Count a dividend only at the first failing leg. Only a pair that passed this
+                // check can reach the locked recheck, where its symbol may have been retired.
+                var match = pair.OriginalNeedsProof
+                    ? matches.GetValueOrDefault((pair.IssuerId, pair.OriginalSecurityId))
+                    : BareCommonTitleMatch.Active;
+                if (match == BareCommonTitleMatch.Active && pair.NewNeedsProof)
+                    match = matches.GetValueOrDefault((pair.IssuerId, pair.NewSecurityId));
+                if (match != BareCommonTitleMatch.Active)
+                {
+                    TitleDeferrals.Add(
+                        1,
+                        new KeyValuePair<string, object>("reason", match.ToString())
+                    );
+                    continue;
+                }
+
+                selected.Add(pair);
+                if (selected.Count == BatchSize)
+                    return selected;
+            }
+            if (page.Count < pageSize)
                 return selected;
             after = page[^1].Id;
         }

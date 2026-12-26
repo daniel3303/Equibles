@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Text;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
@@ -22,6 +23,11 @@ namespace Equibles.Holdings.HostedService.Services;
 [Service]
 public class Realtime13DGIngestionService
 {
+    private static readonly Meter Meter = new("Equibles.Holdings");
+    private static readonly Counter<long> TitleDeferrals = Meter.CreateCounter<long>(
+        "equibles.schedule13dg.bare_common.deferrals"
+    );
+
     // Daily-index form types: "SCHEDULE 13D", "SCHEDULE 13D/A", "SCHEDULE 13G",
     // "SCHEDULE 13G/A" — all matched by these StartsWith prefixes.
     internal static readonly string[] ScheduleFormPrefixes = ["SCHEDULE 13D", "SCHEDULE 13G"];
@@ -145,8 +151,12 @@ public class Realtime13DGIngestionService
         filing.PositionCusip = resolution.Cusip;
         // Supersession and the archive otherwise reuse the filed value, even a malformed
         // CUSIP that happens to be in the directory.
-        if (resolution.MissingTitleProof)
+        if (resolution.Deferral is { } reason)
+        {
+            // Count the import decision once. Retry selection only checks eligibility.
+            TitleDeferrals.Add(1, new KeyValuePair<string, object>("reason", reason.ToString()));
             return Schedule13DGImportOutcome.Incomplete;
+        }
 
         if (await IsSupersededByStoredFiling(filing, cancellationToken))
         {

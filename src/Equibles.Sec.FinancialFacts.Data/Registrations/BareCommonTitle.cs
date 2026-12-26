@@ -56,12 +56,32 @@ public static class BareCommonTitle
         );
 
     /// <summary>
-    /// A saved kind can outlive its cover. Only a current US symbol unique to one security
-    /// of that issuer can bind the fully read title to the security.
+    /// Restamping retains the filed kind even when the only matching line has stopped trading.
     /// </summary>
     public static async Task<
         HashSet<(Guid IssuerId, Guid SecurityId)>
     > SecuritiesTitledCommonInFull(
+        DbContext dbContext,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken
+    )
+    {
+        var matches = await MatchSecurities(dbContext, issuerIds, cancellationToken);
+        return matches
+            .Where(pair =>
+                pair.Value is BareCommonTitleMatch.Active or BareCommonTitleMatch.NoActiveMatch
+            )
+            .Select(pair => pair.Key)
+            .ToHashSet();
+    }
+
+    /// <summary>
+    /// A new match needs a live US line carrying the proven symbol itself. Retired lines still
+    /// count against uniqueness, and an active alias cannot establish a different symbol.
+    /// </summary>
+    public static async Task<
+        Dictionary<(Guid IssuerId, Guid SecurityId), BareCommonTitleMatch>
+    > MatchSecurities(
         DbContext dbContext,
         IReadOnlyCollection<Guid> issuerIds,
         CancellationToken cancellationToken
@@ -102,18 +122,44 @@ public static class BareCommonTitle
                 listing.Security.EquityIssuerId,
                 listing.EquitySecurityId,
                 listing.Ticker,
+                listing.Active,
             })
             .ToListAsync(cancellationToken);
-        return lines
-            .GroupBy(
-                line =>
-                    (line.EquityIssuerId, Symbol: TickerNormalizer.NormalizeIdentity(line.Ticker)),
-                line => (line.EquityIssuerId, line.EquitySecurityId)
+
+        var matches = new Dictionary<(Guid, Guid), BareCommonTitleMatch>();
+        foreach (
+            var symbol in lines.GroupBy(line =>
+                (line.EquityIssuerId, Symbol: TickerNormalizer.NormalizeIdentity(line.Ticker))
             )
-            .Where(line => rows.Contains(line.Key))
-            .Select(line => line.Distinct().ToList())
-            .Where(carriers => carriers.Count == 1)
-            .Select(carriers => carriers[0])
-            .ToHashSet();
+        )
+        {
+            if (!rows.Contains(symbol.Key))
+                continue;
+
+            var carriers = symbol.Select(line => line.EquitySecurityId).Distinct().ToList();
+            var match =
+                carriers.Count > 1 ? BareCommonTitleMatch.SiblingVeto
+                : symbol.Any(line => line.Active) ? BareCommonTitleMatch.Active
+                : BareCommonTitleMatch.NoActiveMatch;
+            foreach (var securityId in carriers)
+            {
+                var key = (symbol.Key.EquityIssuerId, securityId);
+                if (match > matches.GetValueOrDefault(key))
+                    matches[key] = match;
+            }
+        }
+        return matches;
     }
+}
+
+/// <summary>
+/// Ordered by the strongest evidence for one security across all its proven symbols.
+/// A unique symbol can establish the title even when another symbol is shared.
+/// </summary>
+public enum BareCommonTitleMatch
+{
+    MissingProof,
+    SiblingVeto,
+    NoActiveMatch,
+    Active,
 }
