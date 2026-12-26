@@ -183,7 +183,7 @@ never substitutes `BRK-B`; dot share-class spelling such as `BRK.A` resolves to 
 `CboeTools`:
 
 - `GetPutCallRatios` — put/call ratios by category (equity, index, total, VIX, ETP).
-- `GetVixHistory` — daily VIX OHLC history (1990-present once backfilled).
+- `GetVixHistory` — daily, weekly or monthly VIX OHLC history (1990-present once backfilled); `interval` defaults to `daily`.
 
 ### `mcp.AddGovernmentContracts()` — federal contract awards
 
