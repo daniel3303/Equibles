@@ -11,6 +11,48 @@ namespace Equibles.UnitTests.Sec;
 /// </summary>
 public class ProspectusDataSetParserTests
 {
+    [Theory]
+    [InlineData("ExpensesOverAssets", "10000")]
+    [InlineData("ManagementFeesOverAssets", "-10000")]
+    [InlineData("DistributionAndService12b1FeesOverAssets", "9999.999999995")]
+    [InlineData("DistributionOrSimilarNon12b1FeesOverAssets", "-9999.999999995")]
+    [InlineData("OtherExpensesOverAssets", "10000.00000001")]
+    [InlineData("AcquiredFundFeesAndExpensesOverAssets", "-9999.999999999")]
+    [InlineData("FeeWaiverOrReimbursementOverAssets", "-10001")]
+    [InlineData("NetExpensesOverAssets", "9999.999999999")]
+    public void Parse_FeeOverflowsAfterRounding_RejectsTheArchive(string tag, string value)
+    {
+        var act = () =>
+            Parse(
+                "2026-11",
+                (table, line) =>
+                    table == "num" && line.Contains("\t0.0387\t")
+                        ? line.Replace("\tExpensesOverAssets\t", $"\t{tag}\t")
+                            .Replace("\t0.0387\t", $"\t{value}\t")
+                        : line
+            );
+
+        act.Should().Throw<InvalidDataException>().WithMessage($"*{tag}*{value}*");
+    }
+
+    [Theory]
+    [InlineData("9999.99999999")]
+    [InlineData("-9999.99999999")]
+    [InlineData("9999.999999994")]
+    [InlineData("-9999.999999994")]
+    public void Parse_FeeFitsAfterRounding_PreservesTheFiledValue(string value)
+    {
+        var parsed = Parse(
+            "2026-11",
+            (table, line) => table == "num" ? line.Replace("\t0.0387\t", $"\t{value}\t") : line
+        );
+
+        parsed
+            .Fees.Single(fee => fee.ClassId == "C000033067")
+            .TotalExpenses.Should()
+            .Be(decimal.Parse(value, System.Globalization.CultureInfo.InvariantCulture));
+    }
+
     [Fact]
     public void Parse_KeepsTheFiledUnits_AndLeavesUntaggedLinesNull()
     {

@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Core.AutoWiring;
@@ -39,6 +40,7 @@ public class ProspectusDataSetImportService
 
     internal static readonly TimeSpan FailureRetryDelay = TimeSpan.FromHours(24);
 
+    private readonly CancellationToken _hostStopping;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ISecEdgarClient _secEdgarClient;
     private readonly ErrorReporter _errorReporter;
@@ -55,9 +57,11 @@ public class ProspectusDataSetImportService
         ISecEdgarClient secEdgarClient,
         ErrorReporter errorReporter,
         TimeProvider timeProvider,
-        ILogger<ProspectusDataSetImportService> logger
+        ILogger<ProspectusDataSetImportService> logger,
+        IHostApplicationLifetime hostLifetime = null
     )
     {
+        _hostStopping = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
         _scopeFactory = scopeFactory;
         _secEdgarClient = secEdgarClient;
         _errorReporter = errorReporter;
@@ -67,19 +71,28 @@ public class ProspectusDataSetImportService
 
     /// <summary>
     /// Imports up to <paramref name="maxDataSets"/> due archives and returns true when more remain.
-    /// An archive that fails is recorded and waits <see cref="FailureRetryDelay"/>, so it never
-    /// blocks later ones.
+    /// Defer isolated failures for <see cref="FailureRetryDelay"/>. Two successive transfer
+    /// failures suggest an outage, so leave the second archive due for the worker's retry.
     /// </summary>
     public async Task<bool> ImportPending(int maxDataSets, CancellationToken cancellationToken)
     {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            _hostStopping
+        );
+        cancellationToken = stop.Token;
+        cancellationToken.ThrowIfCancellationRequested();
         var html = await ReadCatalog(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         var catalog = ProspectusDataSetCatalog.Parse(html);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var oldest = DateOnly.FromDateTime(now).AddMonths(-HistoryMonths);
         var inWindow = catalog.Where(link => link.PeriodEnd >= oldest).ToList();
         var attempted = new HashSet<string>(StringComparer.Ordinal);
         var processed = 0;
+        var previousTransferFailed = false;
 
         while (processed < maxDataSets)
         {
@@ -90,37 +103,66 @@ public class ProspectusDataSetImportService
 
             attempted.Add(link.FileName);
             processed++;
+            ProspectusDataSetData parsed;
             try
             {
-                await ImportDataSet(link, cancellationToken);
+                parsed = await Download(link, cancellationToken);
             }
             catch (Exception exception)
-                when (exception is InvalidDataException
-                    || exception
-                        is HttpRequestException
-                        {
-                            StatusCode: HttpStatusCode.NotFound or HttpStatusCode.Gone,
-                        }
+                when (exception
+                        is InvalidDataException
+                            or HttpRequestException
+                            {
+                                StatusCode: HttpStatusCode.NotFound or HttpStatusCode.Gone
+                            }
+                    || IsTransferFailure(exception)
                 )
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                var transfer = IsTransferFailure(exception);
+                if (transfer && previousTransferFailed)
+                    throw;
+
+                previousTransferFailed = transfer;
                 _logger.LogError(
                     exception,
-                    "Prospectus data set {File} is unreadable or missing; retrying after {Delay}",
+                    "Prospectus data set {File} failed; retrying after {Delay}",
                     link.FileName,
                     FailureRetryDelay
                 );
                 await RecordFailure(link, exception.Message, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 await _errorReporter.Report(
                     ErrorSource.ProspectusDataSets,
-                    "ProspectusDataSet.Unreadable",
+                    transfer ? "ProspectusDataSet.TransferFailed" : "ProspectusDataSet.Unreadable",
                     $"Prospectus data set {link.FileName}: {exception.Message}",
                     null
                 );
+                continue;
             }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            await ImportDataSet(link, parsed, cancellationToken);
+            previousTransferFailed = false;
         }
 
         return await NextDue(inWindow, attempted, now, cancellationToken) != null;
     }
+
+    private static bool IsTransferFailure(Exception exception) =>
+        exception
+            is DownloadTimeoutException
+                or RemoteReadException
+                or HttpRequestException
+                {
+                    StatusCode: >= HttpStatusCode.InternalServerError and < (HttpStatusCode)600
+                };
+
+    private sealed class DownloadTimeoutException(string message, Exception cause)
+        : TimeoutException(message, cause);
+
+    private sealed class RemoteReadException(string message, Exception cause)
+        : IOException(message, cause);
 
     private async Task<ProspectusDataSetLink> NextDue(
         List<ProspectusDataSetLink> inWindow,
@@ -156,7 +198,7 @@ public class ProspectusDataSetImportService
             return true;
         if (row.ParserVersion >= ParserVersion)
             return false;
-        return row.LastFailureAt == null || row.LastFailureAt < retryBefore;
+        return row.LastFailureAt == null || row.LastFailureAt <= retryBefore;
     }
 
     private async Task RecordFailure(
@@ -196,10 +238,10 @@ public class ProspectusDataSetImportService
 
     private async Task ImportDataSet(
         ProspectusDataSetLink link,
+        ProspectusDataSetData parsed,
         CancellationToken cancellationToken
     )
     {
-        var parsed = await Download(link, cancellationToken);
         if (parsed.UnknownForms.Count > 0)
             _logger.LogWarning(
                 "Prospectus data set {File}: left out {Count} filings of unknown forms {Forms}",
@@ -211,7 +253,9 @@ public class ProspectusDataSetImportService
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         var strategy = dbContext.Database.CreateExecutionStrategy();
-        await strategy.ExecuteAsync(async () =>
+        await strategy.ExecuteAsync(Store, cancellationToken);
+
+        async Task Store(CancellationToken cancellationToken)
         {
             dbContext.ChangeTracker.Clear();
             await using var transaction = await dbContext.Database.BeginTransactionAsync(
@@ -277,38 +321,42 @@ public class ProspectusDataSetImportService
                 parsed.ProposalCount,
                 unattributed
             );
-        });
+        }
+    }
+
+    private async Task<Stream> OpenDownload(string url, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            return await _secEdgarClient.DownloadStream(url, cancellationToken);
+        }
+        catch (OperationCanceledException exception)
+            when (exception.InnerException is TimeoutException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // The worker treats OperationCanceledException as a shutdown, even on a failed cycle.
+            throw new DownloadTimeoutException($"HTTP request for {url} timed out.", exception);
+        }
     }
 
     private async Task<string> ReadCatalog(CancellationToken cancellationToken)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(DownloadTimeout);
-        try
-        {
-            await using var catalogStream = await _secEdgarClient
-                .DownloadStream(ProspectusDataSetCatalog.PageUrl)
-                .WaitAsync(deadline.Token);
-            using var memory = new MemoryStream();
-            await CopyBounded(
-                catalogStream,
-                memory,
-                MaxCatalogBytes,
-                "The SEC prospectus catalogue",
-                deadline.Token
-            );
-            memory.Position = 0;
-            using var reader = new StreamReader(memory, Encoding.UTF8);
-            return await reader.ReadToEndAsync(deadline.Token);
-        }
-        catch (OperationCanceledException exception)
-            when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new TimeoutException(
-                $"Reading the SEC prospectus catalogue timed out after {DownloadTimeout}.",
-                exception
-            );
-        }
+        await using var catalogStream = await OpenDownload(
+            ProspectusDataSetCatalog.PageUrl,
+            cancellationToken
+        );
+        using var memory = new MemoryStream();
+        await CopyBounded(
+            catalogStream,
+            memory,
+            MaxCatalogBytes,
+            "The SEC prospectus catalogue",
+            cancellationToken
+        );
+        memory.Position = 0;
+        using var reader = new StreamReader(memory, Encoding.UTF8);
+        return await reader.ReadToEndAsync(cancellationToken);
     }
 
     // A zip is read from its end, so the archive goes to a temporary file, not to memory: a
@@ -318,63 +366,33 @@ public class ProspectusDataSetImportService
         CancellationToken cancellationToken
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var tempPath = Path.Join(TempDirectory, $"prospectus-data-set-{Guid.NewGuid():N}.zip");
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(DownloadTimeout);
-        try
+        await using var file = new FileStream(
+            tempPath,
+            FileMode.CreateNew,
+            FileAccess.ReadWrite,
+            FileShare.None,
+            81920,
+            FileOptions.Asynchronous | FileOptions.DeleteOnClose
+        );
+        await using (var download = await OpenDownload(link.Url, cancellationToken))
         {
-            await using var file = new FileStream(
-                tempPath,
-                FileMode.CreateNew,
-                FileAccess.ReadWrite,
-                FileShare.None,
-                81920,
-                FileOptions.Asynchronous
-            );
-            await using (
-                var download = await _secEdgarClient
-                    .DownloadStream(link.Url)
-                    .WaitAsync(deadline.Token)
-            )
-            {
-                await CopyBounded(
-                    download,
-                    file,
-                    MaxArchiveBytes,
-                    $"Prospectus data set {link.FileName}",
-                    deadline.Token
-                );
-            }
-            file.Position = 0;
-            using var archive = new ZipArchive(file, ZipArchiveMode.Read);
-            return ProspectusDataSetParser.Parse(archive);
-        }
-        catch (OperationCanceledException exception)
-            when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new TimeoutException(
-                $"Downloading prospectus data set {link.FileName} timed out after {DownloadTimeout}.",
-                exception
+            await CopyBounded(
+                download,
+                file,
+                MaxArchiveBytes,
+                $"Prospectus data set {link.FileName}",
+                cancellationToken
             );
         }
-        finally
-        {
-            try
-            {
-                File.Delete(tempPath);
-            }
-            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
-            {
-                _logger.LogDebug(
-                    cleanup,
-                    "Could not delete temporary prospectus archive {Path}",
-                    tempPath
-                );
-            }
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        file.Position = 0;
+        using var archive = new ZipArchive(file, ZipArchiveMode.Read);
+        return ProspectusDataSetParser.Parse(archive, cancellationToken);
     }
 
-    private static async Task CopyBounded(
+    internal async Task CopyBounded(
         Stream source,
         Stream destination,
         long maxBytes,
@@ -382,14 +400,40 @@ public class ProspectusDataSetImportService
         CancellationToken cancellationToken
     )
     {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(DownloadTimeout);
+        // A non-cooperative read may still own this memory after WaitAsync times out.
         var buffer = new byte[81920];
         long total = 0;
         while (true)
         {
-            var read = await source
-                .ReadAsync(buffer, cancellationToken)
-                .AsTask()
-                .WaitAsync(cancellationToken);
+            int read;
+            try
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+                read = await source
+                    .ReadAsync(buffer, deadline.Token)
+                    .AsTask()
+                    .WaitAsync(deadline.Token);
+                deadline.Token.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException exception) when (deadline.IsCancellationRequested)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                throw new DownloadTimeoutException(
+                    $"Reading {label} timed out after {DownloadTimeout}.",
+                    exception
+                );
+            }
+            catch (Exception exception) when (exception is IOException or SocketException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                throw new RemoteReadException(
+                    $"Reading {label} failed: {exception.Message}",
+                    exception
+                );
+            }
+
             if (read == 0)
                 return;
             total += read;
@@ -397,7 +441,9 @@ public class ProspectusDataSetImportService
                 throw new InvalidDataException(
                     $"{label} exceeds the {maxBytes}-byte download limit."
                 );
-            await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+            await destination.WriteAsync(buffer.AsMemory(0, read), deadline.Token);
+            // Expiry during a local write says nothing about the remote archive.
+            deadline.Token.ThrowIfCancellationRequested();
         }
     }
 

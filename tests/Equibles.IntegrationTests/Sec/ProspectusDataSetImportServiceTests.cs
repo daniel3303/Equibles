@@ -3,13 +3,15 @@ using System.Net;
 using System.Text;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
-using Equibles.Integrations.Sec.Contracts;
+using Equibles.Integrations.Sec;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Xunit;
@@ -31,7 +33,11 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
 
     private readonly ParadeDbFixture _fixture;
     private readonly List<EquiblesFinancialDbContext> _contexts = [];
-    private readonly ISecEdgarClient _edgar = Substitute.For<ISecEdgarClient>();
+    private readonly Func<string, CancellationToken, Task<Stream>> _download = Substitute.For<
+        Func<string, CancellationToken, Task<Stream>>
+    >();
+    private readonly HttpClient _http;
+    private readonly SecEdgarClient _edgar;
     private readonly TimeProvider _time = Substitute.For<TimeProvider>();
     private readonly List<string> _catalog = [];
     private DateTimeOffset _now = new(2026, 12, 23, 12, 0, 0, TimeSpan.Zero);
@@ -39,9 +45,15 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
     public ProspectusDataSetImportServiceTests(ParadeDbFixture fixture)
     {
         _fixture = fixture;
+        _http = new HttpClient(new DownloadHandler(_download));
+        _edgar = new SecEdgarClient(
+            _http,
+            Substitute.For<ILogger<SecEdgarClient>>(),
+            new ConfigurationBuilder().Build()
+        );
         _time.GetUtcNow().Returns(_ => _now);
-        _edgar
-            .DownloadStream(ProspectusDataSetCatalog.PageUrl)
+        _download
+            .Invoke(ProspectusDataSetCatalog.PageUrl, Arg.Any<CancellationToken>())
             .Returns(_ =>
                 Task.FromResult<Stream>(
                     new MemoryStream(
@@ -59,6 +71,7 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
 
     public Task DisposeAsync()
     {
+        _http.Dispose();
         foreach (var context in _contexts)
             context.Dispose();
         return Task.CompletedTask;
@@ -79,9 +92,13 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
         (await Sut().ImportPending(1, CancellationToken.None)).Should().BeFalse();
         (await Sut().ImportPending(1, CancellationToken.None)).Should().BeFalse();
 
-        await _edgar.Received(1).DownloadStream(Folder + "2026-11_rr1.zip");
-        await _edgar.Received(1).DownloadStream(Folder + "2026q2_rr1.zip");
-        await _edgar.DidNotReceive().DownloadStream(Folder + "2025q2_rr1.zip");
+        await _download
+            .Received(1)
+            .Invoke(Folder + "2026-11_rr1.zip", Arg.Any<CancellationToken>());
+        await _download.Received(1).Invoke(Folder + "2026q2_rr1.zip", Arg.Any<CancellationToken>());
+        await _download
+            .DidNotReceive()
+            .Invoke(Folder + "2025q2_rr1.zip", Arg.Any<CancellationToken>());
         await using var verify = _fixture.CreateDbContext();
         var november = await verify
             .Set<ProspectusDataSetImport>()
@@ -255,23 +272,27 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
             .Be(1);
     }
 
-    [Fact]
-    public async Task ImportPending_AMissingArchive_WaitsADay_WithoutBlockingTheNext()
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.Gone)]
+    public async Task ImportPending_AMissingArchive_WaitsADay_WithoutBlockingTheNext(
+        HttpStatusCode status
+    )
     {
         _catalog.Add("2026-10_rr1.zip");
-        _edgar
-            .DownloadStream(Folder + "2026-10_rr1.zip")
+        _download
+            .Invoke(Folder + "2026-10_rr1.zip", Arg.Any<CancellationToken>())
             .Returns(_ =>
-                Task.FromException<Stream>(
-                    new HttpRequestException("gone", null, HttpStatusCode.NotFound)
-                )
+                Task.FromException<Stream>(new HttpRequestException("gone", null, status))
             );
         List("2026-11_rr1.zip", Archive("2026-11"));
 
         await Sut().ImportPending(2, CancellationToken.None);
         await Sut().ImportPending(2, CancellationToken.None);
 
-        await _edgar.Received(1).DownloadStream(Folder + "2026-10_rr1.zip");
+        await _download
+            .Received(1)
+            .Invoke(Folder + "2026-10_rr1.zip", Arg.Any<CancellationToken>());
         await using var verify = _fixture.CreateDbContext();
         var ledger = await verify
             .Set<ProspectusDataSetImport>()
@@ -296,8 +317,8 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
         var q3Unavailable = true;
         var q3 = Archive("2025q4", EarlierQuarterProof);
         _catalog.Add("2025q3_rr1.zip");
-        _edgar
-            .DownloadStream(Folder + "2025q3_rr1.zip")
+        _download
+            .Invoke(Folder + "2025q3_rr1.zip", Arg.Any<CancellationToken>())
             .Returns(_ =>
                 q3Unavailable
                     ? Task.FromException<Stream>(
@@ -326,29 +347,302 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task ImportPending_AStalledDownloadBody_TimesOut_AndCleansUpItsTempFile()
+    public async Task ImportPending_CorruptArchive_DoesNotBlockTheNextArchive()
+    {
+        List("2026-10_rr1.zip", [0, 1, 2]);
+        List("2026-11_rr1.zip", Archive("2026-11"));
+
+        await Sut().ImportPending(2, CancellationToken.None);
+
+        await using var verify = _fixture.CreateDbContext();
+        var ledger = await verify
+            .Set<ProspectusDataSetImport>()
+            .ToDictionaryAsync(row => row.FileName);
+        ledger["2026-10_rr1.zip"].LastFailure.Should().NotBeNullOrEmpty();
+        ledger["2026-11_rr1.zip"].FeeCount.Should().Be(7);
+    }
+
+    [Fact]
+    public async Task ImportPending_AnOverflowingFee_DoesNotBlockTheNextArchive()
+    {
+        List(
+            "2026-10_rr1.zip",
+            Archive("2026-11", line => line.Replace("\t0.0387\t", "\t10000\t"))
+        );
+        List("2026-11_rr1.zip", Archive("2026-11"));
+
+        await Sut().ImportPending(2, CancellationToken.None);
+
+        await using var verify = _fixture.CreateDbContext();
+        var ledger = await verify
+            .Set<ProspectusDataSetImport>()
+            .ToDictionaryAsync(row => row.FileName);
+        ledger["2026-10_rr1.zip"].LastFailure.Should().Contain("10000");
+        ledger["2026-11_rr1.zip"].FeeCount.Should().Be(7);
+    }
+
+    [Fact]
+    public async Task ImportPending_AStalledOldestArchive_WaitsADayAndLetsTheNextImport()
     {
         var tempDir = Directory.CreateTempSubdirectory("prospectus-stall-");
         try
         {
-            _catalog.Add("2026-11_rr1.zip");
-            _edgar
-                .DownloadStream(Folder + "2026-11_rr1.zip")
-                .Returns(_ => Task.FromResult<Stream>(new StalledStream()));
+            var stalled = new InterruptedStream();
+            var recovered = false;
+            Offer(
+                "2026-10_rr1.zip",
+                () => recovered ? new MemoryStream(Archive("2026-10")) : stalled
+            );
+            List("2026-11_rr1.zip", Archive("2026-11"));
 
             var sut = Sut(
-                downloadTimeout: TimeSpan.FromMilliseconds(100),
+                downloadTimeout: TimeSpan.FromMilliseconds(250),
                 tempDirectory: tempDir.FullName
             );
-            var act = () => sut.ImportPending(1, CancellationToken.None);
+            await sut.ImportPending(2, CancellationToken.None);
 
-            await act.Should().ThrowAsync<TimeoutException>();
+            await using var verify = _fixture.CreateDbContext();
+            var ledger = await verify
+                .Set<ProspectusDataSetImport>()
+                .ToDictionaryAsync(row => row.FileName);
+            ledger["2026-10_rr1.zip"].LastFailure.Should().Contain("timed out");
+            ledger["2026-11_rr1.zip"].FeeCount.Should().Be(7);
+            stalled.CanRead.Should().BeFalse();
+            recovered = true;
+            _now = _now.AddHours(23);
+            await sut.ImportPending(2, CancellationToken.None);
+            await _download
+                .Received(1)
+                .Invoke(Folder + "2026-10_rr1.zip", Arg.Any<CancellationToken>());
+            _now = _now.AddHours(1);
+            await sut.ImportPending(2, CancellationToken.None);
+            await verify.Entry(ledger["2026-10_rr1.zip"]).ReloadAsync();
+            ledger["2026-10_rr1.zip"].LastFailure.Should().BeNull();
+            ledger["2026-10_rr1.zip"].ImportedAt.Should().NotBeNull();
             Directory.GetFiles(tempDir.FullName).Should().BeEmpty();
         }
         finally
         {
             tempDir.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task ImportPending_TwoTransferFailures_LeavesSecondDueForNextCycle()
+    {
+        Offer("2026q2_rr1.zip", () => new InterruptedStream(new IOException("reset")));
+        Offer(
+            "2026-10_rr1.zip",
+            () => throw new TaskCanceledException("request", new TimeoutException())
+        );
+        List("2026-11_rr1.zip", Archive("2026-11"));
+        var sut = Sut();
+
+        var first = () => sut.ImportPending(3, CancellationToken.None);
+        await first.Should().ThrowAsync<TimeoutException>();
+        await using var verify = _fixture.CreateDbContext();
+        var rows = verify.Set<ProspectusDataSetImport>().AsNoTracking();
+        (await rows.SingleAsync()).LastFailure.Should().Contain("reset");
+        await _download
+            .DidNotReceive()
+            .Invoke(Folder + "2026-11_rr1.zip", Arg.Any<CancellationToken>());
+
+        (await sut.ImportPending(2, CancellationToken.None)).Should().BeFalse();
+        await _download.Received(1).Invoke(Folder + "2026q2_rr1.zip", Arg.Any<CancellationToken>());
+        var ledger = await rows.ToDictionaryAsync(row => row.FileName);
+        ledger["2026-10_rr1.zip"].LastFailure.Should().Contain("timed out");
+        ledger["2026-11_rr1.zip"].FeeCount.Should().Be(7);
+    }
+
+    [Fact]
+    public async Task ImportPending_SuccessBetweenTransferFailures_DefersBothFailures()
+    {
+        Offer(
+            "2026q2_rr1.zip",
+            () =>
+                throw new HttpRequestException("exhausted", null, HttpStatusCode.ServiceUnavailable)
+        );
+        List("2026-10_rr1.zip", Archive("2026-10"));
+        Offer("2026-11_rr1.zip", () => new InterruptedStream(new IOException("reset")));
+
+        await Sut().ImportPending(3, CancellationToken.None);
+
+        await using var verify = _fixture.CreateDbContext();
+        var ledger = await verify
+            .Set<ProspectusDataSetImport>()
+            .ToDictionaryAsync(row => row.FileName);
+        ledger["2026q2_rr1.zip"].LastFailure.Should().Be("exhausted");
+        ledger["2026-10_rr1.zip"].ImportedAt.Should().NotBeNull();
+        ledger["2026-11_rr1.zip"].LastFailure.Should().Contain("reset");
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    [InlineData(null)]
+    public async Task ImportPending_ThrottleOrConnectivityFailure_PropagatesWithoutDeferral(
+        HttpStatusCode? status
+    )
+    {
+        Offer("2026-10_rr1.zip", () => throw new HttpRequestException("unavailable", null, status));
+        List("2026-11_rr1.zip", Archive("2026-11"));
+
+        var act = () => Sut().ImportPending(2, CancellationToken.None);
+        (await act.Should().ThrowAsync<HttpRequestException>())
+            .Which.StatusCode.Should()
+            .Be(status);
+        await AssertEmptyLedger();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ImportPending_SlowHeaders_DoNotConsumeBodyDeadline(bool catalog)
+    {
+        var file = "2026-11_rr1.zip";
+        List(file, Archive("2026-11"));
+        var body = catalog
+            ? Encoding.UTF8.GetBytes($"<a href='{Folder}{file}'>x</a>")
+            : Archive("2026-11");
+        _download
+            .Invoke(
+                catalog ? ProspectusDataSetCatalog.PageUrl : Folder + file,
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call => SlowHeaders(call.Arg<CancellationToken>()));
+
+        async Task<Stream> SlowHeaders(CancellationToken token)
+        {
+            await Task.Delay(350, token);
+            return new MemoryStream(body);
+        }
+
+        await Sut(downloadTimeout: TimeSpan.FromMilliseconds(200))
+            .ImportPending(1, CancellationToken.None);
+
+        await using var verify = _fixture.CreateDbContext();
+        (await verify.Set<ProspectusDataSetImport>().SingleAsync()).FeeCount.Should().Be(7);
+    }
+
+    [Theory]
+    [InlineData("stall", typeof(TimeoutException))]
+    [InlineData("reset", typeof(IOException))]
+    [InlineData("oversize", typeof(InvalidDataException))]
+    [InlineData("empty", typeof(InvalidDataException))]
+    [InlineData("timeout", typeof(TimeoutException))]
+    [InlineData("server", typeof(HttpRequestException))]
+    public async Task ImportPending_CatalogFailure_PropagatesWithoutDeferral(
+        string failure,
+        Type expected
+    )
+    {
+        _download
+            .Invoke(ProspectusDataSetCatalog.PageUrl, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+                Task.FromResult<Stream>(
+                    failure switch
+                    {
+                        "stall" => new InterruptedStream(),
+                        "reset" => new InterruptedStream(new IOException("reset")),
+                        "oversize" => new MemoryStream(
+                            new byte[ProspectusDataSetImportService.DefaultMaxCatalogBytes + 1]
+                        ),
+                        "empty" => new MemoryStream(),
+                        "timeout" => throw new TaskCanceledException(
+                            "request",
+                            new TimeoutException()
+                        ),
+                        _ => throw new HttpRequestException(
+                            "exhausted",
+                            null,
+                            HttpStatusCode.BadGateway
+                        ),
+                    }
+                )
+            );
+
+        var act = () =>
+            Sut(downloadTimeout: TimeSpan.FromMilliseconds(200))
+                .ImportPending(1, CancellationToken.None);
+        (await Record.ExceptionAsync(act)).Should().BeAssignableTo(expected);
+        await AssertEmptyLedger();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ImportPending_StopDuringRead_WinsOverTransferFailure(bool host)
+    {
+        using var stop = new CancellationTokenSource();
+        var lifetime = Substitute.For<IHostApplicationLifetime>();
+        lifetime.ApplicationStopping.Returns(host ? stop.Token : CancellationToken.None);
+        var body = new InterruptedStream(new IOException("reset"), stop.Cancel);
+        Offer("2026-10_rr1.zip", () => body);
+
+        var act = () =>
+            Sut(lifetime: lifetime).ImportPending(1, host ? CancellationToken.None : stop.Token);
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        body.CanRead.Should().BeFalse();
+        await AssertEmptyLedger();
+    }
+
+    [Fact]
+    public async Task ImportPending_OrdinaryCancellation_DoesNotBecomeATimeout()
+    {
+        Offer("2026-10_rr1.zip", () => throw new TaskCanceledException());
+        var act = () => Sut().ImportPending(1, CancellationToken.None);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        await AssertEmptyLedger();
+    }
+
+    [Fact]
+    public async Task ImportPending_UnavailableTempDirectory_DoesNotDeferArchive()
+    {
+        List("2026-11_rr1.zip", Archive("2026-11"));
+        var sut = Sut(tempDirectory: Path.Join(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+        var act = () => sut.ImportPending(1, CancellationToken.None);
+
+        await act.Should().ThrowAsync<DirectoryNotFoundException>();
+        await AssertEmptyLedger();
+    }
+
+    [Fact]
+    public async Task CopyBounded_DestinationWriteFails_PropagatesTheOriginalError()
+    {
+        using var source = new MemoryStream([1]);
+        using var destination = Substitute.For<Stream>();
+        var diskError = new IOException("disk full");
+        destination
+            .WriteAsync(Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromException(diskError));
+
+        var act = () =>
+            Sut().CopyBounded(source, destination, 10, "archive", CancellationToken.None);
+        (await act.Should().ThrowAsync<IOException>()).Which.Should().BeSameAs(diskError);
+    }
+
+    [Fact]
+    public async Task ImportPending_DatabaseFailure_DoesNotDeferArchive()
+    {
+        List("2026-11_rr1.zip", Archive("2026-11"));
+        var sut = Sut(configure: context =>
+            context.SavingChanges += (_, _) =>
+            {
+                if (context.ChangeTracker.Entries<FundClassFee>().Any())
+                    throw new InvalidDataException("store failure");
+            }
+        );
+
+        var act = () => sut.ImportPending(1, CancellationToken.None);
+        await act.Should().ThrowAsync<InvalidDataException>().WithMessage("store failure");
+        await AssertEmptyLedger();
+    }
+
+    private async Task AssertEmptyLedger()
+    {
+        await using var verify = _fixture.CreateDbContext();
+        (await verify.Set<ProspectusDataSetImport>().CountAsync()).Should().Be(0);
     }
 
     [Fact]
@@ -394,18 +688,22 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
             .ToList();
     }
 
-    private void List(string file, byte[] archive)
+    private void List(string file, byte[] archive) => Offer(file, () => new MemoryStream(archive));
+
+    private void Offer(string file, Func<Stream> open)
     {
         _catalog.Add(file);
-        _edgar
-            .DownloadStream(Folder + file)
-            .Returns(_ => Task.FromResult<Stream>(new MemoryStream(archive)));
+        _download
+            .Invoke(Folder + file, Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult(open()));
     }
 
     private ProspectusDataSetImportService Sut(
         TimeSpan? downloadTimeout = null,
         long? maxArchiveBytes = null,
-        string tempDirectory = null
+        string tempDirectory = null,
+        IHostApplicationLifetime lifetime = null,
+        Action<EquiblesFinancialDbContext> configure = null
     )
     {
         var scopeFactory = Substitute.For<IServiceScopeFactory>();
@@ -414,6 +712,7 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
             .Returns(_ =>
             {
                 var context = _fixture.CreateDbContext();
+                configure?.Invoke(context);
                 _contexts.Add(context);
                 var provider = Substitute.For<IServiceProvider>();
                 provider.GetService(typeof(EquiblesFinancialDbContext)).Returns(context);
@@ -429,7 +728,8 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
                 Substitute.For<ILogger<ErrorReporter>>()
             ),
             _time,
-            Substitute.For<ILogger<ProspectusDataSetImportService>>()
+            Substitute.For<ILogger<ProspectusDataSetImportService>>(),
+            lifetime
         )
         {
             DownloadTimeout =
@@ -440,49 +740,49 @@ public class ProspectusDataSetImportServiceTests : IAsyncLifetime
         };
     }
 
-    private sealed class StalledStream : Stream
+    private sealed class DownloadHandler(Func<string, CancellationToken, Task<Stream>> download)
+        : HttpMessageHandler
     {
-        private bool _sentFirstChunk;
-
-        public override bool CanRead => true;
-        public override bool CanSeek => false;
-        public override bool CanWrite => false;
-        public override long Length => throw new NotSupportedException();
-        public override long Position
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        )
         {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
+            var stream = await download(request.RequestUri.AbsoluteUri, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(stream),
+            };
         }
+    }
 
-        public override async ValueTask<int> ReadAsync(
+    private sealed class InterruptedStream(Exception failure = null, Action interrupt = null)
+        : MemoryStream(new byte[1024])
+    {
+        private readonly TaskCompletionSource<int> _pending = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        public override ValueTask<int> ReadAsync(
             Memory<byte> buffer,
             CancellationToken cancellationToken = default
         )
         {
-            if (!_sentFirstChunk)
-            {
-                _sentFirstChunk = true;
-                var count = Math.Min(1024, buffer.Length);
-                buffer[..count].Span.Fill(0x50);
-                return count;
-            }
+            if (Position == 0)
+                return base.ReadAsync(buffer, cancellationToken);
 
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-            return 0;
+            interrupt?.Invoke();
+            // The outstanding read deliberately ignores cancellation until disposal.
+            return failure == null
+                ? new ValueTask<int>(_pending.Task)
+                : ValueTask.FromException<int>(failure);
         }
 
-        public override int Read(byte[] buffer, int offset, int count) =>
-            throw new NotSupportedException();
-
-        public override void Flush() { }
-
-        public override long Seek(long offset, SeekOrigin origin) =>
-            throw new NotSupportedException();
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) =>
-            throw new NotSupportedException();
+        protected override void Dispose(bool disposing)
+        {
+            _pending.TrySetResult(0);
+            base.Dispose(disposing);
+        }
     }
 
     private static byte[] Archive(string dataSet, Func<string, string> rewrite = null)

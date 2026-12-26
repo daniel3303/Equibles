@@ -64,16 +64,23 @@ public static partial class ProspectusDataSetParser
     [GeneratedRegex(@"^S\d{9}$", RegexOptions.CultureInvariant)]
     private static partial Regex SeriesIdPattern();
 
-    public static ProspectusDataSetData Parse(ZipArchive archive)
+    public static ProspectusDataSetData Parse(ZipArchive archive) =>
+        Parse(archive, CancellationToken.None);
+
+    internal static ProspectusDataSetData Parse(
+        ZipArchive archive,
+        CancellationToken cancellationToken
+    )
     {
         var data = new ProspectusDataSetData();
-        var filings = ReadFilings(archive, data);
-        var (header, recorded) = ReadClasses(archive);
-        var tables = ReadFeeTables(archive, filings);
-        ReadDates(archive, filings);
+        var filings = ReadFilings(archive, data, cancellationToken);
+        var (header, recorded) = ReadClasses(archive, cancellationToken);
+        var tables = ReadFeeTables(archive, filings, cancellationToken);
+        ReadDates(archive, filings, cancellationToken);
 
         foreach (var fee in tables.Values.Select(table => ToFee(table, header, recorded)))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (fee == null)
                 data.UnattributedCount++;
             else
@@ -84,7 +91,8 @@ public static partial class ProspectusDataSetParser
 
     private static Dictionary<string, Filing> ReadFilings(
         ZipArchive archive,
-        ProspectusDataSetData data
+        ProspectusDataSetData data,
+        CancellationToken cancellationToken
     )
     {
         using var table = ProspectusDataSetTable.Open(
@@ -101,6 +109,7 @@ public static partial class ProspectusDataSetParser
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in table.Rows())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var accession = table.Value(row, "adsh");
             if (accession == null || !AccessionPattern().IsMatch(accession) || !seen.Add(accession))
                 throw new InvalidDataException(
@@ -136,7 +145,7 @@ public static partial class ProspectusDataSetParser
     private static (
         Dictionary<(string Accession, string ClassId), HeaderClass> Header,
         Dictionary<string, HeaderClass> Recorded
-    ) ReadClasses(ZipArchive archive)
+    ) ReadClasses(ZipArchive archive, CancellationToken cancellationToken)
     {
         using var table = ProspectusDataSetTable.Open(
             archive,
@@ -150,6 +159,7 @@ public static partial class ProspectusDataSetParser
         var recorded = new Dictionary<string, HeaderClass>(StringComparer.Ordinal);
         foreach (var row in table.Rows())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var classId = table.Value(row, "classid");
             var seriesId = table.Value(row, "seriesid");
             if (classId == null || seriesId == null)
@@ -166,7 +176,8 @@ public static partial class ProspectusDataSetParser
 
     private static Dictionary<(string Accession, string ClassId), FeeTable> ReadFeeTables(
         ZipArchive archive,
-        Dictionary<string, Filing> filings
+        Dictionary<string, Filing> filings,
+        CancellationToken cancellationToken
     )
     {
         using var table = ProspectusDataSetTable.Open(
@@ -184,6 +195,7 @@ public static partial class ProspectusDataSetParser
         var tables = new Dictionary<(string, string), FeeTable>();
         foreach (var row in table.Rows())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var tag = table.Value(row, "tag");
             // A repeated fact carries iprx above zero, the less precise copy last.
             if (
@@ -208,12 +220,14 @@ public static partial class ProspectusDataSetParser
                     $"Prospectus filing {filing.AccessionNumber} states {tag} in '{table.Value(row, "uom")}'."
                 );
             if (
+                // numeric(12,8) rounds before checking its four integer digits. Keep the filed value.
                 !decimal.TryParse(
                     text,
                     NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
                     CultureInfo.InvariantCulture,
                     out var value
                 )
+                || Math.Abs(decimal.Round(value, 8, MidpointRounding.AwayFromZero)) >= 10000m
             )
                 throw new InvalidDataException(
                     $"Prospectus filing {filing.AccessionNumber} states {tag} as '{text}'."
@@ -237,7 +251,11 @@ public static partial class ProspectusDataSetParser
         return tables;
     }
 
-    private static void ReadDates(ZipArchive archive, Dictionary<string, Filing> filings)
+    private static void ReadDates(
+        ZipArchive archive,
+        Dictionary<string, Filing> filings,
+        CancellationToken cancellationToken
+    )
     {
         using var table = ProspectusDataSetTable.Open(
             archive,
@@ -250,6 +268,7 @@ public static partial class ProspectusDataSetParser
         );
         foreach (var row in table.Rows())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var tag = table.Value(row, "tag");
             if (
                 tag is not (ProspectusDateTag or WaiverEndDateTag)

@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
+using System.Text;
 using Equibles.Core.AutoWiring;
 using Equibles.Integrations.Common.RateLimiter;
 using Equibles.Integrations.Sec.Contracts;
@@ -110,9 +111,10 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         RateLimiter rateLimiter,
         HttpClient httpClient,
         ILogger<SecEdgarClient> logger,
-        IConfiguration configuration
+        IConfiguration configuration,
+        IHostApplicationLifetime hostLifetime = null
     )
-        : this(httpClient, logger, configuration)
+        : this(httpClient, logger, configuration, hostLifetime: hostLifetime)
     {
         _rateLimiter = rateLimiter;
     }
@@ -787,11 +789,87 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         return await response.Content.ReadAsByteArrayAsync(cancellationToken);
     }
 
-    public async Task<Stream> DownloadStream(string url)
+    public Task<Stream> DownloadStream(string url) =>
+        OpenDownload(url, CancellationToken.None, false);
+
+    public Task<Stream> DownloadStream(string url, CancellationToken cancellationToken) =>
+        OpenDownload(url, cancellationToken, true);
+
+    private async Task<Stream> OpenDownload(
+        string url,
+        CancellationToken cancellationToken,
+        bool boundForbiddenBody
+    )
     {
-        var response = await SendWithRetryAsync(url, HttpCompletionOption.ResponseHeadersRead);
-        response.EnsureSuccessStatusCode();
-        return await response.Content.ReadAsStreamAsync();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            _hostStopping
+        );
+        HttpResponseMessage response = null;
+        try
+        {
+            stop.Token.ThrowIfCancellationRequested();
+            response = await SendWithRetryAsync(
+                url,
+                HttpCompletionOption.ResponseHeadersRead,
+                stop.Token,
+                readForbiddenBody: boundForbiddenBody ? ReadDownloadForbiddenBody : null
+            );
+            stop.Token.ThrowIfCancellationRequested();
+            response.EnsureSuccessStatusCode();
+            var stream = await response.Content.ReadAsStreamAsync(stop.Token);
+            stop.Token.ThrowIfCancellationRequested();
+            return new SecDownloadStream(response, stream);
+        }
+        catch
+        {
+            response?.Dispose();
+            stop.Token.ThrowIfCancellationRequested();
+            throw;
+        }
+    }
+
+    private async Task<string> ReadDownloadForbiddenBody(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken
+    )
+    {
+        // ResponseHeadersRead ends HttpClient's timeout before the threshold page arrives.
+        const int prefixBytes = 64 * 1024;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(
+            _httpClient.Timeout == Timeout.InfiniteTimeSpan
+                ? TimeSpan.FromMinutes(2)
+                : _httpClient.Timeout
+        );
+        try
+        {
+            var prefix = await ReadBoundedArchiveBody(
+                    response,
+                    new SecArchiveBudget(1, prefixBytes, prefixBytes),
+                    null,
+                    deadline.Token,
+                    prefixOnly: true
+                )
+                .WaitAsync(deadline.Token);
+            return Encoding.UTF8.GetString(prefix.Content);
+        }
+        catch (Exception exception)
+            when (exception
+                    is IOException
+                        or InvalidDataException
+                        or HttpRequestException
+                        or OperationCanceledException
+                        or TimeoutException
+            )
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new HttpRequestException(
+                "Could not read the SEC 403 response.",
+                exception,
+                HttpStatusCode.Forbidden
+            );
+        }
     }
 
     public async Task<SecByteRange> DownloadRange(
@@ -1331,7 +1409,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             // for the caller to classify.
             if (
                 response.StatusCode == HttpStatusCode.Forbidden
-                && (attempt < MaxRetries || readForbiddenBody != null)
+                && (attempt < MaxRetries || canRetryForbidden != null)
             )
             {
                 string body;
