@@ -98,15 +98,17 @@ public class PerShareScaleGate
                 inDoubt.Select(fill => fill.Fact.FinancialConceptId).Distinct().ToList(),
                 cancellationToken
             );
-            var byCandidate = inDoubt.ToDictionary<
-                (FinancialFact Fact, ParsedXbrlFact Filed),
+            IReadOnlyList<PerShareScaleCandidate> candidates = inDoubt
+                .Select(fill => Candidate(fill, filing, evidence, document))
+                .ToList();
+            if (isJson)
+                candidates = PerShareScale.DoubtSiblingCopies(candidates, evidence.SplitDates);
+            var byCandidate = new Dictionary<
                 PerShareScaleCandidate,
                 (FinancialFact Fact, ParsedXbrlFact Filed)
-            >(
-                fill => Candidate(fill, filing, evidence, document),
-                fill => fill,
-                ReferenceEqualityComparer.Instance
-            );
+            >(ReferenceEqualityComparer.Instance);
+            for (var index = 0; index < candidates.Count; index++)
+                byCandidate.Add(candidates[index], inDoubt[index]);
             foreach (var verdict in PerShareScale.Judge(byCandidate.Keys, evidence.SplitDates))
             {
                 if (verdict.Proof == PerShareScaleProof.LeftAsFiled && !verdict.IsCorrected)
