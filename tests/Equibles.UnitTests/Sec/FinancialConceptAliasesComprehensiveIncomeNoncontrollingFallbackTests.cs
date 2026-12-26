@@ -7,12 +7,12 @@ namespace Equibles.UnitTests.Sec;
 /// Some filers tag comprehensive income only including noncontrolling interests;
 /// without the fallback their Comprehensive Income line is blank for those years.
 /// Per-period selection prefers lower-index refs, so the order is the contract:
-/// the parent-attributable figure first, the NCI-inclusive one only after it.
+/// US tags first, then IFRS, with the parent figure first within each pair.
 /// </summary>
 public class FinancialConceptAliasesComprehensiveIncomeNoncontrollingFallbackTests
 {
     [Fact]
-    public void TryResolve_ComprehensiveIncome_FallsBackToNoncontrollingInclusiveFigureLast()
+    public void TryResolve_ComprehensiveIncome_KeepsBothUsFiguresAheadOfIfrs()
     {
         FinancialConceptAliases.TryResolve("comprehensive-income", out var refs).Should().BeTrue();
 
@@ -23,7 +23,9 @@ public class FinancialConceptAliasesComprehensiveIncomeNoncontrollingFallbackTes
                 (
                     FactTaxonomy.UsGaap,
                     "ComprehensiveIncomeNetOfTaxIncludingPortionAttributableToNoncontrollingInterest"
-                )
+                ),
+                (FactTaxonomy.IfrsFull, "ComprehensiveIncomeAttributableToOwnersOfParent"),
+                (FactTaxonomy.IfrsFull, "ComprehensiveIncome")
             );
     }
 }
