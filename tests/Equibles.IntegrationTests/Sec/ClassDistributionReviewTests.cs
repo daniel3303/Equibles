@@ -145,6 +145,64 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
         DbContext.Set<CashDividend>().AsNoTracking().SingleAsync();
 
     [Fact]
+    public async Task Run_CandidateAtCursor_IsSkippedUntilNextPass()
+    {
+        var row = await Seed();
+        Archive();
+        await Review().Run(row.Id, default);
+
+        (await Saved()).InKindPerShare.Should().BeNull();
+        _edgar.ReceivedCalls().Should().BeEmpty();
+
+        await Review().Run(null, default);
+        (await Saved()).InKindPerShare.Should().Be(Value);
+    }
+
+    [Fact]
+    public async Task Run_FirstTradeAfterExDate_SkipsFilingLookup()
+    {
+        var row = await Seed();
+        var firstTrade = DbContext
+            .Set<EquityDailyStockPrice>()
+            .Local.Single(bar => bar.EquityListingId != row.EquityListingId);
+        firstTrade.Date = ExDate.AddDays(1);
+        await DbContext.SaveChangesAsync();
+
+        await Review().Run(null, default);
+
+        (await Saved()).IncomePerShare.Should().Be(Value);
+        _edgar.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(EquitySecurityKind.PreferredShare, ListedSecurityType.CommonShares, false)]
+    [InlineData(EquitySecurityKind.OrdinaryShare, ListedSecurityType.PreferredShares, false)]
+    [InlineData(EquitySecurityKind.Unknown, ListedSecurityType.Unknown, false)]
+    [InlineData(EquitySecurityKind.Unknown, ListedSecurityType.CommonShares, true)]
+    public async Task Run_SiblingEligibility_RequiresOrdinaryOrRegisteredCommonShares(
+        EquitySecurityKind kind,
+        ListedSecurityType registration,
+        bool eligible
+    )
+    {
+        var row = await Seed();
+        var sibling = DbContext
+            .Set<EquityListing>()
+            .Local.Single(line => line.Id != row.EquityListingId);
+        sibling.Security.SecurityType = kind;
+        sibling.Security.RegistrationType = registration;
+        await DbContext.SaveChangesAsync();
+        Archive();
+
+        await Review().Run(null, default);
+
+        (await Saved()).IncomePerShare.Should().Be(eligible ? 0m : Value);
+        await _edgar
+            .Received(eligible ? 1 : 0)
+            .GetCompanyFilings("887733", null, ExDate, ExDate.AddDays(45));
+    }
+
+    [Fact]
     public async Task Run_ContemporaneousEdgarFiling_ClassifiesOnceAndPreservesAdjustment()
     {
         await Seed();

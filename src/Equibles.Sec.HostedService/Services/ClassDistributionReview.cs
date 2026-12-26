@@ -107,17 +107,17 @@ public class ClassDistributionReview(
                 && (line.TradingCurrency == null || line.TradingCurrency == "USD")
                 && (line.QuoteUnitMultiplier == null || line.QuoteUnitMultiplier == 1m)
                 && !line.WasReferenceListed
-                && (
-                    line.Security.SecurityType == EquitySecurityKind.OrdinaryShare
-                    || (
-                        line.Security.SecurityType == EquitySecurityKind.Unknown
-                        && line.Security.RegistrationType == ListedSecurityType.CommonShares
-                    )
+            )
+            .Where(line =>
+                line.Security.SecurityType == EquitySecurityKind.OrdinaryShare
+                || (
+                    line.Security.SecurityType == EquitySecurityKind.Unknown
+                    && line.Security.RegistrationType == ListedSecurityType.CommonShares
                 )
-                && (
-                    line.Security.RegistrationType == ListedSecurityType.Unknown
-                    || line.Security.RegistrationType == ListedSecurityType.CommonShares
-                )
+            )
+            .Where(line =>
+                line.Security.RegistrationType == ListedSecurityType.Unknown
+                || line.Security.RegistrationType == ListedSecurityType.CommonShares
             );
         var traded = prices.GetAllSeries().Where(bar => bar.Volume > 0);
         var refused = dividends.GetRefusals();
@@ -128,10 +128,10 @@ public class ClassDistributionReview(
             var allowed = issuers.GetUsByTickers(selected).Select(issuer => issuer.Id);
             rows = rows.Where(row => allowed.Contains(row.EquityIssuerId));
         }
-        if (after.HasValue)
-            rows = rows.Where(row => row.Id.CompareTo(after.Value) > 0);
-        if (id.HasValue)
-            rows = rows.Where(row => row.Id == id.Value);
+        if (after is Guid cursor)
+            rows = rows.Where(row => row.Id.CompareTo(cursor) > 0);
+        if (id is Guid dividendId)
+            rows = rows.Where(row => row.Id == dividendId);
 
         // Project the outer listing inside each price probe, as in GetNewestTraded. Otherwise EF can
         // number the whole history instead of looking up a single bar in the listing/date index.
@@ -157,12 +157,9 @@ public class ClassDistributionReview(
                     bar.Close,
                 })
                 .Take(1)
-            join row in rows
-                on new { Listing = (Guid?)original.Id, Day = first.Date } equals new
-                {
-                    Listing = row.EquityListingId,
-                    Day = row.ExDate,
-                }
+            from row in rows.Where(row =>
+                row.EquityListingId == original.Id && row.ExDate == first.Date
+            )
             where
                 row.EquityIssuerId == original.Security.EquityIssuerId
                 && row.Issuer.Cik != null
