@@ -104,8 +104,15 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         statement.Should().Contain($"| Revenue | ${expected} |");
     }
 
-    [Fact]
-    public async Task Tools_InterchangeBesideABroaderYear_KeepTheYearAndReadTheQuarterFromOneFiling()
+    // The filer tags its years before interest expense (Revenues 184,821 = 141,407 + 27,281 + 16,133) and tags no
+    // total for the quarter. Net interest plus noninterest income, 39,490, is after interest expense, so beside those
+    // years the series leaves the quarter empty. Without them the series is on the sum's basis and both tools agree.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Tools_InterchangeBesideBankIncome_SeriesTakesTheQuarterOnlyOnItsOwnBasis(
+        bool yearBeforeInterestExpense
+    )
     {
         var issuer = AddIssuer("WBHC");
         const string interest = "InterestIncomeExpenseNet";
@@ -127,9 +134,15 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             issuer,
             ("0000950170-25-029576", new(2025, 2, 28), SecFiscalPeriod.FullYear),
             new(2022, 1, 1), new(2022, 12, 31),
-            (interest, 141_407), (fees, 27_281), ("Revenues", 184_821),
-            ("InterestExpenseOperating", 16_133)
+            (interest, 141_407), (fees, 27_281), ("InterestExpenseOperating", 16_133)
         );
+        if (yearBeforeInterestExpense)
+            Figures(
+                issuer,
+                ("0000950170-25-029576", new(2025, 2, 28), SecFiscalPeriod.FullYear),
+                new(2022, 1, 1), new(2022, 12, 31),
+                ("Revenues", 184_821)
+            );
         Figures(
             issuer,
             ("0000950170-25-029576", new(2025, 2, 28), SecFiscalPeriod.Q1),
@@ -155,7 +168,12 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         var statement = await Statements(Host.Bare)
             .GetFinancialStatement("WBHC", year: 2022, period: "Q1");
 
-        fact.Should().Contain("$184,821,000").And.NotContain("| 2022 | Q1 |");
+        if (yearBeforeInterestExpense)
+            fact.Should().Contain("| FY | $184,821,000 |").And.NotContain("| 2022 | Q1 |");
+        else
+            fact.Should().Contain("| FY | $168,688,000 |").And.Contain(
+                $"| 2022 | Q1 | $39,490,000 | USD | 10-Q | 2023-05-09 | {report.AccessionNumber} | {report.Id} |"
+            );
         statement.Should().Contain(
             $"| Revenue | $39,490,000 | USD | Reported | 2022-01-01 | 2022-03-31 | 10-Q | 2023-05-09 | {report.Id} |"
         );
