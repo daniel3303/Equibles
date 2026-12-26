@@ -66,14 +66,13 @@ public sealed record SplitBasisFact(
         Unit == "shares"
         && (Matches("weighted-average-shares-basic") || Matches("weighted-average-shares-diluted"));
 
-    internal bool SharesMeasureWith(SplitBasisFact eps) =>
-        Taxonomy == eps.Taxonomy
-        && Unit == eps.Unit
-        && IsEps
-        && (
-            Matches("eps-basic") && eps.Matches("eps-basic")
-            || Matches("eps-diluted") && eps.Matches("eps-diluted")
-        );
+    internal bool SharesMeasureWith(SplitBasisFact eps)
+    {
+        if (Taxonomy != eps.Taxonomy || Unit != eps.Unit || !IsEps)
+            return false;
+        return Matches("eps-basic") && eps.Matches("eps-basic")
+            || Matches("eps-diluted") && eps.Matches("eps-diluted");
+    }
 
     internal bool AppliesTo(SplitBasisFact eps)
     {
