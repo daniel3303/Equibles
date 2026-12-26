@@ -821,18 +821,19 @@ public class EquityMarketCatalogTests
     [Theory]
     [InlineData("vienna", "WBDM", ".VI", "EUR")]
     [InlineData("athens", "ENAX", ".AT", "EUR")]
-    [InlineData("bucharest", "XBSE", ".RO", "RON")]
+    [InlineData("bucharest", "XBSE", ".RO", "RON", false)]
     [InlineData("prague", "XPRM", ".PR", "CZK")]
     [InlineData("vilnius", "FNLT", ".VS", "EUR")]
     [InlineData("tallinn", "FNEE", ".TL", "EUR")]
     [InlineData("riga", "FNLV", ".RG", "EUR")]
     [InlineData("reykjavik", "FNIS", ".IC", "ISK")]
     [InlineData("budapest", "XBUD", ".BD", "HUF")]
-    public void RegisterMarkets_ResolveHomeSegmentsButKeepCoverageGated(
+    public void RegisterMarkets_ResolveHomeSegmentsAndKeepTheOpeningGate(
         string code,
         string segment,
         string suffix,
-        string currency
+        string currency,
+        bool awaitsPrices = true
     )
     {
         var market = EquityMarketCatalog.ByMarketIdentifierCode(segment);
@@ -841,7 +842,7 @@ public class EquityMarketCatalogTests
         market.IsHomeVenue(segment).Should().BeTrue();
         market.SymbolSuffix.Should().Be(suffix);
         EquityQuotationUnits.Matches(currency, market.Currency, 1m).Should().BeTrue();
-        EquityMarketCatalog.CodesAwaitingPrices.Should().Contain(segment);
+        EquityMarketCatalog.CodesAwaitingPrices.Contains(segment).Should().Be(awaitsPrices);
     }
 
     // The registered markets already admit the lines that companies of these countries requested on them (a Zurich
