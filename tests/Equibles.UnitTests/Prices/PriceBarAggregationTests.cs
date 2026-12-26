@@ -5,8 +5,8 @@ namespace Equibles.UnitTests.Prices;
 
 /// <summary>
 /// Pins the weekly and monthly roll-up: first open, highest high, lowest low, last close and
-/// adjusted close, summed volume, dated by the last session, and Partial only when the requested
-/// window cuts a period's weekdays.
+/// adjusted close, summed volume, dated by the last session, and Partial when the requested window
+/// cuts a period's weekdays, the period is still trading or its last weekday's row may be late.
 /// </summary>
 public class PriceBarAggregationTests
 {
@@ -190,6 +190,73 @@ public class PriceBarAggregationTests
             .ContainSingle()
             .Which.Partial.Should()
             .BeFalse("the week closed on Friday");
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(3, true)]
+    [InlineData(4, false)]
+    public void Weekly_MissingItsLastWeekday_IsPartialUntilTheGraceEnds(int daysLater, bool partial)
+    {
+        // Friday 2026-12-18's row was still missing on Saturday for many listings, so Thursday's
+        // close must not read as the week's.
+        var thursday = new DateOnly(2026, 12, 17);
+        var today = new DateOnly(2026, 12, 18).AddDays(daysLater);
+
+        PriceBarAggregation
+            .Aggregate(
+                [
+                    Bar(new DateOnly(2026, 12, 14), 10m, 11m, 9m, 10m),
+                    Bar(thursday, 10m, 12m, 10m, 11m),
+                ],
+                PriceBarInterval.Weekly,
+                new DateOnly(2026, 12, 14),
+                today,
+                today
+            )
+            .Should()
+            .ContainSingle()
+            .Which.Partial.Should()
+            .Be(partial);
+    }
+
+    [Fact]
+    public void Weekly_EndingOnAHoliday_SettlesOnceALaterSessionIsStored()
+    {
+        // Good Friday 2026-04-03 never trades; Monday's row shows the import has passed it.
+        var monday = new DateOnly(2026, 4, 6);
+        var daily = new[]
+        {
+            Bar(monday, 11m, 12m, 10m, 11m),
+            Bar(new DateOnly(2026, 3, 30), 10m, 11m, 9m, 10m),
+            Bar(new DateOnly(2026, 4, 2), 10m, 12m, 10m, 11m),
+        };
+
+        PriceBarAggregation
+            .Aggregate(daily, PriceBarInterval.Weekly, new DateOnly(2026, 3, 30), monday, monday)
+            .Select(bar => bar.Partial)
+            .Should()
+            .Equal(false, true);
+    }
+
+    [Theory]
+    [InlineData("2026-12-01", true)]
+    [InlineData("2026-12-04", false)]
+    public void Monthly_MissingItsLastWeekday_IsPartialUntilTheGraceEnds(string today, bool partial)
+    {
+        // Monday 2026-11-30 is the month's last weekday; the newest row is Friday the 27th.
+        PriceBarAggregation
+            .Aggregate(
+                [Bar(new DateOnly(2026, 11, 27), 5m, 6m, 4m, 5m)],
+                PriceBarInterval.Monthly,
+                new DateOnly(2026, 11, 1),
+                new DateOnly(2026, 11, 30),
+                DateOnly.Parse(today, System.Globalization.CultureInfo.InvariantCulture)
+            )
+            .Should()
+            .ContainSingle()
+            .Which.Partial.Should()
+            .Be(partial);
     }
 
     [Fact]

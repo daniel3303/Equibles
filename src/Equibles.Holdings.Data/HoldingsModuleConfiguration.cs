@@ -568,6 +568,19 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
             .IsUnique()
             .AreNullsDistinct(false);
 
+        // One row per ranked security and lane; the null listing is the issuer's other lines.
+        builder
+            .Entity<StockQuarterlyRankingActivity>()
+            .HasIndex(row => new
+            {
+                row.EquityIssuerId,
+                row.ReportDate,
+                row.IsCombined,
+                row.EquityListingId,
+            })
+            .IsUnique()
+            .AreNullsDistinct(false);
+
         // Registered-fund ownership by N-CEN fund type, published per closed quarter by its own
         // drain; unique per exact listing with a null primary, and a retired issuer keeps its rows.
         builder.Entity<FundOwnershipQuarterState>();

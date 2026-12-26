@@ -378,6 +378,98 @@ public class EsefReportImportServiceTests
         issuer.FiscalYearEndDay.Should().BeNull();
     }
 
+    // The index dates this report by the day its board declared a dividend.
+    [Theory]
+    [InlineData(false, 12)]
+    [InlineData(true, null)]
+    public async Task Import_ReportIndexedUnderALaterFigure_IsAnnualUnderItsOwnYear(
+        bool newerAnnualReportStored,
+        int? fiscalYearEndMonth
+    )
+    {
+        var report = File.ReadAllText(
+                Path.Combine(
+                    AppContext.BaseDirectory,
+                    "TestAssets",
+                    "Esef",
+                    "aviva-2025-declared-dividend-excerpt.xhtml"
+                )
+            )
+            .Replace("YF0Y5B0IB8SM0ZFG9G81", Lei);
+        var issuer = Issuer("FR");
+        var harness = await Harness.Create(
+            issuer,
+            rewriteIndex: index => index.Replace("2025-12-31", "2026-03-02"),
+            htmlReport: report
+        );
+        if (newerAnnualReportStored)
+        {
+            harness.Context.Add(
+                new Document
+                {
+                    EquityIssuerId = issuer.Id,
+                    DocumentType = DocumentType.EsefAnnualReport,
+                    AccessionNumber = "another-source",
+                    ReportingDate = new DateOnly(2026, 4, 7),
+                    ReportingForDate = new DateOnly(2026, 1, 31),
+                    Content = new Equibles.Media.Data.Models.File { Name = "stored.txt" },
+                }
+            );
+            await harness.Context.SaveChangesAsync();
+        }
+
+        await harness.Service.Import(CancellationToken.None);
+
+        var saved = harness.Saved.Should().ContainSingle().Subject;
+        saved.DocumentType.Should().Be(DocumentType.EsefAnnualReport);
+        saved.ReportingForDate.Should().Be(new DateOnly(2025, 12, 31));
+        saved.AccessionNumber.Should().Be(Lei + "-20260302-FR");
+        harness.Context.ChangeTracker.Clear();
+        (await harness.Context.Set<EquityIssuer>().SingleAsync())
+            .FiscalYearEndMonth.Should()
+            .Be(fiscalYearEndMonth);
+    }
+
+    [Theory]
+    [InlineData("ifrs-full:Equity", true)]
+    [InlineData("ifrs-full:Assets", false)]
+    public async Task Import_JsonWithALaterFigure_IsAnnualUnlessItIsALaterStatement(
+        string laterConcept,
+        bool stored
+    )
+    {
+        var json = Newtonsoft.Json.Linq.JObject.Parse(JsonReport());
+        void Add(string name, string concept, string period) =>
+            json["facts"][name] = new Newtonsoft.Json.Linq.JObject
+            {
+                ["value"] = "100",
+                ["decimals"] = 0,
+                ["dimensions"] = new Newtonsoft.Json.Linq.JObject
+                {
+                    ["concept"] = concept,
+                    ["entity"] = "scheme:" + Lei,
+                    ["period"] = period,
+                    ["unit"] = "iso4217:EUR",
+                },
+            };
+        Add("profit", "ifrs-full:ProfitLoss", "2025-01-01T00:00:00/2026-01-01T00:00:00");
+        Add("assets", "ifrs-full:Assets", "2026-01-01T00:00:00");
+        Add("later", laterConcept, "2026-03-03T00:00:00");
+        var harness = await Harness.Create(Issuer("FR"), jsonReport: json.ToString());
+        await SeedHtmlRefusal(harness);
+
+        await harness.Service.Import(CancellationToken.None);
+
+        // A later statement than the index names is still refused, as an unreadable report.
+        harness
+            .Saved.Where(saved =>
+                saved.DocumentType == DocumentType.EsefAnnualReport
+                && saved.ReportingForDate == new DateOnly(2025, 12, 31)
+            )
+            .Should()
+            .HaveCount(stored ? 1 : 0);
+    }
+
     [Fact]
     public async Task Import_StoredGeneralEsefReportDoesNotBlockEarlierHistory()
     {

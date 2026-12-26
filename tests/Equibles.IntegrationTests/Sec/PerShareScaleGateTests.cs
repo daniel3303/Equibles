@@ -347,7 +347,7 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
         await Extract(json);
         (await Stored(inline)).Should().BeEquivalentTo([(2024, 2.2905m)]);
         await Extract(
-            await Seed(2023, new EsefPerShareReport().PerShare(Eps, 2024, "2.290,5").Build(Lei))
+            await Seed(2026, new EsefPerShareReport().PerShare(Eps, 2024, "2.290,5").Build(Lei))
         );
 
         await Extract(inline);
@@ -681,7 +681,7 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
         if (besideUnscaledReport)
             await Extract(
                 await Seed(
-                    2023,
+                    2025,
                     new EsefPerShareReport()
                         .PerShare(Eps, 2024, "0,00117")
                         .PerShare(Eps, 2023, "0,00106")
@@ -1126,6 +1126,9 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
 
     private async Task Extract(Document document, IInterceptor interceptor = null)
     {
+        // A replay starts from the version another report just reset in storage. The object
+        // retained by the test still has the previous attempt's successful stamp.
+        await DbContext.Entry(document).ReloadAsync();
         await using var context = Fixture.CreateDbContext(options =>
         {
             if (interceptor != null)

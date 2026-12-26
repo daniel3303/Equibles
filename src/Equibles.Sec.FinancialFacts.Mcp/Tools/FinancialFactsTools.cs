@@ -26,6 +26,7 @@ using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Mcp.Captures;
+using Equibles.Sec.FinancialFacts.Mcp.Contracts;
 using Equibles.Sec.FinancialFacts.Mcp.Helpers;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
@@ -61,6 +62,7 @@ public class FinancialFactsTools
     private readonly InterimReportForms _interimReportForms;
     private readonly AsFirstFiledRevenueQuarterOptIn _asFirstFiledRevenueOptIn;
     private readonly ReleaseStatedRevenueRepository _statedRevenueRepository;
+    private readonly IDirectFinancialFact _direct;
     private readonly ILogger<FinancialFactsTools> _logger;
 
     // The document repository is optional: a host without the filings module has no stored
@@ -84,9 +86,11 @@ public class FinancialFactsTools
         RevenueTotalsOptIn revenueTotalsOptIn = null,
         InterimReportForms interimReportForms = null,
         AsFirstFiledRevenueQuarterOptIn asFirstFiledRevenueOptIn = null,
-        ReleaseStatedRevenueRepository statedRevenueRepository = null
+        ReleaseStatedRevenueRepository statedRevenueRepository = null,
+        IDirectFinancialFact direct = null
     )
     {
+        _direct = direct;
         _statedRevenueRepository = statedRevenueRepository;
         _asFirstFiledRevenueOptIn = asFirstFiledRevenueOptIn;
         _interimReportForms = interimReportForms ?? InterimReportForms.SixKOnly;
@@ -163,7 +167,11 @@ public class FinancialFactsTools
                 if (stockError != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
-                if (!FinancialConceptAliases.TryResolve(concept, out var conceptRefs))
+                var known = FinancialConceptAliases.TryResolveReported(
+                    concept,
+                    out var conceptRefs
+                );
+                if (!known && !IsDirect(concept))
                     return $"Unknown concept '{concept}'. {SupportedAliasesNote()}";
 
                 DocumentType formFilter = null;
@@ -196,6 +204,17 @@ public class FinancialFactsTools
                         );
                     periodFilter = parsedPeriod;
                 }
+
+                if (!known)
+                    return await _direct.History(
+                        stock,
+                        formFilter,
+                        fromBound,
+                        toBound,
+                        periodFilter,
+                        Math.Clamp(maxResults, 1, MaxResultsCap),
+                        asOriginallyReported
+                    );
 
                 // conceptId → alias priority (0 = the alias's primary tag). Used
                 // to break ties deterministically when one period carries facts
@@ -939,7 +958,11 @@ public class FinancialFactsTools
                 if (string.IsNullOrWhiteSpace(concept))
                     return $"A concept is required. {SupportedAliasesNote()}";
 
-                if (!FinancialConceptAliases.TryResolve(concept, out var conceptRefs))
+                var known = FinancialConceptAliases.TryResolveReported(
+                    concept,
+                    out var conceptRefs
+                );
+                if (!known && !IsDirect(concept))
                     return $"Unknown concept '{concept}'. {SupportedAliasesNote()}";
 
                 if (!FactArgs.TryParsePeriod(fiscalPeriod, out var period))
@@ -958,6 +981,9 @@ public class FinancialFactsTools
                 var (requested, tickerError) = ParseComparisonTickers(tickers);
                 if (tickerError != null)
                     return tickerError;
+
+                if (!known)
+                    return await _direct.Compare(requested, fiscalYear, period, calendar);
 
                 // Two queries instead of 2N: batch-load the requested stocks,
                 // then all matching facts in one go keyed by company.
@@ -1899,10 +1925,14 @@ public class FinancialFactsTools
         return false;
     }
 
-    private static string SupportedAliasesNote()
+    private bool IsDirect(string concept) =>
+        string.Equals(concept.Trim(), _direct?.Key, StringComparison.OrdinalIgnoreCase);
+
+    private string SupportedAliasesNote()
     {
         return "Supported: "
             + $"{string.Join(", ", FinancialConceptAliases.SupportedAliases)} "
+            + (_direct == null ? "" : $"Direct requests only: {_direct.Key}. ")
             + "(common synonyms like 'sales', 'r&d', 'ocf' also work).";
     }
 }
