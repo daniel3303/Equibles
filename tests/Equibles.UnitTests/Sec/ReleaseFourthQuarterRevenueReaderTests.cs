@@ -219,6 +219,32 @@ public class ReleaseFourthQuarterRevenueReaderTests
             .Be(read);
     }
 
+    // A company that files in one currency can print its release in another, or beside a translation into it.
+    [Theory]
+    [InlineData("in thousands of U.S. dollars", "EUR", false)]
+    [InlineData("in thousands of U.S. dollars", "USD", true)]
+    [InlineData("US$ in thousands", "CAD", false)]
+    [InlineData("in thousands of Canadian dollars", "USD", false)]
+    [InlineData("in thousands of Canadian dollars", "CAD", true)]
+    [InlineData("in thousands of euros and U.S. dollars", "USD", false)]
+    [InlineData("in millions of ¥", "JPY", true)]
+    [InlineData("in millions of ¥", "CNY", true)]
+    [InlineData("in millions of yen", "CNY", false)]
+    [InlineData("$ in thousands", "CAD", true)]
+    public void ReadRevenue_AStatementNamesItsCurrency_IsReadOnlyInTheOneFiled(
+        string named,
+        string filed,
+        bool read
+    )
+    {
+        var release = Release("| Revenue | 712.9 | 2,665.0 |")
+            .Replace("| | Three Months", $"| ({named}) | Three Months");
+
+        (ReleaseFourthQuarterReader.ReadRevenue(release, new(2024, 2, 29), filed) != null)
+            .Should()
+            .Be(read);
+    }
+
     private static string Release(params string[] rows) =>
         $"""
             | | Three Months Ended December 31, 2023 | Year Ended December 31, 2023 |
