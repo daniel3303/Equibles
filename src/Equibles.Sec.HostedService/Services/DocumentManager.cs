@@ -129,7 +129,7 @@ public class DocumentManager
     }
 
     private Task<int> BackfillChunkedAtBatch(CancellationToken cancellationToken) =>
-        _documentRepository.BackfillLegacyChunked(_loadSize, DateTime.UtcNow, cancellationToken);
+        _documentRepository.BackfillLegacyChunked(_loadSize, UtcNow, cancellationToken);
 
     // The failed transaction rolled back every tracked change, so the retry bookkeeping is
     // persisted separately, exactly like the normalization lane's attempt counter. A document
