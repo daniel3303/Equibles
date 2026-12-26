@@ -2484,13 +2484,22 @@ public class InstitutionalHoldingsTools
         }
     }
 
+    // A row can establish an entry or exit even when it contributes nothing to either delta.
+    private const string MarketActivityFilerScope =
+        "Entries and exits count each filer once across all listings of the issuer. "
+        + "Any 13F row counts, including options, principal amounts and zero-quantity rows.";
+
     [McpServerTool(
         Name = "GetMarketWide13FActivity",
         Title = "Market-Wide 13F Activity",
         ReadOnly = true
     )]
     [Description(
-        "Get the market-wide 13F leaderboards for a quarter: the consensus 13F move versus the prior quarter. Bucket picks one: top-buys or top-sells (most bought or sold, ranked by Δ value), new-positions (by filers initiating) or sold-out-positions (by filers exiting). Counts common shares only, and only filers with a 13F in both quarters. Δ Value is the change in position value and includes price movement on held shares, so use Δ Shares to read the position change itself. Values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. The first complete 13F quarter is published; comparisons that cross it are refused."
+        "Get the market-wide 13F leaderboards for a quarter versus the prior quarter. All buckets count only filers with a 13F in both quarters. "
+            + "Use new-positions or sold-out-positions to rank issuers by how many filers started or stopped reporting them. "
+            + MarketActivityFilerScope
+            + " Use top-buys or top-sells to rank by Δ Value. Δ Shares and Δ Value cover common shares only. "
+            + "Δ Value is the change in position value and includes price movement on held shares, so use Δ Shares to read the position change itself. Values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. The first complete 13F quarter is published; comparisons that cross it are refused."
     )]
     public Task<string> GetMarketWide13FActivity(
         [Description("top-buys, top-sells, new-positions or sold-out-positions")] string bucket,
@@ -2907,6 +2916,9 @@ public class InstitutionalHoldingsTools
             }
         );
         result.AppendLine();
+        result.AppendLine(
+            $"_{MarketActivityFilerScope} This count can exceed the number of filers holding at least one common share in a single listing._"
+        );
         result.AppendLine(
             normalizedBucket == "new-positions"
                 ? "_Counts only filers that reported a 13F for the prior quarter too: a first-time filer's book, or a return after a gap, is not a new position._"
