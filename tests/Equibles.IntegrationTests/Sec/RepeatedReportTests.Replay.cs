@@ -16,6 +16,41 @@ public partial class RepeatedReportTests
 {
     private const string Inline = "<html><body><p>Revenue 1250</p></body></html>";
 
+    [Fact]
+    public async Task Pass_DrainsEighteenOlderCopiesAndAnotherPeriodInOneScan()
+    {
+        await SeedCompany();
+        var ids = new List<Guid>();
+        foreach (var (period, count) in new[] { (Period.AddYears(-1), 18), (Period, 1) })
+        {
+            await Save("Revenue 1250", First, period);
+            for (var index = 0; index < count; index++)
+            {
+                var old = await Save("Revenue 1270", Later.AddDays(index), period);
+                await Retain(old, Inline, 6);
+                ids.Add(old);
+            }
+        }
+
+        var clock = new ReplayClock();
+        var result = await Pass(clock: clock);
+
+        result["Reports"].Should().Be(2);
+        result["ScanComplete"].Should().Be(true);
+        result["Eligible"].Should().Be(19);
+        result["Attempted"].Should().Be(19);
+        result["Changed"].Should().Be(19);
+        result["Deferred"].Should().Be(0);
+        result["StopReason"].Should().Be("Finished");
+        clock.Waits.Should().HaveCount(18).And.OnlyContain(wait => wait == TimeSpan.FromSeconds(5));
+        clock.ActiveScopesDuringWait.Should().BeFalse();
+        var current = Document.ContentBuilderVersion(DocumentType.EsefAnnualReport);
+        var finished = await DbContext
+            .Set<Document>()
+            .CountAsync(d => ids.Contains(d.Id) && d.NormalizedContentVersion == current);
+        finished.Should().Be(19);
+    }
+
     [Theory]
     [InlineData(true, 6)]
     [InlineData(false, 6)]
@@ -36,6 +71,7 @@ public partial class RepeatedReportTests
         var old = unchanged ? current : current.Replace("1250", "1270");
         var first = await Save(old, First);
         var original = await Retain(first, Inline, version, attempts: 2);
+        var chunkId = await OriginalChunk(first);
         var second = await Save(current, Later);
         (await Marks()).Should().BeEmpty();
 
@@ -55,7 +91,10 @@ public partial class RepeatedReportTests
         after.NormalizedContentAttempts.Should().Be(0);
         after.XbrlContentId.Should().Be(original.XbrlContentId);
         (after.ContentId == original.ContentId).Should().Be(unchanged);
-        (await DbContext.Set<Chunk>().AnyAsync(c => c.DocumentId == first)).Should().Be(unchanged);
+        if (unchanged)
+            (await OriginalChunk(first)).Should().Be(chunkId);
+        else
+            (await DbContext.Set<Chunk>().AnyAsync(c => c.DocumentId == first)).Should().BeFalse();
         (await Marks()).Should().BeEquivalentTo([(second, first)]);
     }
 
@@ -77,8 +116,15 @@ public partial class RepeatedReportTests
         );
         await Save(Corrected, Later);
         var handler = new EsefVisualReportTestHandler();
-        await Pass(visual: handler);
-        await Pass(visual: handler);
+        var chunkId = await OriginalChunk(first);
+        var park = await Pass(visual: handler);
+        park["Parked"].Should().Be(1);
+        (await OriginalChunk(first)).Should().Be(chunkId);
+        (await Stored(first)).NormalizedContentVersion.Should().Be(version);
+        var next = await Pass(visual: handler);
+        next["Eligible"].Should().Be(0);
+        next["Attempted"].Should().Be(0);
+        (await OriginalChunk(first)).Should().Be(chunkId);
 
         var stored = await Stored(first);
         stored.ContentId.Should().Be(original.ContentId);
@@ -168,6 +214,12 @@ public partial class RepeatedReportTests
         var first = await Save(Text, First);
         var original = await Retain(first, Inline, 6);
         await Save(Corrected, Later);
+        var sibling = await Save(Text.Replace("250", "280"), Later.AddDays(1));
+        await Retain(
+            sibling,
+            Inline,
+            Document.ContentBuilderVersion(DocumentType.EsefAnnualReport)
+        );
         var converter = Substitute.For<ISecDocumentHtmlToMarkdownConverter>();
         var reservations = new List<int>();
         converter
@@ -181,14 +233,21 @@ public partial class RepeatedReportTests
                 if (reservations.Count == 1)
                 {
                     row.ReportingDate = First.AddDays(-1);
+                    // A stale retry must not pick up a sibling that became eligible mid-drain.
+                    other.Set<Document>().Single(d => d.Id == sibling).NormalizedContentVersion = 6;
                     other.SaveChanges();
                     return Corrected;
                 }
                 return Text;
             });
 
-        await Pass(converter: converter);
-
+        var clock = new ReplayClock();
+        var result = await Pass(converter: converter, clock: clock);
+        clock.Waits.Should().Equal(TimeSpan.FromSeconds(5));
+        result["Stale"].Should().Be(1);
+        result["Attempted"].Should().Be(2);
+        result["Unchanged"].Should().Be(1);
+        result["Deferred"].Should().Be(0);
         reservations.Should().Equal(1, 2);
         var stored = await Stored(first);
         stored.ContentId.Should().Be(original.ContentId);
@@ -196,7 +255,11 @@ public partial class RepeatedReportTests
             .NormalizedContentVersion.Should()
             .Be(Document.ContentBuilderVersion(stored.DocumentType));
         stored.NormalizedContentAttempts.Should().Be(0);
-        (await DbContext.Set<Chunk>().SingleAsync()).DocumentId.Should().Be(first);
+        (await Stored(sibling)).NormalizedContentVersion.Should().Be(6);
+        (await Stored(sibling)).NormalizedContentAttempts.Should().Be(0);
+        (await DbContext.Set<Chunk>().Select(c => c.DocumentId).ToListAsync())
+            .Should()
+            .BeEquivalentTo([first, sibling]);
         (await Marks()).Should().BeEmpty();
     }
 
@@ -309,6 +372,9 @@ public partial class RepeatedReportTests
         await Pass();
         (await Marks()).Should().BeEquivalentTo([(second, first)]);
     }
+
+    private Task<Guid> OriginalChunk(Guid id) =>
+        DbContext.Set<Chunk>().Where(c => c.DocumentId == id).Select(c => c.Id).SingleAsync();
 
     private Task<Document> Stored(Guid id) =>
         DbContext.Set<Document>().AsNoTracking().SingleAsync(d => d.Id == id);

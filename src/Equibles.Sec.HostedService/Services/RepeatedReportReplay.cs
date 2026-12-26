@@ -16,6 +16,7 @@ internal sealed class RepeatedReportReplay(
     DocumentPersistenceService persistence
 )
 {
+    internal bool Reserved { get; private set; }
     internal bool LastAttemptReserved { get; private set; }
 
     internal enum Outcome
@@ -23,12 +24,19 @@ internal sealed class RepeatedReportReplay(
         Changed,
         Unchanged,
         Parked,
+        Ineligible,
+        Stopped,
     }
 
-    internal async Task<Outcome> Run(ReportCopy requested, CancellationToken token)
+    internal async Task<Outcome> Run(
+        ReportKey key,
+        Guid id,
+        Func<bool> beforeReservation,
+        CancellationToken token
+    )
     {
-        var key = requested.Key;
-        var id = requested.DocumentId;
+        // A previous turn may already have settled or parked this file. Only this ID
+        // is admitted, even if a stale retry discovers a newly eligible sibling.
         var copies = await reports.GetCopies(key).ToListAsync(token);
         var links = await marker.Links(key, token);
         var assignment = copies.ToDictionary(copy => copy.DocumentId, copy => copy.DocumentId);
@@ -38,8 +46,11 @@ internal sealed class RepeatedReportReplay(
                 throw Changed();
             assignment[link.DocumentId] = link.StandingDocumentId;
         }
-        if (!RepeatedReportMarker.Outdated(copies, assignment).Contains(requested))
-            throw Changed();
+        var requested = RepeatedReportMarker
+            .Outdated(copies, assignment)
+            .SingleOrDefault(copy => copy.DocumentId == id);
+        if (requested == null)
+            return Outcome.Ineligible;
 
         // Commit the attempt first. A crash or failed comparison cannot restore a retry
         // or make a readable document look as if it had never been converted.
@@ -48,6 +59,8 @@ internal sealed class RepeatedReportReplay(
         )
         {
             await marker.LockSnapshot(key, copies, links, token);
+            if (!beforeReservation())
+                return Outcome.Stopped;
             var reserved = await documents
                 .GetLiveDocuments()
                 .Where(d => d.Id == id && d.NormalizedContentAttempts == requested.Attempts)
@@ -63,6 +76,7 @@ internal sealed class RepeatedReportReplay(
                 throw Changed();
             await reserve.CommitAsync(token);
         }
+        Reserved = true;
         var expected = requested with { Attempts = requested.Attempts + 1 };
         LastAttemptReserved = expected.Attempts == Document.MaxNormalizedContentAttempts;
         copies[copies.IndexOf(requested)] = expected;

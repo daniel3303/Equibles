@@ -954,16 +954,24 @@ public partial class RepeatedReportTests : ParadeDbMcpTestBase
         return result;
     }
 
-    private async Task Pass(
+    private async Task<Dictionary<string, object>> Pass(
         bool markStored = true,
         bool listOnce = false,
         IFileManager files = null,
         ISecDocumentHtmlToMarkdownConverter converter = null,
-        EsefVisualReportTestHandler visual = null
+        EsefVisualReportTestHandler visual = null,
+        ReplayClock clock = null,
+        RepeatedReportOptions live = null,
+        CancellationToken token = default
     )
     {
+        clock ??= new ReplayClock();
         await using var services = new ServiceCollection()
-            .AddScoped(_ => Fixture.CreateDbContext())
+            .AddScoped(provider =>
+            {
+                clock.Scopes.Add(provider);
+                return Fixture.CreateDbContext();
+            })
             .AddScoped<RepeatedReportRepository>()
             .AddScoped<FileRepository>()
             .AddScoped(services =>
@@ -992,18 +1000,32 @@ public partial class RepeatedReportTests : ParadeDbMcpTestBase
             .BuildServiceProvider();
         var options = Substitute.For<IOptionsMonitor<RepeatedReportOptions>>();
         options.CurrentValue.Returns(
-            new RepeatedReportOptions { MarkStored = markStored, ListOnce = listOnce }
+            live ?? new RepeatedReportOptions { MarkStored = markStored, ListOnce = listOnce }
         );
-        using var worker = new Worker(services.GetRequiredService<IServiceScopeFactory>(), options);
-        await worker.Cycle();
+        var logger = NullLogger<RepeatedReportWorker>();
+        using var worker = new Worker(
+            services.GetRequiredService<IServiceScopeFactory>(),
+            options,
+            logger,
+            clock
+        );
+        await worker.Cycle(token);
+        return logger
+            .ReceivedCalls()
+            .Select(call => call.GetArguments().ElementAtOrDefault(2))
+            .OfType<IEnumerable<KeyValuePair<string, object>>>()
+            .SingleOrDefault(fields => fields.Any(field => field.Key == "ScanComplete"))
+            ?.ToDictionary(field => field.Key, field => field.Value);
     }
 
     private sealed class Worker(
         IServiceScopeFactory scopes,
-        IOptionsMonitor<RepeatedReportOptions> options
-    ) : RepeatedReportWorker(NullLogger<RepeatedReportWorker>(), scopes, null, options)
+        IOptionsMonitor<RepeatedReportOptions> options,
+        Microsoft.Extensions.Logging.ILogger<RepeatedReportWorker> logger,
+        TimeProvider clock
+    ) : RepeatedReportWorker(logger, scopes, null, options, clock)
     {
-        public Task Cycle() => DoWork(CancellationToken.None);
+        public Task Cycle(CancellationToken token) => DoWork(token);
     }
 
     private async Task<Guid> Save(
