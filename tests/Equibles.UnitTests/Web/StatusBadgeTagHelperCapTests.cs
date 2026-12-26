@@ -1,3 +1,4 @@
+using System.Text.Encodings.Web;
 using Equibles.Web.TagHelpers;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.Mvc.ModelBinding.Metadata;
@@ -40,7 +41,8 @@ public class StatusBadgeTagHelperCapTests
 
         sut.Process(context, output);
 
-        output.Content.GetContent().Should().Be(expected);
+        // GetContent returns the HTML-encoded text, where "+" is written as its entity.
+        output.Content.GetContent().Should().Be(HtmlEncoder.Default.Encode(expected));
         output.Attributes["aria-label"].Value.Should().Be($"{expected} status alerts");
     }
 }
