@@ -182,10 +182,10 @@ public static class StatementFourthQuarter
                     continue;
                 }
 
-                foreach (var measure in withheld)
+                foreach (
+                    var measure in withheld.Where(m => SmallerThan(quarter.WorkedOutFrom[0], m))
+                )
                 {
-                    if (!SmallerThan(quarter.WorkedOutFrom[0], measure))
-                        continue;
                     // Every matching pair must use the fallback's own two original filings.
                     // One unmatched total rules out this exception for the whole line.
                     var pair = OriginalRemainders(
@@ -206,10 +206,8 @@ public static class StatementFourthQuarter
         bool SmallerThan(FinancialFact year, IReadOnlyCollection<FinancialFact> measure)
         {
             var smaller = false;
-            foreach (var version in measure)
+            foreach (var version in measure.Where(v => Comparable(v, year)))
             {
-                if (!Comparable(version, year))
-                    continue;
                 if (FilingVintage.Agree(version.Value, year.Value))
                     return false;
                 if (

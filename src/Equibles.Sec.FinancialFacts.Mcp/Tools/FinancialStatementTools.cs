@@ -1041,24 +1041,22 @@ public class FinancialStatementTools
     {
         var annual = original?.Annual;
         var interim = original?.Interim;
-        var evidence = await knownFacts
-            .GetConsolidatedByIssuerId(quarter.EquityIssuerId)
-            .Where(f =>
-                revenueIds.Contains(f.FinancialConceptId)
-                && f.PeriodType == FactPeriodType.Duration
-                && (
-                    f.Unit == quarter.Unit
-                        && f.PeriodStart == quarter.PeriodStart
-                        && f.PeriodEnd == quarter.PeriodEnd
-                    || annual != null
-                        && f.AccessionNumber == annual
-                        && f.PeriodEnd > quarter.PeriodEnd
-                    || interim != null
-                        && f.AccessionNumber == interim
-                        && f.PeriodEnd >= quarter.PeriodStart
-                )
-            )
-            .ToListAsync();
+        var evidence = await (
+            from f in knownFacts.GetConsolidatedByIssuerId(quarter.EquityIssuerId)
+            where
+                revenueIds.Contains(f.FinancialConceptId) && f.PeriodType == FactPeriodType.Duration
+            let sameQuarter = f.Unit == quarter.Unit
+                && f.PeriodStart == quarter.PeriodStart
+                && f.PeriodEnd == quarter.PeriodEnd
+            let laterInAnnual = annual != null
+                && f.AccessionNumber == annual
+                && f.PeriodEnd > quarter.PeriodEnd
+            let laterInInterim = interim != null
+                && f.AccessionNumber == interim
+                && f.PeriodEnd >= quarter.PeriodStart
+            where sameQuarter || laterInAnnual || laterInInterim
+            select f
+        ).ToListAsync();
         var preferred = revenueIds.TakeWhile(id => id != quarter.FinancialConceptId).ToHashSet();
         bool Direct(FinancialFact f) =>
             f.PeriodType == FactPeriodType.Duration
