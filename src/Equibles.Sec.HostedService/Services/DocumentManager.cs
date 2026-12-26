@@ -21,6 +21,7 @@ public class DocumentManager
     private readonly IDocumentProcessor _documentProcessor;
     private readonly EmbeddingConfig _embeddingConfig;
     private readonly int _loadSize;
+    private readonly TimeProvider _clock;
     private readonly ILogger<DocumentManager> _logger;
 
     public DocumentManager(
@@ -29,7 +30,8 @@ public class DocumentManager
         BackfillStateRepository backfillStateRepository,
         IDocumentProcessor documentProcessor,
         IOptions<EmbeddingConfig> embeddingConfig,
-        ILogger<DocumentManager> logger
+        ILogger<DocumentManager> logger,
+        TimeProvider clock = null
     )
     {
         _documentRepository = documentRepository;
@@ -39,6 +41,7 @@ public class DocumentManager
         _embeddingConfig = embeddingConfig.Value;
         _loadSize = Math.Max(DefaultLoadSize, _embeddingConfig.BatchSize);
         _logger = logger;
+        _clock = clock ?? TimeProvider.System;
     }
 
     // The chunk loader reads the partial pending index. Existing installations initially have a
@@ -190,125 +193,140 @@ public class DocumentManager
         if (!_embeddingConfig.IsConfigured)
             return false;
 
-        var chunksWithoutEmbeddings = await LoadBatch(
-            floor =>
-            {
-                var query = _chunkRepository.GetUnembeddedChunks(archive);
-                if (floor is { } f)
-                    query = query.Where(c => c.CreationTime >= f);
-                return query
-                    .OrderBy(c => c.CreationTime)
-                    .Take(_loadSize)
-                    .ToListAsync(cancellationToken);
-            },
-            cursor
-        );
-
-        if (chunksWithoutEmbeddings.Count == 0)
-            return false;
-
-        _logger.LogInformation(
-            "Generating embeddings for {Count} chunks",
-            chunksWithoutEmbeddings.Count
-        );
-        cursor.NoteRead(chunksWithoutEmbeddings[0].CreationTime);
-        await ProcessOrRewind(
-            () => _documentProcessor.GenerateEmbeddings(chunksWithoutEmbeddings, cancellationToken),
-            cursor
-        );
-        cursor.Advance(chunksWithoutEmbeddings[^1].CreationTime);
-        await PersistCursor(cursor);
-        return true;
-    }
-
-    // An all-fail batch throws (systemic outage) and the cursor then never advances past it.
-    // If that batch came from the daily full rescan its slot was already stamped, so without
-    // a rewind the stranded rows wait a whole day per fault — the #4143 starvation, moved one
-    // step downstream from the scan to its processing. The caller can't tell which tier
-    // produced the batch, and rewinding unconditionally is safe: for floored/bounded batches
-    // it merely pulls the next full rescan earlier.
-    private async Task ProcessOrRewind(Func<Task> process, BackfillCursor cursor)
-    {
-        try
-        {
-            await process();
-        }
-        catch
-        {
-            cursor.MarkFullRescanFailed(DateTime.UtcNow);
-            await TryPersistCursor(cursor);
-            throw;
-        }
-    }
-
-    // Floored batch first; when the frontier drains, an hourly rescan from the oldest row read
-    // since the previous one catches near-frontier stragglers cheaply, and an unfloored corpus
-    // scan runs at most daily as the backstop for re-queued work older than the bounded window.
-    // The cursor hydrates from its persisted BackfillState row on first use per process, so a restart
-    // resumes at the frontier instead of paying the corpus scan.
-    private async Task<List<T>> LoadBatch<T>(
-        Func<DateTime?, Task<List<T>>> query,
-        BackfillCursor cursor
-    )
-    {
         await HydrateCursor(cursor);
-
         if (cursor.Floor is { } floor)
         {
-            var batch = await query(floor);
-            if (batch.Count > 0)
-                return batch;
+            var chunks = await ReadRecent(floor, archive, cancellationToken);
+            if (chunks.Count == 0 && cursor.TryStartBoundedRescan(UtcNow))
+            {
+                chunks = await ReadRecent(
+                    cursor.BoundedRescanFloor.Value,
+                    archive,
+                    cancellationToken
+                );
+                cursor.CompleteBoundedRescan();
+            }
+
+            if (chunks.Count > 0)
+            {
+                // A failed batch leaves the frontier in place. Record the oldest straggler
+                // before processing so the next hourly window still includes it.
+                cursor.NoteRead(chunks[0].CreationTime);
+                await Embed(chunks, cancellationToken);
+                cursor.Advance(chunks[^1].CreationTime);
+                await PersistCursor(cursor);
+                return true;
+            }
         }
 
-        var utcNow = DateTime.UtcNow;
-        if (cursor.TryStartBoundedRescan(utcNow))
-        {
-            var batch = await query(cursor.BoundedRescanFloor);
-            cursor.CompleteBoundedRescan();
-            if (batch.Count > 0)
-                return batch;
-        }
+        var needsFloor = cursor.Floor is null;
+        if (!cursor.TryStartFullRescan(UtcNow))
+            return false;
+        if (needsFloor)
+            await PersistCursor(cursor);
 
-        if (!cursor.TryStartFullRescan(utcNow))
-            return [];
-
-        // Stamp before scanning: an interrupted scan then waits out an interval instead of a
-        // crash-loop re-running the minutes-long scan on every boot; fresh work still flows
-        // through the floored and bounded tiers regardless.
-        await PersistCursor(cursor);
-        try
-        {
-            return await query(null);
-        }
-        catch
-        {
-            // A failed scan must not consume the whole daily slot: rows behind the bounded
-            // window are reachable only here, so charging every fault a full interval starves
-            // them indefinitely under a recurring query timeout. Rewind the stamp to a short
-            // retry spacing and let the fault propagate to the worker's error ladder.
-            cursor.MarkFullRescanFailed(utcNow);
-            await TryPersistCursor(cursor);
-            throw;
-        }
+        return await WalkRange(cursor, archive, cancellationToken);
     }
 
-    // Persist that must never mask an in-flight scan fault: if the store is down the original
-    // exception carries the diagnosis, and the rewound stamp still lives on the in-memory
-    // cursor for this process.
-    private async Task TryPersistCursor(BackfillCursor cursor)
+    private DateTime UtcNow => _clock.GetUtcNow().UtcDateTime;
+
+    private Task<List<Chunk>> ReadRecent(DateTime floor, bool archive, CancellationToken token) =>
+        _chunkRepository
+            .GetUnembeddedChunks(archive)
+            .Where(c => c.CreationTime >= floor)
+            .OrderBy(c => c.CreationTime)
+            .Take(_loadSize)
+            .ToListAsync(token);
+
+    private async Task Embed(List<Chunk> chunks, CancellationToken token)
     {
+        _logger.LogInformation("Generating embeddings for {Count} chunks", chunks.Count);
+        await _documentProcessor.GenerateEmbeddings(chunks, token);
+        // The processor can return a partial batch on shutdown. Leave it for the next run.
+        token.ThrowIfCancellationRequested();
+    }
+
+    private async Task<bool> WalkRange(BackfillCursor cursor, bool archive, CancellationToken token)
+    {
+        Guid[] ids = null;
+        Guid? next;
+        var found = 0;
         try
         {
-            await PersistCursor(cursor);
+            var end = await _chunkRepository
+                .ChunksAfter(cursor.After)
+                .OrderBy(c => c.Id)
+                .Select(c => (Guid?)c.Id)
+                .Skip(cursor.RangeSize - 1)
+                .FirstOrDefaultAsync(token);
+            ids = await _chunkRepository
+                .MissingEmbeddingIds(cursor.After, end)
+                .Take(cursor.BatchSize)
+                .ToArrayAsync(token);
+
+            // A whole page can belong to the other queue. Only the unfiltered id count
+            // tells us whether more missing chunks may follow inside this very range.
+            next = ids.Length == cursor.BatchSize ? ids[^1] : end;
+            if (ids.Length > 0)
+            {
+                var chunks = await _chunkRepository
+                    .GetUnembeddedChunks(archive)
+                    .Where(c => ids.Contains(c.Id))
+                    .OrderBy(c => c.Id)
+                    .ToListAsync(token);
+                found = chunks.Count;
+                if (found > 0)
+                    await Embed(chunks, token);
+            }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!token.IsCancellationRequested)
         {
-            _logger.LogWarning(
-                ex,
-                "Could not persist the rewound full-rescan stamp for {Cursor}",
-                cursor.Name
-            );
+            if (cursor.PauseAfterFailure(UtcNow))
+                throw;
+
+            // If a statement failed before returning ids, seek one page of plain keys.
+            // That bounds the skip even when we couldn't determine the end of the range.
+            ids ??= await _chunkRepository
+                .ChunksAfter(cursor.After)
+                .OrderBy(c => c.Id)
+                .Select(c => c.Id)
+                .Take(cursor.BatchSize)
+                .ToArrayAsync(token);
+            if (ids.Length > 0)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "{Cursor} skipping {Count} chunk ids starting at {FirstId} after two failures until the next walk",
+                    cursor.Name,
+                    ids.Length,
+                    ids[0]
+                );
+                cursor.AdvanceRange(ids[^1], found);
+                return true;
+            }
+            next = null;
         }
+
+        if (next is null)
+        {
+            var finished = UtcNow;
+            await PersistCursor(cursor, finished);
+            var elapsed = finished - cursor.WalkStartedAt.Value;
+            cursor.AdvanceRange(null, found);
+            cursor.CompleteFullRescan(finished);
+            _logger.LogInformation(
+                "{Cursor} completed {Ranges} ranges and found {Count} chunks without embeddings in {Minutes:F1} minutes",
+                cursor.Name,
+                cursor.Ranges,
+                cursor.Found,
+                elapsed.TotalMinutes
+            );
+            return found > 0;
+        }
+
+        // Even an empty range yields immediately to the frontier before the next step.
+        cursor.AdvanceRange(next, found);
+        return true;
     }
 
     private async Task HydrateCursor(BackfillCursor cursor)
@@ -320,7 +338,7 @@ public class DocumentManager
         cursor.Hydrate(state?.Floor, state?.LastFullRescanAt);
     }
 
-    private async Task PersistCursor(BackfillCursor cursor)
+    private async Task PersistCursor(BackfillCursor cursor, DateTime? completedAt = null)
     {
         var state = await _backfillStateRepository.GetByName(cursor.Name);
         var isNew = state == null;
@@ -328,11 +346,8 @@ public class DocumentManager
             state = new BackfillState { Name = cursor.Name };
 
         state.Floor = cursor.Floor;
-        state.LastFullRescanAt = cursor.LastFullRescanAt;
+        state.LastFullRescanAt = completedAt ?? cursor.LastFullRescanAt;
 
-        // Mark the write explicitly rather than leaning on change tracking: a floor advance
-        // that silently failed to persist would re-hydrate the stale floor on the next restart
-        // and re-run the corpus scan this fix exists to prevent, with no test catching it.
         if (isNew)
             _backfillStateRepository.Add(state);
         else

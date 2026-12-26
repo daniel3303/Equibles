@@ -1,19 +1,9 @@
 namespace Equibles.Sec.HostedService.Services;
 
 /// <summary>
-/// Tracks how far a CreationTime-ordered backfill has progressed so each poll seeks straight
-/// to the frontier instead of anti-joining the whole table. New rows are always created at the
-/// frontier (CreationTime = insert time), so a floored batch query sees all new work. Rows left
-/// behind the frontier are caught by two rescan tiers: an hourly rescan from the oldest row any
-/// batch read since the previous one, never more than <see cref="BoundedRescanLookback"/>
-/// behind the floor (stragglers are read-skew commits or partially processed batches, always
-/// near the frontier — an index-range anti-join, not a corpus scan), and an unfloored full scan
-/// at most once per day as the backstop for re-queued work older than the bounded window. The
-/// cursor is owned by the long-lived worker — the per-scope manager only reads and advances it —
-/// and hydrates its floor and full-rescan stamp
-/// from the persisted BackfillState row, so a process restart resumes at the frontier instead
-/// of paying the minutes-long corpus scan on every boot (deploy bursts used to pay it several
-/// times in a row).
+/// The worker keeps a creation-time frontier for new chunks and an hourly window for late commits.
+/// A separate daily walk checks older chunks in id order. Only the frontier and the last completed
+/// walk survive a restart, so an interrupted walk starts over without losing new work.
 /// </summary>
 public class BackfillCursor
 {
@@ -28,18 +18,16 @@ public class BackfillCursor
     // predate the oldest row read since by at most this long.
     public static readonly TimeSpan BoundedRescanCommitMargin = TimeSpan.FromHours(1);
 
-    // A full (unfloored) scan anti-joins the entire table — minutes on the chunk corpus — so it
-    // runs at most daily, purely as the backstop for work re-queued behind the bounded window
-    // (output deleted to force re-processing). The stamp is persisted via BackfillState, so
-    // deploy bursts neither repeat the scan per boot nor dodge it indefinitely.
     private static readonly TimeSpan FullRescanInterval = TimeSpan.FromDays(1);
-
-    // Retry spacing after a full rescan that started but failed (query timeout, interrupted
-    // process). Rows older than the bounded window are reachable ONLY by the full rescan, and
-    // its stamp is written before the scan runs — so charging a failed scan the full daily
-    // interval starves those rows for a day per failure, indefinitely under a recurring
-    // timeout. Long enough to not crash-loop a minutes-long scan, far shorter than a day.
     private static readonly TimeSpan FailedFullRescanRetryInterval = TimeSpan.FromMinutes(30);
+
+    internal int RangeSize { get; init; } = 200_000;
+    internal int BatchSize { get; init; } = 1024;
+    internal Guid? After { get; private set; }
+    internal DateTime? WalkStartedAt { get; private set; }
+    internal int Ranges { get; private set; }
+    internal long Found { get; private set; }
+    private DateTime? _retryAt;
 
     private DateTime _lastBoundedScanUtc = DateTime.MinValue;
 
@@ -53,18 +41,10 @@ public class BackfillCursor
     /// <summary>True once <see cref="Hydrate"/> ran; the manager hydrates on first use per process.</summary>
     public bool IsHydrated { get; private set; }
 
-    /// <summary>
-    /// Lower bound for the next batch query, or null when the next query must scan from the
-    /// start. Batches are CreationTime-ordered, so queries use an inclusive floor: rows that
-    /// share the frontier timestamp are re-read, and the ones already processed drop out via
-    /// the query's own not-yet-processed predicate.
-    /// </summary>
+    /// <summary>Inclusive creation-time bound, initialized when the first walk starts.</summary>
     public DateTime? Floor { get; private set; }
 
-    /// <summary>
-    /// When the last unfloored full rescan started (UTC); null until the first one runs, which
-    /// admits the rescan immediately — a fresh install backfills without waiting out a day.
-    /// </summary>
+    /// <summary>When the last daily walk finished, in UTC.</summary>
     public DateTime? LastFullRescanAt { get; private set; }
 
     /// <summary>
@@ -144,29 +124,43 @@ public class BackfillCursor
         return true;
     }
 
-    /// <summary>
-    /// Rate-limits the unfloored fallback scan to one per rescan interval. Returns false when
-    /// still rate-limited — the caller should treat the backfill as drained for this poll. The
-    /// floor is left untouched: an empty rescan must not discard the frontier, or new rows
-    /// arriving right after it would wait out the full interval instead of being picked up by
-    /// the next floored poll.
-    /// </summary>
     public bool TryStartFullRescan(DateTime utcNow)
     {
-        if (LastFullRescanAt is { } last && utcNow - last < FullRescanInterval)
+        if (WalkStartedAt.HasValue)
+            return _retryAt is null || utcNow >= _retryAt;
+
+        // A legacy cursor may have a stamp but no frontier. Give new commits a bounded
+        // path immediately, even while the first walk is still catching up.
+        if (Floor.HasValue && LastFullRescanAt is { } last && utcNow - last < FullRescanInterval)
             return false;
 
-        LastFullRescanAt = utcNow;
+        Floor ??= utcNow - BoundedRescanCommitMargin;
+        WalkStartedAt = utcNow;
+        Ranges = 0;
+        Found = 0;
         return true;
     }
 
-    /// <summary>
-    /// Rewinds the full-rescan stamp after a scan that was admitted but failed, so the next
-    /// attempt is admitted <see cref="FailedFullRescanRetryInterval"/> from <paramref name="utcNow"/>
-    /// instead of a full rescan interval later. The floor is left untouched.
-    /// </summary>
-    public void MarkFullRescanFailed(DateTime utcNow)
+    internal bool PauseAfterFailure(DateTime utcNow)
     {
-        LastFullRescanAt = utcNow - FullRescanInterval + FailedFullRescanRetryInterval;
+        var firstFailure = !_retryAt.HasValue;
+        _retryAt = utcNow + FailedFullRescanRetryInterval;
+        return firstFailure;
+    }
+
+    internal void AdvanceRange(Guid? after, int found)
+    {
+        After = after;
+        Ranges++;
+        Found += found;
+        _retryAt = null;
+    }
+
+    internal void CompleteFullRescan(DateTime utcNow)
+    {
+        LastFullRescanAt = utcNow;
+        WalkStartedAt = null;
+        After = null;
+        _retryAt = null;
     }
 }

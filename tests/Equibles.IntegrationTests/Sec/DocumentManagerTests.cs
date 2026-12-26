@@ -582,13 +582,14 @@ public class DocumentManagerTests : ParadeDbMcpTestBase
                 "only the embedding-less chunk survives the !c.Embeddings.Any() filter"
             );
 
-        // The advance is persisted so a restarted worker hydrates this frontier instead of
-        // re-running the unfloored corpus scan.
         var state = await new BackfillStateRepository(DbContext).GetByName("chunk-embedding");
-        state.Should().NotBeNull();
-        // Postgres timestamp keeps microsecond precision, so the persisted floor matches the
-        // chunk's 100ns-tick CreationTime only within a microsecond — assert with that tolerance.
-        state!.Floor.Should().BeCloseTo(pendingChunk.CreationTime, TimeSpan.FromMicroseconds(1));
+        state
+            .Floor.Should()
+            .BeCloseTo(
+                DateTime.UtcNow - BackfillCursor.BoundedRescanCommitMargin,
+                TimeSpan.FromMinutes(1)
+            );
+        state.LastFullRescanAt.Should().NotBeNull();
     }
 
     [Fact]
@@ -626,16 +627,15 @@ public class DocumentManagerTests : ParadeDbMcpTestBase
         await DbContext.SaveChangesAsync();
         DbContext.ChangeTracker.Clear();
 
-        // First batch on a fresh cursor: no state row yet, so it full-scans, processes the
-        // chunk, and persists floor = firstChunk.CreationTime.
-        await NewEmbeddingManager()
-            .GenerateEmbeddingBatch(new BackfillCursor("chunk-embedding"), CancellationToken.None);
+        var initial = new BackfillCursor("chunk-embedding");
+        initial.Hydrate(firstChunk.CreationTime.AddMinutes(-1), DateTime.UtcNow);
+        await NewEmbeddingManager().GenerateEmbeddingBatch(initial, CancellationToken.None);
 
         var afterFirst = await new BackfillStateRepository(DbContext).GetByName("chunk-embedding");
         afterFirst.Should().NotBeNull();
         afterFirst!.Floor.Should().BeCloseTo(firstChunk.CreationTime, TimeSpan.FromMicroseconds(1));
         var stampAfterFirst = afterFirst.LastFullRescanAt;
-        stampAfterFirst.Should().NotBeNull("the first drained-frontier scan stamped the cursor");
+        stampAfterFirst.Should().NotBeNull();
         DbContext.ChangeTracker.Clear();
 
         // Mark the first chunk embedded so it leaves the pending filter, then seed a newer
@@ -943,13 +943,265 @@ public class DocumentManagerTests : ParadeDbMcpTestBase
     }
 
     [Fact]
-    public async Task GenerateEmbeddingBatch_ProcessorThrows_RewindsTheFullRescanStampAndDoesNotAdvance()
+    public async Task GenerateEmbeddingBatch_OldChunk_GetsAVectorWithoutMovingTheStoredFloor()
     {
-        // The all-fail guard in the processor throws on a systemic outage AFTER the batch was
-        // loaded — so when that batch came from the daily full rescan, the slot was already
-        // stamped and the stranded rows would wait a whole day per fault (the #4143 starvation
-        // moved downstream from the scan to its processing). The batch failure must rewind the
-        // persisted stamp to the short failure spacing and must not advance the floor.
+        var old = (await SeedWalk(1)).Single();
+        var floor = DateTime.UtcNow.Date;
+        DbContext.Add(new BackfillState { Name = "walk", Floor = floor });
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        SaveVectors();
+
+        var cursor = new BackfillCursor("walk");
+        (await NewEmbeddingManager().GenerateEmbeddingBatch(cursor, CancellationToken.None))
+            .Should()
+            .BeTrue();
+
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<Embedding>().SingleAsync()).ChunkId.Should().Be(old.Id);
+        var state = await new BackfillStateRepository(DbContext).GetByName("walk");
+        state.Floor.Should().Be(floor);
+        state.LastFullRescanAt.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task GenerateEmbeddingBatch_MoreMissingThanFit_ReturnsEachOnceInIdOrder()
+    {
+        var chunks = await SeedWalk(7);
+        var cursor = new BackfillCursor("walk") { RangeSize = 5, BatchSize = 2 };
+        var batches = new List<Guid[]>();
+        _processor
+            .GenerateEmbeddings(Arg.Any<List<Chunk>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                batches.Add(call.Arg<List<Chunk>>().Select(c => c.Id).ToArray());
+                return Task.CompletedTask;
+            });
+
+        // Leave the rows missing, so duplicate reads would reach the processor again.
+        for (var i = 0; i < 4; i++)
+            (await NewEmbeddingManager().GenerateEmbeddingBatch(cursor, CancellationToken.None))
+                .Should()
+                .BeTrue();
+        (await NewEmbeddingManager().GenerateEmbeddingBatch(cursor, CancellationToken.None))
+            .Should()
+            .BeFalse();
+        batches.Select(b => b.Length).Should().Equal(2, 2, 2, 1);
+        batches.SelectMany(b => b).Should().Equal(chunks.Select(c => c.Id));
+        cursor.LastFullRescanAt.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task GenerateEmbeddingBatch_RestartAfterFirstRange_RevisitsItAndOnlyStampsAtEnd()
+    {
+        var chunks = await SeedWalk(2);
+        SaveVectors();
+        var cursor = new BackfillCursor("walk") { RangeSize = 1 };
+        (await NewEmbeddingManager().GenerateEmbeddingBatch(cursor, CancellationToken.None))
+            .Should()
+            .BeTrue();
+        DbContext.ChangeTracker.Clear();
+        var state = await new BackfillStateRepository(DbContext).GetByName(cursor.Name);
+        state.LastFullRescanAt.Should().BeNull();
+
+        var restarted = new BackfillCursor("walk") { RangeSize = 1 };
+        (await NewEmbeddingManager().GenerateEmbeddingBatch(restarted, CancellationToken.None))
+            .Should()
+            .BeTrue();
+        restarted.LastFullRescanAt.Should().BeNull();
+        (await DbContext.Set<Embedding>().SingleAsync()).ChunkId.Should().Be(chunks[0].Id);
+        (await NewEmbeddingManager().GenerateEmbeddingBatch(restarted, CancellationToken.None))
+            .Should()
+            .BeTrue();
+        restarted.LastFullRescanAt.Should().BeNull();
+        (await NewEmbeddingManager().GenerateEmbeddingBatch(restarted, CancellationToken.None))
+            .Should()
+            .BeFalse();
+        DbContext.ChangeTracker.Clear();
+        (await new BackfillStateRepository(DbContext).GetByName(cursor.Name))
+            .LastFullRescanAt.Should()
+            .NotBeNull();
+        (await DbContext.Set<Embedding>().CountAsync()).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task GenerateEmbeddingBatch_NoFloor_PrioritizesNewArrivalBehindWalkPosition()
+    {
+        var chunks = await SeedWalk(3);
+        SaveVectors();
+        var cursor = new BackfillCursor("walk") { RangeSize = 2 };
+        var start = DateTime.UtcNow;
+        (await NewEmbeddingManager().GenerateEmbeddingBatch(cursor, CancellationToken.None))
+            .Should()
+            .BeTrue();
+        cursor.Floor.Should().BeOnOrAfter(start - BackfillCursor.BoundedRescanCommitMargin);
+        var document = await DbContext.Set<Document>().SingleAsync();
+        var arrival = MakeChunk(document, "new", 4, DateTime.UtcNow);
+        arrival.Id = Guid.Parse("00000000-0000-0000-0000-000000000001");
+        DbContext.Add(arrival);
+        await DbContext.SaveChangesAsync();
+
+        (await NewEmbeddingManager().GenerateEmbeddingBatch(cursor, CancellationToken.None))
+            .Should()
+            .BeTrue();
+        (await DbContext.Set<Embedding>().AnyAsync(e => e.ChunkId == arrival.Id)).Should().BeTrue();
+        (await DbContext.Set<Embedding>().AnyAsync(e => e.ChunkId == chunks[2].Id))
+            .Should()
+            .BeFalse();
+        (await NewEmbeddingManager().GenerateEmbeddingBatch(cursor, CancellationToken.None))
+            .Should()
+            .BeTrue();
+        (await DbContext.Set<Embedding>().CountAsync()).Should().Be(4);
+        cursor.Floor.Should().BeCloseTo(arrival.CreationTime, TimeSpan.FromMicroseconds(1));
+    }
+
+    [Fact]
+    public async Task ProcessArchiveBatch_FullPageOfLiveIds_ContinuesInsideTheRange()
+    {
+        await SeedWalk(2);
+        var doc = await DbContext.Set<Document>().SingleAsync();
+        var archive = MakeDocument(
+            await DbContext.Set<EquityIssuer>().SingleAsync(),
+            null,
+            doc.ContentId,
+            doc.CreationTime
+        );
+        archive.ChunkedAt = doc.ChunkedAt;
+        var last = MakeChunk(archive, "archive", 0, doc.CreationTime);
+        last.Id = Guid.Parse("03000000-0000-0000-0000-000000000000");
+        DbContext.AddRange(
+            archive,
+            last,
+            new SecArchiveDocument
+            {
+                DocumentId = archive.Id,
+                AccessionNumber = "0000000001-26-000001",
+                FilerCik = "0000000001",
+                Form = "10-K",
+                FilingDate = archive.ReportingDate,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        SaveVectors();
+        var cursor = new BackfillCursor("archive") { RangeSize = 3, BatchSize = 2 };
+
+        (await NewEmbeddingManager().ProcessArchiveBatch(cursor, CancellationToken.None))
+            .Should()
+            .BeTrue();
+        (await DbContext.Set<Embedding>().CountAsync()).Should().Be(0);
+        (await NewEmbeddingManager().ProcessArchiveBatch(cursor, CancellationToken.None))
+            .Should()
+            .BeTrue();
+        (await DbContext.Set<Embedding>().SingleAsync()).ChunkId.Should().Be(last.Id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GenerateEmbeddingBatch_RepeatedFailure_PausesThenSkipsOnlyThatBatch(
+        bool statement
+    )
+    {
+        var chunks = await SeedWalk(3);
+        var cursor = new BackfillCursor("walk") { RangeSize = 3, BatchSize = 1 };
+        var clock = new Clock();
+        var attempts = new List<Guid>();
+        var fail = true;
+        _processor
+            .GenerateEmbeddings(Arg.Any<List<Chunk>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                attempts.Add(call.Arg<List<Chunk>>().Single().Id);
+                if (fail)
+                    throw new TimeoutException("vector request");
+                return Task.CompletedTask;
+            });
+        await using var db = Fixture.CreateDbContext(o => o.AddInterceptors(new FailRangeEnd()));
+        var manager = NewEmbeddingManager(clock, statement ? new ChunkRepository(db) : null);
+        var act = () => manager.GenerateEmbeddingBatch(cursor, CancellationToken.None);
+        await act.Should().ThrowAsync<TimeoutException>();
+        clock.Now = clock.Now.AddMinutes(29);
+        (await act()).Should().BeFalse();
+        cursor.LastFullRescanAt.Should().BeNull();
+        clock.Now = clock.Now.AddMinutes(1);
+        (await act()).Should().BeTrue();
+        if (!statement)
+            attempts.Should().Equal(chunks[0].Id, chunks[0].Id);
+
+        fail = false;
+        (await NewEmbeddingManager(clock).GenerateEmbeddingBatch(cursor, CancellationToken.None))
+            .Should()
+            .BeTrue();
+        attempts.Last().Should().Be(chunks[1].Id);
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class FailRangeEnd : DbCommandInterceptor
+    {
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (command.CommandText.Contains("OFFSET", StringComparison.Ordinal))
+                throw new TimeoutException("range end");
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    private async Task<Chunk[]> SeedWalk(int count)
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "FIX", Name: "Fixture");
+        var file = MakeFile();
+        var created = DateTime.UtcNow.AddDays(-7);
+        var document = MakeDocument(stock, file, file.Id, created);
+        document.ChunkedAt = created;
+        DbContext.AddRange(stock, file, document);
+        var chunks = Enumerable
+            .Range(1, count)
+            .Select(i =>
+            {
+                var chunk = MakeChunk(document, $"old {i}", i, created);
+                chunk.Id = Guid.Parse($"{i:x8}-0000-0000-0000-000000000000");
+                return chunk;
+            })
+            .ToArray();
+        DbContext.AddRange(chunks);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        return chunks;
+    }
+
+    private void SaveVectors() =>
+        _processor
+            .GenerateEmbeddings(Arg.Any<List<Chunk>>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                foreach (var chunk in call.Arg<List<Chunk>>())
+                    DbContext.Add(
+                        new Embedding
+                        {
+                            ChunkId = chunk.Id,
+                            Model = "test-model",
+                            Vector = new Vector(new ReadOnlyMemory<float>([1f, 0f, 0f])),
+                            VectorDimension = 3,
+                        }
+                    );
+                await DbContext.SaveChangesAsync();
+            });
+
+    [Fact]
+    public async Task GenerateEmbeddingBatch_FrontierBatchFails_KeepsTheFloorAndDailyStamp()
+    {
         EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
             Id: Guid.NewGuid(),
             Ticker: "AAPL",
@@ -985,21 +1237,27 @@ public class DocumentManagerTests : ParadeDbMcpTestBase
             );
 
         var cursor = new BackfillCursor("chunk-embedding");
+        var floor = DateTime.UtcNow.Date.AddDays(-1);
+        var stamp = floor.AddHours(1);
+        DbContext.Add(
+            new BackfillState
+            {
+                Name = cursor.Name,
+                Floor = floor,
+                LastFullRescanAt = stamp,
+            }
+        );
+        await DbContext.SaveChangesAsync();
         var act = () =>
             NewEmbeddingManager().GenerateEmbeddingBatch(cursor, CancellationToken.None);
 
         await act.Should().ThrowAsync<InvalidOperationException>();
-
-        var state = await new BackfillStateRepository(DbContext).GetByName("chunk-embedding");
-        state.Should().NotBeNull();
-        state!.Floor.Should().BeNull("a failed batch must not advance past its rows");
-        state
-            .LastFullRescanAt.Should()
-            .BeCloseTo(
-                DateTime.UtcNow.AddDays(-1).AddMinutes(30),
-                TimeSpan.FromMinutes(2),
-                "the failed batch re-admits the full rescan after the short failure spacing, not a day"
-            );
+        cursor.Floor.Should().Be(floor);
+        cursor.LastFullRescanAt.Should().Be(stamp);
+        DbContext.ChangeTracker.Clear();
+        var state = await new BackfillStateRepository(DbContext).GetByName(cursor.Name);
+        state.Floor.Should().Be(floor);
+        state.LastFullRescanAt.Should().Be(stamp);
     }
 
     [Fact]
@@ -1127,10 +1385,13 @@ public class DocumentManagerTests : ParadeDbMcpTestBase
             NullLogger<DocumentManager>()
         );
 
-    private DocumentManager NewEmbeddingManager() =>
+    private DocumentManager NewEmbeddingManager(
+        TimeProvider clock = null,
+        ChunkRepository chunks = null
+    ) =>
         new(
             new DocumentRepository(DbContext),
-            new ChunkRepository(DbContext),
+            chunks ?? new ChunkRepository(DbContext),
             new BackfillStateRepository(DbContext),
             _processor,
             Options.Create(
@@ -1141,7 +1402,8 @@ public class DocumentManagerTests : ParadeDbMcpTestBase
                     ModelName = "test-model",
                 }
             ),
-            NullLogger<DocumentManager>()
+            NullLogger<DocumentManager>(),
+            clock
         );
 
     private static DocumentPersistenceService NewResetService(

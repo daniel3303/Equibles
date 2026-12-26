@@ -57,106 +57,56 @@ public class BackfillCursorTests
     }
 
     [Fact]
-    public void TryStartFullRescan_NoStamp_AllowsAndKeepsFloor()
+    public void TryStartFullRescan_FirstWalkSeedsFloorEvenWithALegacyStamp()
     {
-        // The frontier must survive a rescan: an empty full scan that discarded it would leave
-        // rows arriving right afterwards invisible until the next rescan window. A null stamp
-        // (fresh install, no BackfillState row yet) admits the scan immediately.
-        var cursor = new BackfillCursor("test");
-        var frontier = new DateTime(2026, 7, 3, 12, 0, 0, DateTimeKind.Utc);
-        cursor.Advance(frontier);
-
-        var allowed = cursor.TryStartFullRescan(Now);
-
-        allowed.Should().BeTrue();
-        cursor.Floor.Should().Be(frontier);
-        cursor.LastFullRescanAt.Should().Be(Now);
-    }
-
-    [Fact]
-    public void TryStartFullRescan_WithinRescanInterval_IsRateLimitedAndKeepsFloor()
-    {
-        var cursor = new BackfillCursor("test");
-        cursor.TryStartFullRescan(Now);
-        var frontier = Now.AddMinutes(30);
-        cursor.Advance(frontier);
-
-        var allowed = cursor.TryStartFullRescan(Now.AddHours(23));
-
-        allowed.Should().BeFalse();
-        cursor.Floor.Should().Be(frontier);
-    }
-
-    [Fact]
-    public void TryStartFullRescan_AfterRescanInterval_AllowsAgain()
-    {
-        var cursor = new BackfillCursor("test");
-        cursor.TryStartFullRescan(Now);
-
-        var allowed = cursor.TryStartFullRescan(Now.AddHours(25));
-
-        allowed.Should().BeTrue();
-    }
-
-    [Fact]
-    public void TryStartFullRescan_HydratedRecentStamp_IsRateLimited()
-    {
-        // The stamp survives restarts via BackfillState precisely so a deploy burst cannot
-        // re-run the minutes-long corpus scan on every boot.
         var cursor = new BackfillCursor("test");
         cursor.Hydrate(null, Now.AddHours(-2));
 
-        var allowed = cursor.TryStartFullRescan(Now);
-
-        allowed.Should().BeFalse();
+        cursor.TryStartFullRescan(Now).Should().BeTrue();
+        cursor.Floor.Should().Be(Now - BackfillCursor.BoundedRescanCommitMargin);
+        cursor.LastFullRescanAt.Should().Be(Now.AddHours(-2));
     }
 
     [Fact]
-    public void TryStartFullRescan_HydratedExpiredStamp_Allows()
+    public void TryStartFullRescan_IntervalRunsFromCompletionAndKeepsTheFrontier()
     {
         var cursor = new BackfillCursor("test");
-        cursor.Hydrate(null, Now.AddDays(-2));
+        cursor.Hydrate(Now.AddDays(-2), Now.AddDays(-1));
+        cursor.TryStartFullRescan(Now).Should().BeTrue();
+        cursor.AdvanceRange(Guid.NewGuid(), 12);
+        cursor.LastFullRescanAt.Should().Be(Now.AddDays(-1));
 
-        var allowed = cursor.TryStartFullRescan(Now);
-
-        allowed.Should().BeTrue();
-        cursor.LastFullRescanAt.Should().Be(Now);
+        cursor.CompleteFullRescan(Now.AddHours(2));
+        cursor.TryStartFullRescan(Now.AddDays(1)).Should().BeFalse();
+        cursor.TryStartFullRescan(Now.AddHours(26)).Should().BeTrue();
+        cursor.After.Should().BeNull();
+        cursor.Floor.Should().Be(Now.AddDays(-2));
+        cursor.LastFullRescanAt.Should().Be(Now.AddHours(2));
     }
 
     [Fact]
-    public void MarkFullRescanFailed_ReadmitsAfterTheShortRetryInterval_NotTheFullDay()
+    public void PauseAfterFailure_OnlyRetriesTheSamePositionOnce()
     {
-        // A full rescan that was admitted but failed (query timeout, interrupted process)
-        // must not cost the whole daily interval: rows behind the bounded window are
-        // reachable only by the full rescan, so charging every fault a day starves them
-        // indefinitely under a recurring timeout.
         var cursor = new BackfillCursor("test");
         cursor.TryStartFullRescan(Now);
+        var position = Guid.NewGuid();
+        cursor.AdvanceRange(position, 1);
 
-        cursor.MarkFullRescanFailed(Now);
-
+        cursor.PauseAfterFailure(Now).Should().BeTrue();
         cursor.TryStartFullRescan(Now.AddMinutes(29)).Should().BeFalse();
-        cursor.TryStartFullRescan(Now.AddMinutes(31)).Should().BeTrue();
-    }
-
-    [Fact]
-    public void MarkFullRescanFailed_KeepsFloor()
-    {
-        var cursor = new BackfillCursor("test");
-        var frontier = Now.AddDays(-1);
-        cursor.Advance(frontier);
-        cursor.TryStartFullRescan(Now);
-
-        cursor.MarkFullRescanFailed(Now);
-
-        cursor.Floor.Should().Be(frontier);
+        cursor.TryStartFullRescan(Now.AddMinutes(30)).Should().BeTrue();
+        cursor.After.Should().Be(position);
+        cursor.PauseAfterFailure(Now.AddMinutes(30)).Should().BeFalse();
+        cursor.AdvanceRange(Guid.NewGuid(), 1);
+        cursor.TryStartFullRescan(Now.AddMinutes(30)).Should().BeTrue();
+        cursor.PauseAfterFailure(Now.AddMinutes(30)).Should().BeTrue();
     }
 
     [Fact]
     public void TryStartBoundedRescan_NoFloor_IsRefused()
     {
         // A floorless cursor has never processed anything — there is no frontier to look
-        // behind, so only the unfloored full scan applies.
+        // behind, so only the id walk applies.
         var cursor = new BackfillCursor("test");
 
         cursor.TryStartBoundedRescan(Now).Should().BeFalse();
@@ -249,8 +199,7 @@ public class BackfillCursorTests
     [Fact]
     public void TryStartBoundedRescan_NeverLooksBackFurtherThanTheWindow()
     {
-        // A full rescan batch can read rows from years ago; the bounded tier still stops a
-        // lookback behind the floor and leaves those rows to the daily full scan.
+        // The frontier can advance by years between hourly scans.
         var cursor = new BackfillCursor("test");
         var frontier = Now.AddMinutes(-5);
         cursor.Advance(frontier);
