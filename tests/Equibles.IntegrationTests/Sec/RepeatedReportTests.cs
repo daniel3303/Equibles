@@ -190,6 +190,47 @@ public class RepeatedReportTests : ParadeDbMcpTestBase
             .BeEquivalentTo([older]);
     }
 
+    // A later repair can move the standing copy to its proven period or form. The copy it leaves behind is a
+    // report of its own again, and the one it joins is a repeat of it.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Pass_StandingCopyChangesPeriodOrForm_BringsTheSurvivorBack(bool period)
+    {
+        var newPeriod = period ? Period.AddYears(-1) : Period;
+        var newForm = period ? DocumentType.EsefAnnualReport : DocumentType.EsefReport;
+        var otherPeriod = Period.AddYears(-3);
+        await SeedCompany();
+        var moved = await Save(Text, First);
+        var survivor = await Save(Text, Later);
+        var joined = await Save(Text, Later, newPeriod, newForm);
+        var untouched = await Save(Text, First, otherPeriod);
+        var untouchedCopy = await Save(Text, Later, otherPeriod);
+        (await Marks()).Should().BeEquivalentTo([(survivor, moved), (untouchedCopy, untouched)]);
+
+        await SetDocument(
+            moved,
+            set =>
+                set.SetProperty(d => d.ReportingForDate, newPeriod)
+                    .SetProperty(d => d.DocumentType, newForm)
+        );
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            await Pass();
+
+            (await Marks()).Should().BeEquivalentTo([(joined, moved), (untouchedCopy, untouched)]);
+            (
+                await new DocumentRepository(DbContext)
+                    .EachReportOnce(DbContext.Set<Document>())
+                    .Select(d => d.Id)
+                    .ToListAsync()
+            )
+                .Should()
+                .BeEquivalentTo([moved, survivor, untouched]);
+        }
+    }
+
     [Fact]
     public async Task Lists_ShowEachReportOnce_AndKeepTheCorrection()
     {
@@ -282,7 +323,22 @@ public class RepeatedReportTests : ParadeDbMcpTestBase
         return result;
     }
 
-    private async Task<Guid> Save(string text, DateOnly filed)
+    private async Task Pass()
+    {
+        var reports = await new RepeatedReportRepository(DbContext)
+            .GetReportsWithCopies()
+            .ToListAsync();
+        foreach (var report in reports)
+            await Marker().Mark(report, rebuildOlderTexts: true, CancellationToken.None);
+        DbContext.ChangeTracker.Clear();
+    }
+
+    private async Task<Guid> Save(
+        string text,
+        DateOnly filed,
+        DateOnly? period = null,
+        DocumentType form = null
+    )
     {
         var known = await DbContext.Set<Document>().Select(d => d.Id).ToListAsync();
         await Persistence()
@@ -290,9 +346,9 @@ public class RepeatedReportTests : ParadeDbMcpTestBase
                 _company,
                 Encoding.UTF8.GetBytes(text),
                 "report.txt",
-                DocumentType.EsefAnnualReport,
+                form ?? DocumentType.EsefAnnualReport,
                 filed,
-                Period,
+                period ?? Period,
                 "https://example.test/report",
                 Guid.NewGuid().ToString("N")
             );
