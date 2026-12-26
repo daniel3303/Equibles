@@ -619,7 +619,7 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Backfill_EsefPastTheRetrievalCeiling_ReplacesStaleContentWithAnEmptyBody()
+    public async Task Backfill_EsefPastTheRetrievalCeiling_ParksReadableVersionZero()
     {
         var document = SeedEsef();
         var filler = new string('a', EsefReportContent.MaxRetrievalHtmlChars + 1);
@@ -633,20 +633,13 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
 
         var result = await BuildSut().Backfill(batchSize: 10);
 
-        result.Replaced.Should().Be(1);
-        result.Failed.Should().Be(0);
+        result.Replaced.Should().Be(0);
+        result.Failed.Should().Be(1);
+        document.NormalizedContentVersion.Should().Be(0);
+        document.NormalizedContentAttempts.Should().Be(Document.MaxNormalizedContentAttempts);
         await _persistenceService
-            .Received(1)
-            .ReplaceContent(
-                Arg.Is<Document>(d =>
-                    d.Id == document.Id
-                    && d.NormalizedContentVersion
-                        == Document.ContentBuilderVersion(DocumentType.EsefAnnualReport)
-                    && d.NormalizedContentAttempts == 0
-                ),
-                Arg.Is<byte[]>(b => b.Length == 0),
-                Arg.Any<CancellationToken>()
-            );
+            .DidNotReceiveWithAnyArgs()
+            .ReplaceContent(default, default, default);
     }
 
     [Fact]
@@ -1083,7 +1076,7 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
         var saved = _dbContext.Set<Document>().Single(row => row.Id == document.Id);
         saved.ContentId.Should().Be(oldContentId);
         saved.NormalizedContentVersion.Should().Be(1);
-        document.NormalizedContentAttempts.Should().Be(1);
+        document.NormalizedContentAttempts.Should().Be(Document.MaxNormalizedContentAttempts);
         await _persistenceService
             .DidNotReceiveWithAnyArgs()
             .ReplaceContent(default, default, default);

@@ -370,8 +370,12 @@ public class DocumentNormalizationBackfillPostgresTests : ParadeDbMcpTestBase
         await client.DidNotReceiveWithAnyArgs().GetDocumentContent(default, default, default);
     }
 
-    [Fact]
-    public async Task Backfill_UnchangedReadableEsef_PreservesIndexedChunksAndCompletesReplay()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0)]
+    public async Task Backfill_UnchangedReadableEsef_PreservesIndexedChunksAndCompletesReplay(
+        int version
+    )
     {
         const string html = "<html><body><p>Readable retained report.</p></body></html>";
         var text = EsefReportContent.Build(
@@ -381,7 +385,7 @@ public class DocumentNormalizationBackfillPostgresTests : ParadeDbMcpTestBase
         );
         var document = await SeedLegacyDocument("ESEF", text);
         document.DocumentType = DocumentType.EsefReport;
-        document.NormalizedContentVersion = 1;
+        document.NormalizedContentVersion = version;
         document.Issuer.Cik = null;
         document.XbrlType = XbrlType.InlineIxbrl;
         document.XbrlStatus = XbrlCaptureStatus.Captured;
@@ -578,10 +582,45 @@ public class DocumentNormalizationBackfillPostgresTests : ParadeDbMcpTestBase
         saved.ContentId.Should().Be(contentId);
         saved.Content.FileContent.Bytes.Should().Equal("Readable original body"u8.ToArray());
         saved.NormalizedContentVersion.Should().Be(1);
-        saved.NormalizedContentAttempts.Should().Be(1);
+        saved.NormalizedContentAttempts.Should().Be(Document.MaxNormalizedContentAttempts);
     }
 
-    private const string JsonReport = """
+    [Fact]
+    public async Task Backfill_ZeroVersionJsonWithoutNotes_KeepsReadableBody()
+    {
+        var document = await SeedLegacyDocument("ESEF", "Readable original body"u8.ToArray());
+        var contentId = document.ContentId;
+        document.DocumentType = DocumentType.EsefReport;
+        document.ReportingForDate = new DateOnly(2025, 12, 31);
+        document.Issuer.LegalEntityIdentifier = "2549001EPXH6NK7I2R78";
+        document.XbrlType = XbrlType.JsonXbrl;
+        document.XbrlStatus = XbrlCaptureStatus.Captured;
+        document.XbrlContent = new Equibles.Media.Data.Models.File
+        {
+            Name = "retained",
+            Extension = "gz",
+            ContentType = "application/gzip",
+            FileContent = new Equibles.Media.Data.Models.FileContent
+            {
+                Bytes = GzipCompressor.Compress(
+                    Encoding.UTF8.GetBytes(
+                        JsonReport.Replace("DisclosureOfBorrowingsExplanatory", "Borrowings")
+                    )
+                ),
+            },
+        };
+        DbContext.Add(document.XbrlContent);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        await BuildSut(Substitute.For<ISecEdgarClient>()).Backfill(1);
+        await using var verify = Fixture.CreateDbContext();
+        var saved = await verify.Set<Document>().SingleAsync();
+        saved.ContentId.Should().Be(contentId);
+        saved.NormalizedContentVersion.Should().Be(0);
+        saved.NormalizedContentAttempts.Should().Be(Document.MaxNormalizedContentAttempts);
+    }
+
+    internal const string JsonReport = """
         {"documentInfo":{"documentType":"https://xbrl.org/2021/xbrl-json",
         "namespaces":{"ifrs-full":"https://xbrl.ifrs.org/taxonomy/2024-03-27/ifrs-full",
         "scheme":"http://standards.iso.org/iso/17442","iso4217":"http://www.xbrl.org/2003/iso4217"},

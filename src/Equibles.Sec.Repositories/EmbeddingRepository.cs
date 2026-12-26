@@ -3,6 +3,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
 using Equibles.Sec.Repositories.Extensions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Pgvector;
 using Pgvector.EntityFrameworkCore;
 
@@ -16,8 +17,19 @@ public class EmbeddingRepository : BaseRepository<Embedding>
     // connection past the caller's budget (issue #1026).
     private const int CorpusSearchCommandTimeoutSeconds = 5;
 
+    private readonly bool _eachReportOnce;
+
     public EmbeddingRepository(EquiblesFinancialDbContext dbContext)
         : base(dbContext) { }
+
+    public EmbeddingRepository(
+        EquiblesFinancialDbContext dbContext,
+        IOptions<RepeatedReportOptions> repeatedReports
+    )
+        : base(dbContext)
+    {
+        _eachReportOnce = repeatedReports.Value.ListOnce;
+    }
 
     public async Task<Embedding> GetByChunk(Chunk chunk)
     {
@@ -107,10 +119,10 @@ public class EmbeddingRepository : BaseRepository<Embedding>
             // stored uppercase by the chunker; normalizing the parameter is a mechanical case
             // conversion, not classification.
             var normalizedTicker = ticker.ToUpperInvariant();
-            var documents = DbContext
-                .Set<Document>()
-                .ForListingSymbol(ticker, DbContext)
-                .Select(document => document.Id);
+            var listed = DbContext.Set<Document>().ForListingSymbol(ticker, DbContext);
+            if (_eachReportOnce && fund == null && !documentId.HasValue)
+                listed = listed.EachReportOnce(DbContext);
+            var documents = listed.Select(document => document.Id);
             query = DocumentTickerQueryExtensions.IsVenueSymbol(ticker)
                 ? query.Where(e => documents.Contains(e.Chunk.DocumentId))
                 : query.Where(e =>

@@ -217,13 +217,17 @@ public class DocumentNormalizationBackfillService
                 continue;
 
             result.Processed++;
-            // Rebuilt, non-empty text keeps its chunks when a replay leaves it identical; text never
-            // rebuilt was split by the previous chunking strategy.
-            var replayingReadableText =
-                document.NormalizedContentVersion >= Document.FirstContentBuilderVersion
-                && document.Content?.Size > 0;
+            // A legacy ESEF version of zero says nothing about whether the body is readable.
+            // EDGAR version zero still needs the old chunking strategy replaced.
             var replayingReadableEsef =
-                document.DocumentType?.IsEsef() == true && replayingReadableText;
+                document.DocumentType?.IsEsef() == true && document.Content?.Size > 0;
+            var replayingReadableText =
+                replayingReadableEsef
+                || (
+                    document.NormalizedContentVersion >= Document.FirstContentBuilderVersion
+                    && document.Content?.Size > 0
+                );
+            var priorVersion = document.NormalizedContentVersion;
             document.NormalizedContentAttempts++;
             var currentAttempt = document.NormalizedContentAttempts;
             if (
@@ -252,20 +256,17 @@ public class DocumentNormalizationBackfillService
                     document,
                     cancellationToken
                 );
-                if (replayingReadableEsef && normalizedContent.Length == 0)
-                    throw new InvalidOperationException(
-                        "ESEF replay cannot replace readable stored text with an empty body."
-                    );
                 if (
-                    !emptyByDesign
-                    && (
-                        normalizedContent.Length == 0
-                        || string.IsNullOrWhiteSpace(Encoding.UTF8.GetString(normalizedContent))
-                    )
+                    (replayingReadableEsef || !emptyByDesign)
+                    && EsefReportContent.IsBlank(normalizedContent)
                 )
+                {
+                    if (emptyByDesign)
+                        currentAttempt = Document.MaxNormalizedContentAttempts;
                     throw new InvalidOperationException(
                         $"Normalization produced no content for document {document.Id}."
                     );
+                }
                 if (emptyByDesign)
                     _logger.LogInformation(
                         "ESEF report {DocumentId} has no eligible retrieval text within the conversion limit ({EnvelopeBytes} envelope bytes); storing an empty body as the importer does.",
@@ -332,12 +333,15 @@ public class DocumentNormalizationBackfillService
                 // Success bookkeeping is applied before persistence so it commits atomically with
                 // the corrected content. Restore this run's attempt if comparison or persistence
                 // fails, otherwise deterministic storage failures can retry forever.
+                document.NormalizedContentVersion = priorVersion;
                 document.NormalizedContentAttempts = currentAttempt;
                 _logger.LogWarning(
                     ex,
-                    "Document normalization backfill failed for document {DocumentId} ({Accession}); will retry.",
+                    "Document normalization backfill failed for document {DocumentId} ({Accession}). Attempts: {Attempts}, parked: {Parked}.",
                     document.Id,
-                    document.AccessionNumber
+                    document.AccessionNumber,
+                    currentAttempt,
+                    currentAttempt >= Document.MaxNormalizedContentAttempts
                 );
                 await RevertAndPersistAttempt(document, cancellationToken);
             }
@@ -370,6 +374,15 @@ public class DocumentNormalizationBackfillService
             );
         }
 
+        return await BuildEsefContent(document, retainedOnly: false, cancellationToken);
+    }
+
+    internal async Task<(byte[] Content, bool EmptyByDesign)> BuildEsefContent(
+        Document document,
+        bool retainedOnly,
+        CancellationToken cancellationToken
+    )
+    {
         var captured = await _documentRepository
             .GetAll()
             .Include(d => d.XbrlContent)
@@ -430,21 +443,23 @@ public class DocumentNormalizationBackfillService
             );
             if (notes.Length > 0)
                 return (notes, false);
-            return (
-                await _visualReports.FromJsonAddress(
-                    document.Issuer.LegalEntityIdentifier,
-                    document.ReportingForDate,
-                    document.SourceUrl,
-                    cancellationToken
-                ),
-                true
+            // The daily pass may use only what was retained. A visual report would
+            // require a new request to the index and may no longer be the same page.
+            if (retainedOnly)
+                return ([], true);
+            var visual = await _visualReports.FromJsonAddress(
+                document.Issuer.LegalEntityIdentifier,
+                document.ReportingForDate,
+                document.SourceUrl,
+                cancellationToken
             );
+            return (visual, visual.Length == 0);
         }
         var content = EsefReportContent.Build(html, _normalizer, _converter, out var pastLimit);
         return (content, content.Length == 0 && pastLimit);
     }
 
-    private async Task<bool> ContentMatches(Document document, byte[] normalizedContent)
+    internal async Task<bool> ContentMatches(Document document, byte[] normalizedContent)
     {
         if (document.Content == null)
             return false;

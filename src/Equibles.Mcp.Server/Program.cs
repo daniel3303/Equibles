@@ -126,6 +126,9 @@ public partial class Program
         // even when embeddings are disabled -- without this, any Sec search tool
         // (ListFilings, SearchDocuments, SearchDocument) fails to activate.
         builder.Services.AddHttpClient();
+        builder.Services.Configure<Equibles.Sec.Repositories.RepeatedReportOptions>(
+            builder.Configuration.GetSection("RepeatedReports")
+        );
         builder.Services.Configure<Equibles.Media.BusinessLogic.Configuration.FileStorageOptions>(
             builder.Configuration.GetSection("FileStorage")
         );

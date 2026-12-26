@@ -9590,6 +9590,24 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("ProcessedNportFiling");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.Data.Models.RepeatedReport", b =>
+                {
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ContentVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("StandingDocumentId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("DocumentId");
+
+                    b.HasIndex("StandingDocumentId");
+
+                    b.ToTable("RepeatedReport");
+                });
+
             modelBuilder.Entity("Equibles.Sec.Data.Models.SecArchiveDocument", b =>
                 {
                     b.Property<Guid>("DocumentId")
@@ -12025,6 +12043,25 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired();
 
                     b.Navigation("NportFiling");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.Data.Models.RepeatedReport", b =>
+                {
+                    b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
+                        .WithOne()
+                        .HasForeignKey("Equibles.Sec.Data.Models.RepeatedReport", "DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Equibles.Sec.Data.Models.Document", "StandingDocument")
+                        .WithMany()
+                        .HasForeignKey("StandingDocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Document");
+
+                    b.Navigation("StandingDocument");
                 });
 
             modelBuilder.Entity("Equibles.Sec.Data.Models.SecArchiveDocument", b =>

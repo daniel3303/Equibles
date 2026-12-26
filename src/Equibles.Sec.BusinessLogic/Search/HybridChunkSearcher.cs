@@ -4,6 +4,7 @@ using Equibles.Sec.BusinessLogic.Embeddings;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
 using Equibles.Sec.Repositories;
+using Equibles.Sec.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -16,7 +17,8 @@ namespace Equibles.Sec.BusinessLogic.Search;
 /// server is available and a vector source is configured, a semantic ranking, then fuses the two
 /// with Reciprocal Rank Fusion. The semantic arm is strictly additive: if embeddings are disabled,
 /// the query can't be embedded, or the vector lookup fails, the result is the plain BM25 ranking —
-/// the searcher never throws on the vector path and never returns fewer hits than BM25 alone.
+/// the searcher falls back to the keyword hits. A fused ranking can choose a different source
+/// for a repeated report, with a different number of matching passages.
 /// A BM25 pass that blows its statement budget (<see cref="ChunkSearchTimeoutException"/>) degrades
 /// the same way — the other pass and the vector arm still run; the timeout only resurfaces when the
 /// search would otherwise return a false "no matches". A non-empty degraded result may therefore be
@@ -248,12 +250,15 @@ public partial class HybridChunkSearcher
                 catch (ChunkSearchTimeoutException exception)
                     when (match == SearchMatch.Phrase && exception.PartialResults.Count > 0)
                 {
-                    var partial = ApplyPoolControls(
-                            exception.PartialResults.DistinctBy(chunk => chunk.Id),
-                            excludeTickers,
-                            documentTypes,
-                            maxResultsPerCompany
-                        )
+                    var pool = await PreparePool(
+                        exception.PartialResults.DistinctBy(chunk => chunk.Id),
+                        marketWide: false,
+                        excludeTickers,
+                        documentTypes,
+                        null,
+                        ownBudget.Token
+                    );
+                    var partial = ApplyPoolControls(pool.Chunks, maxResultsPerCompany)
                         .Take(maxResults)
                         .ToList();
                     found = new ChunkSearchOutcome(partial, Incomplete: true);
@@ -435,14 +440,47 @@ public partial class HybridChunkSearcher
         // are a handful of rows (production, 2026-09-02).
         var scopedFallbackAvailable = ticker != null || documentId.HasValue;
 
-        List<Chunk> Select(IEnumerable<Chunk> ranked)
+        // A sparse check can also be the final pool. Reuse its selection unless another
+        // pass appended candidates or fusion changed the ranking.
+        var marketWide = fund == null && IsMarketWide(ticker, documentId);
+        List<Chunk> countedInput = null;
+        SearchPool counted = null;
+        async Task<int> CountPassages(List<Chunk> ranked)
         {
-            var pool = ApplyPoolControls(
+            if (!marketWide)
+                return ranked.Select(chunk => PassageOf(chunk)).Distinct().Count();
+
+            countedInput = ranked;
+            counted = await PreparePool(
                 ranked,
+                marketWide,
                 excludeTickers,
                 documentTypes,
-                maxResultsPerCompany
+                null,
+                cancellationToken
             );
+            return counted
+                .Chunks.Select(chunk => PassageOf(chunk, counted.Standing))
+                .Distinct()
+                .Count();
+        }
+
+        async Task<List<Chunk>> Select(
+            List<Chunk> ranked,
+            IReadOnlyDictionary<Guid, double> scores = null
+        )
+        {
+            var selected = ReferenceEquals(countedInput, ranked)
+                ? counted
+                : await PreparePool(
+                    ranked,
+                    marketWide,
+                    excludeTickers,
+                    documentTypes,
+                    scores,
+                    cancellationToken
+                );
+            var pool = ApplyPoolControls(selected.Chunks, maxResultsPerCompany, selected.Standing);
             return newestFilingSlot
                 ? NewestFilingSlot.Fill(pool.ToList(), query, documentTypes, maxResults)
                 : pool.Take(maxResults).ToList();
@@ -585,7 +623,7 @@ public partial class HybridChunkSearcher
         if (
             !scopedFallbackAnswered
             && disjunctiveFallback
-            && bm25.Select(PassageOf).Distinct().Count() < maxResults
+            && await CountPassages(bm25) < maxResults
         )
         {
             try
@@ -672,14 +710,16 @@ public partial class HybridChunkSearcher
                         conjunctive: !disjunctiveFallback,
                         commandTimeoutSeconds: DegradedPassTimeoutSeconds
                     );
-                    results = Select(warm.DistinctBy(chunk => chunk.Id));
+                    results = await Select(warm.DistinctBy(chunk => chunk.Id).ToList());
                     bm25Timeout = null;
                     _logger.LogWarning("BM25 passes timed out; answered from a warm retry");
                 }
                 catch (ChunkSearchTimeoutException exception)
                 {
                     if (evidence != null)
-                        results = Select(exception.PartialResults.DistinctBy(chunk => chunk.Id));
+                        results = await Select(
+                            exception.PartialResults.DistinctBy(chunk => chunk.Id).ToList()
+                        );
                     _logger.LogWarning(exception, "Warm BM25 retry timed out");
                 }
             }
@@ -695,14 +735,14 @@ public partial class HybridChunkSearcher
         {
             if (evidence != null)
                 evidence.FullText = true;
-            return new ChunkSearchOutcome(Select(bm25), Incomplete: false);
+            return new ChunkSearchOutcome(await Select(bm25), Incomplete: false);
         }
 
         // With only the pool re-rank available, an empty BM25 pool leaves the semantic arm
         // nothing to work on; with the corpus arm safe (Table mode, any document scope, or
         // Auto + ticker scope) the vector ranking can carry the result alone.
         if (!semanticActive || (bm25.Count == 0 && !corpusArmSafe))
-            return await ThrowIfEmptyAfterTimeout(Select(bm25));
+            return await ThrowIfEmptyAfterTimeout(await Select(bm25));
 
         // The corpus-wide vector arm scopes by a single document type; with several
         // requested it runs unscoped and the type filter is enforced post-fusion below.
@@ -720,15 +760,15 @@ public partial class HybridChunkSearcher
             evidence
         );
         if (vectorIds.Count == 0)
-            return await ThrowIfEmptyAfterTimeout(Select(bm25));
+            return await ThrowIfEmptyAfterTimeout(await Select(bm25));
 
         var bm25Ids = bm25.Select(chunk => chunk.Id).ToList();
         // Fuse the full pool (not just maxResults): the pool controls below discard
         // hits, so the fused list must stay deep enough to refill the result count.
-        var fusedIds = RrfFusion.Fuse([bm25Ids, vectorIds], _options.RrfK).ToList();
+        var fusedIds = RrfFusion.Fuse([bm25Ids, vectorIds], _options.RrfK, out var scores);
 
         var fused = await MaterializeInOrder(fusedIds, bm25, cancellationToken);
-        return await ThrowIfEmptyAfterTimeout(Select(fused));
+        return await ThrowIfEmptyAfterTimeout(await Select(fused, scores));
     }
 
     // A phrase search is a filter: one BM25 pass over the exact phrase, ranked by relevance. The
@@ -779,31 +819,33 @@ public partial class HybridChunkSearcher
                     endDate,
                     cancellationToken: cancellationToken
                 );
-        return ApplyPoolControls(
-                chunks.DistinctBy(chunk => chunk.Id),
-                excludeTickers,
-                documentTypes,
-                maxResultsPerCompany
-            )
+        var pool = await PreparePool(
+            chunks.DistinctBy(chunk => chunk.Id),
+            fund == null && IsMarketWide(ticker, documentId),
+            excludeTickers,
+            documentTypes,
+            null,
+            cancellationToken
+        );
+        return ApplyPoolControls(pool.Chunks, maxResultsPerCompany, pool.Standing)
             .Take(maxResults)
             .ToList();
     }
 
-    // The pool controls, re-applied AFTER fusion: the BM25 arm already resolves
-    // exclusions and type filters inside the index, but the corpus vector arm knows
-    // neither, so a fused list can reintroduce an excluded ticker or an unrequested
-    // type. The per-company cap keeps each filer's best-ranked chunks in relevance
-    // order — one chatty filer must not fill the whole result set. Chunks without a
-    // ticker pass the cap untouched (they cannot flood by company).
-    //
-    // SINGLE-ENUMERATION ONLY: the cap and the repeated-passage filter close over mutable
-    // state, so a second enumeration of the same returned value would see it spent and drop
-    // everything. Every caller consumes it exactly once via .Take(...).ToList().
-    private static IEnumerable<Chunk> ApplyPoolControls(
+    private sealed record SearchPool(
+        List<Chunk> Chunks,
+        IReadOnlyDictionary<Guid, StandingReport> Standing
+    );
+
+    // The vector arm can add excluded tickers and unrequested forms. Only eligible hits
+    // may decide which document supplies the passages of a European report.
+    private async Task<SearchPool> PreparePool(
         IEnumerable<Chunk> chunks,
+        bool marketWide,
         IReadOnlyCollection<string> excludeTickers,
         IReadOnlyCollection<DocumentType> documentTypes,
-        int maxResultsPerCompany
+        IReadOnlyDictionary<Guid, double> scores,
+        CancellationToken cancellationToken
     )
     {
         if (excludeTickers is { Count: > 0 })
@@ -817,6 +859,63 @@ public partial class HybridChunkSearcher
         if (documentTypes is { Count: > 1 })
             chunks = chunks.Where(chunk => documentTypes.Contains(chunk.DocumentType));
 
+        var ranked = chunks as List<Chunk> ?? chunks.ToList();
+        if (!marketWide)
+            return new SearchPool(ranked, null);
+        var ids = ranked
+            .Where(chunk => chunk.DocumentType?.IsEsef() == true)
+            .Select(chunk => chunk.DocumentId)
+            .Distinct()
+            .ToList();
+        if (ids.Count == 0)
+            return new SearchPool(ranked, null);
+
+        var standing = await _chunkRepository.GetStandingReports(ids, cancellationToken);
+        if (standing is not { Count: > 0 })
+            return new SearchPool(ranked, null);
+
+        Guid Group(Chunk hit) =>
+            standing.TryGetValue(hit.DocumentId, out var report)
+                ? report.DocumentId
+                : hit.DocumentId;
+
+        // The first eligible hit wins for the whole report. Prefer the main document
+        // only for that very passage or a score tie, never for a weaker different hit.
+        var winners = new Dictionary<Guid, Chunk>();
+        foreach (var hit in ranked.Where(hit => hit.DocumentType?.IsEsef() == true))
+        {
+            var group = Group(hit);
+            if (winners.TryAdd(group, hit) || hit.DocumentId != group)
+                continue;
+            var best = winners[group];
+            var samePassage =
+                !string.IsNullOrEmpty(best.Content)
+                && best.StartLineNumber == hit.StartLineNumber
+                && best.Content == hit.Content;
+            if (samePassage || (scores != null && scores[best.Id] == scores[hit.Id]))
+                winners[group] = hit;
+        }
+
+        // Filtering in place in the ranking keeps each source's own IDs, date and
+        // lines. A selected passage never inherits a discarded copy's position.
+        return new SearchPool(
+            ranked
+                .Where(hit =>
+                    hit.DocumentType?.IsEsef() != true
+                    || winners[Group(hit)].DocumentId == hit.DocumentId
+                )
+                .ToList(),
+            standing
+        );
+    }
+
+    // Consume once: the passage filter and company cap both keep state.
+    private static IEnumerable<Chunk> ApplyPoolControls(
+        IEnumerable<Chunk> chunks,
+        int maxResultsPerCompany,
+        IReadOnlyDictionary<Guid, StandingReport> standing = null
+    )
+    {
         // A combined filing is stored once per co-registrant, so a market-wide search met the
         // same passage once per company and one filing filled the result set; the best-ranked
         // copy stands for the rest. A copy the cap turns away leaves the passage unseen, so
@@ -825,7 +924,7 @@ public partial class HybridChunkSearcher
         var perTicker = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         return chunks.Where(chunk =>
         {
-            var passage = PassageOf(chunk);
+            var passage = PassageOf(chunk, standing);
             if (passages.Contains(passage))
                 return false;
             if (maxResultsPerCompany > 0 && chunk.Ticker != null)
@@ -840,8 +939,9 @@ public partial class HybridChunkSearcher
         });
     }
 
-    // What makes two chunks the same passage of one filing: its date, form, start line and text.
-    // A chunk without text is only ever itself.
+    // What makes two chunks the same passage of one filing: its date, form, start line and text. A
+    // European report has several copies under different dates, so the date of the copy that stands
+    // for them takes their place. A chunk without text is only ever itself.
     private readonly record struct Passage(
         Guid ChunkId,
         DateTime ReportingDate,
@@ -850,12 +950,17 @@ public partial class HybridChunkSearcher
         string Content
     );
 
-    private static Passage PassageOf(Chunk chunk) =>
+    private static Passage PassageOf(
+        Chunk chunk,
+        IReadOnlyDictionary<Guid, StandingReport> standing = null
+    ) =>
         string.IsNullOrEmpty(chunk.Content)
             ? new Passage(chunk.Id, default, null, 0, null)
             : new Passage(
                 Guid.Empty,
-                chunk.ReportingDate,
+                standing != null && standing.TryGetValue(chunk.DocumentId, out var main)
+                    ? main.FilingDay
+                    : chunk.ReportingDate,
                 chunk.DocumentType,
                 chunk.StartLineNumber,
                 chunk.Content

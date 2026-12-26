@@ -11,6 +11,7 @@ using Equibles.Sec.BusinessLogic.FundSections;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Models;
 using Equibles.Sec.Repositories;
+using Equibles.Sec.Repositories.Models;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 
@@ -25,13 +26,15 @@ public class DocumentPersistenceService : IDocumentPersistenceService
     private readonly IFileManager _fileManager;
     private readonly DocumentImageService _documentImageService;
     private readonly IBus _bus;
+    private readonly RepeatedReportMarker _repeatedReports;
 
     public DocumentPersistenceService(
         DocumentRepository documentRepository,
         ChunkRepository chunkRepository,
         IFileManager fileManager,
         DocumentImageService documentImageService,
-        IBus bus
+        IBus bus,
+        RepeatedReportMarker repeatedReports = null
     )
     {
         _documentRepository = documentRepository;
@@ -39,6 +42,7 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         _fileManager = fileManager;
         _documentImageService = documentImageService;
         _bus = bus;
+        _repeatedReports = repeatedReports;
     }
 
     public Task<bool> Exists(
@@ -181,6 +185,12 @@ public class DocumentPersistenceService : IDocumentPersistenceService
                 return false;
         }
 
+        var report = documentType.IsEsef()
+            ? new ReportKey(company.Id, documentType, reportingForDate)
+            : null;
+        if (report != null && _repeatedReports != null)
+            await _repeatedReports.Lock(report, cancellationToken);
+
         var document = await AddDocument(
             company,
             content,
@@ -200,6 +210,7 @@ public class DocumentPersistenceService : IDocumentPersistenceService
             cancellationToken
         );
         await _documentRepository.SaveChanges();
+        await MarkRepeated(report, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
         // Announce the save after the insert commits — OSS has no transactional outbox, so a
@@ -318,6 +329,33 @@ public class DocumentPersistenceService : IDocumentPersistenceService
             cancellationToken
         );
 
+        var report =
+            document.DocumentType?.IsEsef() == true
+                ? new ReportKey(
+                    document.EquityIssuerId,
+                    document.DocumentType,
+                    document.ReportingForDate
+                )
+                : null;
+        if (report != null && _repeatedReports != null)
+            await _repeatedReports.Lock(report, cancellationToken);
+
+        await ReplaceInTransaction(document, content, cancellationToken, madeFromAsFiledHtmlId);
+        await MarkRepeated(report, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    // Retained-source replay owns the same transaction so its input check, replacement
+    // and comparison from preloaded texts commit together.
+    internal async Task ReplaceInTransaction(
+        Document document,
+        byte[] content,
+        CancellationToken cancellationToken,
+        Guid? madeFromAsFiledHtmlId = null
+    )
+    {
+        if (!_documentRepository.HasActiveTransaction())
+            throw new InvalidOperationException("Replacing document text requires a transaction.");
         // The update holds the row until the commit, so the text compared here cannot change any more: content made
         // from a text that another writer has replaced meanwhile must not undo that writer.
         var replacedContentId = document.ContentId;
@@ -325,15 +363,46 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         var current = await _documentRepository
             .GetAll()
             .Where(d => d.Id == document.Id)
-            .Select(d => new { d.ContentId, d.AsFiledHtmlContentId })
+            .Select(d => new
+            {
+                d.ContentId,
+                d.Content.Size,
+                d.AsFiledHtmlContentId,
+                d.EquityIssuerId,
+                d.DocumentType,
+                d.ReportingForDate,
+            })
             .SingleOrDefaultAsync(cancellationToken);
         if (current?.ContentId != replacedContentId)
             throw new DbUpdateConcurrencyException(
                 $"The text of document {document.Id} was replaced since it was loaded."
             );
+        // The text may be unchanged even though the row now belongs to a different report.
+        // Taking that group's lock after the document lock would invert the writers' order.
+        if (
+            (document.DocumentType?.IsEsef() == true || current.DocumentType?.IsEsef() == true)
+            && (
+                current.EquityIssuerId != document.EquityIssuerId
+                || current.DocumentType != document.DocumentType
+                || current.ReportingForDate != document.ReportingForDate
+            )
+        )
+            throw new DbUpdateConcurrencyException(
+                $"Document {document.Id} changed reports since it was loaded."
+            );
         if (madeFromAsFiledHtmlId is { } page && current.AsFiledHtmlContentId != page)
             throw new DbUpdateConcurrencyException(
                 $"The as-filed page of document {document.Id} was replaced since it was loaded."
+            );
+
+        // Check the locked row too: a caller may have loaded an empty or unstamped body.
+        if (
+            current.DocumentType?.IsEsef() == true
+            && current.Size > 0
+            && EsefReportContent.IsBlank(content)
+        )
+            throw new InvalidDataException(
+                "A readable European report cannot be replaced with blank text."
             );
 
         // Swap in a new content file and recount lines. The document keeps its id, so every soft
@@ -356,8 +425,13 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         document.FundSections.Clear();
 
         await _documentRepository.SaveChanges();
-        await transaction.CommitAsync(cancellationToken);
     }
+
+    // Before the commit: neither a list nor a consumer of the save may see a further copy unmarked.
+    private Task MarkRepeated(ReportKey report, CancellationToken cancellationToken) =>
+        report?.Eligible != true || _repeatedReports == null
+            ? Task.CompletedTask
+            : _repeatedReports.Mark(report, rebuildOlderTexts: false, cancellationToken);
 
     public async Task ResetChunks(Document document, CancellationToken cancellationToken = default)
     {
