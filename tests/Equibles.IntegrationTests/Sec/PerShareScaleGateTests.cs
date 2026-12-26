@@ -1126,6 +1126,9 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
 
     private async Task Extract(Document document, IInterceptor interceptor = null)
     {
+        // A replay starts from the version another report just reset in storage. The object
+        // retained by the test still has the previous attempt's successful stamp.
+        await DbContext.Entry(document).ReloadAsync();
         await using var context = Fixture.CreateDbContext(options =>
         {
             if (interceptor != null)
