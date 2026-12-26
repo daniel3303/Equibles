@@ -50,5 +50,8 @@ public class CusipArchiveEvidenceWorker(
         await scope
             .ServiceProvider.GetRequiredService<CusipHolderContinuityService>()
             .Refresh(oldestArchive, stoppingToken);
+        await scope
+            .ServiceProvider.GetRequiredService<LateCusipQuarterService>()
+            .Refresh(stoppingToken);
     }
 }

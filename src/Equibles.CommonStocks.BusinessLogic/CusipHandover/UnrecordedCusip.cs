@@ -37,6 +37,9 @@ public sealed record UnrecordedCusip
     /// <summary>The quarter-end that follows <see cref="QuarterBefore"/>: the first after the handover, or its own day.</summary>
     public DateOnly QuarterAfter { get; init; }
 
+    /// <summary>The next number and those that replace it in turn, in the order they start; empty when nothing follows.</summary>
+    public IReadOnlyList<ChainedCusip> Chain { get; init; } = [];
+
     /// <summary>
     /// The numbers whose holders show whether this one's went on: those of the chain that trade at a
     /// quarter-end of the window from <see cref="QuarterAfter"/> on, or each of the issuer's own when

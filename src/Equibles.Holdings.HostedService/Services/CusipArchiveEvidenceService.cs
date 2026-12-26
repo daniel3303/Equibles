@@ -114,7 +114,8 @@ public class CusipArchiveEvidenceService(
 
     // Every report that names a candidate, and for the numbers it is compared with the quarters around the
     // change, then those at which a filer still reports shares under the candidate after another number
-    // took over. The later ones come from the filings stored so far, so a pass can add some for the next.
+    // took over, for the number in use there too. The later ones come from the filings stored so far, so a
+    // pass can add some for the next.
     private async Task<HashSet<(string Cusip, DateOnly? ReportDate)>> LoadWanted(
         CancellationToken cancellationToken
     )
@@ -129,6 +130,9 @@ public class CusipArchiveEvidenceService(
                 row.Id,
                 row.Cusip,
                 row.ComparedCusips,
+                row.RuleVersion,
+                row.ChainCusips,
+                row.ChainStartsOn,
                 row.QuarterBefore,
                 row.LastSettledOn,
                 row.QuarterAfter,
@@ -165,11 +169,27 @@ public class CusipArchiveEvidenceService(
                 var quarters = window
                     .Concat(late[row.Id].Where(quarter => quarter > window[^1]))
                     .ToList();
+                // Older writers update the ordinary comparisons but can leave a stale chain behind.
+                // Only a current chain can add a live number beyond those comparisons.
+                var chain =
+                    row.RuleVersion == UnrecordedCusipRule.Version
+                        ? ChainedCusip.Read(row.ChainCusips, row.ChainStartsOn)
+                        : [];
                 return row
-                    .ComparedCusips.Where(cusip => !whole.Contains(cusip))
-                    .SelectMany(cusip =>
-                        quarters.Select<DateOnly, (string, DateOnly?)>(quarter => (cusip, quarter))
-                    );
+                    .ComparedCusips.SelectMany(cusip =>
+                        quarters.Select(quarter => (Cusip: cusip, Quarter: (DateOnly?)quarter))
+                    )
+                    .Concat(
+                        late[row.Id]
+                            .Select(quarter =>
+                                (
+                                    Cusip: ChainedCusip.AliveAt(chain, quarter),
+                                    Quarter: (DateOnly?)quarter
+                                )
+                            )
+                            .Where(key => key.Cusip != null)
+                    )
+                    .Where(key => !whole.Contains(key.Cusip));
             })
             .Concat(whole.Select<string, (string, DateOnly?)>(cusip => (cusip, null)))
             .ToHashSet();

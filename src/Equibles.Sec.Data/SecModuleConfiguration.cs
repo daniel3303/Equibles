@@ -150,6 +150,14 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
             b.Property(row => row.CancelledShare).HasConversion<string>().HasMaxLength(16);
             b.Property(row => row.MovedCancelledShare).HasConversion<string>().HasMaxLength(16);
         });
+        builder.Entity<LateCusipQuarter>(b =>
+        {
+            b.HasOne(row => row.Candidate)
+                .WithMany()
+                .HasForeignKey(row => row.CandidateId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.Property(row => row.UntestedReason).HasConversion<string>().HasMaxLength(16);
+        });
         builder.Entity<CusipCandidateVerdict>(b =>
         {
             b.HasOne(row => row.Candidate)

@@ -18,6 +18,11 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
+      Include="../Equibles.UnitTests/TestAssets/Holdings/LateCusip/*.csv"
+      Link="TestAssets/Holdings/LateCusip/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/TestAssets/Holdings/13f-confidential-treatment-submission.txt"
       Link="TestAssets/Holdings/13f-confidential-treatment-submission.txt"
       CopyToOutputDirectory="PreserveNewest"
@@ -302,6 +307,7 @@
     <Compile Include="../Shared/YearEndReleases.cs" Link="Helpers/YearEndReleases.cs" />
     <Compile Include="../Shared/RecordedHalfYears.cs" Link="Helpers/RecordedHalfYears.cs" />
     <Compile Include="../Shared/EsefPerShareReport.cs" Link="Helpers/EsefPerShareReport.cs" />
+    <Compile Include="../Shared/LateCusipFixture.cs" Link="Helpers/LateCusipFixture.cs" />
     <Compile
       Include="../Shared/FinancialDimensionSeed.cs"
       Link="Helpers/FinancialDimensionSeed.cs"
