@@ -122,7 +122,11 @@ public sealed record EquityMarket(
         : null;
 
     // A prior dated schedule keeps historical bars on the market's clock when its published session changes.
-    public (DateOnly Through, TimeOnly SessionClose, TimeOnly ClosingAuctionEnd)? PreviousClosingHours { get; init; }
+    public (
+        DateOnly Through,
+        TimeOnly SessionClose,
+        TimeOnly ClosingAuctionEnd
+    )? PreviousClosingHours { get; init; }
 
     // The last continuous print and the closing-auction end on the market's own clock for one trading day.
     public (TimeOnly SessionClose, TimeOnly ClosingAuctionEnd) CloseOn(DateOnly day)
