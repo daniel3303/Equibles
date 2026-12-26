@@ -182,18 +182,15 @@ public static class StatementFourthQuarter
                     continue;
                 }
 
-                foreach (
-                    var measure in withheld.Where(m => SmallerThan(quarter.WorkedOutFrom[0], m))
-                )
-                {
-                    // Every matching pair must use the fallback's own two original filings.
-                    // One unmatched total rules out this exception for the whole line.
-                    var pair = OriginalRemainders(
-                        quarter,
-                        measure.First().FinancialConceptId,
-                        own,
-                        years
+                // Every matching pair must use the fallback's own two original filings.
+                // One unmatched total rules out this exception for the whole line.
+                var pairs = withheld
+                    .Where(m => SmallerThan(quarter.WorkedOutFrom[0], m))
+                    .Select(m =>
+                        OriginalRemainders(quarter, m.First().FinancialConceptId, own, years)
                     );
+                foreach (var pair in pairs)
+                {
                     partialRevenue[id] = pair;
                     if (pair == null)
                         break;
