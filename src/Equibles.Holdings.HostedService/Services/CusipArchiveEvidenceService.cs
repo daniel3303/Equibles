@@ -101,6 +101,17 @@ public class CusipArchiveEvidenceService(
         return done > 0 && due.Count > done;
     }
 
+    /// <summary>
+    /// The last day of the newest archive there is to read; null before the import has read any.
+    /// </summary>
+    public async Task<DateOnly?> NewestArchive(
+        DateTime oldestArchive,
+        CancellationToken cancellationToken
+    ) =>
+        (await ReadableArchives(oldestArchive, cancellationToken))
+            .Select(archive => (DateOnly?)archive.End)
+            .LastOrDefault();
+
     // Every report that names a candidate, and for the numbers it is compared with the quarters around the
     // change only.
     private async Task<HashSet<(string Cusip, DateOnly? ReportDate)>> LoadWanted(
