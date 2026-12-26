@@ -665,16 +665,8 @@ public class FredToolsTests : ParadeDbMcpTestBase
 
         result
             .Should()
-            .Contain(
-                "No match for 'zzzznonexistent' in the tracked, curated US, Canadian and euro-area macro set"
-            );
-        result.Should().Contain("zzzznonexistent");
-        result
-            .Should()
-            .Contain(
-                "curated",
-                "the empty state must say the universe is curated, not all of FRED"
-            );
+            .Contain("No match for 'zzzznonexistent' in the curated set of stored indicators");
+        result.Should().Contain("empty query");
     }
 
     [Fact]
