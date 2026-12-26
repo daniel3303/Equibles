@@ -140,9 +140,105 @@ internal static class PrintedPerShareUnitReader
             break;
         }
         return found.Contains(PrintedPerShareUnit.Main) ? PrintedPerShareUnit.Main
-            : found.Count > 0 ? PrintedPerShareUnit.Minor
+            : found.Count > 0 || PolishCentsRow(figure, concept, unit) ? PrintedPerShareUnit.Minor
             : PrintedPerShareUnit.None;
     }
+
+    private const string PolishPerShare = "na 1 akcję";
+    private const string PolishCents = @" \(w centach " + PolishPerShare + @"\)";
+    private const string PolishResult = "(?:a strata|y zysk) " + PolishPerShare;
+    private static readonly Regex PolishBasic = Pattern(
+        "^Podstawow" + PolishResult + PolishCents + "$"
+    );
+    private static readonly Regex PolishDiluted = Pattern(
+        "^Rozwodnion" + PolishResult + PolishCents + "$"
+    );
+    private static readonly Regex PolishAmount = Pattern(@"^[+-]?[0-9]+(?:[,.][0-9]+)?$");
+    private static readonly Regex HiddenStyle = Pattern(
+        @"(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\b"
+    );
+
+    // A Polish label proves only its own row. Check every column, even after the figure, so a
+    // conflicting unit or an untagged adjusted figure cannot supply evidence for either year.
+    private static bool PolishCentsRow(IElement figure, string concept, string unit)
+    {
+        if (
+            unit is not ("AUD/shares" or "EUR/shares" or "USD/shares")
+            || concept is not ("BasicEarningsLossPerShare" or "DilutedEarningsLossPerShare")
+            || !Polish(figure)
+            || figure.Closest("tr") is not { } row
+            || row.Children.Length < 2
+        )
+            return false;
+
+        for (var parent = row; parent != null; parent = parent.ParentElement)
+            if (Hidden(parent))
+                return false;
+        var visited = 0;
+        foreach (var node in row.Descendants<INode>())
+            if (
+                ++visited > MaxNodes
+                || node is IElement element && (Hidden(element) || IsNamed(element, "tr"))
+            )
+                return false;
+
+        var label = row.Children[0];
+        var words = label.Descendants<IText>().Where(text => Line(text) != null).Take(2).ToList();
+        var pattern = concept == "BasicEarningsLossPerShare" ? PolishBasic : PolishDiluted;
+        if (
+            words.Count != 1
+            || !Polish(words[0].ParentElement)
+            || !pattern.IsMatch(Line(words[0]))
+            || label.Descendants<IElement>().Any(IsFact)
+        )
+            return false;
+
+        var found = false;
+        foreach (var cell in row.Children.Skip(1))
+        {
+            var facts = cell.Descendants<IElement>().Where(IsFact).Take(2).ToList();
+            var text = cell.TextContent.Trim();
+            // The one optional note column is blank or a whole note reference.
+            if (cell == row.Children[1] && facts.Count == 0 && text.All(char.IsAsciiDigit))
+                continue;
+            if (facts.Count != 1)
+                return false;
+            var fact = facts[0];
+            var value = fact.TextContent.Trim();
+            if (
+                fact.GetAttribute("name") != figure.GetAttribute("name")
+                || fact.GetAttribute("unitref") != figure.GetAttribute("unitref")
+                || fact.GetAttribute("scale") is not (null or "0")
+                || !Polish(fact)
+                || !PolishAmount.IsMatch(value)
+                || text != value && text != $"({value})"
+            )
+                return false;
+            found |= fact == figure;
+        }
+        return found;
+    }
+
+    private static bool Polish(IElement element)
+    {
+        for (; element != null; element = element.ParentElement)
+            if (element.GetAttribute("xml:lang") is { } language)
+                return language.Equals("pl", StringComparison.OrdinalIgnoreCase)
+                    || language.Equals("pl-PL", StringComparison.OrdinalIgnoreCase);
+        return false;
+    }
+
+    private static bool Hidden(IElement element) =>
+        IsUnprinted(element)
+        || IsNamed(element, "ix:hidden")
+        || IsNamed(element, "ix:exclude")
+        || element.HasAttribute("hidden")
+        || string.Equals(
+            element.GetAttribute("aria-hidden"),
+            "true",
+            StringComparison.OrdinalIgnoreCase
+        )
+        || element.GetAttribute("style") is { } style && HiddenStyle.IsMatch(style);
 
     private static Regex Pattern(string pattern) =>
         new(

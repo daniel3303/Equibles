@@ -70,6 +70,26 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         Due(report, picked: false).Should().Be(due);
     }
 
+    [Theory]
+    [InlineData(XbrlType.InlineIxbrl, 23, true, true)]
+    [InlineData(XbrlType.InlineIxbrl, 23, false, false)]
+    [InlineData(XbrlType.JsonXbrl, 23, true, false)]
+    [InlineData(XbrlType.InlineIxbrl, 24, true, false)]
+    public void SelectDueDocuments_MinorUnitReplay_OnlyTheListedInlineReportGetsFreshAttempts(
+        XbrlType type,
+        int attemptVersion,
+        bool picked,
+        bool due
+    )
+    {
+        var report = Filing(23, "EsefAnnualReport", "2026-09-30");
+        report.XbrlType = type;
+        report.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        report.XbrlFactsAttemptVersion = attemptVersion;
+
+        Due(report, picked).Should().Be(due);
+    }
+
     private static bool Due(Document report, bool picked) =>
         XbrlFactsExtractionWorker
             .SelectDueDocuments(

@@ -126,10 +126,15 @@ public class XbrlFactExtractionService
     // Version 23: a European report's per-share figure filed in pence or cents under a unit of pounds or euros is stored
     // at a hundredth once two proofs agree. The replay is the European reports storing a hundred times what another one
     // of the issuer states (PerShareScaleReplay).
-    public const int CurrentVersion = 23;
+    // Version 24: Polish EPS rows can prove cents. Only inline reports still holding an
+    // exact hundredfold discrepancy on the affected lines and units need another read.
+    public const int CurrentVersion = 24;
+
+    /// <summary>Reports below this version still need the original replay, including JSON.</summary>
+    internal const int FirstMinorUnitReplayVersion = 23;
 
     /// <summary>The version the reports holding the larger of two such figures were last re-read at.</summary>
-    public const int MinorUnitReplayVersion = 23;
+    public const int MinorUnitReplayVersion = 24;
 
     /// <summary>
     /// The version every European inline report, and the JSON ones <see cref="PerShareScaleReplay"/> picks, were last
