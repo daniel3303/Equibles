@@ -60,8 +60,10 @@ public static class FiledBankRevenue
         return null;
     }
 
+    // Every form counts: a span only an earnings release states so far is still filed. Periodic
+    // reports are ranked first above, never made a condition.
     internal static bool IsFiled(FinancialFact fact) =>
         RevenueFiling.TryOf(fact, out _)
         && !string.IsNullOrWhiteSpace(fact.AccessionNumber)
-        && FinancialFactSourcePriority.Rank(fact.Form) == 0;
+        && fact.Form != null;
 }

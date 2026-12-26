@@ -162,6 +162,20 @@ public class BankTopLineFoldTests
     }
 
     [Fact]
+    public void Confirm_OnlyAnEarningsReleaseStatesThePeriod_KeepsItsSum()
+    {
+        var interest = Q1(NetInterest, 31.355m);
+        var fees = Q1(Noninterest, 8.135m);
+        interest.Form = fees.Form = DocumentType.EightK;
+        var selected = BankTopLine.PickForPeriod(null, interest, fees);
+
+        var confirmed = FiledBankRevenue.Confirm(selected, [interest, fees], NetInterest, Noninterest);
+
+        confirmed.Value.Should().Be(39_490_000);
+        confirmed.Form.Should().Be(DocumentType.EightK);
+    }
+
+    [Fact]
     public void Confirm_LaterNonPeriodicReport_UsesThePeriodicComponentsBeforeDate()
     {
         var interest = Q1(NetInterest, 31.355m);
