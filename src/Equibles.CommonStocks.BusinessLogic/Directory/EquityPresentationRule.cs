@@ -58,7 +58,8 @@ public static class EquityPresentationRule
     /// <summary>
     /// A line that can present a company: active, still in its directory, verified, a company share rather than an
     /// exchange-traded product, on a regular session and on a market whose lines may present one. A second line
-    /// (<see cref="EquityListing.IsSecondLine"/>) never can, even when no other line of the company is left.
+    /// (<see cref="EquityListing.IsSecondLine"/>) never can, even when no other line of the company is left, and neither can
+    /// a preferred share where the market says so (<see cref="IsPreferredThatNeverPresents"/>).
     /// </summary>
     public static bool IsEligible(
         EquitySecurity security,
@@ -67,6 +68,7 @@ public static class EquityPresentationRule
     ) =>
         IsHealthy(listing)
         && !listing.IsSecondLine
+        && !IsPreferredThatNeverPresents(security, listing)
         && security.SecurityType
             is not (EquitySecurityKind.ExchangeTradedFund or EquitySecurityKind.ExchangeTradedNote)
         && !extendedSessionCodes.Contains(listing.MarketIdentifierCode, StringComparer.Ordinal)
@@ -74,6 +76,17 @@ public static class EquityPresentationRule
             listing.MarketIdentifierCode,
             StringComparer.Ordinal
         );
+
+    /// <summary>
+    /// A preferred share's line on a market where one is never a company's main listing
+    /// (<see cref="EquityMarket.PreferredShareNeverPresents"/>).
+    /// </summary>
+    public static bool IsPreferredThatNeverPresents(
+        EquitySecurity security,
+        EquityListing listing
+    ) =>
+        security.SecurityType == EquitySecurityKind.PreferredShare
+        && IsOn(listing, EquityMarketCatalog.PreferredNeverPresentsCodes);
 
     /// <summary>Active, directory-listed and verified: the live directory shows a company presented by it.</summary>
     public static bool IsHealthy(EquityListing listing) =>
