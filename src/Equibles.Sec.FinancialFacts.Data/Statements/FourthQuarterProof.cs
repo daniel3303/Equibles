@@ -104,7 +104,10 @@ public static class FourthQuarterProof
                     .ToList()
                 : null;
         static List<FiledFactVersion> Under(Guid tag, List<FinancialFact> facts) =>
-            facts.Where(f => f.FinancialConceptId == tag).Select(f => new FiledFactVersion(f)).ToList();
+            facts
+                .Where(f => f.FinancialConceptId == tag)
+                .Select(f => new FiledFactVersion(f))
+                .ToList();
 
         FourthQuarterReading plain = null;
         foreach (var concept in concepts)

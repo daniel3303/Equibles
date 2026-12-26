@@ -32,42 +32,48 @@ public class ConfirmedFourthQuarterTests
     }
 
     private List<FinancialFact> Parse(string records, int? fiscalYear = null) =>
-        records.Split('\n').Select(line =>
-        {
-            var fields = line.Split(' ');
-            var start = DateOnly.Parse(fields[0], CultureInfo.InvariantCulture);
-            var period = Enum.Parse<SecFiscalPeriod>(fields[3]);
-            return new FinancialFact
+        records
+            .Split('\n')
+            .Select(line =>
             {
-                EquityIssuerId = _issuer,
-                FinancialConceptId = _concept,
-                Unit = "USD",
-                PeriodType = FactPeriodType.Duration,
-                PeriodStart = start,
-                PeriodEnd = DateOnly.Parse(fields[1], CultureInfo.InvariantCulture),
-                Value = decimal.Parse(fields[2], CultureInfo.InvariantCulture),
-                FiscalYear = fiscalYear ?? start.Year,
-                FiscalPeriod = period,
-                Form = period == SecFiscalPeriod.FullYear ? DocumentType.TenK : DocumentType.TenQ,
-                FiledDate = DateOnly.Parse(fields[4], CultureInfo.InvariantCulture),
-                AccessionNumber = fields[5],
-            };
-        }).ToList();
+                var fields = line.Split(' ');
+                var start = DateOnly.Parse(fields[0], CultureInfo.InvariantCulture);
+                var period = Enum.Parse<SecFiscalPeriod>(fields[3]);
+                return new FinancialFact
+                {
+                    EquityIssuerId = _issuer,
+                    FinancialConceptId = _concept,
+                    Unit = "USD",
+                    PeriodType = FactPeriodType.Duration,
+                    PeriodStart = start,
+                    PeriodEnd = DateOnly.Parse(fields[1], CultureInfo.InvariantCulture),
+                    Value = decimal.Parse(fields[2], CultureInfo.InvariantCulture),
+                    FiscalYear = fiscalYear ?? start.Year,
+                    FiscalPeriod = period,
+                    Form =
+                        period == SecFiscalPeriod.FullYear ? DocumentType.TenK : DocumentType.TenQ,
+                    FiledDate = DateOnly.Parse(fields[4], CultureInfo.InvariantCulture),
+                    AccessionNumber = fields[5],
+                };
+            })
+            .ToList();
 
     private FinancialFact Fourth(
         List<FinancialFact> facts,
         HashSet<FinancialFact> derived,
         int year = 2024
     ) =>
-        FlowFactRows.PickWithDerivedQuarters(
-            facts,
-            new Dictionary<Guid, int> { [_concept] = 0 },
-            false,
-            ComparableRevenueTotals.None,
-            facts,
-            derived,
-            FirstFiledReleaseChecks.NoStore
-        ).SingleOrDefault(f => f.FiscalYear == year && f.FiscalPeriod == SecFiscalPeriod.Q4);
+        FlowFactRows
+            .PickWithDerivedQuarters(
+                facts,
+                new Dictionary<Guid, int> { [_concept] = 0 },
+                false,
+                ComparableRevenueTotals.None,
+                facts,
+                derived,
+                FirstFiledReleaseChecks.NoStore
+            )
+            .SingleOrDefault(f => f.FiscalYear == year && f.FiscalPeriod == SecFiscalPeriod.Q4);
 
     [Fact]
     public void History_ComparativesConfirmNineMonths_CalculatesFourthOnlyFromConfirmation()
@@ -246,12 +252,31 @@ public class ConfirmedFourthQuarterTests
         Fourth(facts, []).Should().BeNull();
     }
 
-    private FinancialFact Statement(List<FinancialFact> facts, string tag = "SalesRevenueNet")
+    private FinancialFact Statement(List<FinancialFact> facts, string tag = "SalesRevenueNet") =>
+        Statement(facts, tag, []);
+
+    private FinancialFact Statement(
+        List<FinancialFact> facts,
+        string tag,
+        List<FinancialFact> laterVersions
+    )
     {
         var lines = FinancialStatementConcepts.For(FinancialStatementType.IncomeStatement);
-        var ids = new Dictionary<(FactTaxonomy, string), Guid> { [(FactTaxonomy.UsGaap, tag)] = _concept };
+        var ids = new Dictionary<(FactTaxonomy, string), Guid>
+        {
+            [(FactTaxonomy.UsGaap, tag)] = _concept,
+        };
         return StatementFourthQuarter
-            .Append(facts, facts, [], lines, ids, new HashSet<Guid> { _concept }, facts[0].FiscalYear)
+            .Append(
+                facts,
+                facts,
+                [],
+                lines,
+                ids,
+                new HashSet<Guid> { _concept },
+                facts[0].FiscalYear,
+                laterVersions: laterVersions
+            )
             .SingleOrDefault(f => f.FiscalPeriod == SecFiscalPeriod.Q4);
     }
 
@@ -285,6 +310,54 @@ public class ConfirmedFourthQuarterTests
         fourth.WorkedOutFrom.Should().Equal(facts[^1], facts[^2]);
         fourth.FiledDate.Should().Be(new DateOnly(2013, 9, 18));
         Fourth(facts, [], 2012).Value.Should().Be(14_447_000m);
+    }
+
+    // OperatingIncomeLoss, year ending January 2016. The next annual reports put the year at
+    // 737,000,000 and 525,000,000, under their own fiscal stamps.
+    [Theory]
+    [InlineData(736_000_000, 130_000_000)]
+    [InlineData(737_000_000, null)]
+    [InlineData(525_000_000, null)]
+    [InlineData(null, null)]
+    public void Statement_LaterReportOfTheYear_MustRepeatItsFigure(int? later, int? fourth)
+    {
+        var facts = Parse(
+            """
+            2015-02-02 2015-05-03 167000000 Q1 2015-06-09 0001104659-15-044063
+            2015-05-04 2015-08-02 222000000 Q2 2015-09-09 0001104659-15-064137
+            2015-08-03 2015-11-01 229000000 Q3 2015-12-08 0001104659-15-083402
+            2015-02-02 2015-11-01 606000000 Q3 2015-12-08 0001104659-15-083402
+            2015-02-02 2016-01-31 736000000 FullYear 2016-03-18 0001047469-16-011316
+            2015-02-02 2015-05-03 156000000 Q1 2016-06-07 0001104659-16-125717
+            2015-05-04 2015-08-02 223000000 Q2 2016-09-07 0001104659-16-143288
+            2015-08-03 2015-11-01 227000000 Q3 2016-12-06 0001104659-16-160692
+            2015-02-02 2015-11-01 606000000 Q3 2016-12-06 0001104659-16-160692
+            """,
+            2016
+        );
+        List<FinancialFact> reports = null;
+        if (later is { } value)
+        {
+            var report = facts[4].Restamped(2017, SecFiscalPeriod.FullYear);
+            report.Value = value;
+            report.FiledDate = new DateOnly(2017, 3, 14);
+            report.AccessionNumber = "0001047469-17-001542";
+            reports = [report];
+        }
+
+        Statement(facts, "OperatingIncomeLoss", reports)?.Value.Should().Be(fourth);
+        (Statement(facts, "OperatingIncomeLoss", reports) == null).Should().Be(fourth == null);
+    }
+
+    [Fact]
+    public void Statement_LaterReportChangesTheNineMonths_KeepsTheDiscreteSum()
+    {
+        var facts = Sales();
+        var report = facts[^2].Restamped(2013, SecFiscalPeriod.Q3);
+        report.Value++;
+
+        Statement(facts, "SalesRevenueNet", [report]).Value.Should().Be(14_447_000m);
+        Statement(facts, "SalesRevenueNet", null).Value.Should().Be(14_447_000m);
     }
 
     [Fact]
@@ -344,6 +417,7 @@ public class ConfirmedFourthQuarterTests
     [InlineData("different total")]
     [InlineData("late half")]
     [InlineData("zero third")]
+    [InlineData("rounded half")]
     public void Statement_WithoutIndependentConfirmation_KeepsTheDiscreteSum(string change)
     {
         var facts = Sales();
@@ -379,6 +453,11 @@ public class ConfirmedFourthQuarterTests
                 facts[^3].Value = 0m;
                 total.Value = facts[2].Value;
                 break;
+            case "rounded half":
+                foreach (var half in new[] { facts[2], facts[3], facts[5] })
+                    half.Value = 28_748_000m;
+                total.Value = 42_551_000m;
+                break;
         }
         Statement(facts).Value.Should().Be(change == "zero third" ? 28_250_000m : 14_447_000m);
     }
@@ -398,6 +477,7 @@ public class ConfirmedFourthQuarterTests
         );
 
         Statement(facts, "RevenueFromContractWithCustomerIncludingAssessedTax")
-            .Value.Should().Be(1_554_115m);
+            .Value.Should()
+            .Be(1_554_115m);
     }
 }

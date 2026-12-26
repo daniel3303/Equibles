@@ -626,7 +626,12 @@ public class FinancialStatementTools
                         ),
                     refusedRevenue,
                     [.. removedRevenue, .. RemovedFrom(priorYear)],
-                    revenueTotals
+                    revenueTotals,
+                    // An annual report compares with the two years before it.
+                    [
+                        .. await FlowsStamped(knownFacts, stock, selectedYear + 1, conceptIds),
+                        .. await FlowsStamped(knownFacts, stock, selectedYear + 2, conceptIds),
+                    ]
                 );
             }
         }

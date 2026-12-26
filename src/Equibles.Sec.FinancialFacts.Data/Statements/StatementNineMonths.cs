@@ -62,25 +62,34 @@ internal static class StatementNineMonths
             || nine.Value >= year.Value
             || totalsToDate.Any(f => f.Value != nine.Value)
             || cumulative.Any(f => f.PeriodEnd == year.PeriodEnd && f.Value != year.Value)
-            || (totals as ComparableRevenueTotals)?.Comparable([.. sources, .. halves, nine]) == false
+            || (totals as ComparableRevenueTotals)?.Comparable([.. sources, .. halves, nine])
+                == false
         )
             return fourth;
 
         // A figure taken out of the series may still show a change of basis.
-        var versions = line.Concat(vintages.Where(OnLine)).Concat(removed.Where(OnLine))
+        var versions = line.Concat(vintages.Where(OnLine))
+            .Concat(removed.Where(OnLine))
             .Select(f => new FiledFactVersion(f))
             .ToList();
         if (
-            sources.Append(nine).Concat(halves).Any(f =>
-                versions.Count(v =>
-                    v.PeriodStart == f.PeriodStart
-                    && v.PeriodEnd == f.PeriodEnd
-                    && v.FiledDate == f.FiledDate
-                ) != 1
-            )
+            sources
+                .Append(nine)
+                .Concat(halves)
+                .Any(f =>
+                    versions.Count(v =>
+                        v.PeriodStart == f.PeriodStart
+                        && v.PeriodEnd == f.PeriodEnd
+                        && v.FiledDate == f.FiledDate
+                    ) != 1
+                )
             || FilingVintage.Refuses(
                 new FiledFactVersion(year),
-                [new FiledFactVersion(nine), new FiledFactVersion(third), new FiledFactVersion(halves[0])],
+                [
+                    new FiledFactVersion(nine),
+                    new FiledFactVersion(third),
+                    new FiledFactVersion(halves[0]),
+                ],
                 versions
             )
         )

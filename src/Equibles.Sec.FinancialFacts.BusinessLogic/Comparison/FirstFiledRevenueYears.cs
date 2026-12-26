@@ -150,7 +150,8 @@ public static class FirstFiledRevenueYears
                 FirstFiledReleaseChecks.ToLookUp,
                 [.. stamped[fiscalYear + 1]],
                 removed: [.. removed[fiscalYear], .. removed[fiscalYear - 1]],
-                revenueTotals: reading
+                revenueTotals: reading,
+                laterVersions: [.. stamped[fiscalYear + 1], .. stamped[fiscalYear + 2]]
             );
         }
     }

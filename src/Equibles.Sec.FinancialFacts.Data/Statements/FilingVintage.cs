@@ -109,7 +109,9 @@ public static class FilingVintage
         )
             return null;
 
-        IReadOnlyCollection<T> all = removed is { Count: > 0 } ? [.. versions, .. removed] : versions;
+        IReadOnlyCollection<T> all = removed is { Count: > 0 }
+            ? [.. versions, .. removed]
+            : versions;
         if (
             all.Any(v =>
                 SamePeriod(v, year) && v.Value != year.Value

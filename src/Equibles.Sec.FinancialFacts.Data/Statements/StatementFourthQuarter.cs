@@ -9,9 +9,9 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// discrete quarter a filer tags under the year's own fiscal stamp; a line with none is the year less
 /// its first three quarters, worked out per concept from that concept's own complete chain in one
 /// currency and one accounting basis (<see cref="DerivedFourthQuarter"/>). A repeated first half and
-/// a separately stated third quarter can instead prove revenue's nine months (<see cref="StatementNineMonths"/>).
-/// Only additive flow lines
-/// are worked out: per-share figures, share counts and ratios show only where a quarter states them.
+/// a separately stated third quarter can instead prove revenue's nine months
+/// (<see cref="StatementNineMonths"/>). Only additive flow lines are worked out: per-share figures,
+/// share counts and ratios show only where a quarter states them.
 /// </summary>
 public static class StatementFourthQuarter
 {
@@ -32,6 +32,7 @@ public static class StatementFourthQuarter
     /// <param name="refusedStandIns">Filled with the concepts that may not stand in for the line whose preferred one the first-filed reading withholds: they state its year at another figure, so they measure a part of it, or state it only since it was restated and nothing since then states their quarters. Withheld is a year that changed basis with nothing to prove its quarters on it, asked for as first filed or not. A line that names such a concept as its own keeps it.</param>
     /// <param name="removed">As <see cref="FourthQuarterProof.Read"/> takes it, for the year and the one before.</param>
     /// <param name="revenueTotals">The verdict used to select revenue, for comparing the half and nine months with their quarters.</param>
+    /// <param name="laterVersions">The concepts' figures under the later fiscal stamps that still compare with this year. One can only contradict the nine months a filing confirmed, never supply them; without the collection only the three quarters are subtracted.</param>
     public static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlyCollection<FinancialFact> annualEvidence,
@@ -45,7 +46,8 @@ public static class StatementFourthQuarter
         IReadOnlyCollection<FinancialFact> laterReports = null,
         ISet<Guid> refusedStandIns = null,
         IReadOnlyCollection<FinancialFact> removed = null,
-        RevenueTotals revenueTotals = null
+        RevenueTotals revenueTotals = null,
+        IReadOnlyCollection<FinancialFact> laterVersions = null
     )
     {
         removed ??= [];
@@ -117,10 +119,37 @@ public static class StatementFourthQuarter
                 reports,
                 removed
             );
-            return fourth != null && revenueIds.Contains(conceptId)
-                ? StatementNineMonths.Correct(fourth, own, vintages, removed, revenueTotals)
-                : fourth;
+            // Only nine months a later filing confirmed leave a figure of today with two sources.
+            if (
+                fourth is { AsFirstFiled: false, WorkedOutFrom.Count: 2 } && !StandsLater(fourth)
+            )
+                return null;
+            if (fourth == null || !revenueIds.Contains(conceptId))
+                return fourth;
+            var corrected = StatementNineMonths.Correct(
+                fourth,
+                own,
+                vintages,
+                removed,
+                revenueTotals
+            );
+            return StandsLater(corrected) ? corrected : fourth;
         }
+        // The year's own stamp cannot show that a later annual report changed the year or its nine months.
+        bool StandsLater(FinancialFact fourth) =>
+            laterVersions != null
+            && !fourth.WorkedOutFrom.Any(source =>
+                laterVersions.Any(later =>
+                    later.EquityIssuerId == source.EquityIssuerId
+                    && later.FinancialConceptId == source.FinancialConceptId
+                    && later.Unit == source.Unit
+                    && later.DimensionsKey == source.DimensionsKey
+                    && later.PeriodStart == source.PeriodStart
+                    && later.PeriodEnd == source.PeriodEnd
+                    && StatementQuarterDerivation.OneBasis(later, source)
+                    && later.Value != source.Value
+                )
+            );
         bool IsAsked(Guid conceptId) => asFirstFiledConceptIds?.Contains(conceptId) == true;
         // The line shows its first tag with a worked-out quarter, whichever tag is then read as first filed.
         FirstFiledReleaseChecks ChecksOf(List<Guid> concepts) =>
