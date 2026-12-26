@@ -822,17 +822,18 @@ public class EquityMarketCatalogTests
     [InlineData("vienna", "WBDM", ".VI", "EUR")]
     [InlineData("athens", "ENAX", ".AT", "EUR")]
     [InlineData("bucharest", "XBSE", ".RO", "RON")]
-    [InlineData("prague", "XPRM", ".PR", "CZK")]
+    [InlineData("prague", "XPRM", ".PR", "CZK", false)]
     [InlineData("vilnius", "FNLT", ".VS", "EUR")]
     [InlineData("tallinn", "FNEE", ".TL", "EUR")]
     [InlineData("riga", "FNLV", ".RG", "EUR")]
     [InlineData("reykjavik", "FNIS", ".IC", "ISK")]
     [InlineData("budapest", "XBUD", ".BD", "HUF")]
-    public void RegisterMarkets_ResolveHomeSegmentsButKeepCoverageGated(
+    public void RegisterMarkets_ResolveHomeSegmentsAndKeepTheOpeningGate(
         string code,
         string segment,
         string suffix,
-        string currency
+        string currency,
+        bool awaitsPrices = true
     )
     {
         var market = EquityMarketCatalog.ByMarketIdentifierCode(segment);
@@ -841,7 +842,15 @@ public class EquityMarketCatalogTests
         market.IsHomeVenue(segment).Should().BeTrue();
         market.SymbolSuffix.Should().Be(suffix);
         EquityQuotationUnits.Matches(currency, market.Currency, 1m).Should().BeTrue();
-        EquityMarketCatalog.CodesAwaitingPrices.Should().Contain(segment);
+        EquityMarketCatalog.CodesAwaitingPrices.Contains(segment).Should().Be(awaitsPrices);
+    }
+
+    [Fact]
+    public void Prague_UsesTheClosingHoursForTheSessionDate()
+    {
+        var market = EquityMarketCatalog.TryGet("prague");
+        market.CloseOn(new(2026, 12, 30)).Should().Be((new TimeOnly(16, 10), new TimeOnly(16, 15)));
+        market.CloseOn(new(2027, 1, 4)).Should().Be((new TimeOnly(16, 45), new TimeOnly(16, 55)));
     }
 
     // The registered markets already admit the lines that companies of these countries requested on them (a Zurich
