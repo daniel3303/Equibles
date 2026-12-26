@@ -17,17 +17,20 @@ public static class HybridChunkSearcherFactory
 {
     public static HybridChunkSearcher Bm25Only(
         EquiblesFinancialDbContext dbContext,
-        PassageWordCounts wordCounts = null
+        PassageWordCounts wordCounts = null,
+        FundPassages fundPassages = null,
+        ChunkRepository chunks = null
     )
     {
         return new HybridChunkSearcher(
-            new ChunkRepository(dbContext),
+            chunks ?? new ChunkRepository(dbContext),
             new EmbeddingRepository(dbContext),
             embeddingClient: null,
             Options.Create(new HybridSearchOptions { Enabled = false }),
             Options.Create(new EmbeddingConfig()),
             NullLogger<HybridChunkSearcher>.Instance,
-            wordCounts == null ? null : new Lazy<PassageWordCounts>(wordCounts)
+            wordCounts == null ? null : new Lazy<PassageWordCounts>(wordCounts),
+            fundPassages
         );
     }
 }
