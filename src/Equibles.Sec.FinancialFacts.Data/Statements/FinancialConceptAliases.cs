@@ -80,7 +80,7 @@ public static class FinancialConceptAliases
         ["net-interest-income"] = [G("InterestIncomeExpenseNet")],
         ["noninterest-income"] = [G("NoninterestIncome")],
         ["total-net-revenue"] = [G("RevenuesNetOfInterestExpense")],
-        ["premiums-earned"] = [G("PremiumsEarnedNet")],
+        ["premiums-earned"] = [G("PremiumsEarnedNet"), I("NetEarnedPremium")],
         // REIT top-line detail: lessors report rental revenue under the lease
         // tags, not the contract-with-customer tags. LeaseIncome (operating +
         // sales-type/direct-financing income) is the broadest; the operating
@@ -126,12 +126,20 @@ public static class FinancialConceptAliases
             I("AdministrativeExpense"),
             I("GeneralAndAdministrativeExpense"),
         ],
-        ["amortization-of-intangibles"] = [G("AmortizationOfIntangibleAssets")],
+        // The amortization parts DepreciationTotal sums, as depreciation reads its own. IFRS's
+        // AmortisationIntangibleAssetsOtherThanGoodwill is left out: it is a line of the movement table, which also holds
+        // amortization capitalized into other assets.
+        ["amortization-of-intangibles"] = [.. DepreciationTotal.AmortizationPartRefs],
         // The depreciation a filer states on its own line, for a company that tags no D&A total. The same
         // depreciation parts DepreciationTotal sums, so the two never disagree; one part alone is never the D&A total.
         ["depreciation"] = [.. DepreciationTotal.DepreciationPartRefs],
         ["restructuring"] = [G("RestructuringCharges")],
-        ["operating-expenses"] = [G("OperatingExpenses")],
+        // IFRS's OperatingExpense is every operating expense, so it can hold cost of sales and is never this line.
+        ["operating-expenses"] =
+        [
+            G("OperatingExpenses"),
+            I("OperatingExpenseExcludingCostOfSales"),
+        ],
         // Companies that present no gross-profit subtotal report this combined
         // figure instead; it INCLUDES cost of revenue, so it is a separate
         // line, never a fallback for operating-expenses.
@@ -189,13 +197,14 @@ public static class FinancialConceptAliases
             G("ProfitLoss"),
             I("ProfitLoss"),
         ],
-        // The figure including noncontrolling interests last, as ProfitLoss is
-        // for net-income: it only fills periods without the parent-attributable
-        // figure.
+        // Keep both US figures ahead of IFRS for mixed filings. Within each taxonomy the
+        // figure attributable to owners takes precedence over the inclusive total.
         ["comprehensive-income"] =
         [
             G("ComprehensiveIncomeNetOfTax"),
             G("ComprehensiveIncomeNetOfTaxIncludingPortionAttributableToNoncontrollingInterest"),
+            I("ComprehensiveIncomeAttributableToOwnersOfParent"),
+            I("ComprehensiveIncome"),
         ],
         // Filers whose basic and diluted EPS are identical (no dilutive securities) may report
         // only the combined element; placed after the split-out elements so filers tagging both
@@ -284,7 +293,13 @@ public static class FinancialConceptAliases
         ],
         ["long-term-investments"] = [G("LongTermInvestments"), G("MarketableSecuritiesNoncurrent")],
         ["total-assets"] = [G("Assets"), I("Assets")],
-        ["accounts-payable"] = [G("AccountsPayableCurrent"), G("AccountsPayableTradeCurrent")],
+        // TradeAndOtherCurrentPayables adds other payables to the trade ones, so it is never this line.
+        ["accounts-payable"] =
+        [
+            G("AccountsPayableCurrent"),
+            G("AccountsPayableTradeCurrent"),
+            I("TradeAndOtherCurrentPayablesToTradeSuppliers"),
+        ],
         ["accrued-liabilities"] = [G("AccruedLiabilitiesCurrent")],
         ["deferred-revenue"] =
         [
@@ -327,17 +342,34 @@ public static class FinancialConceptAliases
         [
             G("ContractWithCustomerLiabilityNoncurrent"),
             G("DeferredRevenueNoncurrent"),
+            I("NoncurrentContractLiabilities"),
         ],
         ["total-liabilities"] = [G("Liabilities"), I("Liabilities")],
+        // IFRS's IssuedCapital is the nominal value of every class of share, preference shares included, so it is never
+        // this line; SharePremium is likewise narrower than additional paid-in capital.
         ["common-stock-value"] =
         [
             G("CommonStockValue"),
             G("CommonStocksIncludingAdditionalPaidInCapital"),
+            I("IssuedCapitalOrdinaryShares"),
         ],
-        ["additional-paid-in-capital"] = [G("AdditionalPaidInCapital")],
+        ["additional-paid-in-capital"] =
+        [
+            G("AdditionalPaidInCapital"),
+            I("AdditionalPaidinCapital"),
+        ],
         ["retained-earnings"] = [G("RetainedEarningsAccumulatedDeficit"), I("RetainedEarnings")],
-        ["accumulated-oci"] = [G("AccumulatedOtherComprehensiveIncomeLossNetOfTax")],
-        ["treasury-stock"] = [G("TreasuryStockValue"), G("TreasuryStockCommonValue")],
+        ["accumulated-oci"] =
+        [
+            G("AccumulatedOtherComprehensiveIncomeLossNetOfTax"),
+            I("AccumulatedOtherComprehensiveIncome"),
+        ],
+        ["treasury-stock"] =
+        [
+            G("TreasuryStockValue"),
+            G("TreasuryStockCommonValue"),
+            I("TreasuryShares"),
+        ],
         ["stockholders-equity"] =
         [
             G("StockholdersEquity"),
@@ -345,7 +377,11 @@ public static class FinancialConceptAliases
             I("EquityAttributableToOwnersOfParent"),
             I("Equity"),
         ],
-        ["total-liabilities-and-equity"] = [G("LiabilitiesAndStockholdersEquity")],
+        ["total-liabilities-and-equity"] =
+        [
+            G("LiabilitiesAndStockholdersEquity"),
+            I("EquityAndLiabilities"),
+        ],
         // The issuer's common shares outstanding at a point in time. The dei cover-page
         // count (as of the filing date) leads; the us-gaap balance-sheet count fills the
         // periods the cover-page tag lacks. Both name the same measure — one line, not two
@@ -387,6 +423,10 @@ public static class FinancialConceptAliases
         [
             G("DeferredIncomeTaxExpenseBenefit"),
             G("DeferredIncomeTaxesAndTaxCredits"),
+            // DeferredTaxExpenseIncome is left out: it is not limited to profit or loss, and filers state both beside
+            // each other at different amounts.
+            I("DeferredTaxExpenseIncomeRecognisedInProfitOrLoss"),
+            I("AdjustmentsForDeferredTaxExpense"),
         ],
         ["operating-cash-flow"] =
         [
@@ -405,7 +445,14 @@ public static class FinancialConceptAliases
                 "PurchaseOfPropertyPlantAndEquipmentIntangibleAssetsOtherThanGoodwillInvestmentPropertyAndOtherNoncurrentAssets"
             ),
         ],
-        ["acquisitions"] = [G("PaymentsToAcquireBusinessesNetOfCashAcquired")],
+        // IAS 7 states this cash flow net of the cash acquired, as the US GAAP element does.
+        ["acquisitions"] =
+        [
+            G("PaymentsToAcquireBusinessesNetOfCashAcquired"),
+            I(
+                "CashFlowsUsedInObtainingControlOfSubsidiariesOrOtherBusinessesClassifiedAsInvestingActivities"
+            ),
+        ],
         ["investing-cash-flow"] =
         [
             G("NetCashProvidedByUsedInInvestingActivities"),
@@ -530,6 +577,14 @@ public static class FinancialConceptAliases
         ["unrecognized-sbc"] = "unrecognized-share-based-compensation",
     };
 
+    // Enterprise value subtracts the ordinary alias alongside cash. A reported current investment
+    // can answer a direct question without qualifying for that calculation.
+    private static readonly IReadOnlyList<ConceptRef> ReportedShortTermInvestments =
+    [
+        .. Map["short-term-investments"],
+        I("CurrentInvestments"),
+    ];
+
     // Balance-sheet positions and share counts: each value is as of a date, so a series of
     // them is identified by that date, never by the fiscal period the filing stamped on it.
     private static readonly HashSet<string> InstantAliases =
@@ -640,6 +695,19 @@ public static class FinancialConceptAliases
 
         concepts = [];
         return false;
+    }
+
+    /// <summary>
+    /// Direct fact histories and comparisons only. Statements, charts and valuation inputs
+    /// use <see cref="TryResolve"/> so a reported investment never changes their totals.
+    /// </summary>
+    public static bool TryResolveReported(string alias, out IReadOnlyList<ConceptRef> concepts)
+    {
+        if (!TryResolve(alias, out concepts))
+            return false;
+        if (ReferenceEquals(concepts, Map["short-term-investments"]))
+            concepts = ReportedShortTermInvestments;
+        return true;
     }
 
     private static string Normalize(string alias)
