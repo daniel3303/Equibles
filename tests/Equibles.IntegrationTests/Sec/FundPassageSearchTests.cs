@@ -1,6 +1,7 @@
 using System.Text;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Media.Data.Models;
@@ -35,6 +36,213 @@ public class FundPassageSearchTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         "Value Fund\n\nThe management fee is 0.90% of value assets.\n\n";
     private const string ValueHolding = "Beta was the largest holding of the year.\n\n";
     private const string Notes = "Notes\n\nThe management fee is paid monthly by the trust.\n";
+
+    [Fact]
+    public async Task Search_SplitIndexHit_RequiresTheAnyWordPass()
+    {
+        await SeedReport();
+        var searcher = HybridChunkSearcherFactory.Bm25Only(DbContext, fundPassages: Passages());
+
+        var both = await searcher.Search("Alpha management", 5, Trust, fundSeriesId: Growth);
+        var either = await searcher.Search(
+            "Alpha management",
+            5,
+            Trust,
+            disjunctiveFallback: true,
+            fundSeriesId: Growth
+        );
+
+        both.Should().BeEmpty();
+        either.Single(chunk => chunk.Index == 1).Content.Should().Be(GrowthHolding.Trim());
+    }
+
+    [Theory]
+    [InlineData("fees", "nothing here ", "the fee of value", false)]
+    [InlineData("securities", "a security of growth ", "the securities of value", true)]
+    [InlineData("fees", "the fee of growth ", "the fees of value", true)]
+    [InlineData("\"management fees\"", "management of fees ", "management fee of value", false)]
+    [InlineData("fees OR securities", "one security ", "the fees of value", true)]
+    [InlineData("fees -growth OR securities", "fees of growth ", "securities of value", false)]
+    public async Task Search_FallbackChecksTheFundsOwnText(
+        string query,
+        string growth,
+        string value,
+        bool answers
+    )
+    {
+        var issuer = await SeedReport();
+        var report = AddDocument(issuer, growth + value);
+        AddChunk(report, 0, 0, growth.Length + value.Length);
+        DbContext.AddRange(
+            Declared(report, Growth, "Growth Fund"),
+            Declared(report, Value, "Value Fund"),
+            Section(report, Growth, 0, growth.Length),
+            Section(report, Value, growth.Length, growth.Length + value.Length)
+        );
+        await DbContext.SaveChangesAsync();
+        var sections = new CountingSections(DbContext);
+        var timeout = DbContext.Database.GetCommandTimeout();
+        var result = await FallbackSearch(sections)
+            .SearchDetailed(query, 5, documentId: report.Id, fundSeriesId: Growth);
+
+        sections.Batches.Should().ContainSingle().Which.Should().Equal(growth.Trim());
+        DbContext.Database.GetCommandTimeout().Should().Be(timeout);
+        result.Incomplete.Should().BeFalse();
+        if (answers)
+            result.Chunks.Should().ContainSingle().Which.Content.Should().Be(growth.Trim());
+        else
+            result.Chunks.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Search_FallbackProvesAllMixedPartsTogether_AndKeepsTheOriginalOrder()
+    {
+        var issuer = await SeedReport();
+        const string first = "no costs here ";
+        const string second = "the first fee ";
+        const string third = "the second fee ";
+        const string value = "fees of value ";
+        var report = AddDocument(issuer, first + value + second + value + third + value);
+        DbContext.AddRange(
+            Declared(report, Growth, "Growth Fund"),
+            Declared(report, Value, "Value Fund")
+        );
+        var start = 0;
+        var index = 0;
+        foreach (var growth in new[] { first, second, third })
+        {
+            var end = start + growth.Length + value.Length;
+            AddChunk(report, index++, start, end);
+            DbContext.AddRange(
+                Section(report, Growth, start, start + growth.Length),
+                Section(report, Value, start + growth.Length, end)
+            );
+            start = end;
+        }
+        await DbContext.SaveChangesAsync();
+        var sections = new CountingSections(DbContext);
+
+        var result = await FallbackSearch(sections)
+            .SearchDetailed("fees", 5, documentId: report.Id, fundSeriesId: Growth);
+
+        sections
+            .Batches.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Equal(first.Trim(), second.Trim(), third.Trim());
+        result.Chunks.Select(chunk => chunk.Content).Should().Equal(second.Trim(), third.Trim());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Search_FailedFallbackProof_CannotProveAnEmptyAnswer(bool whole)
+    {
+        await SeedReport();
+        var sections = new CountingSections(DbContext)
+        {
+            Proof = _ => throw new InvalidOperationException("proof failed"),
+        };
+
+        var search = () =>
+            FallbackSearch(sections)
+                .SearchDetailed(whole ? "fees" : "value", 5, Trust, fundSeriesId: Growth);
+
+        if (whole)
+        {
+            var result = await search();
+            result.Chunks.Should().ContainSingle().Which.Content.Should().Be(GrowthFee.Trim());
+            result.Incomplete.Should().BeTrue();
+        }
+        else
+            await search.Should().ThrowAsync<FundPassagesUnreadException>();
+        sections.Batches.Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Search_ProofDeadline_RetainsWholePassagesUnlessCallerCancelled(bool cancel)
+    {
+        await SeedReport();
+        using var caller = new CancellationTokenSource();
+        var sections = new CountingSections(DbContext)
+        {
+            Proof = async token =>
+            {
+                if (cancel)
+                    caller.Cancel();
+                await Task.Delay(TimeSpan.FromSeconds(4), token);
+                return [];
+            },
+        };
+
+        var search = () =>
+            FallbackSearch(sections)
+                .SearchDetailed(
+                    "fees",
+                    5,
+                    Trust,
+                    fundSeriesId: Growth,
+                    cancellationToken: caller.Token
+                );
+
+        if (cancel)
+            await search.Should().ThrowAsync<OperationCanceledException>();
+        else
+        {
+            var result = await search();
+            result.Chunks.Should().ContainSingle().Which.Content.Should().Be(GrowthFee.Trim());
+            result.Incomplete.Should().BeTrue();
+        }
+        sections.Batches.Should().ContainSingle();
+    }
+
+    private HybridChunkSearcher FallbackSearch(CountingSections sections) =>
+        HybridChunkSearcherFactory.Bm25Only(
+            DbContext,
+            fundPassages: Passages(sections),
+            chunks: new ColdIndex(DbContext)
+        );
+
+    private sealed class CountingSections(EquiblesFinancialDbContext db)
+        : DocumentFundSectionRepository(db)
+    {
+        public List<string[]> Batches { get; } = [];
+        public Func<CancellationToken, Task<List<int>>> Proof { get; init; }
+
+        internal override Task<List<int>> MatchingParts(
+            string query,
+            string[] parts,
+            CancellationToken cancellationToken
+        )
+        {
+            Batches.Add(parts);
+            return Proof?.Invoke(cancellationToken)
+                ?? base.MatchingParts(query, parts, cancellationToken);
+        }
+    }
+
+    private sealed class ColdIndex(EquiblesFinancialDbContext db) : ChunkRepository(db)
+    {
+        public override Task<List<Chunk>> HybridSearch(
+            FundPassageScope fund,
+            string searchText,
+            int maxResults,
+            string ticker = null,
+            IReadOnlyCollection<string> excludeTickers = null,
+            Guid? documentId = null,
+            IReadOnlyCollection<DocumentType> documentTypes = null,
+            DateOnly? startDate = null,
+            DateOnly? endDate = null,
+            bool conjunctive = true,
+            int? commandTimeoutSeconds = null,
+            CancellationToken cancellationToken = default
+        ) =>
+            fund.OwnChunkIds != null
+                ? throw new ChunkSearchTimeoutException("Cold index", null)
+                : Task.FromResult<List<Chunk>>([]);
+    }
 
     [Fact]
     public async Task Search_OneFund_ReturnsItsPassagesThenTheSharedOnesAndNeverASiblings()
@@ -252,9 +460,9 @@ public class FundPassageSearchTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             .Bm25Only(DbContext, fundPassages: Passages())
             .Search(query, 10, Trust, match: match, fundSeriesId: fundSeriesId);
 
-    private FundPassages Passages() =>
+    private FundPassages Passages(DocumentFundSectionRepository sections = null) =>
         new(
-            new DocumentFundSectionRepository(DbContext),
+            sections ?? new DocumentFundSectionRepository(DbContext),
             new DocumentRepository(DbContext),
             Files(),
             NullLogger<FundPassages>()

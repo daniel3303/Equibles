@@ -218,14 +218,315 @@ public sealed class HybridChunkSearcherFundTests : IDisposable
     }
 
     [Fact]
-    public async Task Search_OwnPartHoldsAnotherFormOfTheWord_IsKept()
+    public async Task Search_ConjunctionAcrossThePzenaBoundary_DoesNotAnswerForMidCap()
     {
-        var shared = await SharedPassage("the fee of growth ", "the fees of value");
+        var path = Path.Combine(
+            AppContext.BaseDirectory,
+            "Sec",
+            "Fixtures",
+            "FundReports",
+            "pzena.md"
+        );
+        var report = await System.IO.File.ReadAllTextAsync(path);
+        var start = report.IndexOf("| Pzena Mid Cap Value Fund | PAGE 2", StringComparison.Ordinal);
+        var boundary = report.IndexOf("| ![image]", start, StringComparison.Ordinal);
+        var end = report.IndexOf("PZIEX", boundary, StringComparison.Ordinal);
+        await SharedPassage(report[start..boundary], report[boundary..end]);
 
-        var outcome = await Searcher().SearchDetailed("fees", 5, Trust, fundSeriesId: Growth);
+        var result = await Searcher()
+            .SearchDetailed("emerging value", 5, Trust, fundSeriesId: Growth);
 
-        outcome.Chunks.Should().ContainSingle().Which.Id.Should().Be(shared.Id);
-        outcome.Chunks[0].Content.Should().Be("the fee of growth");
+        result.Chunks.Should().BeEmpty();
+        result.Incomplete.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("fee", "a feeder fund ", "the fee of value")]
+    [InlineData("fees", "the fee of growth ", "the fees of value")]
+    public async Task Search_KeywordRequiresTheIndexedWord(
+        string query,
+        string growth,
+        string value
+    )
+    {
+        await SharedPassage(growth, value);
+
+        var outcome = await Searcher().SearchDetailed(query, 5, Trust, fundSeriesId: Growth);
+
+        outcome.Chunks.Should().BeEmpty();
+        outcome.Incomplete.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("TRST NCsr fee", "the fee of growth ", "the fee of value", true)]
+    [InlineData("TRST N-CSR fee", "the fee of growth ", "N-CSR of value", false)]
+    [InlineData("TRST fee", "growth only ", "fee of value", false)]
+    [InlineData("long-term", "long range term ", "long-term investment", false)]
+    [InlineData("long-term", "long term assets ", "long-term investment", true)]
+    [InlineData("annual fees", "annual charges ", "fees of value", false)]
+    [InlineData("fee", "fee's paid ", "the fee of value", false)]
+    public async Task Search_ConjunctionChecksEachTypedWord(
+        string query,
+        string growth,
+        string value,
+        bool answers
+    )
+    {
+        await SharedPassage(growth, value);
+
+        var result = await Searcher().SearchDetailed(query, 5, Trust, fundSeriesId: Growth);
+
+        result
+            .Chunks.Select(chunk => chunk.Content)
+            .Should()
+            .Equal(answers ? [growth.Trim()] : Array.Empty<string>());
+    }
+
+    [Fact]
+    public async Task Search_WordsPastTheIndexLimit_AreNotRequired()
+    {
+        await SharedPassage("the fee of growth ", "value");
+        var query = "fee".PadRight(ChunkRepository.MaxSearchTextLength) + "value";
+
+        var result = await Searcher().SearchDetailed(query, 5, Trust, fundSeriesId: Growth);
+
+        result.Chunks.Should().ContainSingle().Which.Content.Should().Be("the fee of growth");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Search_SplitConjunction_RequiresARealAnyWordHit(bool admitted)
+    {
+        var shared = await SharedPassage("annual charges ", "fees of value");
+        _chunks.Keywords = (_, all) => all || admitted ? [shared] : [];
+
+        var result = await Searcher()
+            .SearchDetailed(
+                "annual fees",
+                1,
+                Trust,
+                disjunctiveFallback: true,
+                fundSeriesId: Growth
+            );
+
+        _chunks.AnyPasses.Should().Be(1);
+        result
+            .Chunks.Select(chunk => chunk.Content)
+            .Should()
+            .Equal(admitted ? ["annual charges"] : Array.Empty<string>());
+        result.Incomplete.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Search_AnyWordHitOnAStopWord_ReplenishesWithAFreshMatch()
+    {
+        var incidental = await SharedPassage("the cost ", "fees of value");
+        var lower = await SharedPassage("fees of growth ", "another fund");
+        _chunks.Keywords = (_, all) => all ? [] : [incidental, lower];
+
+        var result = await Searcher()
+            .SearchDetailed("the fees", 1, Trust, disjunctiveFallback: true, fundSeriesId: Growth);
+
+        result.Chunks.Should().ContainSingle().Which.Content.Should().Be("fees of growth");
+        _chunks.AnyPasses.Should().Be(2);
+        _embeddings.Calls.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(false, "neither word ", "no overlap", true)]
+    [InlineData(false, "the fee ", "no overlap", true)]
+    [InlineData(false, "nothing here ", "the fee", false)]
+    [InlineData(true, "a feeder fund ", "the fee", false)]
+    [InlineData(true, "the cost ", "another charge", true)]
+    public async Task Search_IndependentVectorUsesOnlyOwnOrNonlexicalEvidence(
+        bool anyWord,
+        string growth,
+        string value,
+        bool answers
+    )
+    {
+        var shared = await SharedPassage(growth, value);
+        _chunks.Keywords = (_, all) => !all && anyWord ? [shared] : [];
+
+        var result = await Searcher(new FundEmbeddingRepository([shared.Id]))
+            .SearchDetailed("the fee", 5, Trust, disjunctiveFallback: true, fundSeriesId: Growth);
+
+        result
+            .Chunks.Select(chunk => chunk.Content)
+            .Should()
+            .Equal(answers ? [growth.Trim()] : Array.Empty<string>());
+        _embeddings.Calls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Search_CorpusCannotReintroduceARejectedConjunctionOnTheNextLook()
+    {
+        var shared = await SharedPassage("annual charges ", "fees of value");
+        _chunks.Keywords = (_, all) => all ? [shared] : [];
+
+        var result = await Searcher(new FundEmbeddingRepository([shared.Id]))
+            .SearchDetailed(
+                "annual fees",
+                1,
+                Trust,
+                disjunctiveFallback: true,
+                fundSeriesId: Growth
+            );
+
+        _chunks.AnyPasses.Should().Be(1);
+        result.Chunks.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Search_WarmConjunction_DoesNotAcceptAPartialWord()
+    {
+        var mixed = await SharedPassage("feeder fund ", "fee of value");
+        var verified = await SharedPassage("fee of growth ", "other fund");
+        var calls = 0;
+        _chunks.Keywords = (_, _) =>
+            calls++ == 0 ? throw new ChunkSearchTimeoutException("cold", null) : [mixed, verified];
+
+        var result = await Searcher().SearchDetailed("fee", 5, Trust, fundSeriesId: Growth);
+
+        result.Chunks.Should().ContainSingle().Which.Content.Should().Be("fee of growth");
+        result.Incomplete.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Search_PhrasePartial_KeepsOnlyTheIntactPhrase()
+    {
+        var mixed = await SharedPassage("annual ", "fees of value");
+        var verified = await SharedPassage("annual fees of growth ", "other fund");
+        _chunks.OnLook = (fund, _) =>
+            fund.OwnChunkIds == null
+                ? Task.FromResult<List<Chunk>>([])
+                : throw new ChunkSearchTimeoutException("partial", null, [mixed, verified]);
+
+        var result = await Searcher()
+            .SearchDetailed(
+                "annual fees",
+                5,
+                Trust,
+                match: SearchMatch.Phrase,
+                fundSeriesId: Growth
+            );
+
+        result.Chunks.Should().ContainSingle().Which.Content.Should().Be("annual fees of growth");
+        result.Incomplete.Should().BeTrue();
+        _embeddings.Calls.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(VectorSource.Pool)]
+    [InlineData(VectorSource.Table)]
+    public async Task Search_FusionDoesNotExcuseAnUnprovedConjunction(VectorSource source)
+    {
+        var shared = await SharedPassage("annual charges ", "fees of value");
+        _options.VectorSource = source;
+        var vectors = new FundEmbeddingRepository([shared.Id]);
+
+        var result = await Searcher(vectors)
+            .SearchDetailed("annual fees", 5, Trust, fundSeriesId: Growth);
+
+        result.Chunks.Should().BeEmpty();
+        _embeddings.Calls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Search_StopWordOnlyPoolReranking_CannotAdmitAMixedPassage()
+    {
+        var shared = await SharedPassage("the cost ", "another charge");
+        _chunks.Keywords = (_, all) => all ? [] : [shared];
+        _options.VectorSource = VectorSource.Pool;
+
+        var result = await Searcher(new FundEmbeddingRepository([shared.Id]))
+            .SearchDetailed("the fee", 5, Trust, disjunctiveFallback: true, fundSeriesId: Growth);
+
+        result.Chunks.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Search_UnsupportedKeywordSyntax_LeavesOnlyVerifiedPassages(bool hasWhole)
+    {
+        await SharedPassage("the fee ", "of value");
+        if (hasWhole)
+            await OwnPassage("another fee");
+
+        var search = () => Searcher().SearchDetailed("Content:fee", 5, Trust, fundSeriesId: Growth);
+
+        if (!hasWhole)
+        {
+            await search.Should().ThrowAsync<FundPassagesUnreadException>();
+            return;
+        }
+        var result = await search();
+        result.Chunks.Should().ContainSingle().Which.Content.Should().Be("another fee");
+        result.Incomplete.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Search_ConjunctivePartial_DroppedLastHitDoesNotProveAnEmptyAnswer()
+    {
+        var mixed = await SharedPassage("annual charges ", "fees of value");
+        _chunks.Keywords = (_, _) => throw new ChunkSearchTimeoutException("cold", null, [mixed]);
+
+        var search = () => Searcher().SearchDetailed("annual fees", 5, Trust, fundSeriesId: Growth);
+
+        await search.Should().ThrowAsync<ChunkSearchTimeoutException>();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Search_AnyWordTimeout_KeepsOnlyVerifiedPartials(bool warm)
+    {
+        var mixed = await SharedPassage("the cost ", "fees of value");
+        var verified = await SharedPassage("annual charge ", "other fund");
+        _chunks.Keywords = (_, all) =>
+        {
+            if (all || (warm && _chunks.AnyPasses == 1))
+                throw new ChunkSearchTimeoutException("cold", null);
+            throw new ChunkSearchTimeoutException("partial", null, [mixed, verified]);
+        };
+
+        var result = await Searcher()
+            .SearchDetailed(
+                "the annual fees",
+                5,
+                Trust,
+                disjunctiveFallback: true,
+                fundSeriesId: Growth
+            );
+
+        result.Chunks.Should().ContainSingle().Which.Content.Should().Be("annual charge");
+        result.Incomplete.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Search_ReducedPass_UsesOnlyTheTermsItSearched(bool partial)
+    {
+        const string query = "fee annual expense accounting management";
+        var mixed = await SharedPassage("fee of growth ", "annual expense");
+        var verified = await SharedPassage("annual charge ", "other fund");
+        _chunks.Keywords = (text, _) =>
+        {
+            if (text == query)
+                throw new ChunkSearchTimeoutException("cold", null);
+            if (partial)
+                throw new ChunkSearchTimeoutException("partial", null, [mixed, verified]);
+            return [mixed, verified];
+        };
+
+        var result = await Searcher()
+            .SearchDetailed(query, 5, Trust, disjunctiveFallback: true, fundSeriesId: Growth);
+
+        result.Chunks.Should().ContainSingle().Which.Content.Should().Be("annual charge");
+        result.Incomplete.Should().BeTrue();
     }
 
     [Fact]
@@ -347,6 +648,8 @@ public sealed class HybridChunkSearcherFundTests : IDisposable
     {
         public List<(Chunk Chunk, bool IsShared)> Ranked { get; } = [];
         public int Looks => _scopes.Count;
+        public Func<string, bool, List<Chunk>> Keywords { get; set; }
+        public int AnyPasses { get; private set; }
         public Func<FundPassageScope, CancellationToken, Task<List<Chunk>>> OnLook { get; set; }
 
         private readonly HashSet<FundPassageScope> _scopes = [];
@@ -367,7 +670,33 @@ public sealed class HybridChunkSearcherFundTests : IDisposable
             bool conjunctive = true,
             int? commandTimeoutSeconds = null,
             CancellationToken cancellationToken = default
-        ) => Look(fund, maxResults, cancellationToken);
+        )
+        {
+            if (Keywords == null)
+                return Look(fund, maxResults, cancellationToken);
+            if (fund.OwnChunkIds == null)
+                return Task.FromResult<List<Chunk>>([]);
+            if (!conjunctive)
+                AnyPasses++;
+            return Task.FromResult(
+                Keywords(searchText, conjunctive)
+                    .Where(chunk => fund.OwnChunkIds.Contains(chunk.Id))
+                    .Take(maxResults)
+                    .ToList()
+            );
+        }
+
+        public override Task<List<Chunk>> HybridSearchScopedFallback(
+            FundPassageScope fund,
+            string searchText,
+            int maxResults,
+            string ticker = null,
+            Guid? documentId = null,
+            IReadOnlyCollection<DocumentType> documentTypes = null,
+            DateOnly? startDate = null,
+            DateOnly? endDate = null,
+            CancellationToken cancellationToken = default
+        ) => Task.FromResult<List<Chunk>>([]);
 
         public override Task<List<Chunk>> PhraseSearch(
             FundPassageScope fund,
@@ -423,11 +752,22 @@ public sealed class HybridChunkSearcherFundTests : IDisposable
         )
         {
             Scopes++;
-            return Task.FromResult(similar);
+            return Task.FromResult(
+                similar.Where(id => fund.OwnChunkIds?.Contains(id) == true).ToList()
+            );
         }
 
         public override IQueryable<Embedding> GetByChunks(IEnumerable<Chunk> chunks) =>
-            new TestAsyncEnumerable<Embedding>([]);
+            new TestAsyncEnumerable<Embedding>(
+                chunks
+                    .Where(chunk => similar.Contains(chunk.Id))
+                    .Select(chunk => new Embedding
+                    {
+                        ChunkId = chunk.Id,
+                        Model = "test-model",
+                        Vector = new Pgvector.Vector(new ReadOnlyMemory<float>([0.1f, 0.2f])),
+                    })
+            );
     }
 
     private sealed class CountingEmbeddingClient : IEmbeddingClient

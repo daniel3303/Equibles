@@ -214,6 +214,11 @@ public partial class HybridChunkSearcher
             ExceptionDispatchInfo.Capture(timeout).Throw();
         if (chunks.Count == 0 && unread)
             throw new FundPassagesUnreadException();
+        if (chunks.Count == 0 && incomplete)
+            throw new ChunkSearchTimeoutException(
+                "No verified matches remained after a partial search.",
+                null
+            );
         return new ChunkSearchOutcome(chunks, incomplete || unread || timeout != null, unread);
 
         // A passage that matched in a sibling's part alone took the place of a lower one of the fund's own, so the
@@ -231,37 +236,78 @@ public partial class HybridChunkSearcher
                 ownBudget.Token
             );
             var texts = new Dictionary<Guid, string>();
+            var anyOnly = new HashSet<Guid>();
             for (var look = 1; own is { OwnChunkIds.Count: > 0 }; look++)
             {
-                var found = await SearchIn(own, ownBudget.Token);
+                var evidence = new FundSearchEvidence(query, match, anyOnly);
+                ChunkSearchOutcome found;
+                try
+                {
+                    found = await SearchIn(own, ownBudget.Token, evidence);
+                }
+                catch (ChunkSearchTimeoutException exception)
+                    when (match == SearchMatch.Phrase && exception.PartialResults.Count > 0)
+                {
+                    var partial = ApplyPoolControls(
+                            exception.PartialResults.DistinctBy(chunk => chunk.Id),
+                            excludeTickers,
+                            documentTypes,
+                            maxResultsPerCompany
+                        )
+                        .Take(maxResults)
+                        .ToList();
+                    found = new ChunkSearchOutcome(partial, Incomplete: true);
+                }
                 var cut = await _fundPassages.CutToFund(
                     fundSeriesId,
                     found.Chunks,
                     query,
-                    match,
+                    evidence,
                     texts,
-                    budget.Token
+                    ownBudget.Token,
+                    cancellationToken
                 );
-                chunks = cut.Kept;
-                incomplete = found.Incomplete;
+                chunks = chunks
+                    .Concat(cut.Kept)
+                    .DistinctBy(chunk => chunk.Id)
+                    .Take(maxResults)
+                    .ToList();
+                incomplete |= found.Incomplete;
                 unread |= cut.Unread;
-                if (cut.Dropped.Count == 0 || found.Chunks.Count < maxResults)
+                if (
+                    chunks.Count == maxResults
+                    || cut.Dropped.Count == 0
+                    || found.Chunks.Count < maxResults
+                )
                     return;
                 if (look == MaxOwnPassageLooks)
                     throw new ChunkSearchTimeoutException(
                         "Passages of other funds filled every look at one fund's passages.",
                         null
                     );
-                own = own.Except(cut.Dropped);
+                // A conjunction split across funds can still qualify on a real any-word pass.
+                // Keep it in that scope without letting it fill the next conjunction again.
+                var dropped = cut.Dropped;
+                if (disjunctiveFallback && evidence.RetryAsAny.Count > 0)
+                {
+                    anyOnly.UnionWith(dropped.Where(evidence.RetryAsAny.Contains));
+                    dropped = dropped.Except(evidence.RetryAsAny).ToList();
+                }
+                own = own.Except(dropped);
             }
         }
 
         static ChunkSearchTimeoutException OutOfTime(OperationCanceledException exception) =>
             new("The search of one fund's filings exceeded its time budget.", exception);
 
-        Task<ChunkSearchOutcome> SearchIn(FundPassageScope fund, CancellationToken token) =>
+        Task<ChunkSearchOutcome> SearchIn(
+            FundPassageScope fund,
+            CancellationToken token,
+            FundSearchEvidence evidence = null
+        ) =>
             SearchScope(
                 fund,
+                evidence,
                 query,
                 queryVector,
                 maxResults,
@@ -280,6 +326,7 @@ public partial class HybridChunkSearcher
 
     private async Task<ChunkSearchOutcome> SearchScope(
         FundPassageScope fund,
+        FundSearchEvidence evidence,
         string query,
         QueryVector queryVector,
         int maxResults,
@@ -402,27 +449,14 @@ public partial class HybridChunkSearcher
         }
 
         // One keyword pass over this search's scope.
-        Task<List<Chunk>> SearchKeywords(
+        async Task<List<Chunk>> SearchKeywords(
             string text,
             bool conjunctive,
             int? commandTimeoutSeconds
-        ) =>
-            fund == null
-                ? _chunkRepository.HybridSearch(
-                    text,
-                    bm25Limit,
-                    ticker,
-                    excludeTickers,
-                    documentId,
-                    documentTypes,
-                    startDate,
-                    endDate,
-                    conjunctive,
-                    commandTimeoutSeconds,
-                    cancellationToken
-                )
-                : _chunkRepository.HybridSearch(
-                    fund,
+        )
+        {
+            if (fund == null)
+                return await _chunkRepository.HybridSearch(
                     text,
                     bm25Limit,
                     ticker,
@@ -435,6 +469,35 @@ public partial class HybridChunkSearcher
                     commandTimeoutSeconds,
                     cancellationToken
                 );
+
+            var scope = conjunctive && evidence != null ? evidence.ConjunctionScope(fund) : fund;
+            if (scope.OwnChunkIds is { Count: 0 })
+                return [];
+            try
+            {
+                var hits = await _chunkRepository.HybridSearch(
+                    scope,
+                    text,
+                    bm25Limit,
+                    ticker,
+                    excludeTickers,
+                    documentId,
+                    documentTypes,
+                    startDate,
+                    endDate,
+                    conjunctive,
+                    commandTimeoutSeconds,
+                    cancellationToken
+                );
+                evidence?.Found(hits, text, conjunctive);
+                return hits;
+            }
+            catch (ChunkSearchTimeoutException exception)
+            {
+                evidence?.Found(exception.PartialResults, text, conjunctive);
+                throw;
+            }
+        }
 
         List<Chunk> bm25;
         ChunkSearchTimeoutException bm25Timeout = null;
@@ -584,6 +647,8 @@ public partial class HybridChunkSearcher
             }
             catch (ChunkSearchTimeoutException exception)
             {
+                if (evidence != null)
+                    bm25 = exception.PartialResults.DistinctBy(chunk => chunk.Id).ToList();
                 _logger.LogWarning(exception, "Shortened-query BM25 pass timed out");
             }
         }
@@ -613,6 +678,8 @@ public partial class HybridChunkSearcher
                 }
                 catch (ChunkSearchTimeoutException exception)
                 {
+                    if (evidence != null)
+                        results = Select(exception.PartialResults.DistinctBy(chunk => chunk.Id));
                     _logger.LogWarning(exception, "Warm BM25 retry timed out");
                 }
             }
@@ -626,6 +693,8 @@ public partial class HybridChunkSearcher
         // the index or semantic arms that just failed under the same load.
         if (scopedFallbackAnswered)
         {
+            if (evidence != null)
+                evidence.FullText = true;
             return new ChunkSearchOutcome(Select(bm25), Incomplete: false);
         }
 
@@ -647,7 +716,8 @@ public partial class HybridChunkSearcher
             documentTypes is { Count: 1 } ? documentTypes.First() : null,
             startDate,
             endDate,
-            cancellationToken
+            cancellationToken,
+            evidence
         );
         if (vectorIds.Count == 0)
             return await ThrowIfEmptyAfterTimeout(Select(bm25));
@@ -818,7 +888,8 @@ public partial class HybridChunkSearcher
         DocumentType documentType,
         DateOnly? startDate,
         DateOnly? endDate,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        FundSearchEvidence evidence = null
     )
     {
         // Bound the whole semantic arm: the global search aggregator abandons a slow provider but
@@ -842,7 +913,10 @@ public partial class HybridChunkSearcher
                     semanticCts.Token
                 );
                 if (corpus.Count > 0)
+                {
+                    evidence?.Corpus.UnionWith(corpus);
                     return corpus;
+                }
             }
             catch (Exception exception)
             {

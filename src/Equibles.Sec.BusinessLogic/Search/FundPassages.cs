@@ -80,6 +80,29 @@ public class FundPassages
         CancellationToken cancellationToken
     )
     {
+        var evidence = new FundSearchEvidence(query, match);
+        evidence.Found(chunks, query, all: true);
+        return await CutToFund(
+            seriesId,
+            chunks,
+            query,
+            evidence,
+            texts,
+            cancellationToken,
+            cancellationToken
+        );
+    }
+
+    internal async Task<FundCut> CutToFund(
+        string seriesId,
+        IReadOnlyList<Chunk> chunks,
+        string query,
+        FundSearchEvidence evidence,
+        Dictionary<Guid, string> texts,
+        CancellationToken cancellationToken,
+        CancellationToken caller
+    )
+    {
         var documentIds = chunks.Select(chunk => chunk.DocumentId).Distinct().ToList();
         var sections = await _sections
             .GetByDocuments(documentIds)
@@ -90,22 +113,20 @@ public class FundPassages
             .GroupBy(section => section.DocumentId)
             .ToDictionary(group => group.Key, group => Join(group));
 
-        var kept = new List<Chunk>();
-        var dropped = new List<Guid>();
+        var kept = new Dictionary<Guid, Chunk>();
+        var fallback = new List<Chunk>();
         var unread = false;
         foreach (var chunk in chunks)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var parts = Within(partsByDocument.GetValueOrDefault(chunk.DocumentId) ?? [], chunk);
             if (parts is [var whole] && whole == (chunk.StartPosition, chunk.EndPosition))
             {
-                kept.Add(chunk);
+                kept[chunk.Id] = chunk;
                 continue;
             }
             if (parts.Count == 0)
-            {
-                dropped.Add(chunk.Id);
                 continue;
-            }
             if (
                 !texts.TryGetValue(chunk.DocumentId, out var text)
                 && texts.Count < MaxDocumentTexts
@@ -118,14 +139,61 @@ public class FundPassages
             if (text == null || parts[^1].End > text.Length)
             {
                 unread = true;
-                dropped.Add(chunk.Id);
+                continue;
             }
-            else if (BestPart(chunk, text, parts, query, match) is { } part)
-                kept.Add(part);
+
+            var cuts = parts
+                .Select(part => PartOf(chunk, text, part))
+                .Where(part => part.Content.Length > 0)
+                .ToList();
+            if (evidence.FullText)
+                fallback.AddRange(cuts);
             else
-                dropped.Add(chunk.Id);
+            {
+                var best = evidence.BestPart(chunk, cuts, out var unverified);
+                unread |= unverified;
+                if (best != null)
+                    kept[chunk.Id] = best;
+            }
         }
-        return new FundCut(kept, dropped, unread);
+
+        if (fallback.Count > 0)
+        {
+            using var proof = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            proof.CancelAfter(TimeSpan.FromSeconds(1));
+            try
+            {
+                var matches = await _sections.MatchingParts(
+                    query,
+                    fallback.Select(part => part.Content).ToArray(),
+                    proof.Token
+                );
+                var telling = SearchWords.Telling(SearchWords.In(query));
+                var proven = matches.Select(index => fallback[index]).GroupBy(part => part.Id);
+                foreach (var group in proven)
+                    kept[group.Key] = group
+                        .OrderByDescending(part => SearchWords.CountHeld(telling, part.Content))
+                        .ThenByDescending(part => part.Content.Length)
+                        .First();
+            }
+            catch (Exception exception) when (!caller.IsCancellationRequested)
+            {
+                // Whole passages are still proven even when their neighbours cannot be checked.
+                _logger.LogWarning(
+                    exception,
+                    "Could not verify full-text matches in one fund's passages"
+                );
+                unread = true;
+            }
+        }
+        return new FundCut(
+            chunks
+                .Where(chunk => kept.ContainsKey(chunk.Id))
+                .Select(chunk => kept[chunk.Id])
+                .ToList(),
+            chunks.Where(chunk => !kept.ContainsKey(chunk.Id)).Select(chunk => chunk.Id).ToList(),
+            unread
+        );
     }
 
     /// <summary>
@@ -215,55 +283,6 @@ public class FundPassages
             )
             .Where(part => part.Start < part.End)
             .ToList();
-
-    // The part to show is the one that answers: most of the query's words, then the longest.
-    private static Chunk BestPart(
-        Chunk chunk,
-        string text,
-        List<(int Start, int End)> parts,
-        string query,
-        SearchMatch match
-    )
-    {
-        var words = SearchWords.In(query);
-        var telling = SearchWords.Telling(words);
-        // A passage whose every match stands in the other fund's part does not answer for this one.
-        var foundByWords = SearchWords.CountHeld(telling, chunk.Content) > 0;
-        return parts
-            .Select(part => PartOf(chunk, text, part))
-            .Where(part => part.Content.Length > 0)
-            .Where(part => match != SearchMatch.Phrase || HoldsPhrase(part.Content, words))
-            .Select(part => (Part: part, Held: SearchWords.CountHeld(telling, part.Content)))
-            .Where(part => part.Held > 0 || !foundByWords || HoldsForm(part.Part.Content, telling))
-            .OrderByDescending(part => part.Held)
-            .ThenByDescending(part => part.Part.Content.Length)
-            .Select(part => part.Part)
-            .FirstOrDefault();
-    }
-
-    // The full-text fallback finds "fee" for "fees", so the fund's part can answer with another form of the word.
-    private static bool HoldsForm(string content, HashSet<string> words) =>
-        SearchWords.In(content).Any(held => words.Any(word => IsForm(held.Text, word)));
-
-    private static bool IsForm(string one, string other) =>
-        Math.Min(one.Length, other.Length) >= 3
-        && Math.Abs(one.Length - other.Length) <= 3
-        && (
-            one.StartsWith(other, StringComparison.Ordinal)
-            || other.StartsWith(one, StringComparison.Ordinal)
-        );
-
-    private static bool HoldsPhrase(string content, List<SearchWord> phrase)
-    {
-        var held = SearchWords.In(content);
-        return Enumerable
-            .Range(0, Math.Max(0, held.Count - phrase.Count + 1))
-            .Any(start =>
-                phrase
-                    .Select((word, index) => held[start + index].Text == word.Text)
-                    .All(same => same)
-            );
-    }
 
     // A copy: the stored chunk is tracked, and its text must stay as it is.
     private static Chunk PartOf(Chunk chunk, string text, (int Start, int End) part) =>

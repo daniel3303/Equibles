@@ -4,6 +4,7 @@
     <ProjectReference Include="..\Equibles.Search.Abstractions\Equibles.Search.Abstractions.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Equibles.Sec.BusinessLogic" />
     <!-- The statement-timeout classification rules are pinned by unit tests. -->
     <InternalsVisibleTo Include="Equibles.UnitTests" />
     <!-- The ranked-scope ceiling overload lets ParadeDB tests exhaust the candidate budget. -->

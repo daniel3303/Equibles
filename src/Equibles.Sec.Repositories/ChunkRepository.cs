@@ -126,7 +126,7 @@ public class ChunkRepository : BaseRepository<Chunk>
             cancellationToken
         );
 
-    private static string BoundSearchText(string searchText)
+    internal static string BoundSearchText(string searchText)
     {
         if (searchText == null || searchText.Length <= MaxSearchTextLength)
             return searchText;

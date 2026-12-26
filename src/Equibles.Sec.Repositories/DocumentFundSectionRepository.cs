@@ -17,6 +17,36 @@ public class DocumentFundSectionRepository : BaseRepository<DocumentFundSection>
     public IQueryable<DocumentFundSeries> GetDeclaredFunds(IReadOnlyCollection<Guid> documentIds) =>
         DbContext.Set<DocumentFundSeries>().Where(fund => documentIds.Contains(fund.DocumentId));
 
+    // Repeat the scoped fallback's predicate on just the supplied cuts, never on a table. Ordinality
+    // distinguishes equal text at different offsets, including two parts of one passage.
+    internal virtual async Task<List<int>> MatchingParts(
+        string query,
+        string[] parts,
+        CancellationToken cancellationToken
+    )
+    {
+        var database = DbContext.Database;
+        var previous = database.GetCommandTimeout();
+        database.SetCommandTimeout(1);
+        try
+        {
+            return await database
+                .SqlQuery<int>(
+                    $"""
+                    SELECT (part.ordinal - 1)::int AS "Value"
+                    FROM unnest({parts}::text[]) WITH ORDINALITY AS part(content, ordinal)
+                    WHERE to_tsvector('english', part.content)
+                          @@ websearch_to_tsquery('english', {query})
+                    """
+                )
+                .ToListAsync(cancellationToken);
+        }
+        finally
+        {
+            database.SetCommandTimeout(previous);
+        }
+    }
+
     /// <summary>The chunks that hold a part of the fund, those of the newest filings first.</summary>
     public async Task<List<Guid>> GetChunkIds(
         string seriesId,

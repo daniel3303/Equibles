@@ -18,11 +18,12 @@ public static class HybridChunkSearcherFactory
     public static HybridChunkSearcher Bm25Only(
         EquiblesFinancialDbContext dbContext,
         PassageWordCounts wordCounts = null,
-        FundPassages fundPassages = null
+        FundPassages fundPassages = null,
+        ChunkRepository chunks = null
     )
     {
         return new HybridChunkSearcher(
-            new ChunkRepository(dbContext),
+            chunks ?? new ChunkRepository(dbContext),
             new EmbeddingRepository(dbContext),
             embeddingClient: null,
             Options.Create(new HybridSearchOptions { Enabled = false }),
