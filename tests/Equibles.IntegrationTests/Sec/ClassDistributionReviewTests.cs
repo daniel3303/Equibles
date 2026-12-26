@@ -1,0 +1,256 @@
+using System.Text;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.Core.Configuration;
+using Equibles.CorporateActions.Data.Models;
+using Equibles.CorporateActions.Repositories;
+using Equibles.Integrations.Sec.Contracts;
+using Equibles.Integrations.Sec.Models;
+using Equibles.IntegrationTests.Helpers;
+using Equibles.Media.BusinessLogic;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
+using Equibles.Sec.BusinessLogic;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.HostedService.Services;
+using Equibles.Sec.Repositories;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using NSubstitute;
+using File = Equibles.Media.Data.Models.File;
+
+namespace Equibles.IntegrationTests.Sec;
+
+[Collection(ParadeDbCollection.Name)]
+public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
+{
+    private static readonly DateOnly ExDate = new(2007, 2, 6);
+    private static readonly DateTime Applied = new(2026, 8, 1, 0, 0, 0, DateTimeKind.Utc);
+    private const decimal Value = 22.866093m;
+
+    // 10-Q, note 4. https://www.sec.gov/Archives/edgar/data/887733/000119312507024206/d10q.htm
+    private const string Evidence =
+        "The stock dividend was in the form of two shares of the Company's Class A common stock for each outstanding share of the Company's common stock and Class B common stock. Class A common stock certificates were distributed to stockholders on February 5, 2007.";
+    private readonly ISecEdgarClient _edgar = Substitute.For<ISecEdgarClient>();
+    private readonly IFileManager _files = Substitute.For<IFileManager>();
+
+    private ClassDistributionReview Review() =>
+        new(
+            new CashDividendRepository(DbContext),
+            new EquityIssuerRepository(DbContext),
+            new EquityListingRepository(DbContext),
+            new EquityDailyStockPriceRepository(DbContext),
+            new StockSplitRepository(DbContext),
+            new ClassDistributionFilings(
+                new DocumentRepository(DbContext),
+                _files,
+                _edgar,
+                new SecDocumentHtmlNormalizer(),
+                new SecDocumentHtmlToMarkdownConverter()
+            ),
+            Options.Create(new WorkerOptions()),
+            NullLogger<ClassDistributionReview>()
+        );
+
+    private async Task<CashDividend> Seed(bool priorTrade = false, decimal open = 11.60m)
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "CENT",
+            Cik: "887733",
+            SecondaryTickers: ["CENTA"]
+        );
+        var original = issuer.Presentation.Listing;
+        var issued = issuer.Securities.SelectMany(s => s.Listings).Single(l => l != original);
+        original.TradingCurrency = issued.TradingCurrency = "USD";
+        original.Security.SecurityType = issued.Security.SecurityType =
+            EquitySecurityKind.OrdinaryShare;
+        original.Security.RegistrationTitle = "Common Stock";
+        issued.Security.RegistrationTitle = "Class A Common Stock";
+        DbContext.Add(issuer);
+        void Trade(EquityListing line, DateOnly day, decimal opening, decimal close) =>
+            DbContext.Add(
+                new EquityDailyStockPrice
+                {
+                    EquityListingId = line.Id,
+                    SourceTicker = line.Ticker,
+                    Date = day,
+                    Open = opening,
+                    Close = close,
+                    Volume = 100,
+                }
+            );
+        Trade(original, ExDate.AddDays(-1), 34.4949m, 34.4949m);
+        Trade(original, ExDate, 11.50m, 11.5035m);
+        Trade(issued, ExDate, open, 12.04m);
+        if (priorTrade)
+            Trade(issued, ExDate.AddYears(-1), open, open);
+        var row = new CashDividend
+        {
+            EquityIssuerId = issuer.Id,
+            EquityListingId = original.Id,
+            Currency = "USD",
+            ExDate = ExDate,
+            AmountPerShare = Value,
+            PriceAdjustmentAppliedAmountPerShare = Value,
+            PriceAdjustmentAppliedTime = Applied,
+            Source = CashDividendSource.ChartFeed,
+        };
+        DbContext.Add(row);
+        await DbContext.SaveChangesAsync();
+        return row;
+    }
+
+    private void Archive(Func<Task> duringRead = null)
+    {
+        var filing = new FilingData
+        {
+            Cik = "0000887733",
+            Form = "10-Q",
+            FilingDate = ExDate.AddDays(3),
+            AccessionNumber = "0001193125-07-024206",
+            PrimaryDocument = "d10q.htm",
+        };
+        _edgar
+            .GetCompanyFilings("887733", null, ExDate, ExDate.AddDays(45))
+            .Returns(new List<FilingData> { filing });
+        _edgar
+            .GetDocumentFileBytesBehindOthers(
+                "887733",
+                filing.AccessionNumber,
+                filing.PrimaryDocument,
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(async _ =>
+            {
+                if (duringRead != null)
+                    await duringRead();
+                return Encoding.UTF8.GetBytes(
+                    "<p>" + Evidence.Replace("Class A", "Class&nbsp;A") + "</p>"
+                );
+            });
+    }
+
+    private Task<CashDividend> Saved() =>
+        DbContext.Set<CashDividend>().AsNoTracking().SingleAsync();
+
+    [Fact]
+    public async Task Run_ContemporaneousEdgarFiling_ClassifiesOnceAndPreservesAdjustment()
+    {
+        await Seed();
+        Archive();
+        await Review().Run(Guid.Empty, default);
+        await Review().Run(null, default);
+
+        var stored = await Saved();
+        stored.Kinds.Should().Be(CashDividendKinds.DistributionInShares);
+        stored.InKindPerShare.Should().Be(Value);
+        stored.IncomePerShare.Should().Be(0);
+        stored.ReturnOfCapitalPerShare.Should().Be(0);
+        stored.AmountPerShare.Should().Be(Value);
+        stored.PriceAdjustmentAppliedAmountPerShare.Should().Be(Value);
+        stored.PriceAdjustmentAppliedTime.Should().Be(Applied);
+        await _edgar.Received(1).GetCompanyFilings("887733", null, ExDate, ExDate.AddDays(45));
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData(" We also paid a cash dividend on February 5, 2007.", false)]
+    public async Task Run_StoredFiling_UsesLocalTextAndHonorsCashCounterevidence(
+        string addition,
+        bool confirmed
+    )
+    {
+        var row = await Seed();
+        var bytes = Encoding.UTF8.GetBytes(Evidence + addition);
+        DbContext.Add(
+            new Document
+            {
+                EquityIssuerId = row.EquityIssuerId,
+                ReportingDate = ExDate.AddDays(3),
+                DocumentType = DocumentType.TenQ,
+                AccessionNumber = "0001193125-07-024206",
+                SourceUrl =
+                    "https://www.sec.gov/Archives/edgar/data/0000887733/0001193125-07-024206.txt",
+                Content = new File { Size = bytes.Length },
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        _files.GetContent(Arg.Any<File>()).Returns(bytes);
+
+        await Review().Run(null, default);
+
+        var stored = await Saved();
+        stored.IncomePerShare.Should().Be(confirmed ? 0 : Value);
+        stored.InKindPerShare.Should().Be(confirmed ? Value : null);
+        _edgar.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true, 11.6, false)]
+    [InlineData(false, 8, false)]
+    [InlineData(false, 11.6, true)]
+    public async Task Run_ExistingClassMismatchOrKnownCash_SkipsEdgar(
+        bool priorTrade,
+        double open,
+        bool cash
+    )
+    {
+        var row = await Seed(priorTrade, (decimal)open);
+        if (cash)
+        {
+            row.InKindPerShare = 0m;
+            await DbContext.SaveChangesAsync();
+        }
+        await Review().Run(null, default);
+
+        (await Saved()).IncomePerShare.Should().Be(Value);
+        _edgar.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Run_NoContemporaneousReport_LeavesPaymentUnconfirmed()
+    {
+        await Seed();
+        _edgar
+            .GetCompanyFilings("887733", null, ExDate, ExDate.AddDays(45))
+            .Returns(
+                new List<FilingData>
+                {
+                    new()
+                    {
+                        Cik = "887733",
+                        Form = "10-K",
+                        FilingDate = new DateOnly(2020, 12, 1),
+                    },
+                }
+            );
+
+        await Review().Run(null, default);
+
+        var stored = await Saved();
+        stored.InKindPerShare.Should().BeNull();
+        stored.IncomePerShare.Should().Be(Value);
+        await _edgar
+            .DidNotReceiveWithAnyArgs()
+            .GetDocumentFileBytesBehindOthers(default, default, default, default);
+    }
+
+    [Fact]
+    public async Task Run_CashConfirmedWhileReading_DoesNotOverwrite()
+    {
+        await Seed();
+        Archive(async () =>
+        {
+            await using var other = Fixture.CreateDbContext();
+            await other
+                .Set<CashDividend>()
+                .ExecuteUpdateAsync(set => set.SetProperty(d => d.InKindPerShare, 0m));
+        });
+        await Review().Run(null, default);
+
+        var stored = await Saved();
+        stored.InKindPerShare.Should().Be(0m);
+        stored.IncomePerShare.Should().Be(Value);
+        stored.Kinds.Should().Be(CashDividendKinds.None);
+    }
+}

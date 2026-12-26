@@ -156,6 +156,48 @@ public class DividendToolsTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task GetDividendHistory_DistributionInShares_SeparatesValueFromCash()
+    {
+        var stock = await SeedStock("CENT", "Central Garden & Pet");
+        await SeedDividend(stock, new DateOnly(2007, 2, 6), 22.866093m);
+        var row = DbContext.Set<CashDividend>().Local.Single();
+        row.Kinds = CashDividendKinds.DistributionInShares;
+        row.InKindPerShare = row.AmountPerShare;
+        row.ReturnOfCapitalPerShare = 0m;
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetDividendHistory("CENT");
+
+        result.Should().Contain("2007-02-06 | $0.00 | $22.866093 | Distribution in shares");
+        result.Should().Contain("Cash Per Share | Value In Shares Per Share");
+    }
+
+    [Fact]
+    public async Task GetDividendHistory_MixedAndUnknownPayments_LeavesCapitalInCashAndFlagsUncertainty()
+    {
+        var stock = await SeedStock();
+        await SeedDividend(stock, new DateOnly(2025, 5, 12), 5m);
+        var mixed = DbContext.Set<CashDividend>().Local.Single();
+        mixed.Kinds =
+            CashDividendKinds.DistributionInShares
+            | CashDividendKinds.Dividend
+            | CashDividendKinds.Amortization;
+        mixed.InKindPerShare = 3m;
+        mixed.ReturnOfCapitalPerShare = 1m;
+        await SeedDividend(stock, new DateOnly(2025, 2, 10), 0.25m);
+
+        var result = await Sut().GetDividendHistory("AAPL");
+
+        result
+            .Should()
+            .Contain(
+                "2025-05-12 | $2.00 | $3.00 | Dividend, Amortization, Distribution in shares | $1.00"
+            );
+        result.Should().Contain("2025-02-10 | $0.25 | unconfirmed");
+        result.Should().Contain("payment form unconfirmed");
+    }
+
+    [Fact]
     public async Task GetDividendHistory_ReturnsNewestFirstWithoutProvenance()
     {
         EquityIssuer stock = await SeedStock();
@@ -166,9 +208,10 @@ public class DividendToolsTests : ParadeDbMcpTestBase
 
         result
             .Should()
-            .Contain("Cash dividends for Apple Inc. (AAPL) by ex-dividend date, newest first:");
+            .Contain("Dividend history for Apple Inc. (AAPL) by ex-dividend date, newest first:");
         result.IndexOf("2025-05-12").Should().BeLessThan(result.IndexOf("2025-02-10"));
         result.Should().Contain("2025-05-12 | $0.26");
+        result.Should().Contain("payment form unconfirmed");
         result.Should().NotContain("External");
         result.Should().NotContain("| Source");
     }
@@ -211,7 +254,9 @@ public class DividendToolsTests : ParadeDbMcpTestBase
         var primary = await Sut().GetDividendHistory("BRK-B");
 
         withoutOwnPayments.Should().Contain("No cash-dividend records are stored for BRK-A.");
-        ownPayments.Should().Contain("Cash dividends for BRK-A by ex-dividend date, newest first:");
+        ownPayments
+            .Should()
+            .Contain("Dividend history for BRK-A by ex-dividend date, newest first:");
         ownPayments.Should().Contain("2025-03-10 | $375");
         ownPayments.Should().NotContain("2025-02-10");
         primary.Should().Contain("2025-02-10 | $0.25");
@@ -388,7 +433,7 @@ public class DividendToolsTests : ParadeDbMcpTestBase
 
         var result = await Sut().GetDividendHistory("SCHD");
 
-        result.Should().Contain("Cash dividends for SCHD by ex-dividend date, newest first:");
+        result.Should().Contain("Dividend history for SCHD by ex-dividend date, newest first:");
         result.Should().Contain("2026-09-24 | $0.26");
         result.Should().NotContain("$0.22");
         result.Should().NotContain("Schwab Strategic Trust");

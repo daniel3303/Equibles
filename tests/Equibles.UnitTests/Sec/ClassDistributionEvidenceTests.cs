@@ -1,0 +1,62 @@
+using Equibles.Sec.BusinessLogic;
+
+namespace Equibles.UnitTests.Sec;
+
+public class ClassDistributionEvidenceTests
+{
+    private static readonly DateOnly ExDate = new(2007, 2, 6);
+
+    // 10-K, Item 7. https://www.sec.gov/Archives/edgar/data/887733/000119312507254894/d10k.htm
+    private const string Issued =
+        "On February 5, 2007, we issued a stock dividend on our common stock and Class B common stock to stockholders of record as of January 14, 2007. The stock dividend was in the form of two shares of our Class A common stock for each outstanding share of our common stock and Class B common stock.";
+
+    [Fact]
+    public void Confirms_DatedIssuance_MatchesOnlyTheReportedClassRatioAndDay()
+    {
+        ClassDistributionEvidence.Confirms(Issued, ExDate, 2, "A").Should().BeTrue();
+        ClassDistributionEvidence.Confirms(Issued, ExDate, 2, "C").Should().BeFalse();
+        ClassDistributionEvidence.Confirms(Issued, ExDate, 1, "A").Should().BeFalse();
+        ClassDistributionEvidence.Confirms(Issued, ExDate.AddDays(1), 2, "A").Should().BeFalse();
+    }
+
+    [Fact]
+    public void Confirms_AnotherClassAndDate_UsesTheFiledTerms()
+    {
+        var filing =
+            "The stock dividend was in the form of one share of Class C common stock for each share of common stock. Class C common stock was distributed to shareholders on July 2, 2019.";
+        ClassDistributionEvidence
+            .Confirms(filing, new DateOnly(2019, 7, 3), 1, "C")
+            .Should()
+            .BeTrue();
+    }
+
+    [Theory]
+    [InlineData("we issued", "we did not issue")]
+    [InlineData("we issued", "we proposed")]
+    [InlineData("we issued", "we declared")]
+    [InlineData("we issued", "we may issue")]
+    [InlineData("two shares", "two shares plus cash")]
+    [InlineData("two shares", "a choice of cash or two shares")]
+    [InlineData("Class A", "Class B")]
+    [InlineData("February 5, 2007", "February 5, 2006")]
+    public void Confirms_UnsupportedTerms_Abstains(string original, string replacement)
+    {
+        ClassDistributionEvidence
+            .Confirms(Issued.Replace(original, replacement), ExDate, 2, "")
+            .Should()
+            .BeFalse();
+    }
+
+    [Theory]
+    [InlineData("We have never paid cash dividends on either class of common stock.")]
+    [InlineData("Dividends were paid in shares.")]
+    [InlineData("On February 5, 2007, we distributed shares.")]
+    [InlineData(Issued + " We also paid a dividend of $0.30 per share.")]
+    [InlineData(Issued + " Each holder also received $0.30.")]
+    [InlineData(Issued + " We also paid cash per share to the holders.")]
+    [InlineData(Issued + " We later rescinded the stock dividend.")]
+    public void Confirms_MissingOrConflictingEvidence_Abstains(string text)
+    {
+        ClassDistributionEvidence.Confirms(text, ExDate, 2, "A").Should().BeFalse();
+    }
+}
