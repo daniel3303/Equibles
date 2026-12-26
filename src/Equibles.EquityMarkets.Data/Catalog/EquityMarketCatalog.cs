@@ -687,7 +687,13 @@ public static class EquityMarketCatalog
             "HUF",
             ".BD",
             "Europe/Budapest"
-        ),
+        ) with
+        {
+            AwaitsPrices = false,
+            SessionOpen = new(9, 0),
+            SessionClose = new(17, 0),
+            ClosingAuctionEnd = new(17, 15),
+        },
         // ISO 10383 venue identifiers and IANA market-city time zones.
         // Session times are set with each opening.
         // https://www.iso20022.org/market-identifier-codes
