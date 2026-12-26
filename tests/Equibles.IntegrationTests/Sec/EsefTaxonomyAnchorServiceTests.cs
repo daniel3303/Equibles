@@ -8,6 +8,7 @@ using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
@@ -185,6 +186,25 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
         (await DbContext.Set<EsefTaxonomyRead>().SingleAsync(row => row.DocumentId == document.Id))
             .Version.Should()
             .Be(EsefTaxonomyAnchorService.Version);
+    }
+
+    [Fact]
+    public async Task Import_PackageWithAProfitOrLossPresentation_StoresItsOrderAndLabels()
+    {
+        var (_, capex) = await Seed();
+        var profit = new FinancialConcept { Taxonomy = FactTaxonomy.IfrsFull, Tag = "ProfitLoss" };
+        DbContext.Add(profit);
+        await DbContext.SaveChangesAsync();
+
+        await Service(new FilingsHost(Package(PresentationLinkbase)))
+            .Import(CancellationToken.None);
+
+        DbContext.ChangeTracker.Clear();
+        var read = await DbContext.Set<EsefTaxonomyRead>().SingleAsync();
+        read.Version.Should().Be(EsefTaxonomyAnchorService.Version);
+        var presentation = EsefIncomePresentation.Read(read.IncomePresentation);
+        presentation.Rows.Select(row => row.ConceptId).Should().Equal(capex.Id, profit.Id);
+        presentation.Rows[0].Label.Should().NotBeNullOrWhiteSpace();
     }
 
     [Fact]
@@ -438,7 +458,7 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
         );
     }
 
-    private static byte[] Package()
+    private static byte[] Package(string presentationLinkbase = null)
     {
         var root = Path.Combine(
             AppContext.BaseDirectory,
@@ -470,6 +490,15 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
                 )
                 .Open();
             calculation.Write(Encoding.UTF8.GetBytes(CalculationLinkbase));
+            calculation.Dispose();
+            if (presentationLinkbase != null)
+            {
+                using var presentation = zip.CreateEntry(
+                        "Legrand-2025-12-31-1-FR/www.legrandgroup.com/Legrand-income_pre.xml"
+                    )
+                    .Open();
+                presentation.Write(Encoding.UTF8.GetBytes(presentationLinkbase));
+            }
         }
         return output.ToArray();
     }
@@ -486,6 +515,20 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
             <link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="investing" xlink:to="intangibles" weight="1"/>
             <link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="profit" xlink:to="reserves" weight="1"/>
           </link:calculationLink>
+        </link:linkbase>
+        """;
+
+    private const string PresentationLinkbase = """
+        <link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink">
+          <link:presentationLink xlink:type="extended" xlink:role="http://www.legrandgroup.com/role/Income">
+            <link:loc xlink:type="locator" xlink:label="root" xlink:href="https://xbrl.ifrs.org/taxonomy/2024-03-27/full_ifrs/full_ifrs-cor_2024-03-27.xsd#ifrs-full_IncomeStatementAbstract"/>
+            <link:loc xlink:type="locator" xlink:label="section" xlink:href="https://xbrl.ifrs.org/taxonomy/2024-03-27/full_ifrs/full_ifrs-cor_2024-03-27.xsd#ifrs-full_ProfitLossAbstract"/>
+            <link:loc xlink:type="locator" xlink:label="profit" xlink:href="https://xbrl.ifrs.org/taxonomy/2024-03-27/full_ifrs/full_ifrs-cor_2024-03-27.xsd#ifrs-full_ProfitLoss"/>
+            <link:loc xlink:type="locator" xlink:label="capex" xlink:href="Legrand-2025-12-31.xsd#Legrand_AcquisitionActifsImmobilises"/>
+            <link:presentationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:from="root" xlink:to="section" order="1"/>
+            <link:presentationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:from="section" xlink:to="capex" order="1"/>
+            <link:presentationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:from="section" xlink:to="profit" order="2"/>
+          </link:presentationLink>
         </link:linkbase>
         """;
 

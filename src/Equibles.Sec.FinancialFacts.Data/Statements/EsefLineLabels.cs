@@ -19,6 +19,10 @@ public static partial class EsefLineLabels
         "FinanceCosts",
     ];
 
+    /// <summary>True for a concept that holds more than the template line it fills says.</summary>
+    public static bool IsWiderThanItsLine((FactTaxonomy Taxonomy, string Tag) concept) =>
+        concept.Taxonomy == FactTaxonomy.IfrsFull && WiderThanTheirLine.Contains(concept.Tag);
+
     // Element names that do not read as their standard label.
     private static readonly Dictionary<string, string> StandardLabels = new(StringComparer.Ordinal)
     {
@@ -30,6 +34,12 @@ public static partial class EsefLineLabels
             "Profit (loss) attributable to non-controlling interests",
         ["ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod"] =
             "Share of profit (loss) of associates and joint ventures accounted for using the equity method",
+        [
+            "DepreciationAmortisationAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss"
+        ] =
+            "Depreciation, amortisation and impairment loss (reversal of impairment loss) recognised in profit or loss",
+        ["ExpenseByNature"] = "Expenses, by nature",
+        ["OtherExpenseByNature"] = "Other expenses, by nature",
         ["ImpairmentLossImpairmentGainAndReversalOfImpairmentLossDeterminedInAccordanceWithIFRS9"] =
             "Impairment loss (gain) and reversal of impairment loss under IFRS 9",
     };
@@ -51,16 +61,19 @@ public static partial class EsefLineLabels
             conceptIdByKey.TryGetValue((FactTaxonomy.IfrsFull, tag), out var id)
             && id == fact.FinancialConceptId
         );
-        return wider == null ? line.Label : line.FiledLabel ?? OfIfrsElement(wider);
+        return wider == null ? line.Label : line.FiledLabel ?? OfElement(wider);
     }
 
-    /// <summary>An IFRS element's standard label, or its name split into words.</summary>
-    public static string OfIfrsElement(string tag)
+    /// <summary>
+    /// A concept with no usable label by its element name: an IFRS element's standard label, otherwise the name split
+    /// into words. A filer's own concept is stored under its prefix, which is left out.
+    /// </summary>
+    public static string OfElement(string tag)
     {
         if (StandardLabels.TryGetValue(tag, out var label))
             return label;
-        var words = WordStart().Split(tag);
-        return string.Join(
+        var words = WordStart().Split(tag[(tag.IndexOf(':') + 1)..]);
+        var name = string.Join(
             ' ',
             words.Select(
                 (word, index) =>
@@ -69,7 +82,16 @@ public static partial class EsefLineLabels
                         : word.ToLowerInvariant()
             )
         );
+        return OppositeSign().Replace(name, "($0)");
     }
+
+    // An element name runs the two signs of a line together ("FinanceIncomeCost"); the taxonomy's labels set the
+    // second one, which a negative figure means, in brackets.
+    [GeneratedRegex(
+        @"\b(?:(?<=profit )loss|(?<=gains )losses|(?<=gain )loss|(?<=earnings )loss|(?<=income )(?:cost|expense)|(?<=expense )income|(?<=increase )decrease|(?<=decrease )increase|(?<=loss )reversal of impairment loss)\b",
+        RegexOptions.IgnoreCase
+    )]
+    private static partial Regex OppositeSign();
 
     [GeneratedRegex("(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")]
     private static partial Regex WordStart();

@@ -43,10 +43,20 @@ public class EsefLineLabelsTests
 
     [Theory]
     [InlineData("RevenueFromSaleOfGoods", "Revenue from sale of goods")]
+    [InlineData("edp:ProvisionsExpenses", "Provisions expenses")]
+    [InlineData("FinanceIncomeCost", "Finance income (cost)")]
+    [InlineData(
+        "GainsLossesOnFinancialAssetsMeasuredAtAmortisedCost",
+        "Gains (losses) on financial assets measured at amortised cost"
+    )]
+    [InlineData(
+        "DepreciationAmortisationAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss",
+        "Depreciation, amortisation and impairment loss (reversal of impairment loss) recognised in profit or loss"
+    )]
     [InlineData("ProfitLoss", "Profit (loss) for the year")]
     [InlineData("InsuranceServiceResultUnderIFRS17", "Insurance service result under IFRS17")]
-    public void OfIfrsElement_NoLabelInThePackage_ReadsAsWords(string tag, string expected) =>
-        EsefLineLabels.OfIfrsElement(tag).Should().Be(expected);
+    public void OfElement_NoLabelInThePackage_ReadsAsWords(string tag, string expected) =>
+        EsefLineLabels.OfElement(tag).Should().Be(expected);
 
     private static StatementLine Line(string filed) =>
         new("revenue", "Revenue", [new(FactTaxonomy.IfrsFull, "Revenue")]) { FiledLabel = filed };

@@ -254,7 +254,7 @@ public class EsefExtensionTaxonomyParserTests
     }
 
     [Theory]
-    [InlineData("0.5", "", true)]
+    [InlineData("1.5", "", true)]
     [InlineData("1", "", false)]
     [InlineData("invalid", "", false)]
     [InlineData("2", "prohibited", false)]
@@ -291,7 +291,7 @@ public class EsefExtensionTaxonomyParserTests
             taxonomy
                 .IncomeLines.Select(line => line.Name)
                 .Should()
-                .Equal("ProfitLossAbstract", "ProfitLoss", "PartA");
+                .Equal("ProfitLossAbstract", "PartA", "ProfitLoss");
 
             // A file that cannot be read may prohibit an arc, so it takes the order with it and nothing else.
             files["pkg/ex_other.xml"] = Encoding.UTF8.GetBytes("<link:linkbase");
@@ -301,6 +301,139 @@ public class EsefExtensionTaxonomyParserTests
         }
         else
             taxonomy.IncomeLines.Should().BeEmpty();
+    }
+
+    // Most reports hang their lines straight under the heading of the statement, with no profit or loss section, and
+    // may open with the profit or repeat it below its attribution. A statement of comprehensive income opens with it too.
+    [Theory]
+    [InlineData("IncomeStatementAbstract")]
+    [InlineData("StatementOfComprehensiveIncomeAbstract")]
+    [InlineData("IncomeStatementAbstract", "ProfitLoss")]
+    public void Parse_LinesStraightUnderTheHeading_StopAtTheProfitAndItsAttribution(
+        string heading,
+        params string[] opening
+    )
+    {
+        string[] concepts =
+        [
+            .. opening,
+            "Revenue",
+            "ex_PartA",
+            "ProfitLoss",
+            "ProfitLossAttributableToOwnersOfParent",
+            "ProfitLoss",
+            "OtherComprehensiveIncome",
+            "ComprehensiveIncome",
+            "BasicEarningsLossPerShare",
+        ];
+        var files = Calculation("");
+        files["pkg/ex_pre.xml"] = Encoding.UTF8.GetBytes(
+            $"""
+            <link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink">
+              {Role("urn:income", heading, concepts)}
+              {Role(
+                "urn:comprehensive",
+                "StatementOfComprehensiveIncomeAbstract",
+                "ProfitLoss",
+                "ex_PartB",
+                "ComprehensiveIncome"
+            )}
+            </link:linkbase>
+            """
+        );
+
+        EsefExtensionTaxonomyParser
+            .Parse(files)
+            .IncomeLines.Select(line => line.Name)
+            .Should()
+            .Equal(
+                "Revenue",
+                "PartA",
+                "ProfitLoss",
+                "ProfitLossAttributableToOwnersOfParent",
+                "BasicEarningsLossPerShare"
+            );
+    }
+
+    // Two income statements of one length that differ leave it unproven which one the group presents.
+    [Fact]
+    public void Parse_TwoDifferentIncomeStatementsOfOneLength_GivesNoLines()
+    {
+        var files = Calculation("");
+        files["pkg/ex_pre.xml"] = Encoding.UTF8.GetBytes(
+            $"""
+            <link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink">
+              {Role("urn:one", "IncomeStatementAbstract", "Revenue", "ex_PartA", "ProfitLoss")}
+              {Role("urn:two", "IncomeStatementAbstract", "Revenue", "ex_PartB", "ProfitLoss")}
+            </link:linkbase>
+            """
+        );
+
+        EsefExtensionTaxonomyParser.Parse(files).IncomeLines.Should().BeEmpty();
+    }
+
+    private static string Role(string role, string heading, params string[] concepts)
+    {
+        static string Address(string concept) =>
+            concept.StartsWith("ex_", StringComparison.Ordinal)
+                ? $"ex.xsd#{concept}"
+                : $"https://xbrl.ifrs.org/t.xsd#ifrs-full_{concept}";
+        var rows = concepts.Select(
+            (concept, index) =>
+                $"""
+                    <link:loc xlink:label="row{index}" xlink:href="{Address(concept)}"/>
+                    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:from="root" xlink:to="row{index}" order="{index
+                        + 1}"/>
+                    """
+        );
+        return $"""
+            <link:presentationLink xlink:role="{role}">
+              <link:loc xlink:label="root" xlink:href="{Address(heading)}"/>
+              {string.Concat(rows)}
+            </link:presentationLink>
+            """;
+    }
+
+    // The stored figure keeps the sign of the XBRL fact, so a loss of 89 under "Impairment reversal (loss)" would read
+    // as a gain.
+    [Theory]
+    [InlineData(true, "Impairment loss (reversal)")]
+    [InlineData(false, null)]
+    public void Parse_NegatedPreferredLabel_IsNeverTheLineLabel(bool hasStandard, string expected)
+    {
+        var standard = hasStandard
+            ? """
+                <link:label xlink:label="text" xlink:role="http://www.xbrl.org/2003/role/label" xml:lang="en">Impairment loss (reversal)</link:label>
+                """
+            : "";
+        var files = Calculation("");
+        files["pkg/ex_pre.xml"] = Encoding.UTF8.GetBytes(
+            $"""
+            <link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink">
+              <link:presentationLink xlink:role="urn:income">
+                <link:loc xlink:label="root" xlink:href="https://xbrl.ifrs.org/t.xsd#ifrs-full_IncomeStatementAbstract"/>
+                <link:loc xlink:label="section" xlink:href="https://xbrl.ifrs.org/t.xsd#ifrs-full_ProfitLossAbstract"/>
+                <link:loc xlink:label="earnings" xlink:href="https://xbrl.ifrs.org/t.xsd#ifrs-full_ProfitLoss"/>
+                <link:loc xlink:label="a" xlink:href="ex.xsd#ex_PartA"/>
+                <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:from="root" xlink:to="section"/>
+                <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:from="section" xlink:to="a" order="1" preferredLabel="http://www.xbrl.org/2009/role/negatedLabel"/>
+                <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:from="section" xlink:to="earnings" order="2"/>
+              </link:presentationLink>
+              <link:labelLink>
+                <link:loc xlink:label="a" xlink:href="ex.xsd#ex_PartA"/>
+                <link:label xlink:label="text" xlink:role="http://www.xbrl.org/2009/role/negatedLabel" xml:lang="en">Impairment reversal (loss)</link:label>
+                {standard}
+                <link:labelArc xlink:from="a" xlink:to="text"/>
+              </link:labelLink>
+            </link:linkbase>
+            """
+        );
+
+        EsefExtensionTaxonomyParser
+            .Parse(files)
+            .IncomeLines.Single(line => line.Name == "PartA")
+            .Label.Should()
+            .Be(expected);
     }
 
     // A filer total over two filer parts, in one calculation link.
