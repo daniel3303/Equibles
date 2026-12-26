@@ -53,9 +53,14 @@ public class RepeatedReportRepository : BaseRepository<RepeatedReport>
                     && (d.XbrlType == XbrlType.InlineIxbrl || d.XbrlType == XbrlType.JsonXbrl),
             });
 
-    /// <summary>Every company, form and stated period with more than one stored European report.</summary>
-    public IQueryable<ReportKey> GetReportsWithCopies() =>
-        DbContext
+    /// <summary>
+    /// Every company, form and stated period with more than one stored European report, or with one that is
+    /// still marked: when its standing copy changes period or form, nothing else would find that mark, and it
+    /// would keep hiding the only copy left.
+    /// </summary>
+    public IQueryable<ReportKey> GetReportsWithCopies()
+    {
+        var reports = DbContext
             .Set<Document>()
             .Where(d =>
                 (
@@ -63,7 +68,8 @@ public class RepeatedReportRepository : BaseRepository<RepeatedReport>
                     || d.DocumentType == DocumentType.EsefReport
                 )
                 && d.ReportingForDate != DateOnly.MinValue
-            )
+            );
+        var withCopies = reports
             .GroupBy(d => new
             {
                 d.EquityIssuerId,
@@ -71,11 +77,29 @@ public class RepeatedReportRepository : BaseRepository<RepeatedReport>
                 d.ReportingForDate,
             })
             .Where(copies => copies.Count() > 1)
-            .Select(copies => new ReportKey(
+            .Select(copies => new
+            {
                 copies.Key.EquityIssuerId,
                 copies.Key.DocumentType,
-                copies.Key.ReportingForDate
+                copies.Key.ReportingForDate,
+            });
+        var marks = GetAll();
+        var marked = reports
+            .Where(d => marks.Any(repeated => repeated.DocumentId == d.Id))
+            .Select(d => new
+            {
+                d.EquityIssuerId,
+                d.DocumentType,
+                d.ReportingForDate,
+            });
+        return withCopies
+            .Union(marked)
+            .Select(report => new ReportKey(
+                report.EquityIssuerId,
+                report.DocumentType,
+                report.ReportingForDate
             ));
+    }
 
     /// <summary>Sends texts to the normalization backfill, which writes them again from their originals.</summary>
     public Task<int> RequestRebuild(
