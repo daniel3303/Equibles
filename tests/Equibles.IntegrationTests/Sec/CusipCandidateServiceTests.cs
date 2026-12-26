@@ -74,6 +74,9 @@ public class CusipCandidateServiceTests(ParadeDbFixture fixture) : IAsyncLifetim
         continued.QuarterBefore.Should().Be(new DateOnly(2024, 9, 30));
         continued.QuarterAfter.Should().Be(new DateOnly(2024, 12, 31));
         continued.ComparedCusips.Should().Equal(Main);
+        continued.ChainCusips.Should().Equal(Main);
+        continued.ChainStartsOn.Should().Equal(new DateOnly(2024, 10, 2));
+        continued.RuleVersion.Should().Be(2);
         continued.OldClass.Should().Be("common (12b)");
         continued.IsNotCommon.Should().BeFalse();
         var stated = rows.Single(row => row.Cusip == Stated);
@@ -82,6 +85,28 @@ public class CusipCandidateServiceTests(ParadeDbFixture fixture) : IAsyncLifetim
         stated.OldClass.Should().Be("warrant (12b)");
         stated.IsNotCommon.Should().BeTrue();
         rows.Should().OnlyContain(row => row.ClosedOn == null);
+    }
+
+    [Fact]
+    public async Task Refresh_RowDescribedBeforeTheChainWasStored_GainsIt()
+    {
+        await Seed();
+        await Refresh();
+        await using (var context = fixture.CreateDbContext())
+            await context
+                .Set<CusipHandoverCandidate>()
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(row => row.ChainCusips, (List<string>)null)
+                        .SetProperty(row => row.ChainStartsOn, (List<DateOnly>)null)
+                        .SetProperty(row => row.RuleVersion, 1)
+                );
+
+        await Refresh();
+
+        var continued = (await Candidates()).Single(row => row.Cusip == Continued);
+        continued.ChainCusips.Should().Equal(Main);
+        continued.ChainStartsOn.Should().Equal(new DateOnly(2024, 10, 2));
+        continued.RuleVersion.Should().Be(2);
     }
 
     [Fact]

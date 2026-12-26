@@ -9,7 +9,7 @@ namespace Equibles.CommonStocks.BusinessLogic.CusipHandover;
 public sealed class UnrecordedCusipRule
 {
     /// <summary>Raise it with any change that can offer another number or describe one differently.</summary>
-    public const int Version = 1;
+    public const int Version = 2;
 
     private const int WindowDays = CusipHandoverRule.WindowDays;
 
@@ -174,9 +174,10 @@ public sealed class UnrecordedCusipRule
         var handover = next?.First ?? last.AddDays(1);
         var quarterBefore = QuarterEndBefore(handover);
         var quarterAfter = QuarterEndAfter(quarterBefore);
-        var chain = Chain(issuerId, next, known);
-        string AliveAt(DateOnly quarter) =>
-            chain.LastOrDefault(span => span.First <= quarter)?.Cusip;
+        var chain = Chain(issuerId, next, known)
+            .Select(span => new ChainedCusip(span.Cusip, span.First))
+            .ToList();
+        string AliveAt(DateOnly quarter) => ChainedCusip.AliveAt(chain, quarter);
 
         return new UnrecordedCusip
         {
@@ -192,6 +193,7 @@ public sealed class UnrecordedCusipRule
             NextCusipAtQuarterAfter = AliveAt(quarterAfter),
             QuarterBefore = quarterBefore,
             QuarterAfter = quarterAfter,
+            Chain = chain,
             ComparedCusips =
                 next != null
                     ?
@@ -290,10 +292,10 @@ public sealed class UnrecordedCusipRule
     private static bool IsNear(DateOnly one, DateOnly other) =>
         Math.Abs(one.DayNumber - other.DayNumber) <= WindowDays;
 
-    private static DateOnly QuarterEndBefore(DateOnly day) =>
+    internal static DateOnly QuarterEndBefore(DateOnly day) =>
         new DateOnly(day.Year, (day.Month - 1) / 3 * 3 + 1, 1).AddDays(-1);
 
-    private static DateOnly QuarterEndAfter(DateOnly quarterEnd) =>
+    internal static DateOnly QuarterEndAfter(DateOnly quarterEnd) =>
         quarterEnd.AddDays(1).AddMonths(3).AddDays(-1);
 
     private sealed class Offer

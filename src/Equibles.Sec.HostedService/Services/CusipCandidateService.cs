@@ -112,6 +112,11 @@ public class CusipCandidateService(
         row.QuarterAfter = number.QuarterAfter;
         if (!row.ComparedCusips.SequenceEqual(number.ComparedCusips))
             row.ComparedCusips = [.. number.ComparedCusips];
+        if (!number.Chain.SequenceEqual(ChainedCusip.Read(row.ChainCusips, row.ChainStartsOn)))
+        {
+            row.ChainCusips = [.. number.Chain.Select(next => next.Cusip)];
+            row.ChainStartsOn = [.. number.Chain.Select(next => next.StartsOn)];
+        }
         row.OldClass = reading.Describe();
         row.IsNotCommon = reading.IsRead && !reading.IsCommon;
         row.RuleVersion = UnrecordedCusipRule.Version;

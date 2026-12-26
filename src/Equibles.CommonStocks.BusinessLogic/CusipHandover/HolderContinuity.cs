@@ -23,8 +23,8 @@ public sealed record HolderContinuity
     private const int QuartersAtTheEnd = 2;
     private const int LateFrom = 3;
 
-    // A 13F report is due this long after its quarter-end.
-    private const int DaysToReport = 45;
+    /// <summary>A 13F report is due this long after its quarter-end.</summary>
+    public const int DaysToReport = 45;
 
     /// <summary>The old number at the last quarter-end before the change, the other at the first after it.</summary>
     public required HolderContinuityFigures Nominal { get; init; }

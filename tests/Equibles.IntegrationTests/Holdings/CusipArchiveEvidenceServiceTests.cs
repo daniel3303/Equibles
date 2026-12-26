@@ -297,6 +297,34 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
             .BeEquivalentTo([(FourthEnd, 6), (SeventhEnd, 6)]);
     }
 
+    // The next number is replaced after the window, so the candidate is not compared with the later one.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Read_NextNumberIsReplacedAfterTheWindow_ReadsTheOneInUseAtTheLateQuarterEnd(
+        bool readWhole
+    )
+    {
+        await SeedLateReports();
+        await using (var context = fixture.CreateDbContext())
+        {
+            var candidate = await context.Set<CusipHandoverCandidate>().SingleAsync();
+            candidate.ChainCusips = [Next, Later];
+            candidate.ChainStartsOn = [new(2022, 12, 2), new(2024, 7, 1)];
+            if (readWhole)
+                context.Add(Candidate(Later, new DateOnly(2024, 12, 31)));
+            await context.SaveChangesAsync();
+        }
+
+        await ReadAll();
+
+        (await Reads())
+            .Where(row => row.Cusip == Later)
+            .Select(row => row.ReportDate)
+            .Should()
+            .Equal((DateOnly?)(readWhole ? null : SeventhEnd));
+    }
+
     [Fact]
     public async Task Read_LateQuarterEndsAreRead_DownloadsNothingAndLeavesNoArchive()
     {
