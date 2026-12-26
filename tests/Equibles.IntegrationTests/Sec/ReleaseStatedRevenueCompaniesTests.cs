@@ -24,9 +24,9 @@ public class ReleaseStatedRevenueCompaniesTests : ReleaseStatedRevenueTestBase
         : base(fixture) { }
 
     /// <summary>
-    /// Peoples Bancorp's 2020: noninterest income was first tagged on a part of it, which makes the quarter
-    /// 35.660M, and a tag of 128 thousand is left where the sum is withheld. The release states 50.809M, so the
-    /// first is not added; the second is what the statement shows without the option, and it stays.
+    /// Peoples Bancorp's release states $50.809M for Q4 2020, contradicting the $35.660M sum
+    /// as first filed. The $128,000 quarter covers only part of revenue, so neither reading
+    /// shows a revenue line. Net interest income keeps its own derived quarter.
     /// </summary>
     [Fact]
     public async Task Peoples2020_TheReleaseContradictsTheQuarterFirstFiled_AnswersAsWithoutTheOption()
@@ -40,7 +40,10 @@ public class ReleaseStatedRevenueCompaniesTests : ReleaseStatedRevenueTestBase
         await SeedRelease(stock, YearEndReleases.PeoplesRevenue, new(2021, 1, 26));
         var statement = await Statement("PEBO", 2020, optedIn: false);
         var facts = await Facts(false).GetFinancialFact("PEBO", "revenue");
-        statement.Should().Contain("$128,000 | USD | Derived quarter |");
+        statement
+            .Should()
+            .NotContain("| Revenue |")
+            .And.Contain("| Net Interest Income | $34,308,000 | USD | Derived quarter |");
         facts.Should().Contain("| 2020 | Q3 |").And.NotContain("| 2020 | Q4 |");
 
         (await LookUp(stock)).Should().Be(1);
