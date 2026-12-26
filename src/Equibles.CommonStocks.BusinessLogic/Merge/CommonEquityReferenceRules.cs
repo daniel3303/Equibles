@@ -176,7 +176,8 @@ public static class CommonEquityReferenceRules
         new("GovernmentSubcontractParty"),
         // A collision here means two records disagree about the same filing or listing; an operator decides.
         new("EquityListingRetirementEvidence"),
-        new("IssuerSecurityRegistration"),
+        // The filing may move too, but its cover was read for the retired issuer.
+        new("IssuerSecurityRegistration") { MoveResets = ["FullTitleDocumentId"] },
         new("InstitutionalHolding"),
         new("StockQuarterlyActivity"),
         new("StockQuarterlyActivityCombined"),

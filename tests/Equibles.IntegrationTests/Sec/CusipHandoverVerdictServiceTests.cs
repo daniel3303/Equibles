@@ -135,6 +135,36 @@ public class CusipHandoverVerdictServiceTests : IAsyncLifetime
         (await Verdicts()).Should().BeEmpty();
     }
 
+    // A listing gets a verdict even when its class is unread. Aliases only get one on a conflict.
+    [Theory]
+    [InlineData(25, true, "common (12b)")]
+    [InlineData(25, false, null)]
+    [InlineData(24, true, null)]
+    public async Task Refresh_CommonTitle_NamesTheClassOnlyWhenReadInFull(
+        int version,
+        bool read,
+        string expectedClass
+    )
+    {
+        await Seed(archiveRead: true);
+        await using (var context = _fixture.CreateDbContext())
+        {
+            var row = await context
+                .Set<IssuerSecurityRegistration>()
+                .SingleAsync(row => row.TradingSymbol == "OLDW");
+            row.Title = "Common";
+            var filing = CoverFilingSeed.Create(_issuerId, row.AccessionNumber, version);
+            row.FullTitleDocumentId = read ? filing.Id : null;
+            context.Add(filing);
+            await context.SaveChangesAsync();
+        }
+
+        await Refresh();
+
+        var verdict = (await Verdicts()).Single(row => row.Cusip == WarrantCusip);
+        verdict.OldClass.Should().Be(expectedClass);
+    }
+
     [Fact]
     public async Task Refresh_FilingListUnavailable_StaysOpenAndIsReadNextTime()
     {

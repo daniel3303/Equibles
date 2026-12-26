@@ -13,6 +13,7 @@ using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.Repositories;
@@ -128,7 +129,10 @@ public class XbrlFactExtractionService
     // of the issuer states (PerShareScaleReplay).
     // Version 24: Polish EPS rows can prove cents. Only inline reports still holding an
     // exact hundredfold discrepancy on the affected lines and units need another read.
-    public const int CurrentVersion = 24;
+    // Version 25: a cover title split over continuation fragments, or tagged at its first word only, is read to
+    // its end, and a broken continuation chain withdraws its truncated title instead of keeping the first fragment.
+    // The replay is every filing a stored 12(b) row titled just "Common" was read from (BareCommonTitle).
+    public const int CurrentVersion = 25;
 
     /// <summary>Reports below this version still need the original replay, including JSON.</summary>
     internal const int FirstMinorUnitReplayVersion = 23;
@@ -326,12 +330,13 @@ public class XbrlFactExtractionService
     /// </summary>
     public async Task<int> Extract(Document document, CancellationToken cancellationToken)
     {
-        if (document.XbrlStatus != XbrlCaptureStatus.Captured || document.XbrlContent == null)
+        if (document.XbrlStatus != XbrlCaptureStatus.Captured)
             return 0;
-        // The natural key requires an accession; documents without one are
-        // legacy/paper rows the capture path never marks Captured anyway.
-        if (string.IsNullOrEmpty(document.AccessionNumber))
+        if (document.XbrlContent == null || string.IsNullOrEmpty(document.AccessionNumber))
+        {
+            await ClearSkippedTitleProof(document, cancellationToken);
             return 0;
+        }
         if (document.XbrlUncompressedSize > MaxParseableEnvelopeBytes)
         {
             _logger.LogWarning(
@@ -342,6 +347,7 @@ public class XbrlFactExtractionService
                 document.XbrlUncompressedSize,
                 MaxParseableEnvelopeBytes
             );
+            await ClearSkippedTitleProof(document, cancellationToken);
             return 0;
         }
 
@@ -365,6 +371,7 @@ public class XbrlFactExtractionService
                 content.LongLength,
                 MaxParseableEnvelopeBytes
             );
+            await ClearSkippedTitleProof(document, cancellationToken);
             return 0;
         }
 
@@ -420,6 +427,8 @@ public class XbrlFactExtractionService
         }
 
         var esef = document.DocumentType?.IsEsef() == true;
+        if (esef || document.XbrlType == XbrlType.StandaloneXbrl)
+            await ClearSkippedTitleProof(document, cancellationToken);
         if (esef)
         {
             var cutoff =
@@ -1297,8 +1306,17 @@ public class XbrlFactExtractionService
                 && !string.IsNullOrWhiteSpace(listing.Title)
             )
             .ToList();
+        // The filing names these symbols but its title for them breaks off.
+        var untitledSymbols = listings
+            .Where(listing => listing.IsTitleIncomplete)
+            .Select(listing => NormalizeTradingSymbol(listing.TradingSymbol))
+            .Where(symbol => symbol != null)
+            .ToList();
         if (titled.Count == 0)
+        {
+            await WithdrawTitlesNotReadInFull(document, untitledSymbols, cancellationToken);
             return;
+        }
 
         using var scope = _scopeFactory.CreateScope();
         var listedRepository =
@@ -1347,7 +1365,9 @@ public class XbrlFactExtractionService
             await evidenceRepository
                 .GetAll()
                 .Where(row =>
-                    row.SourceDocumentId == document.Id && !ownSymbols.Contains(row.Ticker)
+                    row.SourceDocumentId == document.Id
+                    && !ownSymbols.Contains(row.Ticker)
+                    && !untitledSymbols.Contains(row.Ticker)
                 )
                 .ToListAsync(cancellationToken)
         );
@@ -1395,16 +1415,24 @@ public class XbrlFactExtractionService
             .GetByIssuerId(issuer.Id)
             .ToDictionaryAsync(row => row.TradingSymbol, StringComparer.Ordinal, cancellationToken);
 
+        var primaryListing = UsEquityDirectory.MainLine(issuer);
+        var tickerSymbol = NormalizeTradingSymbol(primaryListing?.Ticker);
+        var readCommonForTicker = false;
         foreach (var (symbol, listing) in incoming)
         {
             if (existingBySymbol.TryGetValue(symbol, out var row))
             {
                 // A filing of the same day yields to the greater accession, so read order never picks the row.
+                // Re-read the filing's own row even when only the proof of its title has changed.
                 if (
-                    document.ReportingDate < row.FiledDate
-                    || (
-                        document.ReportingDate == row.FiledDate
-                        && string.CompareOrdinal(document.AccessionNumber, row.AccessionNumber) < 0
+                    row.AccessionNumber != document.AccessionNumber
+                    && (
+                        document.ReportingDate < row.FiledDate
+                        || (
+                            document.ReportingDate == row.FiledDate
+                            && string.CompareOrdinal(document.AccessionNumber, row.AccessionNumber)
+                                < 0
+                        )
                     )
                 )
                     continue;
@@ -1422,15 +1450,26 @@ public class XbrlFactExtractionService
             }
 
             row.Title = listing.Title.TruncateToFit(ListingTitleMaxLength);
+            row.FullTitleDocumentId = BareCommonTitle.Is(listing.Title) ? document.Id : null;
+            if (symbol == tickerSymbol)
+                readCommonForTicker = row.FullTitleDocumentId.HasValue;
             row.ExchangeName = listing.ExchangeName.TruncateToFit(ListingExchangeMaxLength);
             row.AccessionNumber = document.AccessionNumber;
             row.FiledDate = document.ReportingDate;
         }
 
-        // Apply a filed classification only to the explicitly selected native security.
-        var primaryListing = UsEquityDirectory.MainLine(issuer);
-        var tickerSymbol = NormalizeTradingSymbol(primaryListing?.Ticker);
-        if (tickerSymbol != null && existingBySymbol.TryGetValue(tickerSymbol, out var tickerRow))
+        // Only the owned row this read just established can count before the worker stamps the filing.
+        if (
+            tickerSymbol != null
+            && existingBySymbol.TryGetValue(tickerSymbol, out var tickerRow)
+            && (
+                readCommonForTicker
+                || !BareCommonTitle.Is(tickerRow.Title)
+                || await listedRepository
+                    .GetCommonTitlesReadInFull()
+                    .AnyAsync(row => row.Id == tickerRow.Id, cancellationToken)
+            )
+        )
         {
             primaryListing.Security.RegistrationType = ListedSecurityClassifier.Classify(
                 tickerRow.Title
@@ -1439,6 +1478,61 @@ public class XbrlFactExtractionService
         }
 
         await listedRepository.SaveChanges();
+    }
+
+    // A reopened document can receive a new version even when its replacement cover was never read.
+    // Keep the registration, but do not revive proof earned by the previous contents of this document.
+    private async Task ClearSkippedTitleProof(
+        Document document,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var registrations = new IssuerSecurityRegistrationRepository(
+            scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
+        );
+        var proven = registrations
+            .GetByIssuerId(document.EquityIssuerId)
+            .Where(row => row.FullTitleDocumentId == document.Id);
+        // Keep skips read-only in the usual case. Recheck the document on write in case a newer filing won.
+        if (await proven.AnyAsync(cancellationToken))
+            await proven.ExecuteUpdateAsync(
+                setters => setters.SetProperty(row => row.FullTitleDocumentId, (Guid?)null),
+                cancellationToken
+            );
+    }
+
+    // A cover without one whole title is no evidence against the rows stored from it, except those it may have
+    // been cut to: a symbol whose title breaks off here, and a "Common" this read no longer finds.
+    private async Task WithdrawTitlesNotReadInFull(
+        Document document,
+        List<string> untitledSymbols,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var registrations = new IssuerSecurityRegistrationRepository(
+            scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
+        );
+        var fromThisFiling = await registrations
+            .GetByIssuerId(document.EquityIssuerId)
+            .Where(row => row.AccessionNumber == document.AccessionNumber)
+            .ToListAsync(cancellationToken);
+        var withdrawn = fromThisFiling
+            .Where(row =>
+                untitledSymbols.Contains(row.TradingSymbol) || BareCommonTitle.Is(row.Title)
+            )
+            .ToList();
+        if (withdrawn.Count == 0)
+            return;
+        registrations.Delete(withdrawn);
+        await RearmOtherStatements(
+            scope,
+            document,
+            withdrawn.Select(row => row.TradingSymbol).ToList(),
+            cancellationToken
+        );
+        await registrations.SaveChanges();
     }
 
     /// <summary>

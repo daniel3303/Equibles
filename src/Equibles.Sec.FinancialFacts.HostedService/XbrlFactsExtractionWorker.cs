@@ -3,6 +3,7 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.Repositories;
@@ -433,6 +434,19 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                         || r.Title.ToLower() == "depositary share"
                         || (r.Title.Contains("(") && !r.Title.Contains(")"))
                     )
+                )
+            )
+            // The filing behind a stored 12(b) row titled just "Common" re-reads once: the word is a share only
+            // when nothing follows it, and an earlier version may have stored the start of a longer title.
+            || (
+                d.XbrlFactsVersion < BareCommonTitle.ReadInFullVersion
+                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && d.AccessionNumber != null
+                && registrations.Any(r =>
+                    r.AccessionNumber != null
+                    && r.AccessionNumber == d.AccessionNumber
+                    && r.EquityIssuerId == d.EquityIssuerId
+                    && r.Title.Trim().ToLower() == "common"
                 )
             )
             // A recent 10-Q/10-K with no consolidated cover count re-reads once, one an earlier version gave up on

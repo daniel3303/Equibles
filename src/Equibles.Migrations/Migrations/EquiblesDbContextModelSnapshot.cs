@@ -10421,6 +10421,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateOnly>("FiledDate")
                         .HasColumnType("date");
 
+                    b.Property<Guid?>("FullTitleDocumentId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Title")
                         .IsRequired()
                         .HasMaxLength(500)

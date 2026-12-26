@@ -443,6 +443,36 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         ).LoadCandidateIssuers(CancellationToken.None);
 
     [Fact]
+    public async Task Merge_MovedRegistration_LosesProofEvenWhenItsFilingMovesWithIt()
+    {
+        await using var services = Services();
+        var (retired, survivor, _) = await SeedDuplicate(services);
+        var filing = CoverFilingSeed.Create(retired, "0001577552-26-000001", 25);
+        DbContext.Add(filing);
+        DbContext.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = retired,
+                TradingSymbol = "BABA",
+                Title = "Common",
+                FiledDate = filing.ReportingDate,
+                AccessionNumber = filing.AccessionNumber,
+                FullTitleDocumentId = filing.Id,
+            }
+        );
+        var evidence = await Evidence();
+
+        var report = await Manager().Merge(Request(retired, survivor.Id, evidence.Id));
+
+        report.IsClean.Should().BeTrue();
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<Document>().SingleAsync()).EquityIssuerId.Should().Be(survivor.Id);
+        var row = await DbContext.Set<IssuerSecurityRegistration>().SingleAsync();
+        row.EquityIssuerId.Should().Be(survivor.Id);
+        row.FullTitleDocumentId.Should().BeNull();
+    }
+
+    [Fact]
     public async Task PreviewReportsTheMergeAndWritesNothing()
     {
         await using var services = Services();

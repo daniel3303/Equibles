@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 
@@ -12,7 +13,8 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 /// heuristic, which the data-accuracy rules forbid.
 ///
 /// <para>
-/// Three ordered rules, matching whole words except "preferred", which filers run
+/// A title that is only the word "Common" is common stock. Every other title follows
+/// three ordered rules, matching whole words except "preferred", which filers run
 /// into the word beside it:
 /// <list type="number">
 /// <item>Rider clauses are stripped first — parenthetical segments, trailing
@@ -191,6 +193,10 @@ public static class ListedSecurityClassifier
     {
         if (string.IsNullOrWhiteSpace(securityTitle))
             return ListedSecurityType.Unknown;
+
+        // Some companies file their common stock under this one word; any longer title stays with the rules below.
+        if (BareCommonTitle.Is(securityTitle))
+            return ListedSecurityType.CommonShares;
 
         var title = WithoutRiderTails(Parenthetical.Replace(securityTitle, " "));
         if (string.IsNullOrWhiteSpace(title))

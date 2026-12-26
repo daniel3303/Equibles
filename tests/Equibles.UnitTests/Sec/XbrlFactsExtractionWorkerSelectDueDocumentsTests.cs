@@ -1,6 +1,8 @@
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 
@@ -45,7 +47,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         // Read at that version, a report is due again only when another one states a hundredth of its figure.
         report.XbrlFactsVersion = XbrlFactExtractionService.PerShareScaleReplayVersion;
         Due(report, picked).Should().Be(picked);
-        report.XbrlFactsVersion = XbrlFactExtractionService.MinorUnitReplayVersion;
+        report.XbrlFactsVersion = 24;
         Due(report, picked).Should().BeFalse();
     }
 
@@ -453,7 +455,15 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         document.XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
     }
 
-    // The filing behind a stored 12(b) row naming a right re-reads once, whatever its form or age; one behind any
+    [Fact]
+    public void CurrentVersion_CanProveACompleteCommonTitle()
+    {
+        XbrlFactExtractionService
+            .CurrentVersion.Should()
+            .BeGreaterThanOrEqualTo(BareCommonTitle.ReadInFullVersion);
+    }
+
+    // The filing behind a stored 12(b) row naming a right, or titled just "Common", re-reads once, whatever its form or age; one behind any
     // other title, or stored for another issuer, stays put.
     [Theory]
     [InlineData(
@@ -475,7 +485,12 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         true,
         false
     )]
-    public void SelectDueDocuments_FilingBehindAStoredRightTitle_IsReplayed(
+    [InlineData(24, "Common", true, true)]
+    [InlineData(24, "COMMON", true, true)]
+    [InlineData(24, "Common Units", true, false)]
+    [InlineData(24, "Common", false, false)]
+    [InlineData(25, "Common", true, false)]
+    public void SelectDueDocuments_FilingBehindAStoredTitleToReadAgain_IsReplayed(
         int version,
         string title,
         bool ofTheSameIssuer,
@@ -484,6 +499,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     {
         var document = Filing(version, "EightK", "2019-03-01");
         document.AccessionNumber = "0001193125-19-000001";
+        document.XbrlStatus = XbrlCaptureStatus.Captured;
         var registration = new IssuerSecurityRegistration
         {
             EquityIssuerId = ofTheSameIssuer ? IssuerId : Guid.NewGuid(),

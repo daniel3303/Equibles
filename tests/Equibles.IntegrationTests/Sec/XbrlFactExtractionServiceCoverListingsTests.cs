@@ -4,10 +4,13 @@ using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.HostedService.Services;
 using Microsoft.EntityFrameworkCore;
 using NSubstitute;
 using Xunit;
@@ -124,6 +127,289 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         reloaded
             .Presentation.Listing.Security.RegistrationType.Should()
             .Be(ListedSecurityType.CommonShares);
+    }
+
+    [Theory]
+    [InlineData("missing", false)]
+    [InlineData("declared oversized", false)]
+    [InlineData("actual oversized", false)]
+    [InlineData("standalone", false)]
+    [InlineData("ESEF", false)]
+    [InlineData("missing", true)]
+    [InlineData("declared oversized", true)]
+    [InlineData("actual oversized", true)]
+    [InlineData("standalone", true)]
+    [InlineData("ESEF", true)]
+    public async Task Extract_WithoutReadingTheSecCover_NeverProvesAStoredFragment(
+        string reason,
+        bool reopened
+    )
+    {
+        var (_, document) = await SeedTruncatedTitle(
+            "<ix:continuation id=\"t1\"> Units</ix:continuation>"
+        );
+        var registrations = DbContext.Set<IssuerSecurityRegistration>();
+        var proven = BareCommonTitle.ReadInFull(registrations, DbContext.Set<Document>());
+        if (reopened)
+        {
+            var replacement = document.XbrlContent.FileContent.Bytes;
+            document.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
+                System.Text.Encoding.UTF8.GetBytes(CoverEnvelope(("C", "Common", "ACME", "NYSE")))
+            );
+            await ExtractAndStamp(document);
+            (await proven.AnyAsync()).Should().BeTrue();
+            document.XbrlFactsVersion = 0;
+            document.XbrlContent.FileContent.Bytes = replacement;
+        }
+        switch (reason)
+        {
+            case "missing":
+                document.XbrlContent = null;
+                break;
+            case "declared oversized":
+                document.XbrlUncompressedSize =
+                    XbrlFactExtractionService.MaxParseableEnvelopeBytes + 1;
+                break;
+            case "actual oversized":
+                document.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
+                    new byte[XbrlFactExtractionService.MaxParseableEnvelopeBytes + 1]
+                );
+                break;
+            case "standalone":
+                document.XbrlType = XbrlType.StandaloneXbrl;
+                break;
+            case "ESEF":
+                document.DocumentType = DocumentType.EsefAnnualReport;
+                break;
+        }
+        await DbContext.SaveChangesAsync();
+
+        await ExtractAndStamp(document);
+
+        var row = await registrations.AsNoTracking().SingleAsync();
+        row.Title.Should().Be("Common");
+        row.FullTitleDocumentId.Should().BeNull();
+        (await proven.AnyAsync()).Should().BeFalse();
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+    }
+
+    // An earlier version stored the first fragment of this title. The re-read corrects the row and the kind.
+    [Fact]
+    public async Task Extract_StoredFirstFragmentOfAContinuedTitle_IsReplacedByTheWholeTitle()
+    {
+        var (stock, document) = await SeedTruncatedTitle(
+            "<ix:continuation id=\"t1\"> Units</ix:continuation>"
+        );
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+
+        await ExtractAndStamp(document);
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+
+        var row = await DbContext.Set<IssuerSecurityRegistration>().AsNoTracking().SingleAsync();
+        row.Title.Should().Be("Common Units");
+        row.FullTitleDocumentId.Should().BeNull();
+        var security = (await ReloadStock(stock)).Presentation.Listing.Security;
+        security.RegistrationType.Should().Be(ListedSecurityType.Units);
+        security.RegistrationTitle.Should().Be("Common Units");
+    }
+
+    [Fact]
+    public async Task Extract_UnchangedCommonTitle_ProvesOnlyTheOwnedRowAndOnlyAfterTheStamp()
+    {
+        var (stock, document) = await SeedTruncatedTitle(
+            "<ix:continuation id=\"t1\"> </ix:continuation>"
+        );
+        var registrations = DbContext.Set<IssuerSecurityRegistration>();
+        var proven = BareCommonTitle.ReadInFull(registrations, DbContext.Set<Document>());
+        var original = await registrations.AsNoTracking().SingleAsync();
+
+        await BuildSut().Extract(document, CancellationToken.None);
+
+        var read = await registrations.AsNoTracking().SingleAsync();
+        read.Id.Should().Be(original.Id);
+        read.Title.Should().Be(original.Title);
+        read.FullTitleDocumentId.Should().Be(document.Id);
+        (await ReloadStock(stock))
+            .Presentation.Listing.Security.RegistrationType.Should()
+            .Be(ListedSecurityType.CommonShares);
+        (await proven.AnyAsync()).Should().BeFalse();
+        document.XbrlFactsVersion = 25;
+        await DbContext.SaveChangesAsync();
+        (await proven.SingleAsync()).Id.Should().Be(original.Id);
+
+        var newer = await SeedDocument(
+            stock,
+            CoverEnvelope(("C", "Common", "ACME", "NYSE")),
+            "0000000001-26-000003",
+            document.ReportingDate.AddDays(1)
+        );
+        await ExtractAndStamp(newer);
+        (await proven.AsNoTracking().SingleAsync()).FullTitleDocumentId.Should().Be(newer.Id);
+
+        newer.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
+            System.Text.Encoding.UTF8.GetBytes(CoverEnvelope(("C", "Common Units", "ACME", "NYSE")))
+        );
+        await ExtractAndStamp(newer);
+        var replacement = await registrations.AsNoTracking().SingleAsync();
+        replacement.Title.Should().Be("Common Units");
+        replacement.FullTitleDocumentId.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Extract_BrokenOrAbsentOnReread_WithdrawsPreviouslyProvenCommon(bool broken)
+    {
+        var (_, document) = await SeedTruncatedTitle("");
+        var brokenCover = document.XbrlContent.FileContent.Bytes;
+        document.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
+            System.Text.Encoding.UTF8.GetBytes(CoverEnvelope(("C", "Common", "ACME", "NYSE")))
+        );
+        await ExtractAndStamp(document);
+        (await DbContext.Set<IssuerSecurityRegistration>().AsNoTracking().SingleAsync())
+            .FullTitleDocumentId.Should()
+            .Be(document.Id);
+
+        document.XbrlContent.FileContent.Bytes = broken
+            ? brokenCover
+            : GzipCompressor.Compress(System.Text.Encoding.UTF8.GetBytes(CoverEnvelope()));
+        await ExtractAndStamp(document);
+
+        (await DbContext.Set<IssuerSecurityRegistration>().AnyAsync()).Should().BeFalse();
+    }
+
+    // The re-read cannot find the title's end: the stored first part is withdrawn, the filing's symbol stays as
+    // evidence, and the re-stamp never takes the part for a share. The filing's other stored row is complete
+    // and stays.
+    [Fact]
+    public async Task Extract_StoredFirstFragmentOfABrokenTitle_IsWithdrawnAndNeverRestamped()
+    {
+        var (stock, document) = await SeedTruncatedTitle("");
+        DbContext.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = stock.Id,
+                TradingSymbol = "ACMEN",
+                Title = "6.5% Notes due 2030",
+                AccessionNumber = document.AccessionNumber,
+                FiledDate = document.ReportingDate,
+            }
+        );
+        await DbContext.SaveChangesAsync(CancellationToken.None);
+
+        await ExtractAndStamp(document);
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+
+        (await DbContext.Set<IssuerSecurityRegistration>().Select(row => row.Title).ToListAsync())
+            .Should()
+            .Equal("6.5% Notes due 2030");
+        (await DbContext.Set<EquityIssuerTickerEvidence>().Select(row => row.Ticker).ToListAsync())
+            .Should()
+            .Equal("ACME");
+        (await ReloadStock(stock))
+            .Presentation.Listing.Security.RegistrationType.Should()
+            .Be(ListedSecurityType.Other);
+    }
+
+    [Fact]
+    public async Task Extract_StoredCommonTheFilingNoLongerStates_IsWithdrawn()
+    {
+        var (_, document) = await SeedTruncatedTitle("");
+        document.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
+            System.Text.Encoding.UTF8.GetBytes(CoverEnvelope())
+        );
+        await DbContext.SaveChangesAsync(CancellationToken.None);
+
+        await ExtractAndStamp(document);
+
+        (await DbContext.Set<IssuerSecurityRegistration>().AnyAsync()).Should().BeFalse();
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+    }
+
+    // Reading another of the issuer's filings must not settle a title that filing did not state.
+    [Fact]
+    public async Task Extract_AnotherFiling_LeavesACommonTitleAloneUntilItsOwnFilingIsReadInFull()
+    {
+        var (stock, document) = await SeedTruncatedTitle(
+            "<ix:continuation id=\"t1\"> </ix:continuation>"
+        );
+        var other = await SeedDocument(
+            stock,
+            CoverEnvelope(("N", "6.5% Notes due 2030", "ACMEN", "NYSE")),
+            accession: "0000000001-26-000003",
+            reportingDate: new DateOnly(2026, 7, 1)
+        );
+
+        await ExtractAndStamp(other);
+        (await ReloadStock(stock))
+            .Presentation.Listing.Security.RegistrationType.Should()
+            .Be(ListedSecurityType.Other);
+
+        document.XbrlFactsVersion = 25;
+        await DbContext.SaveChangesAsync(CancellationToken.None);
+        await ExtractAndStamp(other);
+        (await ReloadStock(stock))
+            .Presentation.Listing.Security.RegistrationType.Should()
+            .Be(ListedSecurityType.Other);
+
+        await ExtractAndStamp(document);
+        stock.Presentation.Listing.Security.RegistrationType = ListedSecurityType.Other;
+        await DbContext.SaveChangesAsync();
+        await ExtractAndStamp(other);
+        (await ReloadStock(stock))
+            .Presentation.Listing.Security.RegistrationType.Should()
+            .Be(ListedSecurityType.CommonShares);
+    }
+
+    // What the previous extraction version left behind for a title continued in a second fragment.
+    private async Task<(EquityIssuer Stock, Document Document)> SeedTruncatedTitle(
+        string continuation
+    )
+    {
+        EquityIssuer stock = SeedStock(ticker: "ACME");
+        stock.Presentation.Listing.Security.RegistrationType = ListedSecurityType.Other;
+        stock.Presentation.Listing.Security.RegistrationTitle = "Common";
+        var document = await SeedDocument(
+            stock,
+            CoverEnvelope(("C", "Common", "ACME", "NYSE"))
+                .Replace(
+                    "name=\"dei:Security12bTitle\"",
+                    "name=\"dei:Security12bTitle\" continuedAt=\"t1\""
+                )
+                .Replace("</body>", continuation + "</body>"),
+            accession: "0000000001-26-000002",
+            reportingDate: new DateOnly(2026, 6, 1)
+        );
+        document.XbrlFactsVersion = BareCommonTitle.ReadInFullVersion - 1;
+        DbContext.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = stock.Id,
+                TradingSymbol = "ACME",
+                Title = "Common",
+                AccessionNumber = document.AccessionNumber,
+                FiledDate = document.ReportingDate,
+            }
+        );
+        DbContext.Add(
+            new EquityIssuerTickerEvidence
+            {
+                EquityIssuerId = stock.Id,
+                Ticker = "ACME",
+                FiledDate = document.ReportingDate,
+                SourceDocumentId = document.Id,
+                AccessionNumber = document.AccessionNumber,
+            }
+        );
+        await DbContext.SaveChangesAsync(CancellationToken.None);
+        return (stock, document);
+    }
+
+    private async Task ExtractAndStamp(Document document)
+    {
+        await BuildSut().Extract(document, CancellationToken.None);
+        document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        await DbContext.SaveChangesAsync(CancellationToken.None);
     }
 
     // A member the cover names no registrant for is a subsidiary's or trust's security the filer registers.

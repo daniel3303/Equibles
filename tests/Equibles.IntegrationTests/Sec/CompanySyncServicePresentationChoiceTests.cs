@@ -166,6 +166,39 @@ public class CompanySyncServicePresentationChoiceTests : ParadeDbMcpTestBase
             Volume = 1_000,
         };
 
+    // The sibling filed as "Common" wins as the common share only once its filing was read in full.
+    [Theory]
+    [InlineData(25, true, "BEAT")]
+    [InlineData(25, false, "BEATX")]
+    [InlineData(24, true, "BEATX")]
+    public async Task FiledWarrantPresentation_CommonTitle_CountsOnlyWhenReadInFull(
+        int version,
+        bool read,
+        string presented
+    )
+    {
+        var existing = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0001779372",
+            Ticker: "BEATW",
+            Name: "Heartbeam, Inc.",
+            SecondaryTickers: ["BEATX", "BEAT"]
+        );
+        var common = Registration(existing.Id, "BEAT", "Common");
+        DbContext.Add(existing);
+        DbContext.AddRange(Registration(existing.Id, "BEATW", "Warrant"), common);
+        var filing = CoverFilingSeed.Create(existing.Id, common.AccessionNumber, version);
+        common.FullTitleDocumentId = read ? filing.Id : null;
+        DbContext.Add(filing);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        await BuildSut(["BEATW", "BEATX", "BEAT"]).SyncCompaniesFromSecApi();
+
+        await using var verify = Fixture.CreateDbContext();
+        var issuer = await verify.Set<EquityIssuer>().AsNoTracking().SingleAsync();
+        issuer.Presentation.Listing.Ticker.Should().Be(presented);
+    }
+
     private static IssuerSecurityRegistration Registration(
         Guid issuerId,
         string symbol,

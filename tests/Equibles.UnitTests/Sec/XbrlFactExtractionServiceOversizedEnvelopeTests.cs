@@ -1,7 +1,12 @@
+using Equibles.CommonStocks.Data;
+using Equibles.Data;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using File = Equibles.Media.Data.Models.File;
 
@@ -16,12 +21,34 @@ namespace Equibles.UnitTests.Sec;
 /// terminal instead of retrying the OOM — while envelopes at or under the
 /// ceiling (and legacy rows with no recorded size) still parse.
 /// </summary>
-public class XbrlFactExtractionServiceOversizedEnvelopeTests
+public sealed class XbrlFactExtractionServiceOversizedEnvelopeTests : IDisposable
 {
-    /// <summary>
-    /// Minimal valid gzipped envelope: parses cleanly to zero facts, so Extract
-    /// returns before it needs a service scope or the database.
-    /// </summary>
+    // Even an empty inline cover checks for stale titles from this accession.
+    private sealed class RegistrationModule : IModuleConfiguration
+    {
+        public void ConfigureEntities(ModelBuilder builder) =>
+            builder.Entity<IssuerSecurityRegistration>();
+    }
+
+    private readonly ServiceProvider _services;
+
+    public XbrlFactExtractionServiceOversizedEnvelopeTests()
+    {
+        var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        var modules = new IModuleConfiguration[]
+        {
+            new CommonStocksModuleConfiguration(),
+            new RegistrationModule(),
+        };
+        var services = new ServiceCollection();
+        services.AddScoped(_ => new EquiblesFinancialDbContext(options, modules));
+        _services = services.BuildServiceProvider();
+    }
+
+    public void Dispose() => _services.Dispose();
+
     private sealed class RecordingFileManager : IFileManager
     {
         private readonly byte[] _uncompressedContent;
@@ -55,13 +82,13 @@ public class XbrlFactExtractionServiceOversizedEnvelopeTests
         public void DeleteFile(File file) => throw new NotSupportedException();
     }
 
-    private static (XbrlFactExtractionService Service, RecordingFileManager Files) BuildService(
+    private (XbrlFactExtractionService Service, RecordingFileManager Files) BuildService(
         byte[] uncompressedContent = null
     )
     {
         var files = new RecordingFileManager(uncompressedContent);
         var service = new XbrlFactExtractionService(
-            scopeFactory: null,
+            _services.GetRequiredService<IServiceScopeFactory>(),
             new InlineXbrlParser(),
             new StandaloneXbrlParser(),
             files,
@@ -97,8 +124,9 @@ public class XbrlFactExtractionServiceOversizedEnvelopeTests
         var (service, files) = BuildService();
         var document = CapturedDocument(XbrlFactExtractionService.MaxParseableEnvelopeBytes);
 
-        await service.Extract(document, CancellationToken.None);
+        var persisted = await service.Extract(document, CancellationToken.None);
 
+        persisted.Should().Be(0);
         files.ContentLoaded.Should().BeTrue();
     }
 
@@ -108,8 +136,9 @@ public class XbrlFactExtractionServiceOversizedEnvelopeTests
         var (service, files) = BuildService();
         var document = CapturedDocument(uncompressedSize: null);
 
-        await service.Extract(document, CancellationToken.None);
+        var persisted = await service.Extract(document, CancellationToken.None);
 
+        persisted.Should().Be(0);
         files.ContentLoaded.Should().BeTrue();
     }
 

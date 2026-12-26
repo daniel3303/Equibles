@@ -35,6 +35,9 @@ public sealed record EquityReferenceRule(string Table)
     // derives the survivor's again.
     public bool DropRetired { get; init; }
 
+    // Proof tied to the previous owner cannot follow the row when its key changes.
+    public IReadOnlyList<string> MoveResets { get; init; } = [];
+
     // Rows guarded by insert-time identity triggers are lifted out and re-inserted after the securities move.
     public bool Reinsert { get; init; }
 

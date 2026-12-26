@@ -16,6 +16,7 @@ using Equibles.Prices.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.Repositories;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
@@ -1074,11 +1075,18 @@ public class CompanySyncService : ICompanySyncService
             .AsNoTracking()
             .Select(row => new
             {
+                row.Id,
                 row.Issuer.Cik,
                 row.TradingSymbol,
                 row.Title,
             })
             .ToListAsync();
+        var readInFull = (
+            await BareCommonTitle
+                .ReadInFull(dbContext.Set<IssuerSecurityRegistration>(), dbContext.Set<Document>())
+                .Select(row => row.Id)
+                .ToListAsync()
+        ).ToHashSet();
         var result = new Dictionary<string, IReadOnlyDictionary<string, ListedSecurityType>>(
             StringComparer.Ordinal
         );
@@ -1091,7 +1099,10 @@ public class CompanySyncService : ICompanySyncService
             {
                 var identity = TickerNormalizer.NormalizeIdentity(row.TradingSymbol);
                 if (identity != null)
-                    types[identity] = ListedSecurityClassifier.Classify(row.Title);
+                    types[identity] = StoredRegistrationTitle.Classify(
+                        row.Title,
+                        readInFull.Contains(row.Id)
+                    );
             }
             result[byCik.Key] = types;
         }

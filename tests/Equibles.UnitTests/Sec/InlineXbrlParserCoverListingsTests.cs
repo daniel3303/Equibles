@@ -351,7 +351,7 @@ public class InlineXbrlParserCoverListingsTests
     }
 
     [Fact]
-    public void ParseEnvelope_ContinuedAtChainOnTitle_FollowsChainAndFallsBackWhenBroken()
+    public void ParseEnvelope_ContinuedAtChainOnTitle_FollowsChainAndMarksBrokenIncomplete()
     {
         var html =
             DocOpen
@@ -391,7 +391,9 @@ public class InlineXbrlParserCoverListingsTests
             .Classify(listings[0].Title)
             .Should()
             .Be(ListedSecurityType.PreferredShares);
-        listings[1].Title.Should().Be("Common Stock");
+        listings[1].TradingSymbol.Should().Be("ACME");
+        listings[1].Title.Should().BeNull();
+        listings[1].IsTitleIncomplete.Should().BeTrue();
     }
 
     [Theory]
@@ -503,9 +505,11 @@ public class InlineXbrlParserCoverListingsTests
         var listings = new InlineXbrlParser().ParseEnvelope(html).CoverListings;
 
         listings.Should().HaveCount(3);
-        listings[0].Title.Should().Be("Depositary Shares,");
-        listings[1].Title.Should().Be("Common Stock");
-        listings[2].Title.Should().Be("Common Stock");
+        listings.Single(l => l.TradingSymbol == "ACME").Title.Should().Be("Common Stock");
+        listings.Single(l => l.TradingSymbol == "SUPX").Title.Should().Be("Common Stock");
+        var broken = listings.Single(l => l.TradingSymbol == "BRKN");
+        broken.Title.Should().BeNull();
+        broken.IsTitleIncomplete.Should().BeTrue();
     }
 
     [Fact]
