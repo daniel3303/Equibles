@@ -229,9 +229,12 @@ internal static class PrintedPerShareUnitReader
     }
 
     private static bool Hidden(IElement element) =>
+        IsNamed(element, "ix:exclude") || IsNotShown(element);
+
+    /// <summary>True for an element whose text the page does not print.</summary>
+    internal static bool IsNotShown(IElement element) =>
         IsUnprinted(element)
         || IsNamed(element, "ix:hidden")
-        || IsNamed(element, "ix:exclude")
         || element.HasAttribute("hidden")
         || string.Equals(
             element.GetAttribute("aria-hidden"),
@@ -294,7 +297,7 @@ internal static class PrintedPerShareUnitReader
         }
     }
 
-    private static bool IsFact(INode node) => IsNamed(node, FactName);
+    internal static bool IsFact(INode node) => IsNamed(node, FactName);
 
     private static bool IsUnprinted(INode node) =>
         IsNamed(node, "ix:header") || Unprinted.Any(name => IsNamed(node, name));

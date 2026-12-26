@@ -1,0 +1,351 @@
+using System.Globalization;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
+using Equibles.TestSupport;
+
+namespace Equibles.UnitTests.Sec;
+
+/// <summary>
+/// Whether a European report's pages print the scale its money tags carry. A wrong "contradicted" would one day hide a
+/// right report, so whatever is not nearly unanimous has to read as silent.
+/// </summary>
+public class PrintedMoneyScaleTests
+{
+    private const string Lei = "549300JUGBT2EH17X827";
+    private const int Rows = 7;
+
+    // A nine-month report in millions whose tags all say thousands: 4,529 read as 4.5 million.
+    [Fact]
+    public void Judge_MillionsTaggedAsThousands_IsContradicted()
+    {
+        var reading = Read(
+            "DKK",
+            report => report.Table("DKK million", 3).Table("Balance sheet|DKK|million|Note", 3)
+        );
+
+        reading.Verdict.Should().Be(PrintedMoneyScaleVerdict.Contradicted);
+        reading.Factor.Should().Be(3);
+        reading.Contradicting.Should().Be(reading.Figures);
+        reading.ContradictingStatements.Should().Be(2);
+        reading.Examples.Should().HaveCount(2);
+        reading.Examples[0].Text.Should().Be("4.529");
+        reading.Examples[0].Unit.Text.Should().Be("DKK million");
+        reading.Examples[0].Fact.Value.Should().Be(4_529_000m);
+    }
+
+    [Theory]
+    [InlineData("DKK million", 6, PrintedMoneyScaleVerdict.Agrees, 0)]
+    [InlineData("DKK million", null, PrintedMoneyScaleVerdict.Contradicted, 6)]
+    [InlineData("Amounts in DKK", 3, PrintedMoneyScaleVerdict.Contradicted, -3)]
+    [InlineData("Amounts in DKK", null, PrintedMoneyScaleVerdict.Agrees, 0)]
+    // A hundred is no factor a unit statement and a scale differ by.
+    [InlineData("DKK million", 4, PrintedMoneyScaleVerdict.Silent, 0)]
+    public void Judge_HeadingAgainstScale_NamesTheFactor(
+        string heading,
+        int? scale,
+        PrintedMoneyScaleVerdict expected,
+        int factor
+    )
+    {
+        var reading = Read("DKK", report => report.Table(heading, scale).Table(heading, scale));
+
+        reading.Verdict.Should().Be(expected);
+        reading.Factor.Should().Be(factor);
+    }
+
+    // Totals filed as the related parties' share: every tag still carries the scale the page prints.
+    [Fact]
+    public void Judge_FiguresUnderTheWrongMember_IsNotItsFault()
+    {
+        var html = Build(
+                "EUR",
+                report => report.Table("(In migliaia di Euro)", 3).Table("(In migliaia di Euro)", 3)
+            )
+            .Replace(
+                "</xbrli:identifier></xbrli:entity>",
+                "</xbrli:identifier><xbrli:segment><xbrldi:explicitMember "
+                    + "dimension=\"ifrs-full:CategoriesOfRelatedPartiesAxis\">ifrs-full:EntitiesWithJointControlMember"
+                    + "</xbrldi:explicitMember></xbrli:segment></xbrli:entity>"
+            )
+            .Replace("xmlns:iso4217", "xmlns:xbrldi=\"http://xbrl.org/2006/xbrldi\" xmlns:iso4217");
+
+        var reading = EsefInlineXbrlParser.ParseEnvelope(html).PrintedMoneyScale;
+
+        reading.Verdict.Should().Be(PrintedMoneyScaleVerdict.Agrees);
+        reading.Agreeing.Should().Be(reading.Figures);
+    }
+
+    // Per-share figures filed with the statement's scale belong to another check.
+    [Fact]
+    public void Judge_PerShareFiguresAtAWrongScale_AreNoneOfItsFigures()
+    {
+        var reading = Read(
+            "EUR",
+            report =>
+                report
+                    .Table("(In migliaia di Euro)", 3)
+                    .Text("Utile base per azione (Euro)")
+                    .PerShare(EsefPerShareReport.BasicEps, 2025, "1,98650", scale: 3)
+                    .Table("(In migliaia di Euro)", 3)
+        );
+
+        reading.Verdict.Should().Be(PrintedMoneyScaleVerdict.Agrees);
+        reading.Figures.Should().Be(4 * Rows);
+    }
+
+    [Theory]
+    // No unit anywhere.
+    [InlineData("Income statement", "Balance sheet", PrintedMoneyScaleSilence.FewBound)]
+    // Two units over one table.
+    [InlineData("DKK million|DKK’000", "DKK million|DKK’000", PrintedMoneyScaleSilence.FewBound)]
+    // "in DKK" and "thousands" with a word between them may be halves of one heading or units of two columns.
+    [InlineData(
+        "in DKK|Note|thousands",
+        "in DKK|Note|thousands",
+        PrintedMoneyScaleSilence.FewBound
+    )]
+    // The unit of another currency's columns.
+    [InlineData("EUR million", "EUR million", PrintedMoneyScaleSilence.FewBound)]
+    // One heading alone can be a misprint, whether it governs half the report or all of it.
+    [InlineData("DKK million", "DKK’000", PrintedMoneyScaleSilence.Mixed)]
+    [InlineData("DKK million", "", PrintedMoneyScaleSilence.OneStatement)]
+    public void Judge_UncertainUnit_IsSilent(
+        string first,
+        string second,
+        PrintedMoneyScaleSilence expected
+    )
+    {
+        var reading = Read("DKK", report => report.Table(first, 3).Table(second, 3));
+
+        reading.Verdict.Should().Be(PrintedMoneyScaleVerdict.Silent);
+        reading.Silence.Should().Be(expected);
+        reading.Factor.Should().Be(0);
+        reading.Examples.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Judge_OneMisprintedHeadingInALongReport_StillAgrees()
+    {
+        var reading = Read(
+            "DKK",
+            report =>
+            {
+                for (var table = 0; table < 24; table++)
+                    report.Table("DKK’000", 3);
+                return report.Table("DKK million", 3);
+            }
+        );
+
+        reading.Verdict.Should().Be(PrintedMoneyScaleVerdict.Agrees);
+        reading.Contradicting.Should().Be(2 * Rows);
+    }
+
+    [Fact]
+    public void Judge_FewFigures_IsSilent()
+    {
+        var reading = Read(
+            "DKK",
+            report =>
+                report
+                    .Text("DKK million")
+                    .Money(EsefPerShareReport.OwnersProfit, 2026, "3.469", 3)
+                    .Text("DKK million")
+                    .Money(EsefPerShareReport.OwnersProfit, 2025, "5.100", 3)
+        );
+
+        reading.Silence.Should().Be(PrintedMoneyScaleSilence.FewFigures);
+        reading.Contradicting.Should().Be(2);
+    }
+
+    // The parent's statements in whole units follow the group's in thousands; each is read under its own heading.
+    [Fact]
+    public void Judge_ParentInWholeUnitsBesideAGroupInThousands_ReadsEachTableByItsOwnUnit()
+    {
+        var reading = Read(
+            "EUR",
+            report =>
+                report
+                    .Table("Bilancio consolidato|(In migliaia di Euro)", 3)
+                    .Table("Bilancio d’esercizio|VALORI IN EURO|31-DIC-25", null)
+        );
+
+        reading.Verdict.Should().Be(PrintedMoneyScaleVerdict.Agrees);
+        reading.Agreeing.Should().Be(4 * Rows);
+    }
+
+    [Theory]
+    [InlineData("GBP", 3, "£’000|£’000")]
+    [InlineData("GBP", 6, "2025|£m|2024|£m")]
+    [InlineData("GBP", 0, "Note|£|£")]
+    [InlineData("USD", 3, "(in thousands of U.S. dollars, except per share data)")]
+    [InlineData("EUR", 6, "(Amounts|in|million|euros)|Notes|2025")]
+    [InlineData("EUR", 3, "EUR in thou|sands")]
+    [InlineData("DKK", 3, "in DKK|thousands")]
+    [InlineData("EUR", 3, "31.12.2025|TEUR|31.12.2024|TEUR")]
+    [InlineData("EUR", 3, "Angaben in Tausend Euro")]
+    [InlineData("EUR", 6, "2025 Mio. €|2024 Mio. €")]
+    [InlineData("EUR", 9, "in Mrd. EUR")]
+    [InlineData("EUR", 3, "(en milliers d’euros)")]
+    [InlineData("EUR", 6, "En mill|ions d'euros")]
+    [InlineData("EUR", 6, "(en M€)")]
+    [InlineData("EUR", 3, "SITUAZIONE P|A|TRIMONIALE|(In migliaia di Eur|o)|NOTE")]
+    [InlineData("EUR", 6, "(importi in milioni di euro)")]
+    [InlineData("EUR", 3, "VALORI IN EURO ‘000")]
+    [InlineData("EUR", 0, "CONTO ECONOMICO IN EURO|31|-DIC-25")]
+    [InlineData("EUR", 3, "(Miles de euros)")]
+    [InlineData("EUR", 6, "Expresado en millones| de euros")]
+    [InlineData("EUR", 9, "(en miles de millones de euros)")]
+    [InlineData("EUR", 3, "(milhares de euros)")]
+    [InlineData("EUR", 3, "(x € 1.000)")]
+    [InlineData("EUR", 3, "in dui|zenden euro’s")]
+    [InlineData("EUR", 6, "Bedragen in miljoenen euro")]
+    [InlineData("DKK", 6, "DKK mio|.")]
+    [InlineData("DKK", 6, "Resultatopgørelse|m|DKK|Note")]
+    [InlineData("DKK", 3, "t.kr.")]
+    [InlineData("DKK", 3, "Beløb i DKK 1.000")]
+    [InlineData("SEK", 6, "MSEK")]
+    [InlineData("SEK", 6, "Belopp i mil|joner kronor")]
+    [InlineData("SEK", 3, "Tkr|2025|2024")]
+    [InlineData("NOK", 6, "Beløp i mill. kroner")]
+    [InlineData("EUR", 3, "1 000 euroa")]
+    [InlineData("EUR", 6, "Milj. euroa")]
+    [InlineData("PLN", 3, "w tys. zł")]
+    [InlineData("PLN", 3, "(w tysi|ącach złotych)")]
+    [InlineData("PLN", 6, "w mln PLN")]
+    public void Judge_UnitStatement_IsReadInEachLanguage(string currency, int scale, string heading)
+    {
+        var right = Read(currency, report => report.Table(heading, scale).Table(heading, scale));
+        var wrong = Read(
+            currency,
+            report => report.Table(heading, scale + 3).Table(heading, scale + 3)
+        );
+
+        right.Verdict.Should().Be(PrintedMoneyScaleVerdict.Agrees);
+        wrong.Verdict.Should().Be(PrintedMoneyScaleVerdict.Contradicted);
+        wrong.Factor.Should().Be(-3);
+    }
+
+    // The table states thousands; what stands between its heading and a figure is no second unit.
+    [Theory]
+    [InlineData("Revenue amounted to EUR 8 million")]
+    [InlineData("oltre 4,3 milioni di euro")]
+    [InlineData("Net sales in Europa")]
+    [InlineData("Premio di risultato")]
+    [InlineData("Loans in EUR and USD")]
+    [InlineData("Profit for the year was €")]
+    [InlineData("Diluted earnings per share (EUR)")]
+    [InlineData("Risultato per azione in euro")]
+    [InlineData("Average shares (in thousands of shares)")]
+    public void Judge_WordsThatStateNoUnit_LeaveTheTablesOwn(string label)
+    {
+        var heading = $"(in thousands of euro)|{label}";
+
+        var reading = Read("EUR", report => report.Table(heading, 3).Table(heading, 3));
+
+        reading.Verdict.Should().Be(PrintedMoneyScaleVerdict.Agrees);
+        reading.Agreeing.Should().Be(reading.Figures);
+    }
+
+    // A management table in millions stands before statements that print no unit of their own.
+    [Fact]
+    public void Judge_UnitOfAnUntaggedTableAbove_GovernsNothing()
+    {
+        const string Untagged =
+            "(milioni di euro)|Proventi|1.234,5|1.198,2|Oneri|876,4|854,1|Risultato|358,1|344,1|Stato patrimoniale";
+
+        var reading = Read("EUR", report => report.Table(Untagged, 3).Table(Untagged, 3));
+
+        reading.Silence.Should().Be(PrintedMoneyScaleSilence.FewBound);
+        reading.Bound.Should().Be(0);
+    }
+
+    [Fact]
+    public void Judge_LongTextAfterATable_EndsItsUnit()
+    {
+        var prose = string.Join(' ', Enumerable.Repeat("The accounting policies follow.", 40));
+
+        var reading = Read("EUR", report => report.Table("EUR million", 6).Table(prose, 6));
+
+        reading.Bound.Should().Be(2 * Rows);
+        reading.Silence.Should().Be(PrintedMoneyScaleSilence.FewBound);
+    }
+
+    // "8 million" beside a table in thousands is right as tagged and says nothing about the table.
+    [Fact]
+    public void Judge_FigureWithItsOwnScaleWord_IsNotReadByTheTable()
+    {
+        var reading = Read(
+            "EUR",
+            report =>
+                report
+                    .Table("EUR’000", 3)
+                    .Text("Goodwill was")
+                    .Money(EsefPerShareReport.OwnersProfit, 2024, "8", 6)
+                    .Text("million euros.")
+                    .Table("EUR’000", 3)
+        );
+
+        reading.Verdict.Should().Be(PrintedMoneyScaleVerdict.Agrees);
+        reading.Agreeing.Should().Be(4 * Rows);
+        reading.Bound.Should().Be(4 * Rows);
+    }
+
+    [Fact]
+    public void Judge_HiddenText_StatesNoUnit()
+    {
+        var html = Build("EUR", report => report.Table("EUR million", 3).Table("EUR million", 3))
+            .Replace("<p>EUR million</p>", "<p style=\"display: none\">EUR million</p>");
+
+        EsefInlineXbrlParser
+            .ParseEnvelope(html)
+            .PrintedMoneyScale.Silence.Should()
+            .Be(PrintedMoneyScaleSilence.FewBound);
+    }
+
+    private static PrintedMoneyScaleReading Read(
+        string currency,
+        Func<EsefPerShareReport, EsefPerShareReport> pages
+    ) => EsefInlineXbrlParser.ParseEnvelope(Build(currency, pages)).PrintedMoneyScale;
+
+    private static string Build(
+        string currency,
+        Func<EsefPerShareReport, EsefPerShareReport> pages
+    ) => pages(new EsefPerShareReport()).Build(Lei, currency);
+}
+
+internal static class PrintedTables
+{
+    private static readonly string[] Lines =
+    [
+        "Revenue",
+        "GrossProfit",
+        "ProfitLossFromOperatingActivities",
+        "FinanceIncome",
+        "ProfitLossBeforeTax",
+        "IncomeTaxExpenseContinuingOperations",
+        "ProfitLoss",
+    ];
+
+    /// <summary>
+    /// A statement of two years. The heading's cells are separated by a bar; print layouts cut one text over several.
+    /// </summary>
+    public static EsefPerShareReport Table(
+        this EsefPerShareReport report,
+        string heading,
+        int? scale
+    )
+    {
+        foreach (var cell in heading.Split('|', StringSplitOptions.RemoveEmptyEntries))
+            report.Text(cell);
+        foreach (var (line, index) in Lines.Select((line, index) => (line, index)))
+        {
+            report.Text($"Line {(char)('A' + index)}");
+            report.Money(line, 2026, Printed(4529 - index), scale);
+            report.Money(line, 2025, Printed(3469 - index), scale);
+        }
+        return report;
+    }
+
+    private static string Printed(int amount) =>
+        amount.ToString("#,0", CultureInfo.InvariantCulture).Replace(',', '.');
+}

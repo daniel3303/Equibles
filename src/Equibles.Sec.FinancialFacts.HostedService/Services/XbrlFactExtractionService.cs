@@ -279,6 +279,7 @@ public class XbrlFactExtractionService
     private readonly BalanceSheetRefusalGate _refusalGate;
     private readonly PerShareScaleGate _perShareScaleGate;
     private readonly UnreadableFigureGate _unreadableFigureGate;
+    private readonly PrintedMoneyScaleRecorder _printedMoneyScaleRecorder;
 
     public XbrlFactExtractionService(
         IServiceScopeFactory scopeFactory,
@@ -291,9 +292,16 @@ public class XbrlFactExtractionService
         BalanceSheetRefusalGate refusalGate = null,
         PerShareScaleGate perShareScaleGate = null,
         UnreadableFigureGate unreadableFigureGate = null,
-        EquiblesFinancialDbContext trackingContext = null
+        EquiblesFinancialDbContext trackingContext = null,
+        PrintedMoneyScaleRecorder printedMoneyScaleRecorder = null
     )
     {
+        _printedMoneyScaleRecorder =
+            printedMoneyScaleRecorder
+            ?? new PrintedMoneyScaleRecorder(
+                scopeFactory,
+                NullLogger<PrintedMoneyScaleRecorder>.Instance
+            );
         _trackingContext = trackingContext;
         _scopeFactory = scopeFactory;
         _unreadableFigureGate =
@@ -374,6 +382,7 @@ public class XbrlFactExtractionService
         // taxonomy, so only inline envelopes can carry 12(b) listings.
         List<ParsedXbrlFact> parsed;
         List<UnreadableXbrlFigure> unreadable = [];
+        PrintedMoneyScaleReading printedMoneyScale = null;
         if (document.XbrlType == XbrlType.StandaloneXbrl)
         {
             parsed = _standaloneParser.Parse(envelope);
@@ -397,6 +406,7 @@ public class XbrlFactExtractionService
             {
                 var result = EsefInlineXbrlParser.ParseEnvelope(envelope);
                 (parsed, unreadable) = (result.Facts, result.UnreadableFigures);
+                printedMoneyScale = result.PrintedMoneyScale;
             }
             else
             {
@@ -550,6 +560,14 @@ public class XbrlFactExtractionService
                 facts.Add(fact);
             dimensionsByKey.TryAdd(candidate.DimensionsKey, candidate.Fact.Dimensions);
         }
+
+        if (printedMoneyScale != null)
+            await _printedMoneyScaleRecorder.Record(
+                document,
+                printedMoneyScale,
+                facts.Concat(consolidatedFills).ToList(),
+                cancellationToken
+            );
 
         // Sets land before the facts that name them: a fact is never stored without its pairs.
         await PersistDimensionSets(dimensionsByKey, cancellationToken);

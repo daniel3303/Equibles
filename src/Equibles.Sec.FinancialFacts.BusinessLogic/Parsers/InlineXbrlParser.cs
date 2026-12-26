@@ -113,7 +113,9 @@ public partial class InlineXbrlParser
     /// One pass over the envelope yielding both the numeric facts and the
     /// cover-page 12(b) listings — the document is DOM-parsed once for both.
     /// </summary>
-    public InlineXbrlParseResult ParseEnvelope(string html)
+    public InlineXbrlParseResult ParseEnvelope(string html) => ParseEnvelope(html, false);
+
+    internal InlineXbrlParseResult ParseEnvelope(string html, bool judgesPrintedMoneyScale)
     {
         if (string.IsNullOrWhiteSpace(html))
             return new InlineXbrlParseResult();
@@ -128,10 +130,14 @@ public partial class InlineXbrlParser
 
         var facts = new List<ParsedXbrlFact>();
         var unreadable = new List<UnreadableXbrlFigure>();
+        var factsByElement = new Dictionary<IElement, ParsedXbrlFact>();
         foreach (var element in FindByLocalName(document, NonFractionLocalName))
         {
             if (TryParseFact(element, contexts, units, namespaces, out var fact, out var refused))
+            {
                 facts.Add(fact);
+                factsByElement.Add(element, fact);
+            }
             else if (refused != null)
                 unreadable.Add(refused);
         }
@@ -145,6 +151,9 @@ public partial class InlineXbrlParser
             FiscalYearEnds = ExtractFiscalYearEnds(document, contexts, namespaces),
             RegistrantCovers = ExtractRegistrantCovers(document, contexts, namespaces),
             CoverNameChanges = ExtractCoverNameChanges(document, contexts, namespaces),
+            PrintedMoneyScale = judgesPrintedMoneyScale
+                ? PrintedMoneyScale.Judge(PrintedMoneyUnitReader.Read(document, factsByElement))
+                : null,
         };
     }
 

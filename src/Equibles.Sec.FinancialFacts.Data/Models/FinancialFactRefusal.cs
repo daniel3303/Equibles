@@ -14,6 +14,10 @@ namespace Equibles.Sec.FinancialFacts.Data.Models;
 /// stored from a text the reader refuses (<see cref="Statements.UnreadableFigureRule"/>). One row per reason. Holds the whole refused fact, so the refusal can be reproduced and, when later evidence lifts every
 /// reason, the fact restored, after the fact itself is gone.
 /// </summary>
+/// <remarks>
+/// The rows of <see cref="Statements.PrintedMoneyScaleRule"/> refuse nothing: each is a verdict on a whole report, held
+/// by one of its stored facts. Whoever lists or counts refusals leaves that rule out.
+/// </remarks>
 [Index(
     nameof(EquityIssuerId),
     nameof(FinancialConceptId),
@@ -76,7 +80,8 @@ public class FinancialFactRefusal
 
     /// <summary>
     /// The <see cref="Statements.BalanceSheetRule"/>, <see cref="Statements.PerShareScaleRule"/> or
-    /// <see cref="Statements.UnreadableFigureRule"/> that refused it, by name. Each rule's gate reads and lifts its own rows only.
+    /// <see cref="Statements.UnreadableFigureRule"/> that refused it, or the <see cref="Statements.PrintedMoneyScaleRule"/>
+    /// that only judged its report, by name. Each rule's gate reads and lifts its own rows only.
     /// </summary>
     [Required]
     [MaxLength(64)]

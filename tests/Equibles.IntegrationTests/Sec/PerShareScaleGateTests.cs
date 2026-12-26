@@ -886,7 +886,7 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
         (await Stored(polish, EsefPerShareReport.DilutedEps))
             .Should()
             .BeEquivalentTo([(2026, -0.041m), (2025, -0.0214m)]);
-        var rows = await DbContext.Set<FinancialFactRefusal>().AsNoTracking().ToListAsync();
+        var rows = await Refusals().ToListAsync();
         rows.Should().HaveCount(4);
         foreach (var row in rows)
         {
@@ -1210,7 +1210,7 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
         );
 
         (await Stored(json)).Should().BeEquivalentTo([(2021, 61.08m)]);
-        (await DbContext.Set<FinancialFactRefusal>().AsNoTracking().SingleAsync())
+        (await Refusals().SingleAsync())
             .Evidence.Should()
             .Contain(nameof(PerShareUnitProof.OtherFilingAndOwnProduct));
     }
@@ -1596,8 +1596,15 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
     private async Task<List<(int, decimal)>> Stored(Document document, string tag = Eps) =>
         (await Facts(document, tag)).Select(fact => (fact.PeriodEnd.Year, fact.Value)).ToList();
 
+    // Every report also leaves a verdict on its money tags there, which refuses nothing.
+    private IQueryable<FinancialFactRefusal> Refusals() =>
+        DbContext
+            .Set<FinancialFactRefusal>()
+            .AsNoTracking()
+            .Where(row => row.Rule != nameof(PrintedMoneyScaleRule.PrintedMoneyScale));
+
     private async Task<List<(int, decimal, string)>> Ledger() =>
-        (await DbContext.Set<FinancialFactRefusal>().AsNoTracking().ToListAsync())
+        (await Refusals().ToListAsync())
             .Select(row => (row.PeriodEnd.Year, row.Value, row.Rule))
             .ToList();
 }
