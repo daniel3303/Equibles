@@ -136,7 +136,7 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
             .BeFalse();
         (await DbContext.Set<EsefTaxonomyRead>().SingleAsync(row => row.DocumentId == document.Id))
             .Version.Should()
-            .Be(2);
+            .Be(EsefTaxonomyAnchorService.Version);
     }
 
     // The readers name the report types to skip the documents that cannot hold arcs, so an arc under a type they do not
@@ -184,7 +184,62 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
             .BeEquivalentTo(new[] { -1m, 1m });
         (await DbContext.Set<EsefTaxonomyRead>().SingleAsync(row => row.DocumentId == document.Id))
             .Version.Should()
-            .Be(2);
+            .Be(EsefTaxonomyAnchorService.Version);
+    }
+
+    [Fact]
+    public async Task Import_VersionTwoReplay_RetainsExistingCalculationsAndAdvancesOnce()
+    {
+        await Seed();
+        var handler = new FilingsHost(Package());
+        await Service(handler).Import(CancellationToken.None);
+        var ids = await DbContext
+            .Set<FinancialConceptCalculation>()
+            .Select(arc => arc.Id)
+            .ToListAsync();
+        (await DbContext.Set<EsefTaxonomyRead>().SingleAsync()).Version = 2;
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var initial = handler.Requests;
+
+        await Service(handler).Import(CancellationToken.None);
+        var replayed = handler.Requests;
+        replayed.Should().BeGreaterThan(initial);
+        await Service(handler).Import(CancellationToken.None);
+
+        handler.Requests.Should().Be(replayed);
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<FinancialConceptCalculation>().Select(arc => arc.Id).ToListAsync())
+            .Should()
+            .BeEquivalentTo(ids);
+        var read = await DbContext.Set<EsefTaxonomyRead>().SingleAsync();
+        read.Version.Should().Be(EsefTaxonomyAnchorService.Version);
+        read.IncomePresentation.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Import_FailedPresentationReplay_KeepsPriorEvidenceAndBacksOff()
+    {
+        await Seed();
+        await Service().Import(CancellationToken.None);
+        var read = await DbContext.Set<EsefTaxonomyRead>().SingleAsync();
+        read.Version = 2;
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var host = new FilingsHost(Package(), brokenIndex: true);
+
+        await Service(host).Import(CancellationToken.None);
+        var requests = host.Requests;
+        await Service(host).Import(CancellationToken.None);
+
+        host.Requests.Should().Be(requests);
+        DbContext.ChangeTracker.Clear();
+        read = await DbContext.Set<EsefTaxonomyRead>().SingleAsync();
+        read.Version.Should().Be(2);
+        read.Attempts.Should().Be(1);
+        read.NextAttemptAt.Should().BeAfter(DateTime.UtcNow);
+        (await DbContext.Set<FinancialConceptCalculation>().CountAsync()).Should().Be(2);
+        (await DbContext.Set<FinancialConceptAnchor>().CountAsync()).Should().BePositive();
     }
 
     // A read report is not read again at the same version, so a cycle makes no further requests.

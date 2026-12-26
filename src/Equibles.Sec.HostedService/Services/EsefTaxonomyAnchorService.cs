@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using Equibles.Core.AutoWiring;
 using Equibles.Integrations.XbrlFilings;
 using Equibles.Integrations.XbrlFilings.Models;
@@ -7,6 +8,7 @@ using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.Worker;
@@ -18,7 +20,8 @@ namespace Equibles.Sec.HostedService.Services;
 /// Reads the package taxonomy of each filings.xbrl.org ESEF report that holds consolidated facts in the filer's own
 /// concepts, and stores what it states about them: their standard labels, and the ESMA anchors that say which IFRS
 /// concept each one is a part of, or holds (<see cref="FinancialConceptAnchor"/>), and the summation arcs of the
-/// report's calculation linkbase (<see cref="FinancialConceptCalculation"/>). A cycle reads a bounded batch,
+/// report's calculation linkbase (<see cref="FinancialConceptCalculation"/>). Reads the ordered profit or loss
+/// presentation separately from the calculations. A cycle reads a bounded batch,
 /// newest reports first; a failed read backs off and retries a few times.
 /// </summary>
 [Service]
@@ -35,10 +38,11 @@ public class EsefTaxonomyAnchorService(
 ) : IImporter
 {
     /// <summary>
-    /// Bump to read every report's taxonomy again after a change to what is stored. Version 2 adds the calculation
-    /// arcs.
+    /// Bump to read every report's taxonomy again after a change to what is stored. Version 3 adds the profit or loss
+    /// presentation without replacing the anchors and calculations already read at version 2.
     /// </summary>
-    public const int Version = 2;
+    public const int Version = 3;
+    private const int ReplayBatchSize = 20;
 
     public const int BatchSize = 100;
     public const int MaxAttempts = 4;
@@ -50,15 +54,29 @@ public class EsefTaxonomyAnchorService(
     public async Task Import(CancellationToken cancellationToken)
     {
         var now = clock.GetUtcNow().UtcDateTime;
-        var due = await SelectDue(documents.GetAll(), facts.GetAll(), reads.GetAll(), now)
+        // Keep the package replay behind new reports, with a separate per-cycle ceiling.
+        var pending = SelectDue(documents.GetAll(), facts.GetAll(), reads.GetAll(), now);
+        var previous = reads
+            .GetAll()
+            .Where(read => read.Version > 0)
+            .Select(read => read.DocumentId);
+        var queue = pending.Select(document => new
+        {
+            document.Id,
+            document.SourceUrl,
+            document.Issuer.LegalEntityIdentifier,
+        });
+        var due = await queue
+            .Where(document => !previous.Contains(document.Id))
             .Take(BatchSize)
-            .Select(document => new
-            {
-                document.Id,
-                document.SourceUrl,
-                document.Issuer.LegalEntityIdentifier,
-            })
             .ToListAsync(cancellationToken);
+        if (due.Count < BatchSize)
+            due.AddRange(
+                await queue
+                    .Where(document => previous.Contains(document.Id))
+                    .Take(Math.Min(BatchSize - due.Count, ReplayBatchSize))
+                    .ToListAsync(cancellationToken)
+            );
         var filings = new Dictionary<string, List<XbrlFiling>>(StringComparer.Ordinal);
         foreach (var document in due)
         {
@@ -117,6 +135,8 @@ public class EsefTaxonomyAnchorService(
         var read = await reads
             .GetAll()
             .FirstOrDefaultAsync(row => row.DocumentId == documentId, cancellationToken);
+        if (read is { Version: >= Version })
+            return true;
         if (read == null)
         {
             read = new EsefTaxonomyRead { DocumentId = documentId };
@@ -130,9 +150,8 @@ public class EsefTaxonomyAnchorService(
                 ?? throw new InvalidDataException(
                     "The filing index lists no package for this report."
                 );
-            taxonomy = EsefExtensionTaxonomyParser.Parse(
-                await client.GetPackageTaxonomy(packageUrl, cancellationToken)
-            );
+            var files = await client.GetPackageTaxonomy(packageUrl, cancellationToken);
+            taxonomy = EsefExtensionTaxonomyParser.Parse(files, requireComplete: true);
         }
         // A host refusing requests says nothing about the report, so the try is not charged to it.
         catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
@@ -160,7 +179,7 @@ public class EsefTaxonomyAnchorService(
             await reads.SaveChanges();
             return true;
         }
-        await Store(documentId, taxonomy, cancellationToken);
+        await Store(read, taxonomy, cancellationToken);
         read.Version = Version;
         read.Attempts = 0;
         read.ReadAt = clock.GetUtcNow().UtcDateTime;
@@ -198,12 +217,13 @@ public class EsefTaxonomyAnchorService(
 
     // A filer concept is matched by its local name among the report's own concepts; a name two of them share, or two
     // namespaces of the package declare, is left unanchored rather than guessed.
-    private async Task Store(
-        Guid documentId,
+    internal async Task Store(
+        EsefTaxonomyRead read,
         EsefExtensionTaxonomy taxonomy,
         CancellationToken cancellationToken
     )
     {
+        var documentId = read.DocumentId;
         var reported = await facts
             .GetAll()
             .Where(fact =>
@@ -223,6 +243,42 @@ public class EsefTaxonomyAnchorService(
             )
             .Where(group => group.Count() == 1)
             .ToDictionary(group => group.Key, group => group.Single(), StringComparer.Ordinal);
+        if (taxonomy.IncomeLines.Count > 0)
+        {
+            var names = taxonomy
+                .IncomeLines.Where(line => line.Namespace == null)
+                .Select(line => line.Name)
+                .ToList();
+            var standard = await concepts
+                .GetAll()
+                .Where(concept =>
+                    concept.Taxonomy == FactTaxonomy.IfrsFull && names.Contains(concept.Tag)
+                )
+                .ToDictionaryAsync(
+                    concept => concept.Tag,
+                    concept => concept.Id,
+                    cancellationToken
+                );
+            var rows = new List<EsefIncomePresentation.Row>();
+            foreach (var line in taxonomy.IncomeLines)
+            {
+                var id =
+                    line.Namespace == null ? standard.GetValueOrDefault(line.Name)
+                    : byName.TryGetValue(line.Name, out var concept) ? concept.Id
+                    : Guid.Empty;
+                if (id != Guid.Empty && line.Label is not { Length: > LabelMaxLength })
+                    rows.Add(new(id, line.Label));
+            }
+            if (rows.Count > 0)
+                read.IncomePresentation = JsonSerializer.Serialize(
+                    new EsefIncomePresentation(EsefIncomePresentation.CurrentVersion, rows)
+                );
+        }
+        // A replay's only new evidence is the presentation. A partial package cannot undo
+        // previously stored anchors or calculations, even when it contains no presentation.
+        if (read.Version >= 2)
+            return;
+
         var arcEnds = taxonomy
             .Calculations.SelectMany(arc =>
                 new[]

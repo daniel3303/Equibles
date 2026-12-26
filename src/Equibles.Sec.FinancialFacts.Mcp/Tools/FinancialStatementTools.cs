@@ -1034,6 +1034,7 @@ public class FinancialStatementTools
         var costNegated = false;
         var netIncomeWithheld = false;
         var offStatementShown = false;
+        var esefLinesShown = false;
         DateOnly? earliestFiled = null;
         DateOnly? latestFiled = null;
         foreach (var (line, reportedConcept, fact) in selected)
@@ -1134,9 +1135,27 @@ public class FinancialStatementTools
                     : $"{basis}, {OffStatementFigures.Basis.ToLowerInvariant()}";
             }
             var documentId = sources.IdFor(fact);
+            // Annual overrides can retain the original concept id without the concept object.
+            // A combined top line must never read as sales alone, even before a package replay.
+            var label = line.Label;
+            if (fact.Form?.IsEsef() == true)
+            {
+                esefLinesShown |= FilerStatementLines.IsFilerLine(line);
+                if (
+                    line.Alias == BankTopLine.RevenueAlias
+                    && conceptIdByKey.TryGetValue(
+                        (FactTaxonomy.IfrsFull, "RevenueAndOperatingIncome"),
+                        out var combined
+                    )
+                    && combined == fact.FinancialConceptId
+                )
+                    label = "Revenue and other income";
+                if (reportedConcept is { Taxonomy: FactTaxonomy.IfrsFull, Tag: "FinanceCosts" })
+                    label = "Finance costs";
+            }
             lines.Add(
                 new FinancialStatementCaptureLine(
-                    line.Label,
+                    label,
                     // A filer line has no alias GetFinancialFact reads, so its card row has no drill.
                     FilerStatementLines.IsFilerLine(line)
                         ? null
@@ -1161,7 +1180,7 @@ public class FinancialStatementTools
                 )
             );
             result.AppendLine(
-                $"| {FactMarkdown.Cell(line.Label)} | "
+                $"| {FactMarkdown.Cell(label)} | "
                     + $"{FactMarkdown.Value(value, fact.Unit)}{(unresolved ? " (as filed)" : "")} | "
                     + $"{FactMarkdown.Cell(fact.Unit)} | "
                     + $"{basis} | "
@@ -1195,6 +1214,11 @@ public class FinancialStatementTools
                 "\n_Line items the filer did not report for this period are omitted._"
             );
 
+        if (esefLinesShown)
+            Note(
+                "Includes disclosed profit or loss lines in filing order, with signed XBRL amounts. The available lines may not form a complete statement.",
+                "Includes disclosed profit or loss lines. Coverage may be partial."
+            );
         if (splitAdjusted)
             Note(
                 FinancialFactSplitAdjustment.NoteOn(knownOn),

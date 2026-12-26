@@ -253,6 +253,44 @@ public class EsefExtensionTaxonomyParserTests
             );
     }
 
+    [Theory]
+    [InlineData("0.5", "", true)]
+    [InlineData("1", "", false)]
+    [InlineData("invalid", "", false)]
+    [InlineData("2", "prohibited", false)]
+    public void Parse_PresentationNeedsAnUnambiguousProfitOrLossSection(
+        string order,
+        string use,
+        bool accepted
+    )
+    {
+        var files = Calculation("");
+        files["pkg/ex_pre.xml"] = Encoding.UTF8.GetBytes(
+            $"""
+            <link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink">
+              <link:presentationLink xlink:role="urn:income">
+                <link:loc xlink:label="root" xlink:href="https://xbrl.ifrs.org/t.xsd#ifrs-full_IncomeStatementAbstract"/>
+                <link:loc xlink:label="section" xlink:href="https://xbrl.ifrs.org/t.xsd#ifrs-full_ProfitLossAbstract"/>
+                <link:loc xlink:label="earnings" xlink:href="https://xbrl.ifrs.org/t.xsd#ifrs-full_ProfitLoss"/>
+                <link:loc xlink:label="a" xlink:href="ex.xsd#ex_PartA"/>
+                <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:from="root" xlink:to="section"/>
+                <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:from="section" xlink:to="a" order="1"/>
+                <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:from="section" xlink:to="earnings" order="{order}" use="{use}"/>
+              </link:presentationLink>
+            </link:linkbase>
+            """
+        );
+
+        var taxonomy = EsefExtensionTaxonomyParser.Parse(files);
+        if (accepted)
+            taxonomy
+                .IncomeLines.Select(line => line.Name)
+                .Should()
+                .Equal("ProfitLossAbstract", "ProfitLoss", "PartA");
+        else
+            taxonomy.IncomeLines.Should().BeEmpty();
+    }
+
     // A filer total over two filer parts, in one calculation link.
     private static Dictionary<string, byte[]> Calculation(string arcs) =>
         new()
