@@ -14,21 +14,6 @@ public class DocumentProcessorWorkerTests
     [Fact]
     public void SleepInterval_IsFifteenSeconds()
     {
-        // DocumentProcessorWorker chunks every pending SEC document and generates every
-        // pending embedding, chunking again before each embedding batch. The
-        // 15-second `SleepInterval` is the gap between two such passes —
-        // each pass can chain many `DocumentManager.GenerateEmbeddingBatch` calls,
-        // and each batch fans out to the Ollama / hosted embedding endpoint. If a
-        // refactor tightened the interval (a plausible copy-paste of
-        // `TimeSpan.FromSeconds(1)` from a test helper) and there were no pending
-        // documents, the worker would still spin a no-op loop every second — under
-        // load with thousands of pending chunks, even a few seconds of interval
-        // savings would translate into burst traffic that exhausts a hosted
-        // provider's per-minute embedding quota (most providers cap requests at
-        // a few hundred per minute for inexpensive models). The failure mode is
-        // silent: HTTP 429s get logged inside the embedding client and the
-        // batch retries forever, leaving the worker stuck. Pin the literal value
-        // so any future change has to update this test deliberately.
         var sut = new TestableDocumentProcessorWorker(
             Substitute.For<ILogger<DocumentProcessorWorker>>(),
             Substitute.For<IServiceScopeFactory>(),
@@ -44,7 +29,7 @@ public class DocumentProcessorWorkerTests
     [Fact]
     public void ErrorSource_IsDocumentProcessor()
     {
-        // DocumentProcessorWorker is the post-fetch pipeline (chunking + embedding) that
+        // DocumentProcessorWorker is the embedding worker that
         // sits downstream of SecScraperWorker. When BaseScraperWorker's catch-all reports
         // a failure, it tags the error with this enum value as the routing key for the
         // issue-tracker queue. The Sec.HostedService assembly hosts BOTH this worker
@@ -112,15 +97,19 @@ public class DocumentProcessorWorkerTests
             Substitute.For<ErrorReporter>(scopeFactory, Substitute.For<ILogger<ErrorReporter>>())
         );
 
+        using var chunks = new TestChunkWorker(scopeFactory);
         var held = await gate.Acquire(CancellationToken.None);
         try
         {
-            // Two consecutive cycles while the shared gate stays full must keep chunking without
-            // blocking on EmbedBatch.
+            // The first chunk batch fails. Its retry and the next batch must run with the gate still full.
             await sut.InvokeDoWork(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
             await sut.InvokeDoWork(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
 
-            sut.ChunkCalls.Should().Be(2);
+            await chunks.StartAsync(CancellationToken.None);
+            await chunks.Drained.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await chunks.StopAsync(CancellationToken.None);
+            chunks.Calls.Should().Be(3);
+            chunks.Waits.First().Should().Be(TimeSpan.FromSeconds(15));
             sut.EmbedCalls.Should().Be(0);
             sut.ArchiveCalls.Should().Be(0);
         }
@@ -131,14 +120,41 @@ public class DocumentProcessorWorkerTests
 
         await sut.InvokeDoWork(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
 
-        sut.ChunkCalls.Should().Be(3);
         sut.EmbedCalls.Should().Be(1);
         sut.ArchiveCalls.Should().Be(1);
     }
 
+    private sealed class TestChunkWorker(IServiceScopeFactory scopes)
+        : DocumentChunkWorker(
+            Substitute.For<ILogger<DocumentChunkWorker>>(),
+            scopes,
+            new ErrorReporter(scopes, Substitute.For<ILogger<ErrorReporter>>())
+        )
+    {
+        public int Calls { get; private set; }
+        public TaskCompletionSource Drained { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override Task<bool> ChunkDocumentBatch(CancellationToken stoppingToken)
+        {
+            if (++Calls == 1)
+                throw new InvalidOperationException("store unavailable");
+            if (Calls == 3)
+                Drained.TrySetResult();
+            return Task.FromResult(Calls == 2);
+        }
+
+        public List<TimeSpan> Waits { get; } = [];
+
+        protected override Task WaitForNextCycle(TimeSpan interval, CancellationToken stoppingToken)
+        {
+            Waits.Add(interval);
+            return Calls == 1 ? Task.CompletedTask : Task.Delay(Timeout.Infinite, stoppingToken);
+        }
+    }
+
     private sealed class TestableDocumentProcessorWorker : DocumentProcessorWorker
     {
-        public int ChunkCalls { get; private set; }
         public int EmbedCalls { get; private set; }
         public int ArchiveCalls { get; private set; }
 
@@ -156,12 +172,6 @@ public class DocumentProcessorWorkerTests
         public string InvokeWorkerName() => WorkerName;
 
         public Task InvokeDoWork(CancellationToken stoppingToken) => DoWork(stoppingToken);
-
-        protected override Task<bool> ChunkDocumentBatch(CancellationToken stoppingToken)
-        {
-            ChunkCalls++;
-            return Task.FromResult(false);
-        }
 
         protected override Task<bool> ProcessArchiveBatch(CancellationToken stoppingToken)
         {

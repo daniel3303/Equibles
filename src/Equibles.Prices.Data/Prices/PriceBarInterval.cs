@@ -11,7 +11,8 @@ public enum PriceBarInterval
 }
 
 // One aggregated bar: labelled by its last traded session, and Partial when the requested window
-// cuts its period or the period is still trading, so an open week or month never reads as settled.
+// cuts its period, the period is still trading or its last weekday's row may still be on its way,
+// so an open week or month never reads as settled.
 public sealed record PriceBar(
     DateOnly Date,
     DateOnly PeriodStart,
@@ -48,25 +49,36 @@ public static class PriceBarAggregation
         }
     }
 
+    // How long a period whose last weekday has no row stays Partial after that day. Daily rows can
+    // land days after their session; past this, the day reads as a holiday or one without trades.
+    private const int LateRowGraceDays = 3;
+
     // Bars oldest first. The window is the requested [start, end] after any release hold, so a
     // bucket the window starts or ends inside is marked Partial. So is one whose last weekday is
     // today or later: a window reaching the period's end (a default end of today, or a future
-    // endDate) does not mean its sessions have traded.
+    // endDate) does not mean its sessions have traded. So is one whose last weekday may still be
+    // waiting for its row; a row from that day or later, in any bucket, settles it at once.
     public static List<PriceBar> Aggregate(
         IEnumerable<EquityDailyStockPrice> dailyBars,
         PriceBarInterval interval,
         DateOnly start,
         DateOnly end,
         DateOnly today
-    ) =>
-        dailyBars
-            .OrderBy(bar => bar.Date)
+    )
+    {
+        var ordered = dailyBars.OrderBy(bar => bar.Date).ToList();
+        if (ordered.Count == 0)
+            return [];
+
+        var newest = ordered[^1].Date;
+        return ordered
             .GroupBy(bar => PeriodStart(bar.Date, interval))
             .Select(bucket =>
             {
                 var bars = bucket.ToList();
                 var periodStart = bucket.Key;
                 var periodEnd = PeriodEnd(periodStart, interval);
+                var lastWeekday = LastWeekday(periodStart, periodEnd);
                 return new PriceBar(
                     bars[^1].Date,
                     periodStart,
@@ -77,11 +89,13 @@ public static class PriceBarAggregation
                     bars[^1].AdjustedClose,
                     bars.Sum(bar => bar.Volume),
                     start > FirstWeekday(periodStart, periodEnd)
-                        || end < LastWeekday(periodStart, periodEnd)
-                        || LastWeekday(periodStart, periodEnd) >= today
+                        || end < lastWeekday
+                        || lastWeekday >= today
+                        || (newest < lastWeekday && today <= lastWeekday.AddDays(LateRowGraceDays))
                 );
             })
             .ToList();
+    }
 
     public static DateOnly PeriodStart(DateOnly date, PriceBarInterval interval) =>
         interval switch

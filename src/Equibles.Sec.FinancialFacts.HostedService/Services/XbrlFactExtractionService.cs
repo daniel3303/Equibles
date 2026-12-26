@@ -270,6 +270,7 @@ public class XbrlFactExtractionService
     // IssuerCoverStatement.FileNumber.
     private const int FileNumberMaxLength = 32;
 
+    private readonly EquiblesFinancialDbContext _trackingContext;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly InlineXbrlParser _inlineParser;
     private readonly StandaloneXbrlParser _standaloneParser;
@@ -292,9 +293,11 @@ public class XbrlFactExtractionService
         IOptions<FinancialFactsPersistenceOptions> persistenceOptions = null,
         BalanceSheetRefusalGate refusalGate = null,
         PerShareScaleGate perShareScaleGate = null,
-        UnreadableFigureGate unreadableFigureGate = null
+        UnreadableFigureGate unreadableFigureGate = null,
+        EquiblesFinancialDbContext trackingContext = null
     )
     {
+        _trackingContext = trackingContext;
         _scopeFactory = scopeFactory;
         _unreadableFigureGate =
             unreadableFigureGate
@@ -450,10 +453,20 @@ public class XbrlFactExtractionService
             throw new InvalidOperationException("Unsupported captured XBRL representation.");
         }
 
-        LogUnreadableFigures(document, unreadable);
-        if (document.DocumentType?.IsEsef() == true)
-            await WithdrawUnreadable(document, unreadable, parsed, cancellationToken);
+        var esef = document.DocumentType?.IsEsef() == true;
+        if (esef)
+        {
+            var cutoff =
+                EsefReportYear.FigureCutoff(
+                    document.DocumentType,
+                    document.ReportingForDate,
+                    document.ReportingDate
+                ) ?? throw new InvalidDataException("European report has no usable date bound.");
+            parsed = EsefReportYear.EndingBy(parsed, cutoff);
+            unreadable.RemoveAll(figure => figure.Fact.PeriodEnd > cutoff);
+        }
 
+        LogUnreadableFigures(document, unreadable);
         if (registrant?.Role == FilingRegistrantRole.Unresolved)
         {
             // Another issuer stores this filing and its cover does not say whose the untagged facts are, so what is
@@ -470,7 +483,7 @@ public class XbrlFactExtractionService
             parsed = OwnFiguresOf(document, parsed, registrant);
 
         List<ParsedXbrlFact> supersededPerShare = [];
-        if (document.DocumentType?.IsEsef() == true)
+        if (esef)
             (parsed, supersededPerShare) = await CorrectPerShareCurrency(
                 document,
                 parsed,
@@ -511,15 +524,13 @@ public class XbrlFactExtractionService
             .. SelectPersistable(parsed, document, periodicFill, isCoRegistrant),
             .. coverCounts,
         ]);
-        if (persistable.Count == 0)
+        if (persistable.Count == 0 && (!esef || unreadable.Count == 0))
         {
             if (isCoRegistrant)
                 await using (await _refusalGate.Hold(document.EquityIssuerId, cancellationToken))
                     await _coRegistrants.RemoveOthers(document, [], cancellationToken);
             return 0;
         }
-
-        var conceptIds = await ResolveConcepts(persistable, cancellationToken);
 
         var stock = document.Issuer;
         var incomingAnnualPeriods = parsed
@@ -540,6 +551,16 @@ public class XbrlFactExtractionService
                     stock.FiscalYearEndDay
                 )
                 : await _calendarReader.Read(stock.Id, incomingAnnualPeriods, cancellationToken);
+        // A calendar read can open other filings. Finish it before taking the issuer and
+        // document locks, then keep both through withdrawals, dimensions and consolidated fills.
+        await using var reportLock = esef
+            ? await _refusalGate.HoldEsef(document, _trackingContext, cancellationToken)
+            : null;
+        if (esef)
+            await WithdrawUnreadable(document, unreadable, parsed, cancellationToken);
+        if (persistable.Count == 0)
+            return 0;
+        var conceptIds = await ResolveConcepts(persistable, cancellationToken);
         var facts = new List<FinancialFact>();
         var consolidatedFills = new List<FinancialFact>();
         var filedByFill = new Dictionary<FinancialFact, ParsedXbrlFact>();
@@ -593,7 +614,7 @@ public class XbrlFactExtractionService
         // A fill is judged with the issuer's whole balance sheet before it is stored, and the issuer held until the
         // fills are written, so neither this lane nor the Company Facts import judges the other's half-written facts.
         await using var hold =
-            consolidatedFills.Count > 0 || isCoRegistrant
+            !esef && (consolidatedFills.Count > 0 || isCoRegistrant)
                 ? await _refusalGate.Hold(stock.Id, cancellationToken)
                 : null;
         // The other companies' rows go first: one can hold the very key of a figure of its own.
@@ -745,7 +766,6 @@ public class XbrlFactExtractionService
         var figures = UnreadableFigureGate.Withdrawable(unreadable, parsed);
         if (figures.Count == 0)
             return;
-        await using var hold = await _refusalGate.Hold(document.EquityIssuerId, cancellationToken);
         await _unreadableFigureGate.Withdraw(document, figures, cancellationToken);
     }
 

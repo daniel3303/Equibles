@@ -77,14 +77,32 @@ public static class EsefReportEnvelope
         }
     }
 
-    public static byte[] Build(byte[] source, string lei, DateOnly periodEnd)
+    public static byte[] Build(byte[] source, string lei, DateOnly periodEnd) =>
+        Prove(
+            source,
+            html => EsefAnnualPeriod.IsProvenInline(html, lei, periodEnd) ? periodEnd : null
+        ).Envelope;
+
+    /// <summary>The figures copy of an annual report and the year it proves, which the catalogue may misdate.</summary>
+    public static (byte[] Envelope, DateOnly PeriodEnd) Build(
+        byte[] source,
+        string lei,
+        DateOnly cataloguedEnd,
+        DateOnly filingDay
+    ) => Prove(source, html => EsefAnnualPeriod.ProveInline(html, lei, cataloguedEnd, filingDay));
+
+    private static (byte[] Envelope, DateOnly PeriodEnd) Prove(
+        byte[] source,
+        Func<string, DateOnly?> prove
+    )
     {
         var envelope = FiguresCopy(source, requireEsef: false);
-        if (!EsefAnnualPeriod.IsProvenInline(Encoding.UTF8.GetString(envelope), lei, periodEnd))
-            throw new InvalidDataException(
+        var periodEnd =
+            prove(Encoding.UTF8.GetString(envelope))
+            ?? throw new InvalidDataException(
                 "Issuer report does not prove the registered issuer and annual period."
             );
-        return envelope;
+        return (envelope, periodEnd);
     }
 
     public sealed record DiscoveredReport(
@@ -138,9 +156,11 @@ public static class EsefReportEnvelope
             );
         var periodEnd = annual.Max(fact => fact.PeriodEnd);
         if (periodEnd > publicationDate || supported.Any(fact => fact.PeriodEnd > periodEnd))
-            throw new InvalidDataException(
-                "Report has a future or later unsupported annual period."
-            );
+            periodEnd =
+                EsefReportYear.Find(consolidated, identifiers[0], publicationDate)?.End
+                ?? throw new InvalidDataException(
+                    "Report has a future or later unsupported annual period."
+                );
         if (
             !EsefAnnualPeriod.IsProvenInline(
                 Encoding.UTF8.GetString(envelope),
