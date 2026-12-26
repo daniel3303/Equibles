@@ -662,7 +662,15 @@ public static class EquityMarketCatalog
             ".TL",
             "Europe/Tallinn"
         ),
-        RegisterMarket("riga", "Nasdaq Riga", "LV", ["XRIS", "FNLV"], "EUR", ".RG", "Europe/Riga") with
+        RegisterMarket(
+            "riga",
+            "Nasdaq Riga",
+            "LV",
+            ["XRIS", "FNLV"],
+            "EUR",
+            ".RG",
+            "Europe/Riga"
+        ) with
         {
             AwaitsPrices = false,
             SessionOpen = new(10, 0),
