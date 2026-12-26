@@ -60,6 +60,7 @@ public class StockCusipChangedConsumerTests : IAsyncLifetime
         {
             var sut = new StockCusipChangedConsumer(
                 new HoldingsCusipRescanRepository(ctx),
+                new HoldingsReplayBatchRepository(ctx),
                 new EquityIssuerRepository(ctx),
                 _signal,
                 Substitute.For<ILogger<StockCusipChangedConsumer>>()
@@ -99,6 +100,7 @@ public class StockCusipChangedConsumerTests : IAsyncLifetime
         {
             var sut = new StockCusipChangedConsumer(
                 new HoldingsCusipRescanRepository(ctx),
+                new HoldingsReplayBatchRepository(ctx),
                 new EquityIssuerRepository(ctx),
                 _signal,
                 Substitute.For<ILogger<StockCusipChangedConsumer>>()
@@ -133,6 +135,7 @@ public class StockCusipChangedConsumerTests : IAsyncLifetime
         {
             var sut = new StockCusipChangedConsumer(
                 new HoldingsCusipRescanRepository(ctx),
+                new HoldingsReplayBatchRepository(ctx),
                 new EquityIssuerRepository(ctx),
                 _signal,
                 Substitute.For<ILogger<StockCusipChangedConsumer>>()

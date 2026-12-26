@@ -25,6 +25,9 @@ public static class ServiceCollectionExtensions
         services.TryAddEnumerable(
             ServiceDescriptor.Scoped<ICusipConversionGate, HoldingsCusipConversionGate>()
         );
+        services.TryAddEnumerable(
+            ServiceDescriptor.Scoped<ICusipConversionBatches, HoldingsReplayBatchService>()
+        );
 
         services.AddHostedService<HoldingsScraperWorker>();
         services.AddHostedService<CusipArchiveEvidenceWorker>();

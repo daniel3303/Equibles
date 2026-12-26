@@ -22,9 +22,22 @@ public class HoldingsCusipConversionGate(
     /// </summary>
     public const int MaximumDueFilings = 200;
 
-    public async Task<string> WaitingFor(CancellationToken cancellationToken)
+    public Task<string> WaitingFor(CancellationToken cancellationToken) =>
+        WaitingFor(requests.GetAll(), cancellationToken);
+
+    /// <summary>
+    /// The requests an open batch holds are scanned only after it closes, so its own next pass would
+    /// wait for them for ever. A batch that is no longer open holds none and waits like any other.
+    /// </summary>
+    public Task<string> WaitingFor(Guid ownBatchId, CancellationToken cancellationToken) =>
+        WaitingFor(requests.GetNotHeldBy(ownBatchId, DateTime.UtcNow), cancellationToken);
+
+    private async Task<string> WaitingFor(
+        IQueryable<HoldingsCusipRescan> awaited,
+        CancellationToken cancellationToken
+    )
     {
-        if (await requests.GetAll().AnyAsync(row => row.CompletedAt == null, cancellationToken))
+        if (await awaited.AnyAsync(row => row.CompletedAt == null, cancellationToken))
             return "a rescan of the archives";
         if (
             await processed

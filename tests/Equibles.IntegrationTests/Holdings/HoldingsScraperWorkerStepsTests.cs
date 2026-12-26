@@ -46,6 +46,7 @@ public class HoldingsScraperWorkerStepsTests : IAsyncLifetime
             .AddScoped(_ => _fixture.CreateDbContext())
             .AddScoped<BackfillStateRepository>()
             .AddScoped<ProcessedDataSetRepository>()
+            .AddScoped<HoldingsReplayBatchRepository>()
             .AddScoped<HoldingsCusipRescanRepository>()
             .AddScoped<RealtimeSweepStateRepository>()
             .AddScoped<ProcessedFilingRepository>()

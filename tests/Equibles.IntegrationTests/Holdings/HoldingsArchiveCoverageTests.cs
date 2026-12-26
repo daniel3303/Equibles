@@ -56,7 +56,7 @@ public class HoldingsArchiveCoverageTests(ParadeDbFixture fixture) : IAsyncLifet
             null,
             null,
             null,
-            null,
+            new HoldingsCusipRescanRepository(db),
             new HoldingsRealtimeReplaySignal(),
             Substitute.For<ILogger<HoldingsArchiveCoverageService>>()
         );

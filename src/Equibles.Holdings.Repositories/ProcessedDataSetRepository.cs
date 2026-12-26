@@ -12,6 +12,10 @@ public class ProcessedDataSetRepository : BaseRepository<ProcessedDataSet>
     public virtual Task QueueRealtimeReplay(CancellationToken cancellationToken) =>
         QueueMarker(ProcessedDataSet.RealtimeReplayPendingFileName, cancellationToken);
 
+    /// <summary>Asks the worker to import every archive again under the present CUSIPs.</summary>
+    public Task QueueFullReplay(CancellationToken cancellationToken) =>
+        QueueMarker(ProcessedDataSet.RescanPendingFileName, cancellationToken);
+
     // Returns 0 when an earlier rescan's replay was still waiting.
     public Task<int> QueueRescanRealtimeReplay(CancellationToken cancellationToken) =>
         QueueMarker(ProcessedDataSet.RescanRealtimeReplayPendingFileName, cancellationToken);
@@ -38,8 +42,14 @@ public class ProcessedDataSetRepository : BaseRepository<ProcessedDataSet>
             .Where(row => ProcessedDataSet.RealtimeReplayMarkers.Contains(row.FileName))
             .MinAsync(row => (DateTime?)row.CreationTime, cancellationToken);
 
-    public Task QueueCoverageAudit(CancellationToken cancellationToken) =>
+    // Returns 0 when an interrupted audit had left its marker.
+    public Task<int> QueueCoverageAudit(CancellationToken cancellationToken) =>
         QueueMarker(ProcessedDataSet.CoverageAuditPendingFileName, cancellationToken);
+
+    /// <summary>Takes back the marker of an audit that stopped before it judged anything.</summary>
+    public Task WithdrawCoverageAudit(CancellationToken cancellationToken) =>
+        GetByFileName(ProcessedDataSet.CoverageAuditPendingFileName)
+            .ExecuteDeleteAsync(cancellationToken);
 
     public async Task CompleteCoverageAudit(CancellationToken cancellationToken)
     {

@@ -48,6 +48,11 @@ public class HoldingsArchiveCoverageService(
             .FirstOrDefault();
         if (latest == null || latest.End < minReportDate)
             return null;
+        if (await rescans.IsReplayBatchUnread(DateTime.UtcNow, cancellationToken))
+        {
+            logger.LogInformation("13F source coverage waits for the open CUSIP replay batch");
+            return null;
+        }
         if (await CurrentUntil(cancellationToken) is { } due)
         {
             logger.LogInformation(
@@ -56,9 +61,15 @@ public class HoldingsArchiveCoverageService(
             );
             return due;
         }
-        await processed.QueueCoverageAudit(cancellationToken);
+        var queued = await processed.QueueCoverageAudit(cancellationToken) != 0;
         using var archive = await dataSets.DownloadDataSet(latest.Name, cancellationToken);
-        await Audit(archive, minReportDate, cancellationToken);
+        if (!await Audit(archive, minReportDate, cancellationToken))
+        {
+            // The marker shows on every issuer, for as long as the batch would keep the audit waiting.
+            if (queued)
+                await processed.WithdrawCoverageAudit(cancellationToken);
+            return null;
+        }
         await processed.CompleteCoverageAudit(cancellationToken);
         return null;
     }
@@ -85,13 +96,18 @@ public class HoldingsArchiveCoverageService(
         return at + AuditInterval;
     }
 
-    internal async Task Audit(
+    // Returns false, having judged nothing, when a replay batch began before the numbers were read.
+    internal async Task<bool> Audit(
         ZipArchive archive,
         DateOnly minReportDate,
         CancellationToken cancellationToken
     )
     {
         var context = await importer.ReadCoverageContext(archive, minReportDate, cancellationToken);
+        // Asked again once the numbers are mapped: one the batch converted has no scan to queue its
+        // filings yet, and each would be recorded as missing and withheld for every issuer.
+        if (await rescans.IsReplayBatchUnread(DateTime.UtcNow, cancellationToken))
+            return false;
         var dated = context
             .Submissions.Values.Where(row =>
                 TryParseDateOnly(row.PeriodOfReport, out var date)
@@ -319,6 +335,7 @@ public class HoldingsArchiveCoverageService(
                 $"13F source coverage remains incomplete: {ambiguousFilings} filing(s) have "
                     + "ambiguous retained security identities and require identity reconciliation before replay."
             );
+        return true;
     }
 
     private readonly record struct PositionKey(
