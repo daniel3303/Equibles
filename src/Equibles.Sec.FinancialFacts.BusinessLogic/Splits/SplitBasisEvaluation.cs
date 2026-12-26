@@ -3,8 +3,9 @@ using System.Collections.Immutable;
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 
 /// <summary>
-/// One exact observation on one requested date. Findings are audit data only. Re-evaluate against
-/// fresh facts and the full history on every read so a revised or removed input cannot authorize a skip.
+/// History records the evidence available on the filing day for attribution. DestinationHistory
+/// records it at AsOf for arithmetic. Re-evaluate with current inputs on every read. A finding
+/// alone cannot authorize skipping a factor in a changed history.
 /// </summary>
 public sealed record SplitBasisEvaluation(
     int Version,
@@ -13,6 +14,7 @@ public sealed record SplitBasisEvaluation(
     DateOnly AsOf,
     ImmutableArray<SplitBasisFact> Dependencies,
     ImmutableArray<SplitBasisRow> History,
+    ImmutableArray<SplitBasisRow> DestinationHistory,
     ImmutableArray<SplitBasisFinding> Findings,
     FactSplitRestatement Restatement
 )

@@ -138,7 +138,7 @@ public class ComparativeSplitBasisTests
             facts[index],
             facts,
             splits ?? History,
-            historyFrom ?? facts[index].PeriodEnd,
+            historyFrom ?? facts.Min(f => f.PeriodStart),
             asOf ?? new DateOnly(2026, 12, 1)
         );
 
@@ -634,8 +634,8 @@ public class ComparativeSplitBasisTests
         };
         var split = Split(new(2024, 2, 16), 10);
         split.PerShareEvidence = StockSplitPerShareEvidence.Unmoved;
-        split.PerShareEvidenceAsOf = future.FiledDate;
-        var result = Judge([.. facts, future], [split]);
+        split.PerShareEvidenceAsOf = new(2024, 3, 1);
+        var result = Judge([.. facts, future], [split], asOf: new(2024, 2, 29));
         result.ArithmeticValue.Should().Be(-1.55m);
         result.Dependencies.Should().NotContain(future);
     }
@@ -688,5 +688,208 @@ public class ComparativeSplitBasisTests
         Judge(exact, [History[0]]).ArithmeticValue.Should().Be(20);
         exact[3] = exact[3] with { Value = 20.000000000000000000000000001m };
         Refused(Judge(exact, [History[0]]));
+    }
+
+    private SplitBasisFact[] SingleFiling() =>
+        Filing(new(2024, 1, 1), new(2024, 12, 31), "annual", new(2025, 2, 10), 2, 100, 200);
+
+    [Fact]
+    public void Evaluate_PriceOnlyFactor_RespectsDestinationVerdictDay()
+    {
+        var facts = SingleFiling();
+        var spin = Split(new(2025, 6, 2), 1000, 1281);
+        spin.ShareCountEvidence = StockSplitShareCountEvidence.Contradicted;
+        spin.ShareCountEvidenceAsOf = new(2025, 7, 30);
+        Judge(facts, [spin], 0, new(2025, 7, 29)).ArithmeticValue.Should().Be(2m / 1.281m);
+        Judge(facts, [spin], 1, new(2025, 7, 29)).ArithmeticValue.Should().Be(128.1m);
+        Judge(facts, [spin], 0, new(2025, 7, 30)).ArithmeticValue.Should().Be(2m);
+        Judge(facts, [spin], 1).ArithmeticValue.Should().Be(100m);
+    }
+
+    [Fact]
+    public void Evaluate_ConfirmedSibling_AdoptsOnlyAtDestination()
+    {
+        var facts = SingleFiling();
+        var sibling = Split(new(2025, 6, 2), 10);
+        sibling.EquityListingId = Guid.NewGuid();
+        sibling.ShareCountEvidence = StockSplitShareCountEvidence.Confirmed;
+        sibling.ShareCountEvidenceAsOf = new(2025, 7, 30);
+        Judge(facts, [sibling], 0, new(2025, 7, 29)).ArithmeticValue.Should().Be(2);
+        Judge(facts, [sibling], 1, new(2025, 7, 29)).ArithmeticValue.Should().Be(100);
+        var after = Judge(facts, [sibling], 0, new(2025, 7, 30));
+        after.ArithmeticValue.Should().Be(20);
+        after.History.Single().ShareCountEvidence.Should().BeNull();
+        after
+            .DestinationHistory.Single()
+            .ShareCountEvidence.Should()
+            .Be(StockSplitShareCountEvidence.Confirmed);
+        after.Findings.Should().BeEmpty();
+        Judge(facts, [sibling], 1).ArithmeticValue.Should().Be(10);
+    }
+
+    [Theory]
+    [InlineData(StockSplitSource.Manual)]
+    [InlineData(StockSplitSource.SecFiling)]
+    public void Evaluate_UndatedVerdicts_RequiresAnAuthoritativeGroup(StockSplitSource source)
+    {
+        var facts = SingleFiling();
+        var authoritative = Split(new(2025, 6, 2), 10);
+        authoritative.Source = source;
+        authoritative.ShareCountEvidence = StockSplitShareCountEvidence.Confirmed;
+        var duplicate = Split(new(2025, 6, 3), 20);
+        duplicate.ShareCountEvidence = StockSplitShareCountEvidence.Contradicted;
+        Judge(facts, [duplicate], 0).ArithmeticValue.Should().Be(40);
+        Judge(facts, [duplicate, authoritative], 0).ArithmeticValue.Should().Be(20);
+        Judge(facts, [duplicate, authoritative], 1).ArithmeticValue.Should().Be(10);
+        authoritative.EquityListingId = Guid.NewGuid();
+        Judge(facts, [duplicate, authoritative], 0).ArithmeticValue.Should().Be(20);
+    }
+
+    [Fact]
+    public void Evaluate_ChangedReflectedGroup_CannotReuseExemption()
+    {
+        var facts = Shineco();
+        var split = Split(new(2024, 2, 16), 10);
+        var sibling = Split(new(2024, 2, 18), 20);
+        sibling.EquityListingId = Guid.NewGuid();
+        sibling.ShareCountEvidence = StockSplitShareCountEvidence.Confirmed;
+        sibling.ShareCountEvidenceAsOf = new(2024, 4, 30);
+        Judge(facts, [split, sibling], asOf: new(2024, 4, 29)).ArithmeticValue.Should().Be(-1.55m);
+        Judge(facts, [split, sibling], asOf: new(2024, 4, 30)).ArithmeticValue.Should().BeNull();
+        sibling.Denominator = 10;
+        Judge(facts, [split, sibling]).ArithmeticValue.Should().BeNull();
+        split.ShareCountEvidence = StockSplitShareCountEvidence.Confirmed;
+        split.ShareCountEvidenceAsOf = new(2024, 4, 30);
+        Judge(facts, [split]).ArithmeticValue.Should().Be(-1.55m);
+    }
+
+    [Fact]
+    public void Evaluate_LaterRefutation_PreservesAttributionButBlocksArithmetic()
+    {
+        var facts = Shineco();
+        var split = Split(new(2024, 2, 16), 10);
+        split.PerShareEvidence = StockSplitPerShareEvidence.Unmoved;
+        split.PerShareEvidenceAsOf = new(2024, 3, 1);
+        Judge(facts, [split], asOf: new(2024, 2, 29)).ArithmeticValue.Should().Be(-1.55m);
+        var later = Judge(facts, [split], asOf: new(2024, 3, 1));
+        later.Findings.Single().Outcome.Should().Be(SplitBasisOutcome.Reflected);
+        later.ArithmeticValue.Should().BeNull();
+        later.Restatement.Value.Should().Be(-1.55m);
+    }
+
+    private SplitBasisFact[] OrdinaryPair()
+    {
+        DateOnly start = new(2022, 1, 1),
+            end = new(2022, 12, 31);
+        return
+        [
+            .. Filing(start, end, "first", new(2023, 2, 10), 6.92m, 100, 692),
+            .. Filing(start, end, "second", new(2024, 2, 10), 1.73m, 400, 692),
+        ];
+    }
+
+    private static StockSplit[] OrdinaryEvents() =>
+        [Split(new(2023, 6, 1), 1, 4), Split(new(2026, 6, 1), 1, 10)];
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Evaluate_ExplainedOrdinaryMove_MissingProofPreservesFilingBasis(bool generic)
+    {
+        var facts = OrdinaryPair();
+        if (generic)
+            foreach (var i in new[] { 2, 5 })
+                facts[i] = facts[i] with { Tag = "NetIncomeLoss" };
+        else
+            facts = facts.Select(f => f with { Decimals = null }).ToArray();
+        var eps = Judge(facts, OrdinaryEvents());
+        eps.ArithmeticValue.Should().Be(0.173m);
+        eps.Findings.Should().BeEmpty();
+        var count = Judge(facts, OrdinaryEvents(), 4);
+        count.ArithmeticValue.Should().Be(4000);
+        count.Findings.Should().BeEmpty();
+        facts[4] = facts[4] with { Value = 4000 };
+        Refused(Judge(facts, OrdinaryEvents()));
+        Refused(Judge(facts, OrdinaryEvents(), 4));
+    }
+
+    [Fact]
+    public void Evaluate_UnpairedOrdinaryComparatives_ApplyOnlySubsequentSplits()
+    {
+        var facts = OrdinaryPair();
+        Judge([facts[0], facts[3]], OrdinaryEvents(), 1).ArithmeticValue.Should().Be(0.173m);
+        Judge([facts[1], facts[4]], OrdinaryEvents(), 1).ArithmeticValue.Should().Be(4000);
+        Judge([facts[1], facts[3], facts[4]], OrdinaryEvents(), 1)
+            .ArithmeticValue.Should()
+            .Be(0.173m);
+        Refused(Judge([facts[1], facts[4] with { Value = 4000 }], OrdinaryEvents(), 1));
+    }
+
+    [Fact]
+    public void Evaluate_ConflictingNeighbor_CannotRestoreUniqueAttribution()
+    {
+        StockSplit[] events =
+        [
+            History[0],
+            Split(new(2024, 5, 10), 10),
+            Split(new(2024, 5, 12), 20),
+        ];
+        Refused(Judge(Shineco(), events, asOf: new(2024, 3, 1)));
+        Refused(Judge(Shineco(), [History[0], Split(new(2024, 5, 10), 0)], asOf: new(2024, 3, 1)));
+    }
+
+    [Fact]
+    public void Evaluate_PeriodAction_IsAnAlternativeButNeverAnExtraFactor()
+    {
+        var facts = Shineco();
+        Refused(Judge(facts, [Split(new(2022, 12, 20), 10), History[0]]));
+        Refused(Judge(facts, [Split(facts[0].PeriodStart, 10), History[0]]));
+        Judge(facts, [Split(new(2022, 12, 20), 3), History[0]]).ArithmeticValue.Should().Be(-1.55m);
+    }
+
+    [Fact]
+    public void Evaluate_PartialPeriodHistory_DoesNotProveEarlyAdjustment()
+    {
+        var facts = Shineco();
+        Refused(Judge(facts, historyFrom: facts[0].PeriodEnd));
+        Refused(Judge(facts, historyFrom: facts[0].PeriodStart.AddDays(1)));
+    }
+
+    [Fact]
+    public void Evaluate_RoundingFitsBothProducts_RefusesAfterInterveningSplit()
+    {
+        var facts = OrdinaryPair();
+        decimal[] values = [0.03m, 5000000, 200000, 0.05m, 3000000, 200000];
+        int[] precision = [2, -6, -5, 2, -6, -5];
+        for (var i = 0; i < facts.Length; i++)
+            facts[i] = facts[i] with { Value = values[i], Decimals = precision[i] };
+        StockSplit[] events = [Split(new(2023, 6, 1), 2), Split(new(2024, 6, 1), 2, 3)];
+        Refused(Judge(facts, events));
+        Refused(Judge(facts, events, 4));
+        Refused(Judge([facts[0], facts[3]], events, 1));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Evaluate_ContradictoryDateOnCarriedBasis_RefusesAmendment(bool intermediate)
+    {
+        var facts = Shineco();
+        var amendment = facts[3..]
+            .Select(f => f with { FiledDate = new(2024, 2, 13), AccessionNumber = "amended" })
+            .ToArray();
+        amendment[0] = amendment[0] with
+        {
+            Statement = amendment[0].Statement with { EventDate = new(2023, 12, 1) },
+        };
+        SplitBasisFact[] last = intermediate
+            ? facts[3..]
+                .Select(f => f with { FiledDate = new(2024, 2, 14), AccessionNumber = "again" })
+                .ToArray()
+            : [];
+        SplitBasisFact[] history = [.. facts, .. amendment, .. last];
+        Refused(Judge(history, index: history.Length - 3));
+        Refused(Judge(history, index: history.Length - 2));
+        Judge(history, index: 3).ArithmeticValue.Should().BeApproximately(-1860m, 0.00001m);
     }
 }

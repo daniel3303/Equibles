@@ -171,6 +171,24 @@ internal sealed class SplitBasisProof
         return new(a, b);
     }
 
+    // This compatibility check can only preserve the filing-date rule. Without reported
+    // precision an identity of the published numbers supplies no interval and proves no event.
+    public static bool Consistent(SplitBasisFact before, SplitBasisFact after, Ratio ratio)
+    {
+        if (Math.Sign(before.Value) != Math.Sign(after.Value))
+            return false;
+        var (n, d) = ratio;
+        if (before.IsCount)
+            (n, d) = (d, n);
+        else if (!before.IsEps)
+            (n, d) = (BigInteger.One, BigInteger.One);
+        if (Units(before.Value) * d == Units(after.Value) * n)
+            return true;
+        var earlier = Range.Printed(before.Value, before.Decimals);
+        var later = Range.Printed(after.Value, after.Decimals);
+        return earlier.Valid && later.Valid && earlier.Times(d).Intersect(later.Times(n)).Valid;
+    }
+
     public bool Moved =>
         !_before.FiledEps.Intersect(_after.FiledEps).Valid
         && _before.Counts.All(pair =>

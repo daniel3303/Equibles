@@ -16,6 +16,15 @@ public sealed record SplitBasisRow(
     DateOnly? PerShareEvidenceAsOf
 )
 {
+    internal (
+        Guid Id,
+        Guid? Listing,
+        DateOnly Date,
+        decimal Numerator,
+        decimal Denominator,
+        StockSplitSource Source
+    ) Definition => (Id, ListingId, EffectiveDate, Numerator, Denominator, Source);
+
     internal static SplitBasisRow Of(StockSplit row) =>
         new(
             row.Id,
