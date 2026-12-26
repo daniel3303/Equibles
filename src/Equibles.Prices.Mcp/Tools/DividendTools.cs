@@ -50,7 +50,7 @@ public class DividendTools
 
     [McpServerTool(Name = "GetDividendHistory", Title = "Dividend History", ReadOnly = true)]
     [Description(
-        "Get the stored cash dividends of a stock or ETF listing, newest first: ex-dividend date and cash amount per share, in USD for a US listing, in the listing's trading currency for MIC:TICKER on another exchange. A dividend paid before a later split is normally restated to the post-split share count, so it can differ from the amount declared at the time. Declared future ex-dates can appear. Where the exchange classifies its payments, a row also names its kinds (such as dividend, interest on equity, amortization or capital reduction) and the part that returns capital: cash paid but no income, so leave it out of a yield or a yearly total. Each listing reports its own payments: a share class (BRK-A beside BRK-B) or a fund series sharing its trust's filer (SCHD beside FNDA) never inherits another's."
+        "Get the stored cash dividends of a stock or ETF listing, newest first: ex-date and amount per share, in USD for US listings or the local trading currency for MIC:TICKER. Known distributions in shares appear separately at their reported value and are excluded from cash. Amounts with payment form unconfirmed remain as reported. Exclude both shares and any return of capital from dividend income and yield. Earlier payments are normally restated for later splits and can differ from the original declaration. Future ex-dates can appear. Each listing reports only its own payments, even for share classes or funds sharing a filer."
     )]
     public Task<string> GetDividendHistory(
         [Description(
@@ -121,13 +121,14 @@ public class DividendTools
                 // A payment no source states in the listing's currency shows the declared amount it was converted
                 // from, so a converted amount never reads as a stated one.
                 var converted = dividends.Any(dividend => dividend.ConvertedFromCurrency != null);
+                var shares = dividends.Any(dividend => dividend.InKindPerShare > 0m);
+                var unconfirmed = dividends.Any(dividend => dividend.InKindPerShare == null);
+                var amountHeader = unconfirmed ? "Amount Per Share" : "Cash Per Share";
                 var result = MarkdownTable.Start(
-                    $"Cash dividends for {label} by ex-dividend date, newest first:",
-                    (
-                        dated
-                            ? "Ex-Date | Record Date | Payment Date | Amount Per Share"
-                            : "Ex-Date | Amount Per Share"
-                    )
+                    $"Dividend history for {label} by ex-dividend date, newest first:",
+                    (dated ? "Ex-Date | Record Date | Payment Date | " : "Ex-Date | ")
+                        + amountHeader
+                        + (shares ? " | Value In Shares Per Share" : "")
                         + (classified ? " | Kind | Of Which Return Of Capital" : "")
                         + (converted ? " | Converted From" : ""),
                     (
@@ -135,6 +136,7 @@ public class DividendTools
                             ? "--------|-------------|--------------|-----------------"
                             : "--------|-----------------"
                     )
+                        + (shares ? "|---------------------------" : "")
                         + (classified ? "|------|---------------------------" : "")
                         + (converted ? "|----------------" : "")
                 );
@@ -146,7 +148,19 @@ public class DividendTools
                             venue
                                 ? $"{McpFormat.PerShareAmount(value)} {dividend.Currency}"
                                 : $"${McpFormat.PerShareAmount(value)}";
-                        var amount = Amount(dividend.AmountPerShare);
+                        var amount = Amount(
+                            dividend.AmountPerShare - (dividend.InKindPerShare ?? 0m)
+                        );
+                        if (shares)
+                            amount +=
+                                " | "
+                                + (
+                                    dividend.InKindPerShare is { } value
+                                        ? Amount(value)
+                                        : "unconfirmed"
+                                );
+                        else if (unconfirmed && dividend.InKindPerShare != null)
+                            amount += " (cash)";
                         var exDate = McpFormat.Invariant(dividend.ExDate, "yyyy-MM-dd");
                         var row = dated
                             ? $"{exDate} | {Day(dividend.RecordDate)} | {Day(dividend.PaymentDate)} | {amount}"
@@ -165,6 +179,16 @@ public class DividendTools
                         return converted ? $"{row} | {ConvertedFrom(dividend)}" : row;
                     }
                 );
+                if (shares)
+                    result.AppendLine(
+                        "\nThe first amount is cash where the payment form is known. The value in shares is separate and does not count as dividend income."
+                    );
+                if (unconfirmed)
+                    result.AppendLine(
+                        shares
+                            ? "\nAmounts with payment form unconfirmed are shown as reported."
+                            : "\nAmounts are shown as reported, with payment form unconfirmed unless marked as cash."
+                    );
                 if (converted)
                 {
                     result.AppendLine();

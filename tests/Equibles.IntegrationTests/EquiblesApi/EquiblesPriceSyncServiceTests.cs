@@ -489,7 +489,7 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
     }
 
     // The account names each payment's kinds and the capital it returns, and the install stores both; a payment whose
-    // kinds this version cannot read, or whose capital part exceeds it, is stored unclassified and never dropped.
+    // kinds this version cannot read, or whose parts do not fit it, is stored unclassified and never dropped.
     [Fact]
     public async Task The_accounts_payment_kinds_are_stored_and_an_unreadable_one_is_left_unclassified()
     {
@@ -521,6 +521,30 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
                 Kinds = ["Amortization"],
                 ReturnOfCapitalPerShare = 0.6m,
             },
+            new EquiblesDividend
+            {
+                ExDate = Today.AddDays(-110),
+                AmountPerShare = 5m,
+                Currency = "BRL",
+                Kinds = ["DistributionInShares"],
+                ReturnOfCapitalPerShare = 0m,
+                InKindPerShare = 5m,
+            },
+            new EquiblesDividend
+            {
+                ExDate = Today.AddDays(-140),
+                AmountPerShare = 4m,
+                Currency = "BRL",
+                Kinds = ["DistributionInShares"],
+                ReturnOfCapitalPerShare = 0m,
+            },
+            new EquiblesDividend
+            {
+                ExDate = Today.AddDays(-170),
+                AmountPerShare = 3m,
+                Currency = "BRL",
+                InKindPerShare = 0m,
+            },
         ];
 
         await Import("bvmf:hglg11");
@@ -540,6 +564,15 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         (stored[2].AmountPerShare, stored[2].Kinds, stored[2].ReturnOfCapitalPerShare)
             .Should()
             .Be((0.5m, CashDividendKinds.None, null));
+        (stored[3].Kinds, stored[3].InKindPerShare, stored[3].IncomePerShare)
+            .Should()
+            .Be((CashDividendKinds.DistributionInShares, 5m, 0m));
+        (stored[4].Kinds, stored[4].InKindPerShare, stored[4].IncomePerShare)
+            .Should()
+            .Be((CashDividendKinds.None, null, 4m));
+        (stored[5].Kinds, stored[5].InKindPerShare, stored[5].IncomePerShare)
+            .Should()
+            .Be((CashDividendKinds.None, 0m, 3m));
     }
 
     // A payment the account converted keeps its mark, so the install never stores it as a stated amount, and stays out
