@@ -50,7 +50,7 @@ public static class BankRevenueSeries
         );
         return FlowFactRows
             .PickWithDerivedQuarters(
-                facts,
+                bank.WithoutContradicted(facts),
                 priority,
                 StatementQuarterDerivation.IsNonNegative(BankTopLine.RevenueAlias),
                 totals,

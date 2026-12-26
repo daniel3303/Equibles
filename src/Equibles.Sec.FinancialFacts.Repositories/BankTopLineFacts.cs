@@ -32,6 +32,21 @@ public static class BankTopLineFacts
                     NoninterestIncome.FirstOrDefault()?.FinancialConceptId ?? Guid.Empty
                 );
 
+        /// <summary>
+        /// A history without the sums of a period whose newest filing a later component contradicts. Where the
+        /// newest holds, the versions before it stay: a restated year is still read as first filed.
+        /// </summary>
+        public List<FinancialFact> WithoutContradicted(List<FinancialFact> facts)
+        {
+            var contradicted = facts
+                .Where(f => f.FinancialConceptId == BankTopLine.ConceptId)
+                .GroupBy(f => (f.EquityIssuerId, f.Unit, f.PeriodStart, f.PeriodEnd))
+                .Where(period => period.All(sum => Confirm(sum) == null))
+                .SelectMany(period => period)
+                .ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
+            return contradicted.Count == 0 ? facts : facts.FindAll(f => !contradicted.Contains(f));
+        }
+
         /// <summary><see cref="BankTopLine.Fold"/> over the revenue alias's facts of the same history.</summary>
         public (List<FinancialFact> Facts, Dictionary<Guid, int> Priority) Fold(
             IReadOnlyCollection<FinancialFact> revenue,

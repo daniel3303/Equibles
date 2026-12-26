@@ -340,7 +340,7 @@ public class FinancialFactsTools
                     );
                     facts = withheld.Without(facts);
                     if (!asOriginallyReported && formFilter == null)
-                        facts.RemoveAll(f => bank.Confirm(f) == null);
+                        facts = bank.WithoutContradicted(facts);
                 }
                 // The operating-expenses and total-costs lines continue through a filer's
                 // operating costs where its history proves them one line (OperatingCostsContinuation).

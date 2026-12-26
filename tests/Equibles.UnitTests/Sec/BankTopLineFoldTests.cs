@@ -2,6 +2,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.Repositories;
 
 namespace Equibles.UnitTests.Sec;
 
@@ -173,6 +174,36 @@ public class BankTopLineFoldTests
 
         confirmed.Value.Should().Be(39_490_000);
         confirmed.Form.Should().Be(DocumentType.EightK);
+    }
+
+    [Fact]
+    public void WithoutContradicted_RestatedPeriod_KeepsTheFirstFiledSumUntilTheNewestIsContradicted()
+    {
+        var first = (Net: Q1(NetInterest, 31.355m), Fees: Q1(Noninterest, 9.218m));
+        var restated = (Net: Q1(NetInterest, 31.355m), Fees: Q1(Noninterest, 8.135m));
+        foreach (var fact in new[] { restated.Net, restated.Fees })
+        {
+            fact.AccessionNumber = Q2Filing;
+            fact.FiledDate = fact.FiledDate.AddMonths(3);
+        }
+        var line = Q1(ContractRevenue, 1.794m);
+        var facts = new List<FinancialFact>
+        {
+            line,
+            BankTopLine.PickForPeriod(null, first.Net, first.Fees),
+            BankTopLine.PickForPeriod(null, restated.Net, restated.Fees),
+        };
+        var bank = new BankTopLineFacts.Components(
+            [first.Net, restated.Net], [first.Fees, restated.Fees], []
+        );
+
+        bank.WithoutContradicted(facts).Should().Equal(facts);
+
+        var later = Q1(NetInterest, 32m);
+        later.AccessionNumber = AnnualFiling;
+        later.FiledDate = restated.Net.FiledDate.AddYears(1);
+        bank.NetInterestIncome.Add(later);
+        bank.WithoutContradicted(facts).Should().Equal(line);
     }
 
     [Fact]
