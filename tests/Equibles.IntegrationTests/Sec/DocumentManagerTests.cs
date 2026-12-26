@@ -1134,7 +1134,14 @@ public class DocumentManagerTests : ParadeDbMcpTestBase
         await using var db = Fixture.CreateDbContext(o => o.AddInterceptors(new FailRangeEnd()));
         var manager = NewEmbeddingManager(clock, statement ? new ChunkRepository(db) : null);
         var act = () => manager.GenerateEmbeddingBatch(cursor, CancellationToken.None);
-        await act.Should().ThrowAsync<TimeoutException>();
+        // Npgsql wraps transient statement failures, while vector calls throw directly.
+        var failure = await act.Should().ThrowAsync<Exception>();
+        failure
+            .Which.GetBaseException()
+            .Should()
+            .BeOfType<TimeoutException>()
+            .Which.Message.Should()
+            .Be(statement ? "range end" : "vector request");
         clock.Now = clock.Now.AddMinutes(29);
         (await act()).Should().BeFalse();
         cursor.LastFullRescanAt.Should().BeNull();
