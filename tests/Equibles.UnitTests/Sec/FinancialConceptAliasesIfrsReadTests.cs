@@ -38,6 +38,151 @@ public class FinancialConceptAliasesIfrsReadTests
             .Be(4_061_344_000m);
     }
 
+    // Flows and balances real filings of 2025 and 2026 state under IFRS tags the families did not carry.
+    [Theory]
+    [InlineData(
+        "comprehensive-income",
+        "ComprehensiveIncomeAttributableToOwnersOfParent",
+        10_110_000_000
+    )]
+    [InlineData("comprehensive-income", "ComprehensiveIncome", 10_155_000_000)]
+    [InlineData("amortization-of-intangibles", "AdjustmentsForAmortisationExpense", 115_500_000)]
+    [InlineData("amortization-of-intangibles", "AdjustmentsForAmortizationExpense", 115_500_000)]
+    [InlineData("amortization-of-intangibles", "AmortisationExpense", 46_000_000)]
+    [InlineData("amortization-of-intangibles", "AmortizationExpense", 46_000_000)]
+    [InlineData("operating-expenses", "OperatingExpenseExcludingCostOfSales", 183_700_000)]
+    [InlineData("premiums-earned", "NetEarnedPremium", 1_250_000_000)]
+    [InlineData(
+        "deferred-income-taxes",
+        "DeferredTaxExpenseIncomeRecognisedInProfitOrLoss",
+        -549_000_000
+    )]
+    [InlineData("deferred-income-taxes", "AdjustmentsForDeferredTaxExpense", 6_482_713_000)]
+    [InlineData(
+        "acquisitions",
+        "CashFlowsUsedInObtainingControlOfSubsidiariesOrOtherBusinessesClassifiedAsInvestingActivities",
+        11_800_000
+    )]
+    public void TryResolveReported_IfrsFlow_AnswersThroughTheConcept(
+        string alias,
+        string tag,
+        long value
+    )
+    {
+        ReadYear(alias, [Year(I(tag), 2024, value)], 2024).Should().Be(value);
+    }
+
+    [Theory]
+    [InlineData("accounts-payable", "TradeAndOtherCurrentPayablesToTradeSuppliers", 5_141_386_000)]
+    [InlineData("deferred-revenue-noncurrent", "NoncurrentContractLiabilities", 812_000_000)]
+    [InlineData("common-stock-value", "IssuedCapitalOrdinaryShares", 319_000)]
+    [InlineData("additional-paid-in-capital", "AdditionalPaidinCapital", 150_312_000_000)]
+    [InlineData("accumulated-oci", "AccumulatedOtherComprehensiveIncome", -3_826_000_000)]
+    [InlineData("treasury-stock", "TreasuryShares", 6_704_000_000)]
+    [InlineData("total-liabilities-and-equity", "EquityAndLiabilities", 1_460_042_000_000)]
+    [InlineData("short-term-investments", "CurrentInvestments", 6_770_000_000)]
+    public void TryResolveReported_IfrsBalance_AnswersThroughTheConcept(
+        string alias,
+        string tag,
+        long value
+    )
+    {
+        ReadBalance(alias, [Balance(I(tag), 2024, value)], new DateOnly(2024, 12, 31))
+            .Should()
+            .Be(value);
+    }
+
+    [Fact]
+    public void TryResolveReported_SameYearInTwoFilings_KeepsInclusiveUsIncomeAheadOfIfrsOwnersIncome()
+    {
+        var inclusive = Year(
+            new FinancialConceptAliases.ConceptRef(
+                FactTaxonomy.UsGaap,
+                "ComprehensiveIncomeNetOfTaxIncludingPortionAttributableToNoncontrollingInterest"
+            ),
+            2024,
+            10_155_000_000m
+        );
+        inclusive.Row.Form = DocumentType.TenK;
+        inclusive.Row.AccessionNumber = "0000000042-25-000001";
+        inclusive.Row.FiledDate = AnnualReportFiled.AddDays(-10);
+        var owners = Year(
+            I("ComprehensiveIncomeAttributableToOwnersOfParent"),
+            2024,
+            10_110_000_000m
+        );
+
+        ReadYear("comprehensive-income", [owners, inclusive], 2024).Should().Be(10_155_000_000m);
+    }
+
+    [Theory]
+    [InlineData("ShortTermInvestments")]
+    [InlineData("MarketableSecuritiesCurrent")]
+    public void TryResolveReported_SameDateInvestments_KeepsTheUsBalance(string tag)
+    {
+        var us = Balance(
+            new FinancialConceptAliases.ConceptRef(FactTaxonomy.UsGaap, tag),
+            2024,
+            120m
+        );
+        var current = Balance(I("CurrentInvestments"), 2024, 90m);
+
+        ReadBalance("short-term-investments", [current, us], new DateOnly(2024, 12, 31))
+            .Should()
+            .Be(120m);
+    }
+
+    // Within IFRS the owners' figure takes precedence.
+    [Fact]
+    public void TryResolveReported_ComprehensiveIncomeStatedTwice_ReadsTheOwnersFigure()
+    {
+        Fact[] facts =
+        [
+            Year(I("ComprehensiveIncome"), 2024, 10_155_000_000m),
+            Year(I("ComprehensiveIncomeAttributableToOwnersOfParent"), 2024, 10_110_000_000m),
+        ];
+
+        ReadYear("comprehensive-income", facts, 2024).Should().Be(10_110_000_000m);
+    }
+
+    // The nominal value of every class, total payables and total borrowings are each wider
+    // than the line that sounds alike.
+    [Theory]
+    [InlineData("common-stock-value", "IssuedCapital")]
+    [InlineData("accounts-payable", "TradeAndOtherCurrentPayables")]
+    [InlineData("long-term-debt", "Borrowings")]
+    [InlineData("short-term-debt", "Borrowings")]
+    public void TryResolveReported_WiderIfrsBalance_NeverAnswers(string alias, string tag)
+    {
+        ReadBalance(alias, [Balance(I(tag), 2024, 1_000_000m)], new DateOnly(2024, 12, 31))
+            .Should()
+            .BeNull();
+    }
+
+    [Theory]
+    [InlineData("edinet:SingleClassOrdinarySharesIssued")]
+    [InlineData("dart:SingleClassOrdinarySharesIssued")]
+    public void TryResolve_IssuedShares_IgnoreTheIfrsNoteAndKeepOutstandingSeparate(string tag)
+    {
+        var count = Balance(new(FactTaxonomy.Custom, tag), 2024, 12_810_089m, "shares");
+        var note = Balance(I("NumberOfSharesIssued"), 2024, 931_000m, "shares");
+        var date = new DateOnly(2024, 12, 31);
+
+        ReadBalance("shares-issued", [note, count], date).Should().Be(12_810_089m);
+        ReadBalance("shares-issued", [note], date).Should().BeNull();
+        ReadBalance("shares-outstanding", [count], date).Should().BeNull();
+    }
+
+    [Fact]
+    public void Interest_OnlyTheExpenseAnswersEvenWhenTheCashFlowAddBackDiffers()
+    {
+        var expense = Year(I("InterestExpense"), 2026, 97_000_000m, "JPY");
+        var addBack = Year(I("AdjustmentsForInterestExpense"), 2026, 383_000_000m, "JPY");
+
+        ReadYear("interest-expense", [addBack, expense], 2026).Should().Be(97_000_000m);
+        ReadYear("interest-expense", [addBack], 2026).Should().BeNull();
+    }
+
     private sealed record Fact(FinancialConceptAliases.ConceptRef Concept, FinancialFact Row);
 
     private static FinancialConceptAliases.ConceptRef I(string tag) =>
@@ -63,14 +208,19 @@ public class FinancialConceptAliasesIfrsReadTests
             )
         );
 
-    private static Fact Balance(FinancialConceptAliases.ConceptRef concept, int year, decimal value)
+    private static Fact Balance(
+        FinancialConceptAliases.ConceptRef concept,
+        int year,
+        decimal value,
+        string unit = "USD"
+    )
     {
         var date = new DateOnly(year, 12, 31);
         return new(
             concept,
             Row(
                 value,
-                "USD",
+                unit,
                 date,
                 date,
                 year,
@@ -112,7 +262,7 @@ public class FinancialConceptAliasesIfrsReadTests
         IEnumerable<Fact> facts
     )
     {
-        FinancialConceptAliases.TryResolve(alias, out var family).Should().BeTrue();
+        FinancialConceptAliases.TryResolveReported(alias, out var family).Should().BeTrue();
         var concepts = family.ToList();
         var ids = concepts.Select(_ => Guid.NewGuid()).ToList();
         var priority = ids.Select((id, index) => (id, index)).ToDictionary(p => p.id, p => p.index);

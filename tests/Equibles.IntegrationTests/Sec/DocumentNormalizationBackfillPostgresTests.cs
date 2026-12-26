@@ -442,6 +442,107 @@ public class DocumentNormalizationBackfillPostgresTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task Backfill_UnchangedReadableFundReportReplacedAfterComparison_SavesNoStaleSections()
+    {
+        const string submission = """
+            <SEC-HEADER>
+            <SERIES>
+            <SERIES-ID>S000000001
+            <SERIES-NAME>Growth Fund
+            </SERIES>
+            <SERIES>
+            <SERIES-ID>S000000002
+            <SERIES-NAME>Value Fund
+            </SERIES>
+            </SEC-HEADER>
+            <DOCUMENT>
+            <TYPE>N-CSR
+            <FILENAME>funds.htm
+            <TEXT>
+            <html><body>
+            <p>Growth Fund</p><p>Alpha was the largest position.</p>
+            <p>Value Fund</p><p>Beta was the largest position.</p>
+            </body></html>
+            </TEXT>
+            </DOCUMENT>
+            """;
+        var normalized = new SecDocumentHtmlToMarkdownConverter().Convert(
+            new SecDocumentHtmlNormalizer().Normalize(submission)
+        );
+        var document = await SeedLegacyDocument("FUNDC", Encoding.UTF8.GetBytes(normalized));
+        document.NormalizedContentVersion = Document.FirstContentBuilderVersion;
+        document.AccessionNumber = Accession;
+        await DbContext.SaveChangesAsync();
+        var oldContentId = document.ContentId;
+        DbContext.ChangeTracker.Clear();
+
+        var secClient = Substitute.For<ISecEdgarClient>();
+        secClient
+            .GetDocumentContent(Accession, "0001045810", Arg.Any<CancellationToken>())
+            .Returns(submission);
+
+        var realFiles = CreateFileManager();
+        var interceptingFiles = Substitute.For<IFileManager>();
+        Guid replacedContentId = Guid.Empty;
+        interceptingFiles
+            .GetContent(Arg.Is<Equibles.Media.Data.Models.File>(f => f.Id == oldContentId))
+            .Returns(async call =>
+            {
+                var bytes = await realFiles.GetContent(call.Arg<Equibles.Media.Data.Models.File>());
+                await using var concurrent = Fixture.CreateDbContext();
+                var concurrentFiles = FileManagerTestFactory.Create(
+                    new FileRepository(concurrent),
+                    pendingBlobDeletionRepository: new PendingBlobDeletionRepository(concurrent)
+                );
+                var concurrentPersistence = new DocumentPersistenceService(
+                    new DocumentRepository(concurrent),
+                    new ChunkRepository(concurrent),
+                    concurrentFiles,
+                    new DocumentImageService(
+                        new DocumentImageRepository(concurrent),
+                        new FileRepository(concurrent),
+                        Substitute.For<IBufferedFileWriter>()
+                    ),
+                    Substitute.For<IBus>()
+                );
+                var concurrentDoc = await new DocumentRepository(concurrent).Get(document.Id);
+                await concurrentPersistence.ReplaceContent(
+                    concurrentDoc,
+                    "Cover\n\nValue Fund\n\nGamma\n"u8.ToArray()
+                );
+                replacedContentId = concurrentDoc.ContentId;
+                return bytes;
+            });
+
+        var sut = new DocumentNormalizationBackfillService(
+            new DocumentRepository(DbContext),
+            secClient,
+            new SecDocumentHtmlNormalizer(),
+            new SecDocumentHtmlToMarkdownConverter(),
+            interceptingFiles,
+            CreatePersistence(realFiles),
+            new EsefVisualReportTestHandler().Service(),
+            Substitute.For<ILogger<DocumentNormalizationBackfillService>>()
+        );
+
+        var result = await sut.Backfill(batchSize: 1);
+
+        result.Failed.Should().Be(1);
+        result.Unchanged.Should().Be(0);
+        await using var verify = Fixture.CreateDbContext();
+        var saved = await verify.Set<Document>().SingleAsync(row => row.Id == document.Id);
+        saved.ContentId.Should().Be(replacedContentId);
+        saved.NormalizedContentVersion.Should().Be(Document.FirstContentBuilderVersion);
+        saved.NormalizedContentAttempts.Should().Be(1);
+        (await verify.Set<DocumentFundSection>().AnyAsync(row => row.DocumentId == document.Id))
+            .Should()
+            .BeFalse();
+        (await verify.Set<DocumentFundSeries>().AnyAsync(row => row.DocumentId == document.Id))
+            .Should()
+            .BeFalse();
+    }
+
+    [Fact]
     public async Task Backfill_ReadableEsefWithSizeRefusal_PersistsFailureWithoutErasingText()
     {
         var document = await SeedLegacyDocument("ESEF", "Readable original body"u8.ToArray());

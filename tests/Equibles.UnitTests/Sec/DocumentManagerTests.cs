@@ -85,14 +85,8 @@ public class DocumentManagerTests
     }
 
     [Fact]
-    public async Task GenerateEmbeddingBatch_FullRescanQueryThrows_RewindsTheStampAndRethrows()
+    public async Task GenerateEmbeddingBatch_RangeQueryThrows_PausesWithoutStampingAndRethrows()
     {
-        // The full-rescan stamp is persisted BEFORE the unfloored scan runs (crash-loop
-        // protection), so without the rewind a scan that faults — the minutes-long chunk
-        // anti-join exceeding the command timeout — silently consumes the whole daily slot,
-        // and rows behind the bounded window starve a day per fault, indefinitely under a
-        // recurring timeout. A failed scan must be re-admitted after the short failure
-        // interval instead, and the fault must still reach the worker's error ladder.
         var embeddingConfig = Options.Create(
             new EmbeddingConfig
             {
@@ -124,9 +118,9 @@ public class DocumentManagerTests
         var act = () => sut.GenerateEmbeddingBatch(cursor, CancellationToken.None);
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*query timeout*");
-        cursor
-            .LastFullRescanAt.Should()
-            .BeCloseTo(DateTime.UtcNow.AddDays(-1).AddMinutes(30), TimeSpan.FromMinutes(2));
+        cursor.LastFullRescanAt.Should().BeNull();
+        cursor.TryStartFullRescan(DateTime.UtcNow.AddMinutes(29)).Should().BeFalse();
+        cursor.TryStartFullRescan(DateTime.UtcNow.AddMinutes(31)).Should().BeTrue();
     }
 
     // ═══════════════════════════════════════════════════════════════════

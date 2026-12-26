@@ -72,7 +72,7 @@ internal static class PassageRanking
 
     // The index also looks for each typed word in the ticker and the form code stored beside every
     // passage, so a word that names the document itself is found in all of them.
-    private static bool NamesDocument(TypedWord typed, Chunk passage) =>
+    internal static bool NamesDocument(TypedWord typed, Chunk passage) =>
         string.Equals(typed.Text, passage.Ticker, StringComparison.OrdinalIgnoreCase)
         || typed.Words.SequenceEqual(IndexWords.Of(passage.DocumentType?.Value).ToList());
 

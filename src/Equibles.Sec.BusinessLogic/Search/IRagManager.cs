@@ -62,6 +62,20 @@ public interface IRagManager
         bool broadenSparseResults = false,
         SearchMatch match = SearchMatch.Ranked
     );
+
+    // The company search for a ticker that is a share class of one fund: its registrant files one report
+    // for many funds, so the fund's own parts come first and its siblings' parts are left out.
+    public Task<ChunkSearchOutcome> SearchRelevantChunksByFundDetailed(
+        string query,
+        string ticker,
+        string fundSeriesId,
+        int maxResults = 5,
+        IReadOnlyCollection<DocumentType> documentTypes = null,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        bool broadenSparseResults = false,
+        SearchMatch match = SearchMatch.Ranked
+    );
     public Task<ChunkSearchOutcome> SearchRelevantChunksByDocumentDetailed(
         string query,
         Guid documentId,

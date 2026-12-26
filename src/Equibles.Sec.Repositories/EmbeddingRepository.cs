@@ -69,7 +69,33 @@ public class EmbeddingRepository : BaseRepository<Embedding>
     /// applies so the two arms rank over the same universe. Returns chunk ids in similarity order.
     /// </summary>
     // virtual: unit tests stub the vector seam by subclassing (no pgvector in a unit run).
+    public virtual Task<List<Guid>> SearchSimilarChunks(
+        float[] queryEmbedding,
+        string model,
+        int maxResults,
+        string ticker = null,
+        Guid? documentId = null,
+        DocumentType documentType = null,
+        DateTime? startUtc = null,
+        DateTime? endUtc = null,
+        CancellationToken cancellationToken = default
+    ) =>
+        SearchSimilarChunks(
+            fund: null,
+            queryEmbedding,
+            model,
+            maxResults,
+            ticker,
+            documentId,
+            documentType,
+            startUtc,
+            endUtc,
+            cancellationToken
+        );
+
+    // The same search among the passages one fund's search may return; a null fund leaves it open.
     public virtual async Task<List<Guid>> SearchSimilarChunks(
+        FundPassageScope fund,
         float[] queryEmbedding,
         string model,
         int maxResults,
@@ -94,7 +120,7 @@ public class EmbeddingRepository : BaseRepository<Embedding>
             // conversion, not classification.
             var normalizedTicker = ticker.ToUpperInvariant();
             var listed = DbContext.Set<Document>().ForListingSymbol(ticker, DbContext);
-            if (_eachReportOnce && !documentId.HasValue)
+            if (_eachReportOnce && fund == null && !documentId.HasValue)
                 listed = listed.EachReportOnce(DbContext);
             var documents = listed.Select(document => document.Id);
             query = DocumentTickerQueryExtensions.IsVenueSymbol(ticker)
@@ -106,6 +132,9 @@ public class EmbeddingRepository : BaseRepository<Embedding>
 
         if (documentId.HasValue)
             query = query.Where(e => e.Chunk.DocumentId == documentId.Value);
+
+        if (fund != null)
+            query = fund.Apply(query, DbContext);
 
         if (documentType != null)
             query = query.Where(e => e.Chunk.DocumentType == documentType);

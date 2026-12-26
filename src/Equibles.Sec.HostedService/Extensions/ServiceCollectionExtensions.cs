@@ -70,6 +70,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IWebsiteSource, FilingsWebsiteSource>();
 
         services.AddHostedService<SecScraperWorker>();
+        services.AddHostedService<DocumentChunkWorker>();
         services.AddHostedService<DocumentProcessorWorker>();
         services.AddHostedService<FtdScraperWorker>();
         services.AddHostedService<CusipEvidenceWorker>();

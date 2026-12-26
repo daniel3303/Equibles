@@ -23,6 +23,7 @@ public class FinancialConceptAliasesIsInstantTests
 
     [Theory]
     [InlineData("shares-outstanding", true)]
+    [InlineData("shares-issued", true)]
     [InlineData("Total Assets", true)]
     [InlineData("equity", true)]
     [InlineData("weighted-average-shares-diluted", false)]

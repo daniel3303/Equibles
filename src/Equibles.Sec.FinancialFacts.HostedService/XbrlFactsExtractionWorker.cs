@@ -96,6 +96,11 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 scope.ServiceProvider.GetRequiredService<DocumentRepository>().GetLiveDocuments(),
                 stoppingToken
             );
+            Logger.LogInformation(
+                "Selected {Count} European reports for per-share replay at version {Version}.",
+                _perShareScaleReplay.Count,
+                XbrlFactExtractionService.MinorUnitReplayVersion
+            );
         }
         catch (Exception ex)
             when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
@@ -215,6 +220,11 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     // the envelope simply carries none worth re-reading.
                     document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
                 }
+                catch (DbUpdateConcurrencyException) when (document.DocumentType?.IsEsef() == true)
+                {
+                    db.Entry(document).State = EntityState.Detached;
+                    continue;
+                }
                 catch (FiscalCalendarEvidencePendingException ex)
                 {
                     // Retrying unchanged evidence cannot resolve a calendar. The checkpoint
@@ -257,7 +267,10 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 // extraction service confines all fact/dimension writes to its
                 // own scoped contexts, so this save persists exactly the
                 // version/attempt stamps. Keep it that way.
-                await documentRepository.SaveChanges();
+                if (document.DocumentType?.IsEsef() == true)
+                    await EsefExtractionAttempt.TrySave(db, document, stoppingToken);
+                else
+                    await documentRepository.SaveChanges();
             }
 
             Logger.LogInformation(
@@ -468,6 +481,10 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 && (
                     d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
                     || d.XbrlFactsAttemptVersion < XbrlFactExtractionService.MinorUnitReplayVersion
+                )
+                && (
+                    d.XbrlFactsVersion < XbrlFactExtractionService.FirstMinorUnitReplayVersion
+                    || d.XbrlType == XbrlType.InlineIxbrl
                 )
                 && perShareScale.Contains(d.Id)
             )

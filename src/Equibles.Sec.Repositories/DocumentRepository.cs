@@ -479,6 +479,58 @@ public class DocumentRepository : BaseRepository<Document>
             .SingleOrDefaultAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Locks the document row and checks that its text file is still <paramref name="expectedContentId"/> before
+    /// applying changes computed for that text. Throws <see cref="DbUpdateConcurrencyException"/> with nothing saved
+    /// when another writer has replaced the text meanwhile.
+    /// </summary>
+    public async Task SaveUnchangedContent(
+        Document document,
+        Guid expectedContentId,
+        Action beforeSave,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (!DbContext.Database.IsRelational())
+        {
+            var storedContentId = await GetAll()
+                .AsNoTracking()
+                .Where(d => d.Id == document.Id)
+                .Select(d => (Guid?)d.ContentId)
+                .SingleOrDefaultAsync(cancellationToken);
+            if (storedContentId != expectedContentId)
+                throw new DbUpdateConcurrencyException(
+                    $"The text of document {document.Id} was replaced since it was loaded."
+                );
+            beforeSave?.Invoke();
+            await SaveChanges();
+            return;
+        }
+
+        await using var transaction = await CreateTransaction(
+            System.Data.IsolationLevel.ReadCommitted,
+            cancellationToken
+        );
+        var currentContentId = await DbContext
+            .Database.SqlQuery<Guid>(
+                $"""
+                SELECT d."ContentId" AS "Value"
+                FROM "Document" AS d
+                WHERE d."Id" = {document.Id}
+                FOR UPDATE
+                """
+            )
+            .SingleOrDefaultAsync(cancellationToken);
+        if (currentContentId != expectedContentId)
+            throw new DbUpdateConcurrencyException(
+                $"The text of document {document.Id} was replaced since it was loaded."
+            );
+
+        beforeSave?.Invoke();
+        await SaveChanges();
+        await transaction.CommitAsync(cancellationToken);
+    }
+
     public virtual Task<Document> GetWithContent(
         Guid id,
         CancellationToken cancellationToken = default

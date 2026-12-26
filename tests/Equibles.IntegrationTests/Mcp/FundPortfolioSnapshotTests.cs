@@ -134,6 +134,211 @@ public class FundPortfolioSnapshotTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             .And.Contain($"coverage: {coverage}");
     }
 
+    [Fact]
+    public async Task ProfileNamesAContractByItsTermsAndShowsItsNotionalBesideItsValue()
+    {
+        var filing = Filing(3);
+        filing.Holdings.Add(new NportHolding { Name = "Plain share", ValueUsd = 30 });
+        filing.Holdings.Add(new NportHolding { AssetCategory = "DE", ValueUsd = 10 });
+        filing.Holdings.Add(
+            new NportHolding
+            {
+                AssetCategory = "DE",
+                ValueUsd = 20,
+                Derivatives =
+                [
+                    new NportDerivative
+                    {
+                        Category = "SWP",
+                        CounterpartyName = "Example Bank",
+                        ReferenceName = "NASDAQ-100 Index",
+                        NotionalAmount = 5000,
+                        NotionalCurrency = "EUR",
+                    },
+                    new NportDerivative
+                    {
+                        Ordinal = 1,
+                        Part = NportDerivativePart.Component,
+                        ReferenceName = "Listed component",
+                    },
+                    new NportDerivative
+                    {
+                        Ordinal = 2,
+                        Part = NportDerivativePart.Identifier,
+                        ReferenceOtherIdentifier = "BBG000C6K6G9",
+                        ReferenceOtherDescription = "FIGI",
+                    },
+                ],
+            }
+        );
+        var series = new FundSeries
+        {
+            IdentityKey = "rc:0000000991:S000000001",
+            Slug = "fund-s000000001",
+            SeriesId = filing.SeriesId,
+            RegistrantCik = filing.RegistrantCik,
+            SeriesName = "Selected fund",
+            LatestNportFilingId = filing.Id,
+        };
+        DbContext.AddRange(filing, series);
+        await DbContext.SaveChangesAsync();
+        var tools = new FundDirectoryTools(
+            new FundSeriesRepository(DbContext),
+            new NportFilingRepository(DbContext),
+            ErrorManager,
+            NullLogger<FundDirectoryTools>()
+        );
+
+        var page = await tools.GetFundProfile(series.Slug);
+
+        page.Should()
+            .Contain("| Country | Notional |")
+            .And.Contain("Swap on NASDAQ-100 Index, Example Bank")
+            .And.Contain("| EUR 5,000.00 |")
+            .And.Contain(NportContract.UnreadName)
+            .And.Contain(NportContract.NotionalNote)
+            .And.NotContain("Listed component")
+            .And.NotContain("BBG000C6K6G9");
+        (await tools.GetFundProfile(series.Slug, maxResults: 1))
+            .Should()
+            .NotContain("Notional", "a page without a contract keeps its columns");
+        (await new NportFilingRepository(DbContext).GetContracts(filing))
+            .Should()
+            .ContainSingle()
+            .Which.Value.Notional.Should()
+            .Be(5000);
+    }
+
+    [Fact]
+    public async Task ProfileDistinguishesFuturesByTitleAndListsTopLevelCounterpartiesOnly()
+    {
+        var filing = Filing(3);
+        filing.Holdings.Add(
+            new NportHolding
+            {
+                Name = "CHICAGO BOARD OF TRADE",
+                Title = "US 5YR NOTE (CBT) FUT DEC24 FVZ4",
+                AssetCategory = "DIR",
+                ValueUsd = 30,
+                Derivatives =
+                [
+                    new NportDerivative
+                    {
+                        Category = "FUT",
+                        PayoffProfile = "Long",
+                        ReferenceName = "UST NOTES",
+                        ReferenceTitle = "UST NOTES 0% 06/30/2040",
+                        CounterpartyName = "CHICAGO BOARD OF TRADE",
+                        ExpirationDate = new(2024, 12, 31),
+                        NotionalAmount = 8_130_299.34m,
+                        NotionalCurrency = "USD",
+                    },
+                ],
+            }
+        );
+        filing.Holdings.Add(
+            new NportHolding
+            {
+                Name = "CHICAGO BOARD OF TRADE",
+                Title = "US 2YR NOTE (CBT) FUT DEC24 TUZ4",
+                AssetCategory = "DIR",
+                ValueUsd = 20,
+                Derivatives =
+                [
+                    new NportDerivative
+                    {
+                        Category = "FUT",
+                        PayoffProfile = "Short",
+                        ReferenceName = "UST NOTES",
+                        ReferenceTitle = "UST NOTES 0% 06/30/2040",
+                        CounterpartyName = "CHICAGO BOARD OF TRADE",
+                        ExpirationDate = new(2024, 12, 31),
+                        NotionalAmount = -14_551_799.95m,
+                        NotionalCurrency = "USD",
+                    },
+                ],
+            }
+        );
+        filing.Holdings.Add(
+            new NportHolding
+            {
+                AssetCategory = "DO",
+                ValueUsd = 10,
+                Derivatives =
+                [
+                    new NportDerivative
+                    {
+                        Ordinal = 0,
+                        Part = NportDerivativePart.Contract,
+                        Category = "OPT",
+                        PutOrCall = "Put",
+                        WrittenOrPurchased = "Written",
+                        CounterpartyName = "First Bank",
+                    },
+                    new NportDerivative
+                    {
+                        Ordinal = 1,
+                        Part = NportDerivativePart.Counterparty,
+                        CounterpartyName = "Second Bank",
+                    },
+                    new NportDerivative
+                    {
+                        Ordinal = 2,
+                        Part = NportDerivativePart.Underlying,
+                        Category = "OTH",
+                        Description = "Variance swap",
+                        CounterpartyName = "Nested Bank",
+                        NotionalAmount = 10.5m,
+                        NotionalCurrency = "USD",
+                    },
+                    new NportDerivative
+                    {
+                        Ordinal = 3,
+                        Part = NportDerivativePart.Counterparty,
+                        CounterpartyName = "Second Nested Bank",
+                    },
+                    new NportDerivative
+                    {
+                        Ordinal = 4,
+                        Part = NportDerivativePart.Notional,
+                        NotionalAmount = 7m,
+                        NotionalCurrency = "EUR",
+                    },
+                ],
+            }
+        );
+        var series = new FundSeries
+        {
+            IdentityKey = "rc:0000000991:S000000001",
+            Slug = "fund-s000000001",
+            SeriesId = filing.SeriesId,
+            RegistrantCik = filing.RegistrantCik,
+            SeriesName = "Selected fund",
+            LatestNportFilingId = filing.Id,
+        };
+        DbContext.AddRange(filing, series);
+        await DbContext.SaveChangesAsync();
+        var tools = new FundDirectoryTools(
+            new FundSeriesRepository(DbContext),
+            new NportFilingRepository(DbContext),
+            ErrorManager,
+            NullLogger<FundDirectoryTools>()
+        );
+
+        var page = await tools.GetFundProfile(series.Slug);
+
+        page.Should()
+            .Contain(
+                "US 5YR NOTE (CBT) FUT DEC24 FVZ4: Long future on UST NOTES 0% 06/30/2040, CHICAGO BOARD OF TRADE, expires 2024-12-31"
+            )
+            .And.Contain(
+                "US 2YR NOTE (CBT) FUT DEC24 TUZ4: Short future on UST NOTES 0% 06/30/2040, CHICAGO BOARD OF TRADE, expires 2024-12-31"
+            )
+            .And.Contain("Written put option on variance swap, First Bank, Second Bank")
+            .And.NotContain("Nested Bank")
+            .And.NotContain("EUR 7");
+    }
+
     // Invesco KBW Property & Casualty Insurance ETF's rows of 2026-08-31: the two funds holding its
     // lending cash are labelled where they appear, and the total counts the one beyond the page.
     [Fact]

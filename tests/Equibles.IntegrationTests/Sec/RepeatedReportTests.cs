@@ -401,6 +401,48 @@ public partial class RepeatedReportTests : ParadeDbMcpTestBase
             .HaveCount(2);
     }
 
+    // The second look for a fund can include ordinary filings with no declared series.
+    // Even without a ticker, that look remains scoped to the fund.
+    [Theory]
+    [InlineData(SearchMatch.Ranked)]
+    [InlineData(SearchMatch.Phrase)]
+    public async Task Searches_FundScopeKeepsItsOwnSelectionWithListOnceEnabled(SearchMatch match)
+    {
+        await SeedCompany();
+        var standing = await Save(Text, First);
+        var copy = await Save(Text, Later);
+        await Replace(copy, Text + "Additional disclosure");
+        AddChunk(standing, First, Text);
+        AddChunk(copy, Later, Text + "Additional disclosure");
+        await DbContext.SaveChangesAsync();
+
+        var searcher = new HybridChunkSearcher(
+            new ChunkRepository(DbContext, Once()),
+            new EmbeddingRepository(DbContext, Once()),
+            null,
+            Options.Create(new HybridSearchOptions { Enabled = false }),
+            Options.Create(new EmbeddingConfig()),
+            NullLogger<HybridChunkSearcher>(),
+            fundPassages: new FundPassages(
+                new DocumentFundSectionRepository(DbContext),
+                new DocumentRepository(DbContext),
+                Substitute.For<IFileManager>(),
+                NullLogger<FundPassages>()
+            )
+        );
+        foreach (var ticker in new[] { null, "ADYEY" })
+        {
+            var hits = await searcher.Search(
+                "annual report",
+                10,
+                ticker,
+                match: match,
+                fundSeriesId: "S000000001"
+            );
+            hits.Select(hit => hit.DocumentId).Should().BeEquivalentTo([standing, copy]);
+        }
+    }
+
     // Image and table readers rewrite one document at a time.
     [Fact]
     public async Task ReplaceContent_OfOneCopy_KeepsTheMark()

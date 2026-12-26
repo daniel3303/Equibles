@@ -19,6 +19,7 @@ public partial class HybridChunkSearcher
     // Null leaves the search to the index.
     private async Task<ChunkSearchOutcome> SearchOneDocument(
         string query,
+        QueryVector queryVector,
         Guid documentId,
         int maxResults,
         bool disjunctiveFallback,
@@ -72,7 +73,8 @@ public partial class HybridChunkSearcher
         List<Guid> vectorIds =
             semanticActive && passages.Count > 0
                 ? await RankSemantically(
-                    query,
+                    fund: null,
+                    queryVector,
                     keyword,
                     corpusArmSafe: true,
                     ticker: null,

@@ -2,7 +2,7 @@ using System.ComponentModel.DataAnnotations;
 
 namespace Equibles.CorporateActions.Data.Models;
 
-// What the cash paid on one ex-date is, where the capturing source says so. A dividend row holds everything paid on
+// What was paid on one ex-date is, where the capturing source says so. A dividend row holds everything paid on
 // its ex-date, so it can be several kinds at once; None means the source does not classify its payments.
 [Flags]
 public enum CashDividendKinds
@@ -31,4 +31,9 @@ public enum CashDividendKinds
     // A company handing share capital back to its holders.
     [Display(Name = "Capital reduction")]
     CapitalReduction = 32,
+
+    // Shares of another company or class handed to the holders: a spin-off, or a new class. A price feed states their
+    // value as if it were cash, because the price falls by it. More shares of the same line are a split instead.
+    [Display(Name = "Distribution in shares")]
+    DistributionInShares = 64,
 }

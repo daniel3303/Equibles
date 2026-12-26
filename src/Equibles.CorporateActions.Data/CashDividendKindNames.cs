@@ -12,7 +12,7 @@ public static class CashDividendKindNames
         .. Enum.GetValues<CashDividendKinds>().Where(kind => kind != CashDividendKinds.None),
     ];
 
-    // The kinds that hand capital back; the rest are income.
+    // The kinds that hand capital back. A distribution in shares is no capital and no income either.
     public const CashDividendKinds ReturnsOfCapital =
         CashDividendKinds.Amortization | CashDividendKinds.CapitalReduction;
 
