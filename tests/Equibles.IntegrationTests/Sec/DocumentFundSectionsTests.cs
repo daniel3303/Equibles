@@ -137,6 +137,30 @@ public class DocumentFundSectionsTests(ParadeDbFixture fixture)
         (await Sections(id)).Should().HaveCount(2).And.Equal(before);
     }
 
+    [Fact]
+    public async Task Chunking_HeaderWithMissingSiblingSeriesId_RefusesIncompleteDeclaration()
+    {
+        const string incompleteHeader = """
+            <SEC-HEADER>
+            <SERIES>
+            <SERIES-ID>S000000001
+            <SERIES-NAME>Growth Fund
+            </SERIES>
+            <SERIES>
+            <SERIES-NAME>Value Fund
+            </SERIES>
+            </SEC-HEADER>
+            """;
+
+        var id = await SaveAndChunk(await SeedIssuer(), Report, incompleteHeader);
+
+        await using var verify = Fixture.CreateDbContext();
+        (await verify.Set<DocumentFundSeries>().AnyAsync(row => row.DocumentId == id))
+            .Should()
+            .BeFalse();
+        (await Sections(id)).Should().BeEmpty();
+    }
+
     private async Task<Guid> SaveAndChunk(EquityIssuer issuer, string text, string submission)
     {
         var known = await DbContext.Set<Document>().Select(document => document.Id).ToListAsync();

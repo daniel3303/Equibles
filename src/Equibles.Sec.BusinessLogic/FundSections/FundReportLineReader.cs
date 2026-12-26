@@ -38,6 +38,7 @@ internal static class FundReportLineReader
             position = lineEnd + 1;
         }
         JoinTitleTables(text, lines, titles);
+        CorroborateTickerHeadings(lines);
         return lines;
     }
 
@@ -58,7 +59,7 @@ internal static class FundReportLineReader
             return new FundReportLine(start, FundReportLineKind.PageBreak);
 
         if (FundReportWords.IsFormItem(key))
-            return new FundReportLine(start, FundReportLineKind.FormItem);
+            return new FundReportLine(start, FundReportLineKind.FormItem) { Key = key };
 
         var opening = key.Length > LegendReach ? key[..LegendReach] : key;
         if (Legend.Match(opening) is { Success: true } legend)
@@ -66,6 +67,7 @@ internal static class FundReportLineReader
             var fund = titles.FirstNamed(key, legend.Index + legend.Length, LegendReach);
             return new FundReportLine(start, FundReportLineKind.Legend)
             {
+                Key = key,
                 Funds = fund is { } one ? [one] : [],
             };
         }
@@ -74,15 +76,21 @@ internal static class FundReportLineReader
         if (funds is { Count: 1 } && PageOf(key, titles) is { } page)
             return new FundReportLine(start, FundReportLineKind.NumberedPage)
             {
+                Key = key,
                 Funds = funds,
                 Page = page,
             };
         var opensPart = funds is not { Count: > 0 } && FundReportWords.OpensPart(key);
+        var isShort = key.Length <= LongestName && !trimmed.EndsWith('.');
+        var tickerFund =
+            funds is { Count: > 0 } || opensPart ? null : titles.ReadTickerHeading(trimmed, key);
         return funds == null && !opensPart
             ? new FundReportLine(start, FundReportLineKind.Other)
             {
                 Key = key,
-                IsShort = key.Length <= LongestName && !trimmed.EndsWith('.'),
+                IsShort = isShort,
+                IsTitleText = isShort && UndeclaredTitle.IsTitleLine(trimmed),
+                TickerFund = tickerFund,
                 UndeclaredName = UndeclaredTitle.NameIn(trimmed, key),
             }
             : new FundReportLine(start, FundReportLineKind.Title)
@@ -90,6 +98,7 @@ internal static class FundReportLineReader
                 Key = key,
                 Funds = funds ?? [],
                 OpensPart = opensPart,
+                TickerFund = tickerFund,
             };
     }
 
@@ -221,6 +230,54 @@ internal static class FundReportLineReader
         return named.Count == 1 || rows.All(row => row.Kind != FundReportLineKind.SharedColumns)
             ? named
             : null;
+    }
+
+    // A standalone ticker heading opens its fund only when the fund's own title stands immediately beside it.
+    private static void CorroborateTickerHeadings(List<FundReportLine> lines)
+    {
+        var corroborated = new List<(int Index, int Fund)>();
+        for (var index = 0; index < lines.Count; index++)
+        {
+            if (
+                !lines[index].InTable
+                && lines[index].TickerFund is { } fund
+                && HasAdjacentFundTitle(lines, index, fund)
+            )
+                corroborated.Add((index, fund));
+        }
+
+        foreach (var (index, fund) in corroborated)
+        {
+            var line = lines[index];
+            line.Kind = FundReportLineKind.Title;
+            line.Funds = [fund];
+            line.OpensPart = false;
+            line.UndeclaredName = null;
+        }
+    }
+
+    private static bool HasAdjacentFundTitle(List<FundReportLine> lines, int start, int fund) =>
+        ReachesFundTitle(lines, start, fund, step: 1)
+        || ReachesFundTitle(lines, start, fund, step: -1);
+
+    private static bool ReachesFundTitle(List<FundReportLine> lines, int start, int fund, int step)
+    {
+        for (var index = start + step; index >= 0 && index < lines.Count; index += step)
+        {
+            var line = lines[index];
+            if (line.InTable)
+                return false;
+            if (line.Kind == FundReportLineKind.Blank || line.TickerFund == fund)
+                continue;
+            if (line.Kind == FundReportLineKind.Title && !line.OpensPart)
+            {
+                if (line.Funds.Count == 0)
+                    continue;
+                return line.Funds.Count == 1 && line.Funds[0] == fund;
+            }
+            return false;
+        }
+        return false;
     }
 
     // "Fund | 12" or "12 | Fund" and nothing else.

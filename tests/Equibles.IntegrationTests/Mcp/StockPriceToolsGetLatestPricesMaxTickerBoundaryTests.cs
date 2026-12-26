@@ -43,7 +43,7 @@ public class StockPriceToolsGetLatestClosingPricesMaxTickerBoundaryTests : Parad
         result
             .Should()
             .Contain(
-                "| Ticker | Date | Close | Change | Change % | Volume | 52W High | 52W Low | Off High | Above Low | 52W High Date | 52W Low Date |"
+                "| Ticker | Date | Close | Change | Change % | Volume | 52W High | 52W Low | Off High (% of High) | Above Low (% of Low) | 52W High Date | 52W Low Date |"
             );
     }
 }

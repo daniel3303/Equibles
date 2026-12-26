@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Mcp.Helpers;
 using Equibles.Sec.BusinessLogic.Search;
 using Equibles.Sec.Data.Models;
@@ -17,10 +18,10 @@ internal static class DocumentTextFormat
     // alone rather than with an empty "()".
     internal static string Header(Document document)
     {
-        var ticker = document.Issuer.Presentation?.Listing?.Ticker;
+        var ticker = UsEquityDirectory.MainLine(document.Issuer)?.Ticker;
         var company = string.IsNullOrEmpty(ticker)
             ? document.Issuer.Name
             : $"{document.Issuer.Name} ({ticker})";
-        return $"{company} {document.DocumentType} filed {McpFormat.Invariant(document.ReportingDate, "yyyy-MM-dd")}";
+        return $"{company} {document.DocumentType} {document.DatedLabel}";
     }
 }

@@ -64,6 +64,72 @@ public class SecSubmissionFundSeriesTests
             );
     }
 
+    [Fact]
+    public void Parse_RepeatedSeriesId_MergesDistinctClassesAndFillsMissingDetails()
+    {
+        const string header = """
+            <SEC-HEADER>
+            <SERIES>
+            <SERIES-ID>S000000001
+            <CLASS-CONTRACT>
+            <CLASS-CONTRACT-ID>C000000001
+            <CLASS-CONTRACT-NAME>Class A
+            </CLASS-CONTRACT>
+            </SERIES>
+            <SERIES>
+            <SERIES-ID>S000000001
+            <SERIES-NAME>Growth Fund
+            <CLASS-CONTRACT>
+            <CLASS-CONTRACT-ID>C000000001
+            <CLASS-CONTRACT-TICKER-SYMBOL>GRWAX
+            </CLASS-CONTRACT>
+            <CLASS-CONTRACT>
+            <CLASS-CONTRACT-ID>C000000002
+            <CLASS-CONTRACT-NAME>Class I
+            <CLASS-CONTRACT-TICKER-SYMBOL>GRWIX
+            </CLASS-CONTRACT>
+            </SERIES>
+            </SEC-HEADER>
+            """;
+
+        var fund = SecSubmissionFundSeries.Parse(header).Should().ContainSingle().Subject;
+
+        fund.SeriesId.Should().Be("S000000001");
+        fund.Name.Should().Be("Growth Fund");
+        fund.Classes.Should()
+            .Equal(
+                new DeclaredFundClass("C000000001", "Class A", "GRWAX"),
+                new DeclaredFundClass("C000000002", "Class I", "GRWIX")
+            );
+    }
+
+    [Fact]
+    public void Parse_SeriesWithoutValidId_PreservesIncompleteDeclaration()
+    {
+        const string header = """
+            <SEC-HEADER>
+            <SERIES>
+            <SERIES-ID>S000000001
+            <SERIES-NAME>Growth Fund
+            </SERIES>
+            <SERIES>
+            <SERIES-NAME>Value Fund
+            <CLASS-CONTRACT>
+            <CLASS-CONTRACT-ID>C000000002
+            <CLASS-CONTRACT-TICKER-SYMBOL>VALUX
+            </CLASS-CONTRACT>
+            </SERIES>
+            </SEC-HEADER>
+            """;
+
+        var funds = SecSubmissionFundSeries.Parse(header);
+
+        funds
+            .Select(fund => (fund.SeriesId, fund.Name, fund.Classes.Count))
+            .Should()
+            .Equal(("S000000001", "Growth Fund", 0), ("", "Value Fund", 1));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("<SEC-HEADER>\n<TYPE>10-K\n</SEC-HEADER>\n<SERIES>\n<SERIES-ID>S000000001\n")]

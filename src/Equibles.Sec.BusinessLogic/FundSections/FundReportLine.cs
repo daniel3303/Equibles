@@ -9,11 +9,13 @@ internal sealed class FundReportLine(int start, FundReportLineKind kind)
     public IReadOnlyList<int> Funds { get; set; } = [];
     public bool HasFigure { get; init; }
     public bool IsShort { get; init; }
-    public bool OpensPart { get; init; }
+    public bool IsTitleText { get; init; }
+    public bool OpensPart { get; set; }
     public bool IsTitleRow { get; init; }
     public bool InTable { get; set; }
     public int Page { get; init; }
     public int? Note { get; set; }
+    public int? TickerFund { get; init; }
 
     /// <summary>The fund one cell of the row names, whatever else the row holds.</summary>
     public int? CellFund { get; init; }

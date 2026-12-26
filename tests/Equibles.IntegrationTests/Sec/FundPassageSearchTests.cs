@@ -51,6 +51,27 @@ public class FundPassageSearchTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
     }
 
     [Fact]
+    public async Task Search_OneDocumentWithWordCounts_StillLeavesOutTheSiblingFund()
+    {
+        await SeedReport();
+        var document = await DbContext.Set<Document>().SingleAsync();
+        var searcher = HybridChunkSearcherFactory.Bm25Only(
+            DbContext,
+            PassageWordCounts.Shipped.Value,
+            Passages()
+        );
+
+        var growth = await searcher.Search(
+            "management fee",
+            10,
+            documentId: document.Id,
+            fundSeriesId: Growth
+        );
+
+        growth.Select(chunk => chunk.Index).Should().Equal(0, 3);
+    }
+
+    [Fact]
     public async Task Search_PassageAcrossTwoFunds_CountsForBothAndIsCutAtTheBoundary()
     {
         await SeedReport();
@@ -228,7 +249,7 @@ public class FundPassageSearchTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         SearchMatch match = SearchMatch.Ranked
     ) =>
         await HybridChunkSearcherFactory
-            .Bm25Only(DbContext, Passages())
+            .Bm25Only(DbContext, fundPassages: Passages())
             .Search(query, 10, Trust, match: match, fundSeriesId: fundSeriesId);
 
     private FundPassages Passages() =>
@@ -242,7 +263,7 @@ public class FundPassageSearchTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
     private RagSearchTools Tools() =>
         new(
             new RagManager(
-                HybridChunkSearcherFactory.Bm25Only(DbContext, Passages()),
+                HybridChunkSearcherFactory.Bm25Only(DbContext, fundPassages: Passages()),
                 new EquityIssuerRepository(DbContext),
                 NullLogger<RagManager>(),
                 documentRepository: new DocumentRepository(DbContext),

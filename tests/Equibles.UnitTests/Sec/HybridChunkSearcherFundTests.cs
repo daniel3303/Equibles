@@ -274,7 +274,7 @@ public sealed class HybridChunkSearcherFundTests : IDisposable
             Options.Create(_options),
             Options.Create(new EmbeddingConfig { ModelName = "test-model" }),
             NullLogger<HybridChunkSearcher>.Instance,
-            new FundPassages(
+            fundPassages: new FundPassages(
                 new DocumentFundSectionRepository(_db),
                 new DocumentRepository(_db),
                 _files,

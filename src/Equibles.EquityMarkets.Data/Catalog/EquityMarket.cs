@@ -46,7 +46,22 @@ public sealed record EquityMarket(
 
     public EquityTradingWeek RegularTradingWeek { private get; init; }
 
-    public EquityTradingWeek WeekOn(DateOnly date) => RegularTradingWeek;
+    public IReadOnlyList<EquityTradingWeekChange> RegularTradingWeekChanges { private get; init; } =
+    [];
+
+    public EquityTradingWeek WeekOn(DateOnly date)
+    {
+        var week = RegularTradingWeek;
+        var effective = DateOnly.MinValue;
+        foreach (var change in RegularTradingWeekChanges)
+        {
+            if (change.EffectiveFrom > date || change.EffectiveFrom < effective)
+                continue;
+            week = change.Week;
+            effective = change.EffectiveFrom;
+        }
+        return week;
+    }
 
     // Dated closures and special sessions are applied by the calendar reader.
     public bool IsRegularTradingDay(DateOnly date) => WeekOn(date).Includes(date.DayOfWeek);

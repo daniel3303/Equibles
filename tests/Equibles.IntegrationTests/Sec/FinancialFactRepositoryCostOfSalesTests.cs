@@ -77,6 +77,15 @@ public class FinancialFactRepositoryCostOfSalesTests(ParadeDbFixture fixture)
             .Select(f => new { f.AccessionNumber, f.FinancialConcept.Tag })
             .ToListAsync();
 
+        var costOfSalesLine = await new FinancialConceptRepository(DbContext).Resolve(
+            [FactTaxonomy.IfrsFull],
+            [costOfSales.Tag]
+        );
+        var alone = await repository
+            .GetConsolidatedByIssuerId(issuer.Id, costOfSalesLine)
+            .Select(f => f.AccessionNumber)
+            .ToListAsync();
+
         var expected = new[]
         {
             new { AccessionNumber = "by-nature", Tag = "ExpenseByNature" },
@@ -87,6 +96,8 @@ public class FinancialFactRepositoryCostOfSalesTests(ParadeDbFixture fixture)
         };
         single.Should().BeEquivalentTo(expected);
         batch.Should().BeEquivalentTo(expected);
+        // Asked for alone, the line is judged by the expenses its filing states beside it all the same.
+        alone.Should().Equal("by-function");
         // The raw fact itself stays stored; only the consolidated statement read drops it.
         (
             await repository

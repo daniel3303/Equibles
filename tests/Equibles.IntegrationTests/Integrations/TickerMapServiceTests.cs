@@ -90,6 +90,35 @@ public class TickerMapServiceTests : IDisposable
         result.Should().ContainKey("MSFT").WhoseValue.Should().Be(msft.Id);
     }
 
+    // FINRA and the SEC report the silent US line under its own symbol; the home listing's can be another company's.
+    [Fact]
+    public async Task Build_CompanyPresentedByItsHomeListing_MapsItsUsTickerOnly()
+    {
+        EquityIssuer company = CreateStock("ABCDF", "Home Listed Corp");
+        var home = new EquityListing
+        {
+            Ticker = "ABCD",
+            MarketCountryCode = "CA",
+            MarketIdentifierCode = "XTSE",
+            IdentityState = EquityIdentityState.Verified,
+            IsDirectoryListed = true,
+        };
+        company.Securities.Add(new EquitySecurity { Issuer = company, Listings = [home] });
+        company.Presentation.PreviousListing = company.Presentation.Listing;
+        company.Presentation.Listing = home;
+        EquityIssuer namesake = CreateStock("ABCD", "Another Company");
+        await SeedStocks(company, namesake);
+
+        var result = await _service.Build(null, CancellationToken.None);
+        var listed = await _service.BuildListed(null, CancellationToken.None);
+
+        result.Should().HaveCount(2);
+        result["ABCDF"].Should().Be(company.Id);
+        result["ABCD"].Should().Be(namesake.Id);
+        listed["ABCDF"].Should().Be(new ListedSecurityKey(company.Id, "ABCDF"));
+        listed["ABCD"].Should().Be(new ListedSecurityKey(namesake.Id, "ABCD"));
+    }
+
     // Two active issuers claiming one ticker fail closed instead of throwing on the duplicate key.
     [Fact]
     public async Task Build_TickerClaimedByTwoIssuers_LeavesItOutAndMapsTheRest()
@@ -458,6 +487,13 @@ public class TickerMapServiceTests : IDisposable
         public override IQueryable<EquityIssuer> GetCurrentUsDirectory()
         {
             return new TestAsyncQueryable<EquityIssuer>(base.GetCurrentUsDirectory().ToList());
+        }
+
+        public override IQueryable<EquityIssuer> GetCurrentUsListedCompanies()
+        {
+            return new TestAsyncQueryable<EquityIssuer>(
+                base.GetCurrentUsListedCompanies().ToList()
+            );
         }
     }
 }

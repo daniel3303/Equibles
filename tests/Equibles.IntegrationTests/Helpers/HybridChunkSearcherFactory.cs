@@ -10,12 +10,14 @@ namespace Equibles.IntegrationTests.Helpers;
 /// <summary>
 /// Builds a <see cref="HybridChunkSearcher"/> wired for tests that assert the real ParadeDB BM25
 /// ranking without an embedding server. The semantic arm is disabled, so the searcher degrades to
-/// exactly the keyword-only path those tests were written against.
+/// exactly the keyword-only path those tests were written against. Without a word list, searches
+/// inside one document ask the index too.
 /// </summary>
 public static class HybridChunkSearcherFactory
 {
     public static HybridChunkSearcher Bm25Only(
         EquiblesFinancialDbContext dbContext,
+        PassageWordCounts wordCounts = null,
         FundPassages fundPassages = null
     )
     {
@@ -26,6 +28,7 @@ public static class HybridChunkSearcherFactory
             Options.Create(new HybridSearchOptions { Enabled = false }),
             Options.Create(new EmbeddingConfig()),
             NullLogger<HybridChunkSearcher>.Instance,
+            wordCounts == null ? null : new Lazy<PassageWordCounts>(wordCounts),
             fundPassages
         );
     }

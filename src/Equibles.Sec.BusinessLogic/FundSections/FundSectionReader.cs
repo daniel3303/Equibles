@@ -15,11 +15,15 @@ public static class FundSectionReader
         IReadOnlyList<DeclaredFundSeries> funds
     )
     {
-        if (string.IsNullOrWhiteSpace(text) || funds is not { Count: > 0 })
+        if (
+            string.IsNullOrWhiteSpace(text)
+            || funds is not { Count: > 0 }
+            || !funds.Any(HasValidSeriesId)
+        )
             return [];
-        // A filing for one fund is that fund's from the first line to the last.
-        if (funds.Count == 1)
-            return [new FundSection(funds[0].SeriesId, 0, text.Length)];
+        // A filing whose complete declaration covers one fund is that fund's from the first line to the last.
+        if (funds is [var single] && HasValidSeriesId(single))
+            return [new FundSection(single.SeriesId, 0, text.Length)];
 
         var titles = new FundTitleReader(funds);
         var lines = FundReportLineReader.Read(text, titles);
@@ -27,14 +31,21 @@ public static class FundSectionReader
         Array.Fill(owners, None);
 
         new TitledPartAssigner(lines, owners, titles).Assign();
-        AssignNumberedPages(lines, owners);
+        AssignNumberedPages(lines, owners, titles);
         AssignTables(lines, owners);
         return Collect(text, lines, owners, funds);
     }
 
-    // "Fund | 12" and then "Fund | 13": whether that line heads its page or closes it, the text between is the fund's.
-    // This also holds for notes and board reviews that a report repeats for each fund under a shared title.
-    private static void AssignNumberedPages(List<FundReportLine> lines, int[] owners)
+    private static bool HasValidSeriesId(DeclaredFundSeries fund) =>
+        fund != null && SecSubmissionFundSeries.IsValidSeriesId(fund.SeriesId);
+
+    // "Fund | 12" and then "Fund | 13": whether that line heads its page or closes it, the text between is the fund's
+    // when no sibling title, legend, shared boundary or existing sibling assignment stands in the way.
+    private static void AssignNumberedPages(
+        List<FundReportLine> lines,
+        int[] owners,
+        FundTitleReader titles
+    )
     {
         var previous = None;
         for (var index = 0; index < lines.Count; index++)
@@ -42,14 +53,46 @@ public static class FundSectionReader
             if (lines[index].Kind != FundReportLineKind.NumberedPage)
                 continue;
             var page = lines[index];
+            var fund = page.Funds[0];
             if (
                 previous != None
-                && lines[previous].Funds[0] == page.Funds[0]
+                && lines[previous].Funds[0] == fund
                 && lines[previous].Page + 1 == page.Page
+                && CanSpanNumberedPage(lines, owners, titles, previous, index, fund)
             )
-                Array.Fill(owners, page.Funds[0], previous, index - previous + 1);
+                Array.Fill(owners, fund, previous, index - previous + 1);
             previous = index;
         }
+    }
+
+    private static bool CanSpanNumberedPage(
+        List<FundReportLine> lines,
+        int[] owners,
+        FundTitleReader titles,
+        int from,
+        int to,
+        int fund
+    )
+    {
+        for (var index = from; index <= to; index++)
+        {
+            var owner = owners[index];
+            if (owner != None && owner != fund)
+                return false;
+
+            var line = lines[index];
+            if (
+                line.NamesOtherThan(fund)
+                || line.Kind
+                    is FundReportLineKind.Legend
+                        or FundReportLineKind.FormItem
+                        or FundReportLineKind.SharedColumns
+                || (line.OpensPart && owner != fund)
+                || (line.UndeclaredName is { } name && !titles.IsPieceOf(fund, name))
+            )
+                return false;
+        }
+        return true;
     }
 
     // A fund's name alone in a table row heads the rows below it, and only those: such tables stand in shared notes too.
@@ -65,6 +108,9 @@ public static class FundSectionReader
             var end = index;
             while (end < lines.Count && lines[end].InTable)
                 end++;
+
+            if (IsMixedFundTable(lines, index, end))
+                Array.Fill(owners, None, index, end - index);
 
             var fund = None;
             var from = index;
@@ -94,6 +140,31 @@ public static class FundSectionReader
         }
     }
 
+    private static bool IsMixedFundTable(List<FundReportLine> lines, int start, int end)
+    {
+        var seen = None;
+        for (var row = start; row < end; row++)
+        {
+            var line = lines[row];
+            if (line.Kind == FundReportLineKind.SharedColumns || line.Funds.Count > 1)
+                return true;
+            if (
+                (line.Funds.Count == 1 && !TryKeepOneFund(ref seen, line.Funds[0]))
+                || (line.CellFund is { } cell && !TryKeepOneFund(ref seen, cell))
+            )
+                return true;
+        }
+        return false;
+    }
+
+    private static bool TryKeepOneFund(ref int seen, int fund)
+    {
+        if (seen != None && seen != fund)
+            return false;
+        seen = fund;
+        return true;
+    }
+
     private static List<FundSection> Collect(
         string text,
         List<FundReportLine> lines,
@@ -107,7 +178,7 @@ public static class FundSectionReader
             var end = index + 1;
             while (end < lines.Count && owners[end] == owners[index])
                 end++;
-            if (owners[index] != None)
+            if (owners[index] != None && HasValidSeriesId(funds[owners[index]]))
             {
                 var stop = end < lines.Count ? lines[end].Start : text.Length;
                 sections.Add(

@@ -278,14 +278,23 @@ public class DocumentNormalizationBackfillService
                 );
                 document.NormalizedContentAttempts = 0;
 
+                var matchedContentId = document.ContentId;
                 if (await ContentMatches(document, normalizedContent))
                 {
                     if (replayingReadableText)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         // The text keeps its chunks, so funds declared just now are found in it here.
-                        DocumentFunds.Locate(document, Encoding.UTF8.GetString(normalizedContent));
-                        await _documentRepository.SaveChanges();
+                        await _documentRepository.SaveUnchangedContent(
+                            document,
+                            matchedContentId,
+                            () =>
+                                DocumentFunds.Locate(
+                                    document,
+                                    Encoding.UTF8.GetString(normalizedContent)
+                                ),
+                            cancellationToken
+                        );
                     }
                     else
                         await _persistenceService.ResetChunks(document, cancellationToken);

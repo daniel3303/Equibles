@@ -21,7 +21,7 @@ public class ChunkRepository : BaseRepository<Chunk>
 
     // Bounds the length of search text, far above any real search: ranked text is read as query
     // syntax, and words past the bound are ignored rather than refused.
-    internal const int MaxSearchTextLength = 500;
+    public const int MaxSearchTextLength = 500;
 
     private readonly int _maximumCandidateCount = ChunkRankedScope.MaximumCandidateCount;
 

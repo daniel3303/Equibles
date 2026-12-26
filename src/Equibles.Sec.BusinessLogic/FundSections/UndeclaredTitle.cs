@@ -57,27 +57,31 @@ internal static class UndeclaredTitle
     /// <summary>The key of the name the line titles, without the report words after it; null when it titles none.</summary>
     public static string NameIn(string line, string key)
     {
-        if (key.Length > LongestTitle || !IsSetAsTitle(line))
-            return null;
-        if (line.TrimEnd('*', '_', ' ') is [.., '.' or ',' or ';' or ':' or '?'])
+        if (key.Length > LongestTitle || !IsTitleLine(line))
             return null;
 
-        foreach (var end in Kinds.Matches(key).Select(kind => kind.Index + kind.Length))
-        {
-            if (!FundReportWords.Only(key[end..]))
-                continue;
-            var name = key[..end];
-            var isGeneral =
-                General.IsMatch(name)
-                || FundReportWords.Only(name)
-                || name.Contains("thefund", StringComparison.Ordinal);
-            return isGeneral ? null : name;
-        }
-        return null;
+        var end = Kinds
+            .Matches(key)
+            .Select(kind => kind.Index + kind.Length)
+            .FirstOrDefault(index => FundReportWords.Only(key[index..]), -1);
+        if (end < 0)
+            return null;
+
+        var name = key[..end];
+        var isGeneral =
+            General.IsMatch(name)
+            || FundReportWords.Only(name)
+            || name.Contains("thefund", StringComparison.Ordinal);
+        return isGeneral ? null : name;
     }
 
     /// <summary>Whether the key ends as the name of a registrant or fund family does.</summary>
     public static bool IsFamily(string key) => Family.IsMatch(key);
+
+    /// <summary>Whether the line is capitalized as a heading and does not close with sentence punctuation.</summary>
+    public static bool IsTitleLine(string line) =>
+        IsSetAsTitle(line)
+        && line.TrimEnd('*', '_', ' ') is not [.., '.' or ',' or ';' or ':' or '?'];
 
     /// <summary>Whether every word but the small ones starts with a capital.</summary>
     public static bool IsSetAsTitle(string line)
