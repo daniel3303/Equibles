@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.BusinessLogic;
+using Equibles.Sec.BusinessLogic.FundSections;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Models;
 using Equibles.Sec.Repositories;
@@ -277,12 +278,23 @@ public class DocumentNormalizationBackfillService
                 );
                 document.NormalizedContentAttempts = 0;
 
+                var matchedContentId = document.ContentId;
                 if (await ContentMatches(document, normalizedContent))
                 {
                     if (replayingReadableText)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        await _documentRepository.SaveChanges();
+                        // The text keeps its chunks, so funds declared just now are found in it here.
+                        await _documentRepository.SaveUnchangedContent(
+                            document,
+                            matchedContentId,
+                            () =>
+                                DocumentFunds.Locate(
+                                    document,
+                                    Encoding.UTF8.GetString(normalizedContent)
+                                ),
+                            cancellationToken
+                        );
                     }
                     else
                         await _persistenceService.ResetChunks(document, cancellationToken);
@@ -348,6 +360,8 @@ public class DocumentNormalizationBackfillService
             // The submission's own header is the acceptance authority, so a filing stored before
             // acceptance times were captured gets one from this fetch at no extra request.
             document.AcceptedAt ??= SecSubmissionHeader.AcceptedAt(source);
+            // The same for the funds the filing covers.
+            DocumentFunds.Declare(document, source);
             return (
                 Encoding.UTF8.GetBytes(
                     _converter.Convert(_normalizer.Normalize(source)) ?? string.Empty
