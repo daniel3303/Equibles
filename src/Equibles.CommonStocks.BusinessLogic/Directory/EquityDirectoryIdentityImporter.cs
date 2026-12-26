@@ -365,14 +365,12 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             )
                 listing.IdentityState = EquityIdentityState.Verified;
         }
-        // The first directory row seen sets the presentation; the rule moves it only off a line that cannot present. A
-        // company known only by a retired line is presented by it, as a withdrawn line presents its company today. A
-        // second line presents none, whether live or retired, and neither does a preferred share where its market says so.
-        if (
-            issuer.Presentation == null
-            && !listing.IsSecondLine
-            && !EquityPresentationRule.IsPreferredThatNeverPresents(listing.Security, listing)
-        )
+        // A retired first line can still present its company. A second line or a preferred share excluded by its
+        // market can neither start nor inherit the presentation, even when the exchange proves the succession.
+        var canPresent =
+            !listing.IsSecondLine
+            && !EquityPresentationRule.IsPreferredThatNeverPresents(security, listing);
+        if (canPresent && issuer.Presentation == null)
             issuer.Presentation = new EquityIssuerPresentation
             {
                 Issuer = issuer,
@@ -384,7 +382,7 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 throw new InvalidDataException(
                     "The line that replaces a renumbered share's cannot be verified."
                 );
-            if (ReferenceEquals(issuer.Presentation.Listing, replaced))
+            if (canPresent && ReferenceEquals(issuer.Presentation?.Listing, replaced))
                 UsEquityDirectory.Present(issuer, listing);
             if (input.ReplacedOn is { } replacedOn)
                 await EquityListingSuccessionManager.Store(
