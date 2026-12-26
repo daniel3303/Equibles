@@ -29,6 +29,7 @@ public sealed class ErrorSource
     public static readonly ErrorSource NportSweep = new("NportSweep");
     public static readonly ErrorSource ExemptOfferingSweep = new("ExemptOfferingSweep");
     public static readonly ErrorSource NCenDataSets = new("NCenDataSets");
+    public static readonly ErrorSource ProspectusDataSets = new("ProspectusDataSets");
     public static readonly ErrorSource WebsiteDiscovery = new("WebsiteDiscovery");
     public static readonly ErrorSource FdaCatalystScraper = new("FdaCatalystScraper");
     public static readonly ErrorSource EquityMarketsScraper = new("EquityMarketsScraper");
@@ -74,6 +75,7 @@ public sealed class ErrorSource
             NportSweep,
             ExemptOfferingSweep,
             NCenDataSets,
+            ProspectusDataSets,
             WebsiteDiscovery,
             FdaCatalystScraper,
             EquityMarketsScraper,

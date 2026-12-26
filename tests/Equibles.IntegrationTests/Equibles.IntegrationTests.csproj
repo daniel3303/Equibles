@@ -197,6 +197,11 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
+      Include="../Equibles.UnitTests/TestAssets/Prospectus/**/*.tsv"
+      Link="TestAssets/Prospectus/%(RecursiveDir)%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/TestAssets/Congress/Legislators/*.json"
       Link="TestAssets/Congress/Legislators/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"

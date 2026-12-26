@@ -1323,6 +1323,41 @@ public class SecEdgarClientArchiveTests
         stored.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task EnumerateArchive_FinalThreshold_ChargesTheBudgetWithoutDeferringARetry()
+    {
+        var title = Encoding.UTF8.GetBytes("Request Rate Threshold Exceeded");
+        var attempts = 0;
+        using var handler = SingleDocument(
+            () =>
+            {
+                if (++attempts <= 10)
+                    return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                    {
+                        Headers = { RetryAfter = new(TimeSpan.Zero) },
+                    };
+                var response = Compressed("gzip", title);
+                response.StatusCode = HttpStatusCode.Forbidden;
+                return response;
+            },
+            size: 2
+        );
+        using var http = new HttpClient(handler);
+        var notifier = Substitute.For<ISecRateLimitNotifier>();
+        var client = BuildClient(http, notifier: notifier);
+        var budget = new SecArchiveBudget(1, title.Length, 128);
+
+        // A retry decision with no remaining bytes would defer the document instead of surfacing 403.
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            client.EnumerateArchive(Selection, budget, new(), Store([]))
+        );
+
+        error.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        attempts.Should().Be(11);
+        budget.RemainingBytes.Should().Be(0);
+        await notifier.Received(1).RateLimited(TimeSpan.Zero, Arg.Any<string>());
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

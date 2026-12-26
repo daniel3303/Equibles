@@ -84,6 +84,19 @@ public interface ISecEdgarClient
     /// </summary>
     Task<Stream> DownloadStream(string url);
 
+    /// <summary>Also cancels admission, retries and stream acquisition where supported.</summary>
+    async Task<Stream> DownloadStream(string url, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        // A legacy request cannot be interrupted. Keep ownership until its stream arrives.
+        var stream = await DownloadStream(url);
+        if (!cancellationToken.IsCancellationRequested)
+            return stream;
+
+        await stream.DisposeAsync();
+        throw new OperationCanceledException(cancellationToken);
+    }
+
     /// <summary>
     /// Downloads <paramref name="count"/> bytes of a sec.gov file from <paramref name="offset"/>
     /// with the same rate limiting and retries, and returns them with the file's total length, so

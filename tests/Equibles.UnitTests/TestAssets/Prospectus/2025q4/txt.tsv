@@ -1,0 +1,4 @@
+adsh	tag	version	ddate	qtrs	series	class	measure	document	otherdims	lang	iprx	dcml	dimn	escaped	srclen	txtlen	footnote	footlen	context	value
+0001193125-25-251777	DocumentType	dei/2025	20250331	0						en-US	0	32767	0	0	7	7		0	DefaultContext	485BPOS
+0001193125-25-251777	ProspectusDate	oef/2025	20250331	0						en-US	0	32767	0	0	10	10		0	DefaultContext	2025-11-01
+0001193125-25-251777	FeeWaiverOrReimbursementOverAssetsDateOfTermination	oef/2025	20250331	0	S000065632	C000265930			LegalEntity=S000065632;	en-US	0	32767	1	0	14	14		0	D20250331_20250331_S000065632Member	August1, 2026

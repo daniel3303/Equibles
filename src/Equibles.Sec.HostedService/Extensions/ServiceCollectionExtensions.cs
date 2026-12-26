@@ -85,6 +85,7 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<CrowdfundingOfferingWorker>();
         services.AddHostedService<FormDMarketWideWorker>();
         services.AddHostedService<NCenDataSetWorker>();
+        services.AddHostedService<ProspectusDataSetWorker>();
         services.AddHostedService<FundSeriesRefreshWorker>();
         services.AddHostedService<IssuerRegistrantProfileRefreshWorker>();
         services.AddHostedService<ChunkTickerConvergenceWorker>();
