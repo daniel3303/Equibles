@@ -10,9 +10,8 @@ namespace Equibles.IntegrationTests.CommonStocks;
 
 // Contract: on a market where a preferred share never presents its company, the directory's first row is not made the
 // company's main listing when it is one.
-[Collection(HistoricalEquityDbCollection.Name)]
-public class EquityPreferredShareImportTests(HistoricalEquityDbFixture fixture)
-    : ParadeDbMcpTestBase(fixture)
+[Collection(ParadeDbCollection.Name)]
+public class EquityPreferredShareImportTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
 {
     [Fact]
     public async Task ImportListing_PreferredShareSeenFirst_LeavesThePresentationToTheOrdinaryShare()
