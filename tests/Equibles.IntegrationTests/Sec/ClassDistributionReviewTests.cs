@@ -25,12 +25,23 @@ namespace Equibles.IntegrationTests.Sec;
 public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
 {
     private static readonly DateOnly ExDate = new(2007, 2, 6);
+    private static readonly DateOnly Filed = new(2007, 2, 8);
     private static readonly DateTime Applied = new(2026, 8, 1, 0, 0, 0, DateTimeKind.Utc);
     private const decimal Value = 22.866093m;
 
     // 10-Q, note 4. https://www.sec.gov/Archives/edgar/data/887733/000119312507024206/d10q.htm
     private const string Evidence =
         "The stock dividend was in the form of two shares of the Company's Class A common stock for each outstanding share of the Company's common stock and Class B common stock. Class A common stock certificates were distributed to stockholders on February 5, 2007.";
+
+    // Separate risk-factor bullets become adjacent Markdown tables ahead of Note 4.
+    private static readonly string Report = $"""
+        <table><tr><td>•</td><td>declining sales and margins in garden distribution;</td></tr></table>
+        <table><tr><td>•</td><td>seasonality and fluctuations in our operating results and cash flows;</td></tr></table>
+        <p><b>4. Shareholders’ Equity</b></p>
+        <p>On January 3, 2007, the Company declared a stock dividend on the Company’s common stock to stockholders of record as of January 14, 2007.
+        {Evidence}</p>
+        """;
+
     private readonly ISecEdgarClient _edgar = Substitute.For<ISecEdgarClient>();
     private readonly IFileManager _files = Substitute.For<IFileManager>();
 
@@ -65,7 +76,8 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
         original.Security.SecurityType = issued.Security.SecurityType =
             EquitySecurityKind.OrdinaryShare;
         original.Security.RegistrationTitle = "Common Stock";
-        issued.Security.RegistrationTitle = "Class A Common Stock";
+        issued.Security.RegistrationTitle = null;
+        issued.Security.RegistrationType = ListedSecurityType.Unknown;
         DbContext.Add(issuer);
         void Trade(EquityListing line, DateOnly day, decimal opening, decimal close) =>
             DbContext.Add(
@@ -106,7 +118,8 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
         {
             Cik = "0000887733",
             Form = "10-Q",
-            FilingDate = ExDate.AddDays(3),
+            FilingDate = Filed,
+            ReportDate = new DateOnly(2006, 12, 30),
             AccessionNumber = "0001193125-07-024206",
             PrimaryDocument = "d10q.htm",
         };
@@ -124,9 +137,7 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
             {
                 if (duringRead != null)
                     await duringRead();
-                return Encoding.UTF8.GetBytes(
-                    "<p>" + Evidence.Replace("Class A", "Class&nbsp;A") + "</p>"
-                );
+                return Encoding.UTF8.GetBytes(Report.Replace("Class A", "Class&nbsp;A"));
             });
     }
 
@@ -166,7 +177,7 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
             new Document
             {
                 EquityIssuerId = row.EquityIssuerId,
-                ReportingDate = ExDate.AddDays(3),
+                ReportingDate = Filed,
                 DocumentType = DocumentType.TenQ,
                 AccessionNumber = "0001193125-07-024206",
                 SourceUrl =

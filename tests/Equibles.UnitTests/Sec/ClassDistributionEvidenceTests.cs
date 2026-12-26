@@ -31,6 +31,35 @@ public class ClassDistributionEvidenceTests
     }
 
     [Theory]
+    [InlineData(
+        "declining sales and margins in garden distribution; | | :--- | :--- | | • | seasonality and fluctuations in our operating results and cash flows;"
+    )]
+    [InlineData("Growth in distribution increased cash flow from operations.")]
+    [InlineData("Our distribution network supports positive cash-flow trends.")]
+    public void Confirms_BusinessDistributionAndCashFlows_DoNotContradictPayment(string operations)
+    {
+        ClassDistributionEvidence
+            .Confirms(Issued + " " + operations, ExDate, 2, "")
+            .Should()
+            .BeTrue();
+    }
+
+    [Theory]
+    [InlineData("We paid a cash dividend on the common stock.")]
+    [InlineData("The distribution consisted of common shares and cash.")]
+    [InlineData("Shareholders could elect to receive this distribution in cash instead of shares.")]
+    [InlineData("The distribution was rescinded.")]
+    [InlineData("Holders could elect cash instead of shares.")]
+    [InlineData("We withdrew the offer and rescinded the distribution.")]
+    [InlineData("The dividend was payable in cash.")]
+    [InlineData("The dividend was paid in shares and $0.30 per share.")]
+    public void Confirms_ConflictingTermsElsewhereInReport_Abstains(string terms)
+    {
+        var report = Issued + " " + new string('x', 240) + ". " + terms;
+        ClassDistributionEvidence.Confirms(report, ExDate, 2, "").Should().BeFalse();
+    }
+
+    [Theory]
     [InlineData("we issued", "we did not issue")]
     [InlineData("we issued", "we proposed")]
     [InlineData("we issued", "we declared")]
@@ -55,6 +84,8 @@ public class ClassDistributionEvidenceTests
     [InlineData(Issued + " Each holder also received $0.30.")]
     [InlineData(Issued + " We also paid cash per share to the holders.")]
     [InlineData(Issued + " We later rescinded the stock dividend.")]
+    [InlineData(Issued + " The transaction was withdrawn.")]
+    [InlineData(Issued + " Some holders elected cash.")]
     public void Confirms_MissingOrConflictingEvidence_Abstains(string text)
     {
         ClassDistributionEvidence.Confirms(text, ExDate, 2, "A").Should().BeFalse();

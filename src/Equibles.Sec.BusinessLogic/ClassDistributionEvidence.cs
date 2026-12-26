@@ -45,19 +45,27 @@ public static partial class ClassDistributionEvidence
     )]
     private static partial Regex Issued();
 
+    // A cash flow describes operations, including distribution businesses. It is not a payment option.
+    private const string Cash = @"\bcash\b(?![- ]flows?\b)";
+    private const string Reversal = @"\b(?:cancelled|canceled|rescinded|revoked|withdrawn)\b";
+
     [GeneratedRegex(
-        @"\b(?:cash (?:dividend|distribution)s?|dividends? (?:paid |payable )?in cash|dividends? of \$"
-            + @"|(?:cancelled|canceled|rescinded|revoked) (?:the |this )?(?:stock )?dividend)\b"
-            + @"|\b(?:dividend|distribution)\b[^.]{0,100}\b(?:cash|cancelled|canceled|rescinded|revoked)\b"
-            + @"|\b(?:paid|received|distributed) [^.!?]{0,45}\bcash (?:per|for each|in lieu)\b",
+        @"\b(?:cash (?:dividend|distribution)s?|dividends? (?:paid |payable )?in cash|dividends? of \$)\b"
+            + "|"
+            + Reversal
+            + @" (?:the |this )?(?:stock )?(?:dividend|distribution)\b"
+            + @"|\b(?:dividend|distribution)\b[^.!?;|]{0,100}(?:"
+            + Cash
+            + "|"
+            + Reversal
+            + @"|\$\s*\d+(?:\.\d+)? per share\b)"
+            + @"|\b(?:paid|received|distributed) [^.!?]{0,45}\bcash (?:per|for each|in lieu)\b"
+            + @"|\b(?:cash (?:instead of|in lieu of|or) shares|shares or cash)\b",
         Options
     )]
     private static partial Regex Counterevidence();
 
-    [GeneratedRegex(
-        @"\bcash\b|\$\s*\d|\b(?:cancelled|canceled|rescinded|revoked|withdrawn)\b",
-        Options
-    )]
+    [GeneratedRegex(Cash + @"|\$\s*\d|" + Reversal, Options)]
     private static partial Regex NearbyConflict();
 
     [GeneratedRegex(@"\s+")]
