@@ -167,7 +167,10 @@ public class FinancialFactsTools
                 if (stockError != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
-                var known = FinancialConceptAliases.TryResolveReported(concept, out var conceptRefs);
+                var known = FinancialConceptAliases.TryResolveReported(
+                    concept,
+                    out var conceptRefs
+                );
                 if (!known && !IsDirect(concept))
                     return $"Unknown concept '{concept}'. {SupportedAliasesNote()}";
 
@@ -955,7 +958,10 @@ public class FinancialFactsTools
                 if (string.IsNullOrWhiteSpace(concept))
                     return $"A concept is required. {SupportedAliasesNote()}";
 
-                var known = FinancialConceptAliases.TryResolveReported(concept, out var conceptRefs);
+                var known = FinancialConceptAliases.TryResolveReported(
+                    concept,
+                    out var conceptRefs
+                );
                 if (!known && !IsDirect(concept))
                     return $"Unknown concept '{concept}'. {SupportedAliasesNote()}";
 
