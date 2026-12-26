@@ -12,7 +12,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 public static class PerShareScale
 {
     /// <summary>Recorded with each refusal; raise it when a verdict can change on the same filings.</summary>
-    public const int Version = 2;
+    public const int Version = 3;
 
     private const string IfrsPrefix = "ifrs-full";
     private const string PerShareSuffix = "/shares";

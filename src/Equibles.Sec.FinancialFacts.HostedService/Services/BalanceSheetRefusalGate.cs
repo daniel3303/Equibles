@@ -9,6 +9,7 @@ using Equibles.Sec.FinancialFacts.Data.Statements;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 
 namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 
@@ -81,6 +82,50 @@ public class BalanceSheetRefusalGate
         catch
         {
             await scope.DisposeAsync();
+            throw;
+        }
+    }
+
+    // Publication uses independent transactions. Hold both locks on a separate connection
+    // through the last write. FOR SHARE blocks corrections but allows the facts' foreign keys.
+    internal async Task<IAsyncDisposable> HoldEsef(
+        Document document,
+        EquiblesFinancialDbContext trackingContext,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var source = (NpgsqlConnection)db.Database.GetDbConnection();
+        var connection = (NpgsqlConnection)((ICloneable)source).Clone();
+        try
+        {
+            await connection.OpenAsync(cancellationToken);
+            var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                SELECT pg_advisory_xact_lock(@family, hashtext(@issuer));
+                SELECT "Id" FROM "Document" WHERE "Id" = @id FOR SHARE
+                """;
+            command.Parameters.AddWithValue("family", LockFamily);
+            command.Parameters.AddWithValue("issuer", document.EquityIssuerId.ToString());
+            command.Parameters.AddWithValue("id", document.Id);
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            if (
+                !await EsefExtractionAttempt
+                    .Unchanged(db, document, trackingContext)
+                    .AnyAsync(cancellationToken)
+            )
+                throw new DbUpdateConcurrencyException(
+                    "European report changed during extraction."
+                );
+            // The connection owns the read-only transaction. Closing it releases both locks.
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
             throw;
         }
     }

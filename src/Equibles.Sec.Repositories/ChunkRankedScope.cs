@@ -17,6 +17,7 @@ internal static class ChunkRankedScope
         EquiblesFinancialDbContext context,
         IQueryable<Chunk> matching,
         int maxResults,
+        FundPassageScope fund,
         string ticker,
         DateOnly? startDate,
         DateOnly? endDate,
@@ -32,10 +33,10 @@ internal static class ChunkRankedScope
         if (maxResults <= 0)
             return [];
         var ranked = matching.OrderByDescending(chunk => EF.Functions.Score(chunk.Id));
-        if (ticker == null && startDate == null && endDate == null)
+        if (fund == null && ticker == null && startDate == null && endDate == null)
             return await ranked.Take(maxResults).ToListAsync(token);
 
-        var scoped = ParentScope(context, ticker, startDate, endDate);
+        var scoped = ParentScope(context, fund, ticker, startDate, endDate);
         var limit = Math.Max(InitialCandidateCount, maxResults);
         var ceiling = Math.Max(maximumCandidateCount, maxResults);
         while (true)
@@ -74,6 +75,7 @@ internal static class ChunkRankedScope
 
     private static IQueryable<Chunk> ParentScope(
         EquiblesFinancialDbContext context,
+        FundPassageScope fund,
         string ticker,
         DateOnly? startDate,
         DateOnly? endDate
@@ -87,7 +89,8 @@ internal static class ChunkRankedScope
         if (endDate is { } end)
             documents = documents.Where(document => document.ReportingDate <= end);
         var documentIds = documents.Select(document => document.Id);
-        return context.Set<Chunk>().Where(chunk => documentIds.Contains(chunk.DocumentId));
+        var chunks = context.Set<Chunk>().Where(chunk => documentIds.Contains(chunk.DocumentId));
+        return fund == null ? chunks : fund.Apply(chunks, context);
     }
 
     private static void SetRemainingBudget(

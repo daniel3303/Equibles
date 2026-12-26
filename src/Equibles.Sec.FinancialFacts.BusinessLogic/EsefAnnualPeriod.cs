@@ -60,10 +60,18 @@ public static class EsefAnnualPeriod
         DateOnly filingDay
     )
     {
-        if (IsProven(facts, issuerLei, cataloguedEnd))
+        // The catalogue can repeat a mistyped future date. Clamping it to filing day would
+        // let the weaker catalogue test invent a period on that day.
+        var filed = EsefReportYear.Usable(filingDay);
+        if (
+            EsefReportYear.Usable(cataloguedEnd)
+            && (!filed || cataloguedEnd <= filingDay)
+            && IsProven(facts, issuerLei, cataloguedEnd)
+        )
             return cataloguedEnd;
         return
-            EsefReportYear.Find(facts, issuerLei, filingDay) is { } year
+            filed
+            && EsefReportYear.Find(facts, issuerLei, filingDay) is { } year
             && IsProven(facts, issuerLei, year.End)
             ? year.End
             : null;

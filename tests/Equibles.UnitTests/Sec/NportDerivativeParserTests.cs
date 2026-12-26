@@ -361,6 +361,397 @@ public class NportDerivativeParserTests
         rows[0].Description.Should().Be("Variance swap");
         rows[0].ExpirationDate.Should().BeNull();
         rows[0].UnrealizedAppreciation.Should().BeNull();
+        var contract = NportContract.Read(rows);
+        contract
+            .Name.Should()
+            .Be(
+                "Variance swap on Foreign Issuer (Series A), First Bank, Second Bank, notionals USD 10.5 and EUR 7"
+            );
+        contract.Notional.Should().BeNull();
+    }
+
+    // The page showed these eleven rows alike; their names and notionals now tell them apart.
+    [Fact]
+    public void LeveragedFund_NamesEachContractFromItsFiledTerms()
+    {
+        var contracts = Parse(LeveragedFund)
+            .Holdings.Select(h => (Holding: h, Contract: NportContract.Read(h.Derivatives)))
+            .Where(pair => pair.Contract != null)
+            .ToList();
+
+        var names = contracts
+            .Select(pair => NportContract.DisplayName(pair.Holding, pair.Contract))
+            .ToList();
+        names.Should().HaveCount(11).And.OnlyHaveUniqueItems();
+        names
+            .Should()
+            .Contain("Swap on NASDAQ-100 Index, Bank of America NA, ends 2027-11-04")
+            .And.OnlyContain(name => !name.Contains("N/A"));
+        contracts
+            .Sum(pair => pair.Contract.Notional)
+            .Should()
+            .BeApproximately(94_525_517_362.96m, 0.01m);
+    }
+
+    [Theory]
+    [InlineData(
+        "nport-p-0000910472-26-017278-excerpt.txt",
+        "NVDA 16OCT26 P196.50 FLEX",
+        "Written put option on NVIDIA CORP COM, strike USD 196.5"
+    )]
+    [InlineData(
+        MacroFund,
+        "FX Forward: BRL/USD settle 2025-01-03",
+        "Forward, buys BRL 2,198,000, sells USD 387,695.35"
+    )]
+    public void Contract_IsNamedByWhatItsKindStates(string file, string title, string start)
+    {
+        var contract = NportContract.Read(Holding(file, title).Derivatives);
+
+        contract.Name.Should().StartWith(start);
+        contract.Notional.Should().BeNull("the report states none, and none is computed");
+    }
+
+    [Fact]
+    public void SwaptionName_StatesTheSwapUnderIt()
+    {
+        var swaption = Parse("nport-p-0001099263-26-011047-excerpt.txt")
+            .Holdings.Single(h => Kind(h) == "SWO");
+
+        NportContract
+            .Read(swaption.Derivatives)
+            .Name.Should()
+            .Contain("swaption on swap on USD SOFR IRS 7/5/2058 REC FIXED")
+            .And.EndWith("expires 2028-06-30");
+    }
+
+    [Fact]
+    public void ContractWithSeveralNotionals_ListsThemInsteadOfPickingOne()
+    {
+        var contract = NportContract.Read([
+            new NportDerivative
+            {
+                Category = "OTH",
+                Description = "Variance swap",
+                NotionalAmount = 10.5m,
+                NotionalCurrency = "USD",
+            },
+            new NportDerivative
+            {
+                Ordinal = 1,
+                Part = NportDerivativePart.Notional,
+                NotionalAmount = 7m,
+                NotionalCurrency = "EUR",
+            },
+        ]);
+
+        contract.Name.Should().Be("Variance swap, notionals USD 10.5 and EUR 7");
+        contract.Notional.Should().BeNull();
+    }
+
+    [Fact]
+    public void ContractWithExtraReferenceIdentifiers_IgnoresOverflowRowsAndFallsBackToPrimaryIdentifier()
+    {
+        var filing = Parse(
+            XElement.Parse(
+                """
+                <edgarSubmission><formData><genInfo/><invstOrSecs>
+                  <invstOrSec><name>N/A</name><valUSD>5</valUSD><derivativeInfo>
+                    <swapDeriv derivCat="SWP">
+                      <descRefInstrmnt>
+                        <otherRefInst>
+                          <issuerName>N/A</issuerName>
+                          <issueTitle>N/A</issueTitle>
+                          <identifiers>
+                            <cusip value="000000000"/>
+                            <other otherDesc="SEDOL" value="B1YW440"/>
+                            <other otherDesc="FIGI" value="BBG000C6K6G9"/>
+                          </identifiers>
+                        </otherRefInst>
+                      </descRefInstrmnt>
+                      <notionalAmt>2500</notionalAmt><curCd>EUR</curCd>
+                    </swapDeriv>
+                  </derivativeInfo></invstOrSec>
+                  <invstOrSec><name>N/A</name><valUSD>10</valUSD><derivativeInfo>
+                    <swapDeriv derivCat="SWP">
+                      <descRefInstrmnt>
+                        <indexBasketInfo>
+                          <indexName>Custom Basket</indexName>
+                          <components>
+                            <component>
+                              <othIndName>Foreign Line</othIndName>
+                              <identifiers>
+                                <other otherDesc="SEDOL" value="B1YW440"/>
+                                <other otherDesc="FIGI" value="BBG000C6K6G9"/>
+                              </identifiers>
+                            </component>
+                          </components>
+                        </indexBasketInfo>
+                      </descRefInstrmnt>
+                      <notionalAmt>5000</notionalAmt><curCd>USD</curCd>
+                    </swapDeriv>
+                  </derivativeInfo></invstOrSec>
+                </invstOrSecs></formData></edgarSubmission>
+                """
+            )
+        );
+
+        var unlabelled = filing.Holdings[0].Derivatives;
+        unlabelled
+            .Select(r => r.Part)
+            .Should()
+            .Equal(NportDerivativePart.Contract, NportDerivativePart.Identifier);
+        var first = NportContract.Read(unlabelled);
+        first.Name.Should().Be("Swap on B1YW440");
+        first.Notional.Should().Be(2500m);
+        first.NotionalCurrency.Should().Be("EUR");
+
+        var basket = filing.Holdings[1].Derivatives;
+        basket
+            .Select(r => r.Part)
+            .Should()
+            .Equal(
+                NportDerivativePart.Contract,
+                NportDerivativePart.Component,
+                NportDerivativePart.Identifier
+            );
+        var second = NportContract.Read(basket);
+        second.Name.Should().Be("Swap on Custom Basket");
+        second.Notional.Should().Be(5000m);
+        second.NotionalCurrency.Should().Be("USD");
+    }
+
+    // An index swap files its return leg as "Floating" with no index, or as "Other": neither is a
+    // rate, so the legs are named only where the report identifies both.
+    [Theory]
+    [InlineData("Fixed", null, "Floating", "USD-SOFR", "Swap, receives fixed, pays USD-SOFR")]
+    [InlineData("Floating", "USD-SOFR", "Fixed", null, "Swap, receives USD-SOFR, pays fixed")]
+    [InlineData("Floating", null, "Floating", "FEDL01", "Swap")]
+    [InlineData("Floating", "OBFR01", "Other", null, "Swap")]
+    [InlineData("Fixed", null, "Fixed", null, "Swap")]
+    [InlineData(null, null, null, null, "Swap")]
+    public void SwapName_StatesItsLegsOnlyWhereTheReportIdentifiesBoth(
+        string receives,
+        string receivesIndex,
+        string pays,
+        string paysIndex,
+        string name
+    ) =>
+        NportContract
+            .Read([
+                new NportDerivative
+                {
+                    Category = "SWP",
+                    ReceiveType = receives,
+                    ReceiveFloatingIndex = receivesIndex,
+                    PayType = pays,
+                    PayFloatingIndex = paysIndex,
+                },
+            ])
+            .Name.Should()
+            .Be(name);
+
+    [Fact]
+    public void DisplayName_KeepsAFiledNameAndSaysWhenTermsAreNotStored()
+    {
+        var swap = NportContract.Read([
+            new NportDerivative { Category = "SWP", ReferenceName = "S&P 500" },
+        ]);
+
+        NportContract
+            .DisplayName("Example Bank", "DE", swap)
+            .Should()
+            .Be("Example Bank: Swap on S&P 500");
+        NportContract.DisplayName("N/A", "DE", swap).Should().Be("Swap on S&P 500");
+        NportContract.DisplayName(null, "DE", null).Should().Be(NportContract.UnreadName);
+        NportContract.DisplayName("Apple Inc", "EC", null).Should().Be("Apple Inc");
+        NportContract.DisplayName(null, "DBT", null).Should().BeNull();
+    }
+
+    [Fact]
+    public void NestedDerivative_KeepsCounterpartiesAndNotionalsOffTheParentOption()
+    {
+        var filing = Parse(
+            XElement.Parse(
+                """
+                <edgarSubmission><formData><genInfo/><invstOrSecs>
+                  <invstOrSec><name>N/A</name><valUSD>12</valUSD><derivativeInfo>
+                    <optionSwaptionWarrantDeriv derivCat="OPT">
+                      <counterparties><counterpartyName>Parent Bank</counterpartyName><counterpartyLei>N/A</counterpartyLei></counterparties>
+                      <putOrCall>Call</putOrCall>
+                      <writtenOrPur>Purchased</writtenOrPur>
+                      <descRefInstrmnt>
+                        <nestedDerivInfo>
+                          <othDeriv derivCat="OTH" othDesc="Variance swap">
+                            <counterparties><counterpartyName>Nested Bank One</counterpartyName><counterpartyLei>N/A</counterpartyLei></counterparties>
+                            <counterparties><counterpartyName>Nested Bank Two</counterpartyName><counterpartyLei>N/A</counterpartyLei></counterparties>
+                            <descRefInstrmnt>
+                              <otherRefInst>
+                                <issuerName>Foreign Issuer</issuerName>
+                                <issueTitle>Series A</issueTitle>
+                              </otherRefInst>
+                            </descRefInstrmnt>
+                            <notionalAmts><notionalAmt amt="10.5" curCd="USD"/><notionalAmt amt="7" curCd="EUR"/></notionalAmts>
+                          </othDeriv>
+                        </nestedDerivInfo>
+                      </descRefInstrmnt>
+                      <shareNo>100</shareNo>
+                      <exercisePrice>5</exercisePrice>
+                      <exercisePriceCurCd>USD</exercisePriceCurCd>
+                      <expDt>2027-06-30</expDt>
+                    </optionSwaptionWarrantDeriv>
+                  </derivativeInfo></invstOrSec>
+                </invstOrSecs></formData></edgarSubmission>
+                """
+            )
+        );
+
+        var rows = filing.Holdings.Single().Derivatives;
+        rows.Select(r => r.Part)
+            .Should()
+            .Equal(
+                NportDerivativePart.Contract,
+                NportDerivativePart.Underlying,
+                NportDerivativePart.Counterparty,
+                NportDerivativePart.Notional
+            );
+
+        var option = NportContract.Read(rows);
+        option
+            .Name.Should()
+            .Be(
+                "Purchased call option on variance swap on Foreign Issuer (Series A), strike USD 5, Parent Bank, expires 2027-06-30"
+            );
+        option.Notional.Should().BeNull();
+        option.NotionalCurrency.Should().BeNull();
+
+        var withTopLevel = NportContract.Read([
+            new NportDerivative
+            {
+                Ordinal = 0,
+                Part = NportDerivativePart.Contract,
+                Category = "OTH",
+                Description = "Collar",
+                CounterpartyName = "First Bank",
+                NotionalAmount = 100m,
+                NotionalCurrency = "USD",
+            },
+            new NportDerivative
+            {
+                Ordinal = 1,
+                Part = NportDerivativePart.Counterparty,
+                CounterpartyName = "Second Bank",
+            },
+            new NportDerivative
+            {
+                Ordinal = 2,
+                Part = NportDerivativePart.Counterparty,
+                CounterpartyName = "first bank",
+            },
+            new NportDerivative
+            {
+                Ordinal = 3,
+                Part = NportDerivativePart.Underlying,
+                Category = "OTH",
+                Description = "Variance swap",
+                CounterpartyName = "Nested Bank",
+                NotionalAmount = 10.5m,
+                NotionalCurrency = "USD",
+            },
+            new NportDerivative
+            {
+                Ordinal = 4,
+                Part = NportDerivativePart.Counterparty,
+                CounterpartyName = "Second Nested Bank",
+            },
+            new NportDerivative
+            {
+                Ordinal = 5,
+                Part = NportDerivativePart.Notional,
+                NotionalAmount = 7m,
+                NotionalCurrency = "EUR",
+            },
+        ]);
+        withTopLevel.Name.Should().Be("Collar on variance swap, First Bank, Second Bank");
+        withTopLevel.Notional.Should().Be(100m);
+        withTopLevel.NotionalCurrency.Should().Be("USD");
+    }
+
+    [Fact]
+    public void MacroFund_DistinguishesFuturesByFiledTitleAndStatesDirection()
+    {
+        var filing = Parse(MacroFund);
+
+        var fiveYear = filing.Holdings.Single(h => h.Title == "US 5YR NOTE (CBT) FUT DEC24 FVZ4");
+        var twoYear = filing.Holdings.Single(h => h.Title == "US 2YR NOTE (CBT) FUT DEC24 TUZ4");
+        var shortEmini = filing.Holdings.Single(h => h.Title == "SP500 MIC EMIN FUTDEC24 HWAZ4");
+
+        NportContract
+            .DisplayName(fiveYear, NportContract.Read(fiveYear.Derivatives))
+            .Should()
+            .Be(
+                "US 5YR NOTE (CBT) FUT DEC24 FVZ4: Long future on UST NOTES 0% 06/30/2040, CHICAGO BOARD OF TRADE, expires 2024-12-31"
+            );
+        NportContract
+            .DisplayName(twoYear, NportContract.Read(twoYear.Derivatives))
+            .Should()
+            .Be(
+                "US 2YR NOTE (CBT) FUT DEC24 TUZ4: Long future on UST NOTES 0% 06/30/2040, CHICAGO BOARD OF TRADE, expires 2024-12-31"
+            );
+        NportContract
+            .DisplayName(shortEmini, NportContract.Read(shortEmini.Derivatives))
+            .Should()
+            .Be(
+                "SP500 MIC EMIN FUTDEC24 HWAZ4: Short future on S and P 500 INDX, CHICAGO MERCANTILE EXCH INC, expires 2024-12-20"
+            );
+
+        filing
+            .Holdings.Where(h => h.Derivatives.Count > 0)
+            .Select(h => NportContract.DisplayName(h, NportContract.Read(h.Derivatives)))
+            .Should()
+            .HaveCount(18)
+            .And.OnlyHaveUniqueItems();
+
+        var future = NportContract.Read([
+            new NportDerivative
+            {
+                Category = "FUT",
+                PayoffProfile = "Long",
+                ReferenceName = "S&P 500",
+                CounterpartyName = "CME",
+            },
+        ]);
+        NportContract
+            .DisplayName("CME", "DE", future, "N/A")
+            .Should()
+            .Be("Long future on S&P 500, CME");
+        NportContract
+            .DisplayName("CME", "DE", future, "Futures Contract")
+            .Should()
+            .Be("Long future on S&P 500, CME");
+        NportContract
+            .DisplayName("CME", "DE", future, "S&P 500")
+            .Should()
+            .Be("Long future on S&P 500, CME");
+
+        var forward = NportContract.Read([
+            new NportDerivative
+            {
+                Category = "FWD",
+                PurchasedAmount = 100m,
+                PurchasedCurrency = "EUR",
+                SoldAmount = 110m,
+                SoldCurrency = "USD",
+            },
+        ]);
+        NportContract
+            .DisplayName(null, "DFE", forward, "FX Forward")
+            .Should()
+            .Be("Forward, buys EUR 100, sells USD 110");
+        NportContract
+            .DisplayName(null, "DFE", forward, "EUR/USD 3M Forward")
+            .Should()
+            .Be("EUR/USD 3M Forward: Forward, buys EUR 100, sells USD 110");
     }
 
     private static List<NportDerivative> Contracts(NportFiling filing) =>

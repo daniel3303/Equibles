@@ -419,9 +419,9 @@ public static partial class ReleaseStatementMatcher
     private static ILookup<(FactTaxonomy, string), string> BuildAliases() =>
         FinancialConceptAliases
             .SupportedAliases.SelectMany(alias =>
-                FinancialConceptAliases.TryResolve(alias, out var concepts)
-                    ? concepts.Select(c => (Key: (c.Taxonomy, c.Tag), Alias: alias))
-                    : []
+                ReleaseFigureReader
+                    .ReleaseConcepts(alias)
+                    .Select(c => (Key: (c.Taxonomy, c.Tag), Alias: alias))
             )
             .Distinct()
             .ToLookup(pair => pair.Key, pair => pair.Alias);
