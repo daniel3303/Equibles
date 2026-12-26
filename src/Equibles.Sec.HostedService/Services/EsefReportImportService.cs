@@ -1,3 +1,4 @@
+using System.Xml;
 using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
@@ -50,14 +51,19 @@ public class EsefReportImportService(
     internal const int MaxIndexPages = 200;
 
     /// <summary>
-    /// The largest report this lane stores, equal to the extraction sweep's own parse ceiling: past it a
+    /// The largest envelope this lane stores, equal to the extraction sweep's own parse ceiling: past it a
     /// report yields no fact, so storing it would only spend the issuer's one accession on bytes nothing
-    /// reads. The host states no content length, so a report past the ceiling is refused only after this
-    /// many bytes of it have been read; the refusal is therefore recorded in
-    /// <see cref="EsefOversizedReport"/> against this number, which re-opens the filing if the ceiling
-    /// ever rises. Pinned equal to the extractor's by test.
+    /// reads. Also the largest JSON report fetched. Pinned equal to the extractor's by test.
     /// </summary>
     internal const int MaxReportBytes = 50 * 1024 * 1024;
+
+    /// <summary>
+    /// The largest inline report fetched. One past <see cref="MaxReportBytes"/> is stored only when it
+    /// proves an annual report and its figures copy fits the envelope. The host states no content length,
+    /// so a refusal costs the whole download; it is recorded in <see cref="EsefOversizedReport"/> against
+    /// this number, which re-opens the filing if the ceiling ever rises.
+    /// </summary>
+    internal const int MaxInlineReportBytes = XbrlFilingsClient.MaxReportBytes;
 
     // Document.SourceUrl is 500 characters wide. A longer address would throw inside the save, be caught
     // as a per-issuer failure and be retried every cycle for ever, so it is refused before the fetch.
@@ -291,11 +297,11 @@ public class EsefReportImportService(
         var htmlRefused =
             (
                 refusal.HtmlSourceUrl == filing.ReportUrl.ToString()
-                && refusal.HtmlCeilingBytes >= MaxReportBytes
+                && refusal.HtmlCeilingBytes >= MaxInlineReportBytes
             )
             || (
                 refusal.SourceUrl == filing.ReportUrl.ToString()
-                && refusal.CeilingBytes >= MaxReportBytes
+                && refusal.CeilingBytes >= MaxInlineReportBytes
             );
         if (!htmlRefused)
             return filing.ReportUrl;
@@ -381,7 +387,7 @@ public class EsefReportImportService(
         CancellationToken cancellationToken
     )
     {
-        if (filing.PeriodEnd is not { } periodEnd)
+        if (filing.PeriodEnd is not { } indexedEnd)
             return EsefCaptureOutcome.Skipped;
 
         var sourceUrl = captureAddress.ToString();
@@ -409,10 +415,11 @@ public class EsefReportImportService(
             return EsefCaptureOutcome.Skipped;
         }
 
+        var ceiling = isJson ? MaxReportBytes : MaxInlineReportBytes;
         SameOriginPayload payload;
         try
         {
-            payload = await client.GetReport(captureAddress, MaxReportBytes, cancellationToken);
+            payload = await client.GetReport(captureAddress, ceiling, cancellationToken);
         }
         // Only the ceiling, which is a property of the report rather than a fault. An off-origin address or
         // a redirect off the origin stays a failure, because it is a reason to re-verify the source.
@@ -420,24 +427,70 @@ public class EsefReportImportService(
         {
             logger.LogWarning(
                 exception,
-                "Refusing the European ESEF report {Reference}: it is past the {Limit}-byte ceiling "
-                    + "the extraction sweep parses.",
+                "Refusing the European ESEF report {Reference}: it is past the {Limit}-byte ceiling.",
                 reference,
-                MaxReportBytes
+                ceiling
             );
             await RememberOversized(reference, sourceUrl, isJson);
             return EsefCaptureOutcome.Refused;
         }
 
+        // The index states when it received the report, not when the issuer filed it. It is the only
+        // date the source gives beyond the period, and it is never earlier than the filing.
+        var filingDay = filing.AddedAt is { } added
+            ? DateOnly.FromDateTime(added.Date)
+            : indexedEnd;
         var report = payload.Bytes;
-        var html = SameOriginTextReader.Decode(payload.CharSet, report);
-        var annual = isJson
-            ? EsefAnnualPeriod.IsProven(
-                new JsonXbrlParser().Parse(html, candidate.LegalEntityIdentifier, periodEnd),
+        var envelope = report;
+        DateOnly? provenEnd = null;
+        var large = report.Length > MaxReportBytes;
+        if (large)
+        {
+            try
+            {
+                (envelope, provenEnd) = EsefReportEnvelope.Build(
+                    report,
+                    candidate.LegalEntityIdentifier,
+                    indexedEnd,
+                    filingDay
+                );
+            }
+            // Only a proven annual report is read past the envelope limit, because the readers of a
+            // stored original take annual reports alone. The refusal is a property of the report, so it
+            // is remembered like the ceiling's and the JSON is tried next.
+            catch (Exception exception) when (exception is InvalidDataException or XmlException)
+            {
+                logger.LogWarning(
+                    exception,
+                    "Refusing the European ESEF report {Reference}: its {Size} bytes hold no annual "
+                        + "figures copy within the {Limit}-byte envelope.",
+                    reference,
+                    report.Length,
+                    MaxReportBytes
+                );
+                await RememberOversized(reference, sourceUrl, isJson);
+                return EsefCaptureOutcome.Refused;
+            }
+        }
+        var html = large
+            ? EsefReportEnvelope.Decode(report)
+            : SameOriginTextReader.Decode(payload.CharSet, report);
+        provenEnd ??= isJson
+            ? EsefAnnualPeriod.Prove(
+                new JsonXbrlParser().Parse(html, candidate.LegalEntityIdentifier),
                 candidate.LegalEntityIdentifier,
-                periodEnd
+                indexedEnd,
+                filingDay
             )
-            : EsefAnnualPeriod.IsProvenInline(html, candidate.LegalEntityIdentifier, periodEnd);
+            : EsefAnnualPeriod.ProveInline(
+                html,
+                candidate.LegalEntityIdentifier,
+                indexedEnd,
+                filingDay
+            );
+        // The index dates some reports by one figure later than their year. The reference keeps its date, since
+        // that is the report's identity there.
+        var periodEnd = provenEnd ?? indexedEnd;
         byte[] content;
         if (isJson)
         {
@@ -493,25 +546,29 @@ public class EsefReportImportService(
         }
         // Stamp before publishing the envelope to extraction. An unread latest report or an
         // older backfill cannot prove the current calendar; ESEF also carries interim reports.
-        if (annual && periodEnd == latestPeriodEnd)
+        if (
+            provenEnd != null
+            && indexedEnd == latestPeriodEnd
+            && !await HasNewerAnnualReport(issuer.Id, periodEnd, cancellationToken)
+        )
             await StampFiscalYearEnd(issuer, periodEnd);
 
         await documentPersistence.Save(
             issuer,
             content,
             $"{reference}.txt",
-            annual ? DocumentType.EsefAnnualReport : DocumentType.EsefReport,
-            // The index states when it received the report, not when the issuer filed it. It is the only
-            // date the source gives beyond the period, and it is never earlier than the filing.
-            DateOnly.FromDateTime(filing.AddedAt?.Date ?? periodEnd.ToDateTime(TimeOnly.MinValue)),
+            provenEnd != null ? DocumentType.EsefAnnualReport : DocumentType.EsefReport,
+            filingDay,
             periodEnd,
             sourceUrl,
             reference,
             xbrl: XbrlCaptureResult.Captured(
                 isJson ? XbrlType.JsonXbrl : XbrlType.InlineIxbrl,
                 reference,
-                report
+                envelope
             ),
+            // A figures copy may have lost its layout, so the report as served is kept beside it.
+            asFiledHtml: large ? AsFiledHtmlCaptureResult.Built(report, []) : null,
             // A European report has no SEC rendering of its statements, so the capture lane that fetches
             // those is told there is nothing to fetch rather than left to discover it against EDGAR.
             reportedStatements: XbrlCaptureStatus.NotPresent,
@@ -527,6 +584,7 @@ public class EsefReportImportService(
     /// </summary>
     private async Task RememberOversized(string reference, string sourceUrl, bool isJson)
     {
+        var ceiling = isJson ? MaxReportBytes : MaxInlineReportBytes;
         var existing = await oversizedRepository.Get(reference);
         if (existing == null)
         {
@@ -535,9 +593,9 @@ public class EsefReportImportService(
                 {
                     Reference = reference,
                     SourceUrl = sourceUrl,
-                    CeilingBytes = MaxReportBytes,
+                    CeilingBytes = ceiling,
                     HtmlSourceUrl = isJson ? null : sourceUrl,
-                    HtmlCeilingBytes = isJson ? null : MaxReportBytes,
+                    HtmlCeilingBytes = isJson ? null : ceiling,
                     RefusedAt = DateTime.UtcNow,
                 }
             );
@@ -557,12 +615,12 @@ public class EsefReportImportService(
             else if (!isJson)
             {
                 existing.HtmlSourceUrl = sourceUrl;
-                existing.HtmlCeilingBytes = MaxReportBytes;
+                existing.HtmlCeilingBytes = ceiling;
             }
             if (!preserveJsonRefusal)
             {
                 existing.SourceUrl = sourceUrl;
-                existing.CeilingBytes = MaxReportBytes;
+                existing.CeilingBytes = ceiling;
             }
             existing.RefusedAt = DateTime.UtcNow;
         }
@@ -592,6 +650,21 @@ public class EsefReportImportService(
             );
         }
     }
+
+    private Task<bool> HasNewerAnnualReport(
+        Guid issuerId,
+        DateOnly periodEnd,
+        CancellationToken cancellationToken
+    ) =>
+        documentRepository
+            .GetAll()
+            .AnyAsync(
+                document =>
+                    document.EquityIssuerId == issuerId
+                    && document.DocumentType == DocumentType.EsefAnnualReport
+                    && document.ReportingForDate > periodEnd,
+                cancellationToken
+            );
 
     /// <summary>
     /// Records the issuer's fiscal year end from the period its own annual report covers, when nothing has

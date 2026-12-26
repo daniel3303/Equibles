@@ -43,6 +43,22 @@ public class ChunkRepository : BaseRepository<Chunk>
                     == archive
             );
 
+    // Keep document ownership out of both id reads so the chunk and embedding indexes suffice.
+    // The caller rechecks ownership and missing embeddings when loading the selected rows.
+    public IQueryable<Chunk> ChunksAfter(Guid? after) =>
+        after is { } id
+            ? GetAll().Where(c => c.Id.CompareTo(id) > 0)
+            : GetAll().Where(c => c.Id.CompareTo(Guid.Empty) >= 0);
+
+    public IQueryable<Guid> MissingEmbeddingIds(Guid? after, Guid? through)
+    {
+        var range = ChunksAfter(after);
+        if (through is { } end)
+            range = range.Where(c => c.Id.CompareTo(end) <= 0);
+
+        return range.Where(c => !c.Embeddings.Any()).OrderBy(c => c.Id).Select(c => c.Id);
+    }
+
     // virtual: unit tests stub the search seam by subclassing (no BM25 index in a unit run).
     // commandTimeoutSeconds overrides the default statement budget for this one call — the
     // searcher tightens it on a degrade pass that follows an already timed-out pass.

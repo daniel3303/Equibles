@@ -383,31 +383,17 @@ public class DocumentNormalizationBackfillService
             && captured.AsFiledHtmlContentId != null
         )
         {
-            byte[] envelope = null;
-            try
-            {
-                envelope = await EsefRetainedOriginal.ReadEnvelope(
+            var originalContent = EsefReportContent.Build(
+                await EsefRetainedOriginal.ReadRetrievalMarkup(
                     captured,
                     _fileManager,
                     cancellationToken
-                );
-            }
-            catch (InvalidDataException exception)
-                when (EsefReportEnvelope.IsPastEnvelopeLimit(exception))
-            {
-                // An original whose envelope is past the limit cannot be proven again, so the
-                // envelope proven and stored at import is read instead, below.
-            }
-            if (envelope != null)
-            {
-                var originalContent = EsefReportContent.Build(
-                    Encoding.UTF8.GetString(envelope),
-                    _normalizer,
-                    _converter,
-                    out var originalPastLimit
-                );
-                return (originalContent, originalContent.Length == 0 && originalPastLimit);
-            }
+                ),
+                _normalizer,
+                _converter,
+                out var originalPastLimit
+            );
+            return (originalContent, originalContent.Length == 0 && originalPastLimit);
         }
 
         const int maxEnvelopeBytes = EsefReportEnvelope.MaximumEnvelopeBytes;
