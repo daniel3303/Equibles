@@ -47,7 +47,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         // Read at that version, a report is due again only when another one states a hundredth of its figure.
         report.XbrlFactsVersion = XbrlFactExtractionService.PerShareScaleReplayVersion;
         Due(report, picked).Should().Be(picked);
-        report.XbrlFactsVersion = XbrlFactExtractionService.MinorUnitReplayVersion;
+        report.XbrlFactsVersion = 24;
         Due(report, picked).Should().BeFalse();
     }
 
@@ -70,6 +70,26 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         report.XbrlFactsAttemptVersion = attemptVersion;
 
         Due(report, picked: false).Should().Be(due);
+    }
+
+    [Theory]
+    [InlineData(XbrlType.InlineIxbrl, 23, true, true)]
+    [InlineData(XbrlType.InlineIxbrl, 23, false, false)]
+    [InlineData(XbrlType.JsonXbrl, 23, true, false)]
+    [InlineData(XbrlType.InlineIxbrl, 24, true, false)]
+    public void SelectDueDocuments_MinorUnitReplay_OnlyTheListedInlineReportGetsFreshAttempts(
+        XbrlType type,
+        int attemptVersion,
+        bool picked,
+        bool due
+    )
+    {
+        var report = Filing(23, "EsefAnnualReport", "2026-09-30");
+        report.XbrlType = type;
+        report.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        report.XbrlFactsAttemptVersion = attemptVersion;
+
+        Due(report, picked).Should().Be(due);
     }
 
     private static bool Due(Document report, bool picked) =>
@@ -435,6 +455,14 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         document.XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
     }
 
+    [Fact]
+    public void CurrentVersion_CanProveACompleteCommonTitle()
+    {
+        XbrlFactExtractionService
+            .CurrentVersion.Should()
+            .BeGreaterThanOrEqualTo(BareCommonTitle.ReadInFullVersion);
+    }
+
     // The filing behind a stored 12(b) row naming a right, or titled just "Common", re-reads once, whatever its form or age; one behind any
     // other title, or stored for another issuer, stays put.
     [Theory]
@@ -457,11 +485,11 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         true,
         false
     )]
-    [InlineData(BareCommonTitle.ReadInFullVersion - 1, "Common", true, true)]
-    [InlineData(BareCommonTitle.ReadInFullVersion - 1, "COMMON", true, true)]
-    [InlineData(BareCommonTitle.ReadInFullVersion - 1, "Common Units", true, false)]
-    [InlineData(BareCommonTitle.ReadInFullVersion - 1, "Common", false, false)]
-    [InlineData(BareCommonTitle.ReadInFullVersion, "Common", true, false)]
+    [InlineData(24, "Common", true, true)]
+    [InlineData(24, "COMMON", true, true)]
+    [InlineData(24, "Common Units", true, false)]
+    [InlineData(24, "Common", false, false)]
+    [InlineData(25, "Common", true, false)]
     public void SelectDueDocuments_FilingBehindAStoredTitleToReadAgain_IsReplayed(
         int version,
         string title,
@@ -471,6 +499,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     {
         var document = Filing(version, "EightK", "2019-03-01");
         document.AccessionNumber = "0001193125-19-000001";
+        document.XbrlStatus = XbrlCaptureStatus.Captured;
         var registration = new IssuerSecurityRegistration
         {
             EquityIssuerId = ofTheSameIssuer ? IssuerId : Guid.NewGuid(),

@@ -1,3 +1,5 @@
+using Equibles.Data;
+using Equibles.TestSupport;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Helpers;
@@ -9,9 +11,19 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     protected override string MigrationTarget =>
         "20260913025100_PreserveHoldingObservationIdentity";
     protected override bool IncludeLegacyMappings => true;
+    protected override IModuleConfiguration HistoricalMappings => new FactSourceMappings();
+
+    // Consolidated reads filter on Source. Only this fixture adds it to the historical
+    // schema, so its cached model must be distinct from the shared historical model.
+    private sealed class FactSourceMappings : HistoricalSchemaTestMappings
+    {
+        internal FactSourceMappings() { }
+
+        protected override bool HasFinancialFactSource => true;
+    }
 
     // Added by 20261029100726_AddCashDividendPriceAdjustmentUnservedTime (the reconcile selection
-    // filters on it), by RecordSupersededDividendExDate, AddCashDividendKinds and AddCashDividendConversion (current
+    // filters on it), by RecordSupersededDividendExDate, AddCashDividendKinds, AddCashDividendConversion and AddCashDividendRefusal (current
     // dividend inserts write them), by AddGovernmentContractCountry (every contract insert writes it) and by
     // AddEquityListingWasReferenceListed (the issuer merge carries the mark over in SQL); AddEquityIssuerSuccession's table
     // is read by the fails-to-deliver CUSIP seeder and every CUSIP write; MarkRepeatedInsiderReports' column is written by
@@ -31,6 +43,7 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "ALTER TABLE \"CashDividend\" ADD COLUMN \"ConvertedFromAmountPerShare\" numeric NULL;"
         + "ALTER TABLE \"CashDividend\" ADD COLUMN \"ConversionRate\" numeric NULL;"
         + "ALTER TABLE \"CashDividend\" ADD COLUMN \"ConversionRateDate\" date NULL;"
+        + "ALTER TABLE \"CashDividend\" ADD COLUMN \"SecondSourceAmountPerShare\" numeric NULL;"
         + "ALTER TABLE \"GovernmentContract\" ADD COLUMN \"CountryCode\" character varying(2) NOT NULL DEFAULT 'US';"
         + "ALTER TABLE \"EquityListing\" ADD COLUMN \"WasReferenceListed\" boolean NOT NULL DEFAULT false;"
         + "CREATE TABLE \"EquityIssuerSuccession\" (\"Id\" uuid PRIMARY KEY, \"EquityIssuerId\" uuid NOT NULL REFERENCES \"EquityIssuer\" (\"Id\"), "
@@ -51,6 +64,7 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansVersion\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"XbrlFactsAttemptVersion\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"FinancialFact\" ADD COLUMN \"Decimals\" integer NULL;"
+        + "ALTER TABLE \"FinancialFact\" ADD COLUMN \"Source\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"ReportedFinancialStatement\" ADD COLUMN \"KindVersion\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"ReportedFinancialStatement\" ADD COLUMN \"IsLimitedScope\" boolean NOT NULL DEFAULT false;"
         + "ALTER TABLE \"ReportedFinancialStatement\" ADD COLUMN \"TitleKind\" integer NULL;"

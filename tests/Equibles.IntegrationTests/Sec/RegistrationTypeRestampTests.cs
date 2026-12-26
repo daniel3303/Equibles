@@ -123,10 +123,8 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
             ListedSecurityTitle: "Common"
         );
         DbContext.Add(issuer);
-        SeedCommonCover(issuer, "TWICE", BareCommonTitle.ReadInFullVersion);
-        DbContext.Add(
-            CoverFilingSeed.Create(issuer.Id, "5-TWICE", BareCommonTitle.ReadInFullVersion - 1)
-        );
+        SeedCommonCover(issuer, "TWICE", 25);
+        DbContext.Add(CoverFilingSeed.Create(issuer.Id, "5-TWICE", 24));
         await DbContext.SaveChangesAsync();
 
         (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);

@@ -3,6 +3,7 @@ using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.HostedService;
@@ -203,6 +204,48 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         );
 
         (await due.Select(d => d.Id).ToListAsync()).Should().BeEquivalentTo([right.Id, common.Id]);
+    }
+
+    // Version 24 could store just the first word of "Common Units". Running out of attempts
+    // stops the replay, but cannot turn that fragment into proof of a share.
+    [Theory]
+    [InlineData(24, Document.MaxXbrlFactsAttempts - 1, true, false)]
+    [InlineData(24, Document.MaxXbrlFactsAttempts, false, false)]
+    [InlineData(25, 0, false, true)]
+    public async Task SelectDueDocuments_StoredCommonTitle_RequiresAFullReadForProof(
+        int version,
+        int attempts,
+        bool due,
+        bool proven
+    )
+    {
+        var filing = await SeedCapturedFiling("PLAIN", "0000000011-26-000001");
+        filing.XbrlFactsVersion = version;
+        filing.XbrlFactsAttempts = attempts;
+        filing.XbrlFactsAttemptVersion = version;
+        var registrations = DbContext.Set<IssuerSecurityRegistration>();
+        registrations.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = filing.EquityIssuerId,
+                TradingSymbol = "PLAIN",
+                Title = "Common",
+                AccessionNumber = filing.AccessionNumber,
+                FiledDate = filing.ReportingDate,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        var selected = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new DocumentRepository(DbContext),
+            DbContext.Set<FinancialFactsSyncStatus>(),
+            registrations,
+            DbContext.Set<FinancialFact>()
+        );
+        var readInFull = BareCommonTitle.ReadInFull(registrations, DbContext.Set<Document>());
+
+        (await selected.AnyAsync(d => d.Id == filing.Id)).Should().Be(due);
+        (await readInFull.AnyAsync()).Should().Be(proven);
     }
 
     [Fact]

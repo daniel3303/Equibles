@@ -10,6 +10,7 @@ using Equibles.Sec.Data.Models.Chunks;
 using Equibles.Sec.HostedService;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -19,11 +20,6 @@ using File = Equibles.Media.Data.Models.File;
 
 namespace Equibles.IntegrationTests.Sec;
 
-/// <summary>
-/// <see cref="DocumentProcessorWorker.DoWork"/> through the real scope and database harness: a
-/// cycle chunks what is pending before every embedding batch and ends when no embedding is left
-/// to generate.
-/// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class DocumentProcessorWorkerDoWorkTests : ParadeDbMcpTestBase
 {
@@ -60,14 +56,12 @@ public class DocumentProcessorWorkerDoWorkTests : ParadeDbMcpTestBase
             BindingFlags.NonPublic | BindingFlags.Instance
         );
 
-        // Must complete without throwing: nothing to chunk, and embeddings are not configured.
+        // The archive is empty and embeddings are disabled.
         await (Task)doWork.Invoke(worker, [CancellationToken.None]);
     }
 
-    // Generating every pending embedding before chunking again kept a filing that arrived
-    // meanwhile out of search for the length of the embedding backlog.
     [Fact]
-    public async Task DoWork_DocumentArrivingWhileEmbeddingsAreGenerated_IsChunkedBeforeTheNextEmbeddingBatch()
+    public async Task HostedWorkers_VectorCallBlocked_NewDocumentCommitsBeforeItReturns()
     {
         EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
             Id: Guid.NewGuid(),
@@ -104,65 +98,74 @@ public class DocumentProcessorWorkerDoWorkTests : ParadeDbMcpTestBase
         await DbContext.SaveChangesAsync();
         DbContext.ChangeTracker.Clear();
 
-        var steps = new List<string>();
-        using var stop = new CancellationTokenSource();
-        var processor = Substitute.For<IDocumentProcessor>();
-        // The first batch leaves its chunk without an embedding, so a second batch is due; a
-        // filing arrives while it runs. The second batch ends the test.
-        processor
-            .GenerateEmbeddings(Arg.Any<List<Chunk>>(), Arg.Any<CancellationToken>())
-            .Returns(async _ =>
-            {
-                steps.Add("embed");
-                if (steps.Count(step => step == "embed") > 1)
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddScoped(_ => Fixture.CreateDbContext());
+        services.AddScoped<DocumentRepository>();
+        services.AddScoped<ChunkRepository>();
+        services.AddScoped<BackfillStateRepository>();
+        services.AddScoped<DocumentManager>();
+        services.AddSingleton<ErrorReporter>();
+        services.AddSingleton<DocumentProcessorWorker>();
+        services.AddSingleton<DocumentChunkWorker>();
+        services.Configure<EmbeddingConfig>(config =>
+        {
+            config.Enabled = true;
+            config.BaseUrl = "http://example.test";
+            config.ModelName = "fixture";
+        });
+        services.AddScoped<IDocumentProcessor>(scope =>
+        {
+            var processor = Substitute.For<IDocumentProcessor>();
+            processor
+                .GenerateEmbeddings(Arg.Any<List<Chunk>>(), Arg.Any<CancellationToken>())
+                .Returns(_ =>
                 {
-                    await stop.CancelAsync();
-                    return;
-                }
-                var arrivedFile = MakeFile();
-                DbContext.Set<File>().Add(arrivedFile);
-                DbContext.Set<Document>().Add(MakeDocument(stock, arrivedFile, DateTime.UtcNow));
-                await DbContext.SaveChangesAsync();
-            });
-        processor
-            .ProcessDocument(Arg.Any<Document>(), Arg.Any<CancellationToken>())
-            .Returns(async call =>
-            {
-                steps.Add("chunk");
-                call.Arg<Document>().ChunkedAt = DateTime.UtcNow;
-                await DbContext.SaveChangesAsync();
-            });
-        var documentManager = new DocumentManager(
-            new DocumentRepository(DbContext),
-            new ChunkRepository(DbContext),
-            new BackfillStateRepository(DbContext),
-            processor,
-            Options.Create(
-                new EmbeddingConfig
+                    started.TrySetResult();
+                    return release.Task;
+                });
+            processor
+                .ProcessDocument(Arg.Any<Document>(), Arg.Any<CancellationToken>())
+                .Returns(async call =>
                 {
-                    Enabled = true,
-                    BaseUrl = "http://localhost:11434",
-                    ModelName = "test-model",
-                }
-            ),
-            Substitute.For<ILogger<DocumentManager>>()
-        );
-        var worker = new DocumentProcessorWorker(
-            Substitute.For<ILogger<DocumentProcessorWorker>>(),
-            ServiceScopeSubstitute.Create((typeof(DocumentManager), documentManager)),
-            new ErrorReporter(
-                Substitute.For<IServiceScopeFactory>(),
-                Substitute.For<ILogger<ErrorReporter>>()
+                    call.Arg<Document>().ChunkedAt = DateTime.UtcNow;
+                    await scope
+                        .GetRequiredService<Equibles.Data.EquiblesFinancialDbContext>()
+                        .SaveChangesAsync();
+                });
+            return processor;
+        });
+        await using var provider = services.BuildServiceProvider();
+        var vectors = provider.GetRequiredService<DocumentProcessorWorker>();
+        var chunks = provider.GetRequiredService<DocumentChunkWorker>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await vectors.StartAsync(timeout.Token);
+        try
+        {
+            await started.Task.WaitAsync(timeout.Token);
+            var arrivedFile = MakeFile();
+            var arrived = MakeDocument(stock, arrivedFile, DateTime.UtcNow);
+            DbContext.AddRange(arrivedFile, arrived);
+            await DbContext.SaveChangesAsync(timeout.Token);
+
+            await chunks.StartAsync(timeout.Token);
+            // A separate connection must see the commit while the embedding request is still in flight.
+            while (
+                !await DbContext
+                    .Set<Document>()
+                    .AnyAsync(d => d.Id == arrived.Id && d.ChunkedAt != null, timeout.Token)
             )
-        );
-        var doWork = typeof(DocumentProcessorWorker).GetMethod(
-            "DoWork",
-            BindingFlags.NonPublic | BindingFlags.Instance
-        );
-
-        await (Task)doWork.Invoke(worker, [stop.Token]);
-
-        steps.Take(2).Should().Equal("embed", "chunk");
+                await Task.Delay(50, timeout.Token);
+            release.Task.IsCompleted.Should().BeFalse();
+        }
+        finally
+        {
+            release.TrySetResult();
+            await vectors.StopAsync(CancellationToken.None);
+            await chunks.StopAsync(CancellationToken.None);
+        }
     }
 
     private static File MakeFile() =>

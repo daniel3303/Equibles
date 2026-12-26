@@ -10,10 +10,10 @@ namespace Equibles.Sec.FinancialFacts.Data.Registrations;
 public static class BareCommonTitle
 {
     /// <summary>
-    /// The extraction version from which a cover title is read to its end. A row an earlier version stored may
-    /// hold only the first part of a longer title.
+    /// The first extraction version that reads a cover title to its end. Keep this threshold fixed as the
+    /// extractor advances: version 24 could still store just "Common" from "Common Units".
     /// </summary>
-    public const int ReadInFullVersion = 24;
+    public const int ReadInFullVersion = 25;
 
     /// <summary>
     /// True when the whole title is that word, in any case. "Class A Common" or "Common (…)" leaves open what

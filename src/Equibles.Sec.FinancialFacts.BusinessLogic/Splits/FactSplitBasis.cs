@@ -94,6 +94,8 @@ public static class FactSplitBasis
     {
         if (IsPerShareUnit(unit))
             return FactSplitKind.PerShare;
+        if (RegulatorBalances.IsIssuedCount(taxonomy, tag) && unit == "shares")
+            return FactSplitKind.IssuedShareCount;
         if (!IsShareUnit(unit) || !CommonShareCountConcepts.Contains((taxonomy, Fold(tag))))
             return FactSplitKind.None;
         return taxonomy == FactTaxonomy.Dei
@@ -103,7 +105,9 @@ public static class FactSplitBasis
 
     /// <summary>The date whose share basis the value is stated on.</summary>
     public static DateOnly BasisDate(FactSplitKind kind, DateOnly periodEnd, DateOnly filedDate) =>
-        kind == FactSplitKind.ObservedShareCount ? periodEnd : filedDate;
+        kind is FactSplitKind.ObservedShareCount or FactSplitKind.IssuedShareCount
+            ? periodEnd
+            : filedDate;
 
     /// <summary>
     /// Restates a fact by the issuer's share-count events seen from one exact listing
@@ -126,7 +130,9 @@ public static class FactSplitBasis
         Guid listingId
     )
     {
-        if (kind == FactSplitKind.None)
+        // The legal number in issue is a historical fact. A later split changes comparability,
+        // never the number the company had legally issued on that date.
+        if (kind is FactSplitKind.None or FactSplitKind.IssuedShareCount)
             return new FactSplitRestatement(value, kind, Adjusted: false, Unresolved: false);
         var basisDate = BasisDate(kind, periodEnd, filedDate);
         if (FactSplitScope.HasUnresolvedBasis(kind, splits, listingId, basisDate))
@@ -154,7 +160,7 @@ public static class FactSplitBasis
         DateOnly filedDate,
         IEnumerable<StockSplit> scopedSplits
     ) =>
-        kind == FactSplitKind.None
+        kind is FactSplitKind.None or FactSplitKind.IssuedShareCount
             ? value
             : Apply(
                 value,

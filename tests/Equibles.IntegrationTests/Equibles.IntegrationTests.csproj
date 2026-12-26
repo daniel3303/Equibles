@@ -43,7 +43,7 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
-      Include="../Equibles.UnitTests/Fred/Fixtures/ecb-exr-*.json"
+      Include="../Equibles.UnitTests/Fred/Fixtures/ecb-*.json"
       Link="Fred/Fixtures/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />
@@ -139,6 +139,11 @@
     <Content
       Include="../Equibles.UnitTests/TestAssets/Esef/legrand-2025-taxonomy/**/*"
       Link="TestAssets/Esef/legrand-2025-taxonomy/%(RecursiveDir)%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/Esef/aviva-2025-declared-dividend-excerpt.xhtml"
+      Link="TestAssets/Esef/aviva-2025-declared-dividend-excerpt.xhtml"
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content

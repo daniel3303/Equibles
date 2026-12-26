@@ -1,3 +1,4 @@
+using AngleSharp.Html.Parser;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.TestSupport;
@@ -165,6 +166,166 @@ public class PrintedPerShareUnitReaderTests
             .Single(fact => fact.Tag == Eps)
             .PrintedUnit.Should()
             .Be(PrintedPerShareUnit.None);
+    }
+
+    [Fact]
+    public void Read_PolishStatement_BothYearsTakeEachLinesOwnUnit()
+    {
+        var figures = Excerpt("greenx-2026-pl");
+
+        figures.Should().HaveCount(4);
+        figures
+            .Should()
+            .OnlyContain(fact =>
+                fact.PrintedUnit == PrintedPerShareUnit.Minor
+                && fact.FiledScale == 0
+                && fact.Unit == "AUD/shares"
+                && fact.Dimensions.Count == 0
+            );
+        figures
+            .Select(fact => (fact.Tag, fact.PeriodEnd.Year, fact.Value))
+            .Should()
+            .BeEquivalentTo([
+                (Eps, 2026, -4.10m),
+                (Eps, 2025, -2.14m),
+                (EsefPerShareReport.DilutedEps, 2026, -4.10m),
+                (EsefPerShareReport.DilutedEps, 2025, -2.14m),
+            ]);
+    }
+
+    private const string Loss = "Podstawowa strata na 1 akcję (w centach na 1 akcję)";
+    private const string Profit = "Podstawowy zysk na 1 akcję (w centach na 1 akcję)";
+
+    [Theory]
+    [InlineData("pl", "AUD", Loss, PrintedPerShareUnit.Minor)]
+    [InlineData("PL-pl", "EUR", Profit, PrintedPerShareUnit.Minor)]
+    [InlineData(
+        "PL",
+        "USD",
+        "Podstawowa  strata na 1 akcję (w centach na 1 akcję)",
+        PrintedPerShareUnit.Minor
+    )]
+    [InlineData("", "AUD", Loss, PrintedPerShareUnit.None)]
+    [InlineData("en", "AUD", Loss, PrintedPerShareUnit.None)]
+    [InlineData("pl-US", "AUD", Loss, PrintedPerShareUnit.None)]
+    [InlineData("pl", "PLN", Loss, PrintedPerShareUnit.None)]
+    [InlineData("pl", "GBP", Loss, PrintedPerShareUnit.None)]
+    [InlineData("pl", "JPY", Loss, PrintedPerShareUnit.None)]
+    [InlineData(
+        "pl",
+        "AUD",
+        "Podstawowa strata na 1 akcję (w procentach na 1 akcję)",
+        PrintedPerShareUnit.None
+    )]
+    [InlineData(
+        "pl",
+        "AUD",
+        "Rozwodniona strata na 1 akcję (w centach na 1 akcję)",
+        PrintedPerShareUnit.None
+    )]
+    [InlineData("pl", "AUD", "Podstawowa strata na 1 akcję (w dolarach)", PrintedPerShareUnit.None)]
+    [InlineData(
+        "pl",
+        "AUD",
+        "Dywidenda na 1 akcję (w centach na 1 akcję)",
+        PrintedPerShareUnit.None
+    )]
+    [InlineData(
+        "pl",
+        "AUD",
+        "Aktywa netto na 1 akcję (w centach na 1 akcję)",
+        PrintedPerShareUnit.None
+    )]
+    [InlineData("pl", "AUD", "Skorygowana " + Loss, PrintedPerShareUnit.None)]
+    [InlineData("pl", "AUD", Loss + " (w AUD)", PrintedPerShareUnit.None)]
+    [InlineData("pl", "AUD", Loss + " (w tysiącach)", PrintedPerShareUnit.None)]
+    [InlineData(
+        "pl",
+        "AUD",
+        "Podstawowa <span>strata</span> na 1 akcję (w centach na 1 akcję)",
+        PrintedPerShareUnit.None
+    )]
+    public void Read_PolishLabel_RequiresLanguageCurrencyAndWholeMeasure(
+        string language,
+        string currency,
+        string label,
+        PrintedPerShareUnit expected
+    )
+    {
+        var row = $"<tr><td>{label}</td><td>13</td><td>FIGURE</td></tr>";
+
+        ReadRow(row, language, currency).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("<tr xml:lang='en'><td>LABEL</td><td>FIGURE</td></tr>")]
+    [InlineData("<tr><td xml:lang='en'>LABEL</td><td>FIGURE</td></tr>")]
+    [InlineData("<tr><td>LABEL</td><td xml:lang='en'>FIGURE</td></tr>")]
+    [InlineData("<tr><th>LABEL</th></tr><tr><td>FIGURE</td></tr>")]
+    [InlineData("<tr><td>LABEL</td><td>13.7</td><td>FIGURE</td></tr>")]
+    [InlineData("<tr><td>LABEL</td><td>mln</td><td>FIGURE</td></tr>")]
+    [InlineData("<tr><td>LABEL</td><td>13</td><td>14</td><td>FIGURE</td></tr>")]
+    [InlineData("<tr><td>LABEL</td><td>FIGURE w dolarach</td></tr>")]
+    [InlineData("<tr><td>LABEL</td><td>FIGURE</td><td>w euro</td></tr>")]
+    [InlineData("<tr><td>LABEL</td><td>FIGURE</td><td>zł</td></tr>")]
+    [InlineData(
+        "<tr><td>LABEL</td><td><ix:nonFraction name='ifrs-full:ProfitLoss'>1</ix:nonFraction></td><td>FIGURE</td></tr>"
+    )]
+    [InlineData(
+        "<tr><td>LABEL</td><td>FIGURE</td><td><ix:nonFraction name='ifrs-full:BasicEarningsLossPerShare' unitRef='usd'>1</ix:nonFraction></td></tr>"
+    )]
+    [InlineData(
+        "<tr><td>LABEL</td><td>FIGURE</td><td><ix:nonFraction name='ifrs-full:BasicEarningsLossPerShare' unitRef='eps'>1 zł</ix:nonFraction></td></tr>"
+    )]
+    [InlineData("<tr hidden='hidden'><td>LABEL</td><td>FIGURE</td></tr>")]
+    [InlineData("<tr><td><span style='display: none'>LABEL</span></td><td>FIGURE</td></tr>")]
+    [InlineData("<tr><td>LABEL</td><td><ix:hidden>FIGURE</ix:hidden></td></tr>")]
+    public void Read_AnotherRowHiddenTextOrAmbiguousColumns_GiveNoPolishProof(string row)
+    {
+        ReadRow(row.Replace("LABEL", Loss)).Should().Be(PrintedPerShareUnit.None);
+    }
+
+    [Theory]
+    [InlineData(Eps, "-2")]
+    [InlineData(Eps, "3")]
+    [InlineData(EsefPerShareReport.DilutedEps, "0")]
+    [InlineData(EsefPerShareReport.Dividend, "0")]
+    [InlineData("BasicEarningsLossPerShareFromContinuingOperations", "0")]
+    public void Read_PolishLabel_RequiresTheExactLineWithoutScaling(string tag, string scale)
+    {
+        ReadRow($"<tr><td>{Loss}</td><td>FIGURE</td></tr>", tag: tag, scale: scale)
+            .Should()
+            .Be(PrintedPerShareUnit.None);
+    }
+
+    [Theory]
+    [InlineData("AUD", PrintedPerShareUnit.Main)]
+    [InlineData("cents", PrintedPerShareUnit.Minor)]
+    public void Read_ExistingUnitAfterTheFigure_WinsOverThePolishFallback(
+        string suffix,
+        PrintedPerShareUnit expected
+    )
+    {
+        ReadRow($"<tr><td>{Loss}</td><td>FIGURE {suffix}</td></tr>").Should().Be(expected);
+    }
+
+    private static PrintedPerShareUnit ReadRow(
+        string row,
+        string language = "pl",
+        string currency = "AUD",
+        string tag = Eps,
+        string scale = "0"
+    )
+    {
+        var lang = language == "" ? "" : $"xml:lang='{language}'";
+        var figure =
+            $"<ix:nonFraction name='ifrs-full:{tag}' contextRef='y2026' unitRef='eps' "
+            + $"scale='{scale}' format='ixt:num-comma-decimal'>4,10</ix:nonFraction>";
+        var table = $"<table {lang}>{row.Replace("FIGURE", figure)}</table>";
+        using var document = new HtmlParser().ParseDocument(table);
+        var fact = document.QuerySelector("[unitref]");
+
+        return PrintedPerShareUnitReader.Read(fact, tag, currency + "/shares");
     }
 
     private static bool PerShareUnitIsRead(ParsedXbrlFact fact) =>
