@@ -8,6 +8,7 @@ public class SystemStatusViewModel
     public bool McpApiKeyConfigured { get; set; }
     public List<WorkerStatus> Workers { get; set; } = [];
     public List<Error> RecentErrors { get; set; } = [];
+
     // The error list could not be read, so an empty list says nothing.
     public bool RecentErrorsUnavailable { get; set; }
 
