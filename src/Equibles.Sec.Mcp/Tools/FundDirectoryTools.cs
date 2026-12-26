@@ -114,7 +114,7 @@ public class FundDirectoryTools
         ReadOnly = true
     )]
     [Description(
-        "Get a registered fund's profile and largest stored holdings from its latest SEC Form NPORT-P report, or an earlier one with month: registrant, series, assets, reported and stored holding counts, and largest positions. Some multi-series trusts store only tracked-stock positions; reported counts and asset totals still describe the full filing. Securities-lending cash collateral rows are labelled in their category and totalled on one line. For the inverse lookup use GetFundsHoldingStock. An id SearchFunds gives for a fund registered outside the US reads that fund's profile and holdings, naming its regime."
+        "Get a registered fund's profile and largest stored holdings from its latest SEC Form NPORT-P report, or an earlier one with month: registrant, series, assets, reported and stored holding counts, and largest positions. Some multi-series trusts store only tracked-stock positions; reported counts and asset totals still describe the full filing. Securities-lending cash collateral rows are labelled in their category and totalled on one line. A derivative is named by its filed terms (kind, reference, counterparty, end date) with its notional, the exposure, beside a value that for swaps, futures and forwards is usually only the unrealized gain or loss. For the inverse lookup use GetFundsHoldingStock. An id SearchFunds gives for a fund registered outside the US reads that fund's profile and holdings, naming its regime."
     )]
     public Task<string> GetFundProfile(
         [Description(
@@ -213,17 +213,30 @@ public class FundDirectoryTools
                     + $"{FormatCount(latest.ReportedHoldingCount)} holdings reported, {totalHoldings} stored holdings, "
                     + $"coverage: {Coverage(latest.HoldingsCoverage)}, showing stored rows {first}-{last} by value:";
 
+                var contracts = await _nportRepository.GetContracts(
+                    holdings.Select(h => h.Id).ToList()
+                );
+                // Most funds hold no derivative, so only a page with one carries the column.
+                var hasContracts = contracts.Count > 0;
                 var result = MarkdownTable.Start(
                     header,
-                    "| Holding | CUSIP | Balance | Units | Value (USD) | % Net Assets | Category | Country |",
+                    "| Holding | CUSIP | Balance | Units | Value (USD) | % Net Assets | Category | Country |"
+                        + (hasContracts ? " Notional |" : ""),
                     "|---------|-------|---------|-------|-------------|--------------|----------|---------|"
+                        + (hasContracts ? "----------|" : "")
                 );
 
                 result.AppendRows(
                     holdings,
                     h =>
-                        $"| {MarkdownText(h.Name) ?? "-"} | {MarkdownText(h.Cusip) ?? "-"} | {FundCodes.Balance(h.Balance)} | {MarkdownText(NportCodes.Unit(h.Units))} | ${FormatAmount(h.ValueUsd)} | {FormatPercent(h.PercentValue)} | {MarkdownText(NportCodes.AssetCategory(h.AssetCategory))}{(h.IsLendingCollateral ? NportLendingCollateralLabels.CategorySuffix : "")} | {MarkdownText(h.InvestmentCountry) ?? "-"} |"
+                        $"| {MarkdownText(NportContract.DisplayName(h, contracts.GetValueOrDefault(h.Id))) ?? "-"} | {MarkdownText(h.Cusip) ?? "-"} | {FundCodes.Balance(h.Balance)} | {MarkdownText(NportCodes.Unit(h.Units))} | ${FormatAmount(h.ValueUsd)} | {FormatPercent(h.PercentValue)} | {MarkdownText(NportCodes.AssetCategory(h.AssetCategory))}{(h.IsLendingCollateral ? NportLendingCollateralLabels.CategorySuffix : "")} | {MarkdownText(h.InvestmentCountry) ?? "-"} |{(hasContracts ? $" {Notional(contracts.GetValueOrDefault(h.Id))} |" : "")}"
                 );
+
+                if (hasContracts)
+                {
+                    result.AppendLine();
+                    result.AppendLine($"_{NportContract.NotionalNote}_");
+                }
 
                 if (reportDates.Count > 1)
                 {
@@ -305,6 +318,11 @@ public class FundDirectoryTools
     }
 
     private static string FormatAmount(decimal value) => McpFormat.Invariant(value, "N2");
+
+    private static string Notional(NportContract contract) =>
+        contract?.Notional is { } notional
+            ? $"{MarkdownText(contract.NotionalCurrency)} {FormatAmount(notional)}".Trim()
+            : "-";
 
     private static string Coverage(string value) =>
         value switch

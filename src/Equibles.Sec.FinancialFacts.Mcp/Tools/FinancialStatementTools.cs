@@ -567,6 +567,27 @@ public class FinancialStatementTools
             );
             facts = ownersProfitSign.Facts;
         }
+        // A cost of revenue tagged below zero reads the sign its own filing proves (CostSign).
+        var costSign = CostSign.Unchanged(facts);
+        var costLine = statementLines.FirstOrDefault(line =>
+            CostSign.IsCostOfRevenue(line.Concepts)
+        );
+        if (costLine != null)
+        {
+            costSign = await CostSignFacts.Read(
+                knownFacts,
+                _financialConceptRepository,
+                stock.Id,
+                facts,
+                costLine
+                    .Concepts.Where(concept =>
+                        conceptIdByKey.ContainsKey((concept.Taxonomy, concept.Tag))
+                    )
+                    .Select(concept => conceptIdByKey[(concept.Taxonomy, concept.Tag)])
+                    .ToHashSet()
+            );
+            facts = costSign.Facts;
+        }
 
         // Concepts that may not take the revenue line's place where its own quarter is withheld.
         var refusedRevenue = new HashSet<Guid>();
@@ -822,6 +843,7 @@ public class FinancialStatementTools
             await FactDocuments.Load(_documentRepository, selected.Select(row => row.Fact)),
             derivedOperatingIncomeRounding,
             ownersProfitSign,
+            costSign,
             knownOn,
             annual
         );
@@ -983,6 +1005,7 @@ public class FinancialStatementTools
         FactDocuments sources,
         decimal derivedOperatingIncomeRounding,
         OwnersProfitSign.Reading ownersProfitSign = null,
+        CostSign.Reading costSign = null,
         DateOnly? knownOn = null,
         AnnualFactRows annual = null
     )
@@ -1009,6 +1032,7 @@ public class FinancialStatementTools
         var depreciationWithImpairment = false;
         var standInsShown = new List<AnchoredStandIn>();
         var netIncomeNegated = false;
+        var costNegated = false;
         var netIncomeWithheld = false;
         var offStatementShown = false;
         DateOnly? earliestFiled = null;
@@ -1081,6 +1105,10 @@ public class FinancialStatementTools
                                 )
                         )
                 );
+            costNegated |=
+                costSign != null
+                && CostSign.IsCostOfRevenue(line.Concepts)
+                && costSign.IncludesNegated(fact);
             var filed = annual.FiledDateOf(fact);
             // A figure a host states that no one filing states is not shown as reported: its basis is left empty.
             var statedWithoutFiling =
@@ -1204,6 +1232,11 @@ public class FinancialStatementTools
             Note(
                 OwnersProfitSign.NegatedNote,
                 "Net income takes the sign the filing's own totals prove."
+            );
+        if (costNegated)
+            Note(
+                CostSign.NegatedNote,
+                "Cost of revenue is tagged below zero and read as positive."
             );
         if (netIncomeWithheld)
             Note(

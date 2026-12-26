@@ -1054,10 +1054,17 @@ public partial class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbM
             .Should()
             .Be(2);
 
-        var worker = new TestDocumentProcessorWorker(
-            provider.GetRequiredService<IServiceScopeFactory>()
+        // Start both queues at an established frontier so live batches use creation order.
+        DbContext.AddRange(
+            new BackfillState { Name = "chunk-embedding", Floor = now.AddHours(-1) },
+            new BackfillState { Name = "archive-chunk-embedding", Floor = now.AddHours(-1) }
         );
+        await DbContext.SaveChangesAsync();
+        var scopes = provider.GetRequiredService<IServiceScopeFactory>();
+        using var chunks = new TestDocumentChunkWorker(scopes);
+        using var worker = new TestDocumentProcessorWorker(scopes, chunks);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await chunks.RunOnce(timeout.Token);
         await worker.RunOnce(timeout.Token);
 
         work.Should()
@@ -1075,7 +1082,20 @@ public partial class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbM
             );
     }
 
-    private sealed class TestDocumentProcessorWorker(IServiceScopeFactory scopes)
+    private sealed class TestDocumentChunkWorker(IServiceScopeFactory scopes)
+        : DocumentChunkWorker(
+            NullLogger<DocumentChunkWorker>(),
+            scopes,
+            new ErrorReporter(scopes, NullLogger<ErrorReporter>())
+        )
+    {
+        public Task RunOnce(CancellationToken token) => DoWork(token);
+    }
+
+    private sealed class TestDocumentProcessorWorker(
+        IServiceScopeFactory scopes,
+        TestDocumentChunkWorker chunks
+    )
         : DocumentProcessorWorker(
             NullLogger<DocumentProcessorWorker>(),
             scopes,
@@ -1083,6 +1103,14 @@ public partial class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbM
         )
     {
         public Task RunOnce(CancellationToken token) => DoWork(token);
+
+        protected override async Task<bool> ProcessArchiveBatch(CancellationToken token)
+        {
+            var progressed = await base.ProcessArchiveBatch(token);
+            // Schedule a live poll just after an archive commit, before the next embedding turn.
+            await chunks.RunOnce(token);
+            return progressed;
+        }
     }
 
     private static void AddScraperServices(IServiceCollection services, ISecEdgarClient edgar)

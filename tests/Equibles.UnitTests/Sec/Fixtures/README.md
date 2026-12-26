@@ -113,6 +113,17 @@ Recorded 2026-12-23 UTC from the Company Facts values the importer stored for a 
 |---|---|---|
 | `companyfacts-american-dg-annual-reports.json` | American DG Energy, CIK 1378706, cut to four concepts of its 10-Ks for 2011 to 2016; those for 2014 (`0001378706-15-000003`) and 2015 (`0001378706-16-000176`) carry fiscal year 2013 | `846918054e0354171de169e1ef80b34564e2e3a4c3bfc17194e94050cc0bd945` |
 
+Recorded 2026-12-23 UTC: shareholder reports that each cover several funds, in `FundReports/`. A `.md` file is the text as it is stored, cut to whole lines around each place where the fund changes, around every line that names a fund outside its own part, and to the numbered notes and items; the lines kept are unchanged and in order. The `.hdr.sgml` beside it holds the series, classes and tickers of the funds in EDGAR's header layout, written from the fund directory; class numbers `C1` and `C2` stand for ones not recorded. `horizon-485bpos.hdr.sgml` is a header as EDGAR serves it.
+
+| File | Source | SHA-256 |
+|---|---|---|
+| `pzena.md` | Pzena funds, N-CSRS, `0001133228-26-013996` | `3773d5a67e54058b3bd871fe2b6494d9fe7ca68893ed71f5c95080aec7223e56` |
+| `voya.md` | Voya ETFs, N-CSRS, `0001999371-26-026875` | `4dd2352739059094c1f91cc7d544089594d8ffb959ca3ba986f4f95fdcb9e649` |
+| `cibc-atlas.md` | CIBC Atlas funds, N-CSRS, `0001398344-25-012795` | `734c225338292ea9f6f517ad49fd78e2742d0f0cefed3b74cabf5e1e0ad56d42` |
+| `kopernik.md` | Kopernik funds, N-CSR, `0001193125-22-004448` | `959fc4b5c9657b2eef5235215c2ced9fb39458338089ab30d307337403f4ce6b` |
+| `natixis.md` | Natixis ETFs, N-CSRS, `0001193125-26-384982` | `8032fa05ce269f6f0e14b0002aea0fda08d010e3df14aedb5095f49907e3f9d7` |
+| `horizon-485bpos.hdr.sgml` | Horizon Funds, 485BPOS, `0001398344-25-020219` | `d1040458ca52a2ae590c7084cfdb7f07a5ced86fcff2c18ac578677a8cf2b15c` |
+
 Recorded 2026-12-24 UTC from 4,371 stored inline reports (European annual reports and EDGAR filings), 386 of which hold such a text: each distinct number whose separators do not fit its declared format. `reading` is what the digits mean (`declared`, `decimal`, or `none` for a text with no single reading), `value` the figure at its scale and `declared` what dropping the grouping separator makes of it.
 
 | File | Source | SHA-256 |

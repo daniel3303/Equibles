@@ -6,6 +6,7 @@ using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
+using Equibles.Prices.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 
@@ -32,6 +33,7 @@ public class CashDividendCaptureManagerTests
             {
                 new CommonStocksModuleConfiguration(),
                 new CorporateActionsModuleConfiguration(),
+                new PricesModuleConfiguration(),
             }
         );
         ctx.Database.EnsureCreated();
