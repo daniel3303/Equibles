@@ -789,17 +789,9 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         return await response.Content.ReadAsByteArrayAsync(cancellationToken);
     }
 
-    public Task<Stream> DownloadStream(string url) =>
-        OpenDownload(url, CancellationToken.None, false);
+    public Task<Stream> DownloadStream(string url) => DownloadStream(url, CancellationToken.None);
 
-    public Task<Stream> DownloadStream(string url, CancellationToken cancellationToken) =>
-        OpenDownload(url, cancellationToken, true);
-
-    private async Task<Stream> OpenDownload(
-        string url,
-        CancellationToken cancellationToken,
-        bool boundForbiddenBody
-    )
+    public async Task<Stream> DownloadStream(string url, CancellationToken cancellationToken)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
@@ -813,7 +805,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 url,
                 HttpCompletionOption.ResponseHeadersRead,
                 stop.Token,
-                readForbiddenBody: boundForbiddenBody ? ReadDownloadForbiddenBody : null
+                readForbiddenBody: ReadDownloadForbiddenBody
             );
             stop.Token.ThrowIfCancellationRequested();
             response.EnsureSuccessStatusCode();
@@ -835,7 +827,6 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     )
     {
         // ResponseHeadersRead ends HttpClient's timeout before the threshold page arrives.
-        const int prefixBytes = 64 * 1024;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(
             _httpClient.Timeout == Timeout.InfiniteTimeSpan
@@ -844,15 +835,10 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         );
         try
         {
-            var prefix = await ReadBoundedArchiveBody(
-                    response,
-                    new SecArchiveBudget(1, prefixBytes, prefixBytes),
-                    null,
-                    deadline.Token,
-                    prefixOnly: true
-                )
+            var prefix = await ReadDownloadPrefix(response, deadline.Token)
                 .WaitAsync(deadline.Token);
-            return Encoding.UTF8.GetString(prefix.Content);
+            cancellationToken.ThrowIfCancellationRequested();
+            return prefix;
         }
         catch (Exception exception)
             when (exception
@@ -861,6 +847,9 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                         or HttpRequestException
                         or OperationCanceledException
                         or TimeoutException
+                        or SocketException
+                        or InvalidOperationException
+                        or NotSupportedException
             )
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -870,6 +859,47 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 HttpStatusCode.Forbidden
             );
         }
+    }
+
+    private static async Task<string> ReadDownloadPrefix(
+        HttpResponseMessage response,
+        CancellationToken token
+    )
+    {
+        const int limit = 64 * 1024;
+        var wire = await response.Content.ReadAsStreamAsync(token);
+        using var input = new SecDownloadPrefixStream(wire, limit);
+        var encodings = response.Content.Headers.ContentEncoding;
+        bool HasEncoding(string name) => encodings.Contains(name, StringComparer.OrdinalIgnoreCase);
+        using Stream body =
+            HasEncoding("gzip") || HasEncoding("x-gzip")
+                ? new GZipStream(input, CompressionMode.Decompress)
+            : HasEncoding("deflate")
+                ? await OpenArchiveDeflate(new SecArchiveEncodedInput(input, gzip: false), token)
+            : HasEncoding("br") ? new BrotliStream(input, CompressionMode.Decompress)
+            : input;
+
+        // A reset or a truncated compressed tail cannot invalidate an already visible title.
+        var prefix = new byte[limit];
+        var total = 0;
+        while (total < limit)
+        {
+            token.ThrowIfCancellationRequested();
+            var read = await body.ReadAsync(
+                prefix.AsMemory(total, Math.Min(4096, limit - total)),
+                token
+            );
+            if (read == 0)
+                break;
+
+            // Include enough of the previous chunk for a title split across two reads.
+            var start = Math.Max(0, total - ThresholdTitle.Length + 1);
+            total += read;
+            var text = Encoding.UTF8.GetString(prefix, start, total - start);
+            if (IsRateLimitThresholdPage(text))
+                return text;
+        }
+        return string.Empty;
     }
 
     public async Task<SecByteRange> DownloadRange(
@@ -1409,7 +1439,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             // for the caller to classify.
             if (
                 response.StatusCode == HttpStatusCode.Forbidden
-                && (attempt < MaxRetries || canRetryForbidden != null)
+                && (attempt < MaxRetries || readForbiddenBody != null)
             )
             {
                 string body;
@@ -1533,12 +1563,14 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     private static bool IsTransientNetworkError(HttpRequestException exception) =>
         exception.InnerException is SocketException or IOException or AuthenticationException;
 
+    private const string ThresholdTitle = "Request Rate Threshold Exceeded";
+
     // SEC's rate-limit response is an HTML page titled "Request Rate Threshold
     // Exceeded" served with a 403 (not a 429). Detect it by body so throttling
     // can be backed off and retried rather than mistaken for a missing resource.
     private static bool IsRateLimitThresholdPage(string body) =>
         !string.IsNullOrEmpty(body)
-        && body.Contains("Request Rate Threshold Exceeded", StringComparison.OrdinalIgnoreCase);
+        && body.Contains(ThresholdTitle, StringComparison.OrdinalIgnoreCase);
 
     // The SEC Archives are served from S3, which returns these error codes in the
     // body when the requested index object does not exist — the signature of a
