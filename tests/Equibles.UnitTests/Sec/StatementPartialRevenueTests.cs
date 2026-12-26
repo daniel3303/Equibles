@@ -209,7 +209,9 @@ public sealed class StatementPartialRevenueTests : IDisposable
         bool hidden
     )
     {
-        await Seed(BankAndItsFees.Replace("29364", fallback.ToString(CultureInfo.InvariantCulture)));
+        await Seed(
+            BankAndItsFees.Replace("29364", fallback.ToString(CultureInfo.InvariantCulture))
+        );
 
         var line = await RevenueLine();
         (line?.Value).Should().Be(hidden ? null : (fallback - 22_239) * 1_000m);
@@ -337,8 +339,13 @@ public sealed class StatementPartialRevenueTests : IDisposable
             "conflict" => $"\n{Contract} 2021-10-01 2021-12-31 529001 2023-02-23",
             _ => "",
         };
-        await Seed(TotalAndItsFees + $"\n{Contract} 2021-10-01 2021-12-31 529000 2022-02-18" + extra);
-        foreach (var fact in _db.Set<FinancialFact>().Local.Where(f => f.FiscalPeriod == SecFiscalPeriod.Q4))
+        await Seed(
+            TotalAndItsFees + $"\n{Contract} 2021-10-01 2021-12-31 529000 2022-02-18" + extra
+        );
+        foreach (
+            var fact in _db.Set<FinancialFact>()
+                .Local.Where(f => f.FiscalPeriod == SecFiscalPeriod.Q4)
+        )
         {
             fact.FiscalYear++;
             fact.FiscalPeriod = SecFiscalPeriod.Q1;
@@ -407,9 +414,10 @@ public sealed class StatementPartialRevenueTests : IDisposable
     )
     {
         // Keep the later co-filing as evidence for suppression when the first reports differ.
-        var earlier = evidence == "annual filing"
-            ? "\nRevenueFromContractWithCustomerIncludingAssessedTax 2021-01-01 2021-12-31 533 2022-02-23"
-            : "";
+        var earlier =
+            evidence == "annual filing"
+                ? "\nRevenueFromContractWithCustomerIncludingAssessedTax 2021-01-01 2021-12-31 533 2022-02-23"
+                : "";
         await Seed(MatchingRemainders + earlier);
         var facts = _db.Set<FinancialFact>().Local;
         var nine = facts.Single(f => f.Value == 657_000m);
@@ -466,9 +474,10 @@ public sealed class StatementPartialRevenueTests : IDisposable
         bool keep
     )
     {
-        var (filed, year, fees) = evidence == "unrelated bank"
-            ? (TotalAndItsFees, 2021, 529000)
-            : (BankAndItsFees, 2022, 7125);
+        var (filed, year, fees) =
+            evidence == "unrelated bank"
+                ? (TotalAndItsFees, 2021, 529000)
+                : (BankAndItsFees, 2022, 7125);
         var interest = evidence switch
         {
             "sum only" => 4000,
@@ -484,7 +493,8 @@ public sealed class StatementPartialRevenueTests : IDisposable
                 + $"\nInterestIncomeExpenseNet {period} {interest} 2023-03-14"
                 + $"\nNoninterestIncome {period} {other} 2023-03-14"
         );
-        var fourth = _db.Set<FinancialFact>().Local.Where(f => f.FiscalPeriod == SecFiscalPeriod.Q4);
+        var fourth = _db.Set<FinancialFact>()
+            .Local.Where(f => f.FiscalPeriod == SecFiscalPeriod.Q4);
         foreach (var fact in fourth.ToList())
         {
             fact.FiscalYear++;
@@ -591,8 +601,10 @@ public sealed class StatementPartialRevenueTests : IDisposable
             MatchingRemainders.Split('\n').Where(row => row.StartsWith("Revenues "))
         );
         await Seed(
-            MatchingRemainders + "\n"
-                + additional.Replace("Revenues ", "RevenuesNetOfInterestExpense ")
+            MatchingRemainders
+                + "\n"
+                + additional
+                    .Replace("Revenues ", "RevenuesNetOfInterestExpense ")
                     .Replace("711", second.ToString(CultureInfo.InvariantCulture))
         );
 

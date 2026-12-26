@@ -1073,13 +1073,14 @@ public class FinancialStatementTools
         // must be filed together, even when their fiscal stamps differ from the dates.
         if (
             bank != null
-            && bank.NetInterestIncome.Where(Direct).Any(interest =>
-                bank.NoninterestIncome.Exists(other =>
-                    Direct(other)
-                    && other.AccessionNumber == interest.AccessionNumber
-                    && interest.Value + other.Value > quarter.Value
+            && bank.NetInterestIncome.Where(Direct)
+                .Any(interest =>
+                    bank.NoninterestIncome.Exists(other =>
+                        Direct(other)
+                        && other.AccessionNumber == interest.AccessionNumber
+                        && interest.Value + other.Value > quarter.Value
+                    )
                 )
-            )
         )
             return false;
 
@@ -1087,16 +1088,19 @@ public class FinancialStatementTools
         var same = direct.FindAll(f => f.FinancialConceptId == quarter.FinancialConceptId);
         if (
             same.Exists(f => f.Value != quarter.Value)
-            || direct.Exists(f => preferred.Contains(f.FinancialConceptId) && f.Value > quarter.Value)
+            || direct.Exists(f =>
+                preferred.Contains(f.FinancialConceptId) && f.Value > quarter.Value
+            )
         )
             return false;
 
         // A report stating a later period is repeating these amounts as comparatives.
         return same.Count > 0
-            || original != null && !evidence.Exists(f =>
-                f.AccessionNumber == annual && f.PeriodEnd > quarter.PeriodEnd
-                || f.AccessionNumber == interim && f.PeriodEnd >= quarter.PeriodStart
-            );
+            || original != null
+                && !evidence.Exists(f =>
+                    f.AccessionNumber == annual && f.PeriodEnd > quarter.PeriodEnd
+                    || f.AccessionNumber == interim && f.PeriodEnd >= quarter.PeriodStart
+                );
     }
 
     private static string SkippedPeriodNote(

@@ -92,7 +92,10 @@ public static class BankRevenueSeries
                     )
                 )
                 .ToList()
-        ) { Parts = bank };
+        )
+        {
+            Parts = bank,
+        };
 
         List<FinancialFact> Read(FirstFiledReleaseChecks checks) =>
             FlowFactRows

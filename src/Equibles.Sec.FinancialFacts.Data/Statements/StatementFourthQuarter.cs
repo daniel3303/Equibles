@@ -166,15 +166,16 @@ public static class StatementFourthQuarter
                 withheld.Add(bankYears);
             foreach (var id in concepts)
             {
-                var quarter = IsAsked(id) && firstFiled != null
-                    ? Work(id, null)
-                    : derived.Find(f => f.FinancialConceptId == id);
+                var quarter =
+                    IsAsked(id) && firstFiled != null
+                        ? Work(id, null)
+                        : derived.Find(f => f.FinancialConceptId == id);
                 if (quarter == null)
                 {
                     if (FiledUnder(id) is { } preferred)
                         withheld.Add(
-                            preferred.Versions
-                                .Where(v => FilingVintage.SamePeriod(v, preferred.Year))
+                            preferred
+                                .Versions.Where(v => FilingVintage.SamePeriod(v, preferred.Year))
                                 .Select(v => v.Fact)
                                 .ToList()
                         );
@@ -215,14 +216,17 @@ public static class StatementFourthQuarter
                     version.Value > year.Value
                     && RevenueFiling.TryOf(version, out var filing)
                     && !string.IsNullOrWhiteSpace(filing.AccessionNumber)
-                    && (version.FinancialConceptId == BankTopLine.ConceptId
-                        ? LargerBankPart(version, year, filing)
-                        : years[version.FinancialConceptId].Contains(version))
-                    && years[year.FinancialConceptId].Any(f =>
-                        f.Value == year.Value
-                        && Comparable(f, year)
-                        && f.AccessionNumber == filing.AccessionNumber
+                    && (
+                        version.FinancialConceptId == BankTopLine.ConceptId
+                            ? LargerBankPart(version, year, filing)
+                            : years[version.FinancialConceptId].Contains(version)
                     )
+                    && years[year.FinancialConceptId]
+                        .Any(f =>
+                            f.Value == year.Value
+                            && Comparable(f, year)
+                            && f.AccessionNumber == filing.AccessionNumber
+                        )
                 )
                     smaller = true;
             }
@@ -338,10 +342,11 @@ public static class StatementFourthQuarter
         (FinancialFact Year, FinancialFact Nine)? Original(Guid id)
         {
             var annual = First(
-                years[id].Where(f =>
-                    f.PeriodEnd == year.PeriodEnd
-                    && FinancialFactSourcePriority.IsOriginalAnnualReport(f.Form)
-                )
+                years[id]
+                    .Where(f =>
+                        f.PeriodEnd == year.PeriodEnd
+                        && FinancialFactSourcePriority.IsOriginalAnnualReport(f.Form)
+                    )
             );
             var nine = First(
                 own.Where(f =>
@@ -374,7 +379,8 @@ public static class StatementFourthQuarter
                 .OrderBy(f => f.FiledDate)
                 .Take(2)
                 .ToList();
-            return originals.Count == 0
+            return
+                originals.Count == 0
                 || originals.Count == 2 && originals[0].FiledDate == originals[1].FiledDate
                 ? null
                 : originals[0];
