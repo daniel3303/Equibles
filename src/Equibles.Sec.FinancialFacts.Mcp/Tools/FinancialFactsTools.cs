@@ -330,15 +330,12 @@ public class FinancialFactsTools
                         _financialConceptRepository,
                         stock.Id
                     );
-                    (facts, conceptPriority) = bank.Fold(facts, conceptPriority, revenueTotals);
-                    withheld = WithheldBankRevenue.Of(
+                    (facts, conceptPriority, withheld) = bank.Read(
                         facts,
                         conceptPriority,
                         conceptsById,
-                        bank.NetInterestIncome,
-                        bank.NoninterestIncome
+                        revenueTotals
                     );
-                    facts = withheld.Without(facts);
                     if (!asOriginallyReported && formFilter == null)
                         facts = bank.WithoutContradicted(facts);
                 }

@@ -81,11 +81,23 @@ public static class BankTopLine
             var sumYears = sums.Select(f => f.FiscalYear).ToHashSet();
             return ([.. revenue.Where(f => !sumYears.Contains(f.FiscalYear)), .. sums], priority);
         }
-        var revenueYears = revenue
-            .Where(IsConsolidatedDuration)
-            .Select(f => f.FiscalYear)
-            .ToHashSet();
-        return ([.. revenue, .. sums.Where(f => !revenueYears.Contains(f.FiscalYear))], priority);
+        return (FillYears([.. revenue], sums), priority);
+    }
+
+    /// <summary>
+    /// The folded facts with the bank sums in every fiscal year that has none left, as the fold fills a year the
+    /// filer states no revenue for: a year whose only lines were withheld is one.
+    /// </summary>
+    public static List<FinancialFact> FillEmptyYears(
+        List<FinancialFact> facts,
+        IReadOnlyCollection<FinancialFact> netInterestIncome,
+        IReadOnlyCollection<FinancialFact> noninterestIncome
+    ) => FillYears(facts, Sums(netInterestIncome, noninterestIncome));
+
+    private static List<FinancialFact> FillYears(List<FinancialFact> facts, List<FinancialFact> sums)
+    {
+        var years = facts.Where(IsConsolidatedDuration).Select(f => f.FiscalYear).ToHashSet();
+        return [.. facts, .. sums.Where(f => !years.Contains(f.FiscalYear))];
     }
 
     /// <summary>

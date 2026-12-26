@@ -733,8 +733,9 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                 (2023, 70_000_000m, ChangeRefusal.YearRestatedByLaterReport),
                 (2022, 110_000_000m, null)
             );
-        // As many as the same answer took before it named the reason.
-        queries.Count.Should().Be(10);
+        // As many as the same answer took before it named the reason. Two of them, the concepts and the history, are
+        // the check for a filing's own total that every read of the revenue alias makes.
+        queries.Count.Should().Be(12);
     }
 
     // Lichen's 2024 report adds up to the same tag that names a part a year later.

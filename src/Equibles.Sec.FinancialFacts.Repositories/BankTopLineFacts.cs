@@ -33,6 +33,39 @@ public static class BankTopLineFacts
                 );
 
         /// <summary>
+        /// The revenue series' own selection, shared by every reader of it: the fold, less the fee lines that cannot
+        /// stand for a period, with the sums in a year that leaves empty. A year the filer totals on another basis
+        /// keeps that one measure, so its quarters stay empty rather than show a sum the year does not add up to.
+        /// </summary>
+        public (
+            List<FinancialFact> Facts,
+            Dictionary<Guid, int> Priority,
+            WithheldBankRevenue Withheld
+        ) Read(
+            IReadOnlyCollection<FinancialFact> revenue,
+            IReadOnlyDictionary<Guid, int> revenuePriority,
+            IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById,
+            RevenueTotals totals
+        )
+        {
+            var (facts, priority) = Fold(revenue, revenuePriority, totals);
+            var withheld = WithheldBankRevenue.Of(
+                facts,
+                priority,
+                conceptsById,
+                NetInterestIncome,
+                NoninterestIncome
+            );
+            if (withheld != WithheldBankRevenue.None)
+                facts = BankTopLine.FillEmptyYears(
+                    withheld.Without(facts),
+                    NetInterestIncome,
+                    NoninterestIncome
+                );
+            return (facts, priority, withheld);
+        }
+
+        /// <summary>
         /// A history without the sums of a period whose newest filing a later component contradicts. Where the
         /// newest holds, the versions before it stay: a restated year is still read as first filed.
         /// </summary>

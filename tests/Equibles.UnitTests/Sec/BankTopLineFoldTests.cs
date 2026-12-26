@@ -176,6 +176,51 @@ public class BankTopLineFoldTests
         confirmed.Form.Should().Be(DocumentType.EightK);
     }
 
+    // Wilson Bank tags only card fees in 2021 and a total before interest expense for 2022 on.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Read_TheYearsOnlyLineIsAFee_TakesTheSumUnlessTheYearHasATotalOfItsOwn(bool totalsItsYear)
+    {
+        var fee = Q1(ContractRevenue, 1.794m);
+        var later = Q1(Revenues, 72.160m);
+        later.PeriodStart = later.PeriodStart.AddYears(1);
+        later.PeriodEnd = later.PeriodEnd.AddYears(1);
+        later.FiscalYear++;
+        List<FinancialFact> revenue = [fee, later];
+        if (totalsItsYear)
+        {
+            var year = Q1(Revenues, 184.821m);
+            year.PeriodEnd = year.PeriodStart.AddYears(1).AddDays(-1);
+            year.FiscalPeriod = SecFiscalPeriod.FullYear;
+            year.Form = DocumentType.TenK;
+            revenue.Add(year);
+        }
+        var bank = new BankTopLineFacts.Components(
+            [Q1(NetInterest, 31.355m)], [Q1(Noninterest, 8.135m)], []
+        );
+
+        var (facts, _, _) = bank.Read(
+            revenue,
+            RevenuePriority,
+            new Dictionary<Guid, FinancialConceptAliases.ConceptRef>
+            {
+                [ContractRevenue] = new(
+                    FactTaxonomy.UsGaap,
+                    "RevenueFromContractWithCustomerIncludingAssessedTax"
+                ),
+            },
+            RevenueTotals.None
+        );
+
+        facts.Should().NotContain(fee).And.Contain(later);
+        var quarter = facts.Where(f => f.PeriodEnd == fee.PeriodEnd).Select(f => f.Value);
+        if (totalsItsYear)
+            quarter.Should().BeEmpty();
+        else
+            quarter.Should().Equal(39_490_000m);
+    }
+
     [Fact]
     public void WithoutContradicted_RestatedPeriod_KeepsTheFirstFiledSumUntilTheNewestIsContradicted()
     {
