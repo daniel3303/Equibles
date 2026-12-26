@@ -96,6 +96,11 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 scope.ServiceProvider.GetRequiredService<DocumentRepository>().GetLiveDocuments(),
                 stoppingToken
             );
+            Logger.LogInformation(
+                "Selected {Count} European reports for per-share replay at version {Version}.",
+                _perShareScaleReplay.Count,
+                XbrlFactExtractionService.MinorUnitReplayVersion
+            );
         }
         catch (Exception ex)
             when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
@@ -476,6 +481,10 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 && (
                     d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
                     || d.XbrlFactsAttemptVersion < XbrlFactExtractionService.MinorUnitReplayVersion
+                )
+                && (
+                    d.XbrlFactsVersion < XbrlFactExtractionService.FirstMinorUnitReplayVersion
+                    || d.XbrlType == XbrlType.InlineIxbrl
                 )
                 && perShareScale.Contains(d.Id)
             )
