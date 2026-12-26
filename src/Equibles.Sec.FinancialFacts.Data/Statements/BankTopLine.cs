@@ -207,6 +207,7 @@ public static class BankTopLine
         var sum = stating.Restamped(netInterestIncome.FiscalYear, netInterestIncome.FiscalPeriod);
         sum.FinancialConceptId = ConceptId;
         sum.Value = value;
+        sum.BankParts = (netInterestIncome, noninterestIncome);
         // The sum is as round as its coarser part, and says so only where both do.
         sum.Decimals =
             netInterestIncome.Decimals is { } interest && noninterestIncome.Decimals is { } other

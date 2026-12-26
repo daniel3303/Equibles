@@ -119,13 +119,100 @@ public sealed class StatementPartialRevenueTests : IDisposable
     [InlineData(TotalAndItsFees)]
     [InlineData(BankAndItsFees)]
     [InlineData(TotalOfTwoVersions)]
-    public async Task RevenueLine_AnotherTagStatesTheWithheldYearAtNoneOfItsVersions_IsEmpty(
+    public async Task RevenueLine_TheSameFilingStatesAHigherTotalAndNoVersionAgrees_IsEmpty(
         string filed
     )
     {
         await Seed(filed);
 
         (await RevenueLine()).Should().BeNull();
+    }
+
+    // The total's smaller second version cannot turn a larger fallback into a part of revenue.
+    [Fact]
+    public async Task RevenueLine_TheOtherTagIsLargerThanEveryTotal_KeepsIt()
+    {
+        await Seed(TotalOfTwoVersions.Replace("3805000", "4005000"));
+
+        (await RevenueLine()).Value.Should().Be(1_174_000_000m);
+    }
+
+    [Theory]
+    [InlineData("different")]
+    [InlineData("")]
+    public async Task RevenueLine_TheHigherTotalIsNotInTheSameFiling_KeepsTheQuarter(
+        string accession
+    )
+    {
+        await Seed(TotalOfTwoVersions);
+        foreach (var fact in _db.Set<FinancialFact>().Local.Where(f => f.Value == 3_805_000_000m))
+            fact.AccessionNumber = accession;
+        await _db.SaveChangesAsync();
+
+        (await RevenueLine()).Value.Should().Be(974_000_000m);
+    }
+
+    // Same annual span, wrong comparison basis. A preferred year on its own cannot disqualify this quarter.
+    [Theory]
+    [InlineData("currency")]
+    [InlineData("dimensions")]
+    [InlineData("period")]
+    [InlineData("label")]
+    public async Task RevenueLine_NoComparableHigherTotal_KeepsTheQuarter(string difference)
+    {
+        await Seed(TotalOfTwoVersions);
+        var preferred = _db.Set<FinancialFact>().Local.Single(f => f.Value == 3_906_000_000m);
+        switch (difference)
+        {
+            case "currency":
+                preferred.Unit = "CAD";
+                break;
+            case "dimensions":
+                preferred.DimensionsKey = "segment";
+                break;
+            case "period":
+                preferred.PeriodStart = preferred.PeriodStart.AddDays(-1);
+                break;
+            case "label":
+                preferred.FiscalYear--;
+                break;
+        }
+        await _db.SaveChangesAsync();
+
+        (await RevenueLine()).Value.Should().Be(974_000_000m);
+    }
+
+    // Only the earlier report states a larger total. It must state the very year the quarter used.
+    [Theory]
+    [InlineData(3805000, true)]
+    [InlineData(3804999, false)]
+    public async Task RevenueLine_AnEarlierFilingAlsoStatesTheFallback_ChecksItsValue(
+        int earlier,
+        bool hidden
+    )
+    {
+        await Seed(
+            TotalOfTwoVersions.Replace("3805000", earlier.ToString(CultureInfo.InvariantCulture))
+                + $"\n{Contract} 2023-01-01 2023-12-31 3805000 2026-02-20"
+        );
+
+        var line = await RevenueLine();
+        (line?.Value).Should().Be(hidden ? null : 974_000_000m);
+    }
+
+    [Theory]
+    [InlineData(113681, false)]
+    [InlineData(120000, false)]
+    [InlineData(113680, true)]
+    public async Task RevenueLine_BankSumExceedsTheTag_RequiresALargerFiledPart(
+        int fallback,
+        bool hidden
+    )
+    {
+        await Seed(BankAndItsFees.Replace("29364", fallback.ToString(CultureInfo.InvariantCulture)));
+
+        var line = await RevenueLine();
+        (line?.Value).Should().Be(hidden ? null : (fallback - 22_239) * 1_000m);
     }
 
     [Theory]
