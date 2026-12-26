@@ -163,7 +163,7 @@ public class FinancialFactsTools
                 if (stockError != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
-                if (!FinancialConceptAliases.TryResolve(concept, out var conceptRefs))
+                if (!FinancialConceptAliases.TryResolveReported(concept, out var conceptRefs))
                     return $"Unknown concept '{concept}'. {SupportedAliasesNote()}";
 
                 DocumentType formFilter = null;
@@ -274,6 +274,12 @@ public class FinancialFactsTools
                     facts = await issuerFacts
                         .Where(f => conceptPriority.Keys.Contains(f.FinancialConceptId))
                         .ToListAsync();
+                if (ReportedShareCountFacts.IsFamily(conceptRefs))
+                    facts = await ReportedShareCountFacts.Read(
+                        _financialFactRepository,
+                        _financialConceptRepository,
+                        facts
+                    );
                 // An alias with anchored stand-ins reads them where its own lines state nothing, each
                 // definition filling what the ones before it leave (AnchoredStandIn).
                 foreach (var anchoredStandIn in standIns)
@@ -939,7 +945,7 @@ public class FinancialFactsTools
                 if (string.IsNullOrWhiteSpace(concept))
                     return $"A concept is required. {SupportedAliasesNote()}";
 
-                if (!FinancialConceptAliases.TryResolve(concept, out var conceptRefs))
+                if (!FinancialConceptAliases.TryResolveReported(concept, out var conceptRefs))
                     return $"Unknown concept '{concept}'. {SupportedAliasesNote()}";
 
                 if (!FactArgs.TryParsePeriod(fiscalPeriod, out var period))

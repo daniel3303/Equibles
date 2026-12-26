@@ -20,10 +20,12 @@ public class FinancialConceptAliasesComprehensiveIncomeNoncontrollingFallbackTes
             .Should()
             .Equal(
                 (FactTaxonomy.UsGaap, "ComprehensiveIncomeNetOfTax"),
+                (FactTaxonomy.IfrsFull, "ComprehensiveIncomeAttributableToOwnersOfParent"),
                 (
                     FactTaxonomy.UsGaap,
                     "ComprehensiveIncomeNetOfTaxIncludingPortionAttributableToNoncontrollingInterest"
-                )
+                ),
+                (FactTaxonomy.IfrsFull, "ComprehensiveIncome")
             );
     }
 }
