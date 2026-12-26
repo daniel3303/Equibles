@@ -823,7 +823,10 @@ public class FinancialStatementTools
                     line.Concepts.Select(c => conceptIdByKey.GetValueOrDefault((c.Taxonomy, c.Tag)))
                         .Where(id => id != Guid.Empty)
                         .ToList(),
-                    pair
+                    pair,
+                    bankRevenue.WithheldYears.Exists(f => f.FiscalYear == selectedYear)
+                        ? bankRevenue.Parts
+                        : null
                 )
             )
                 partialRevenue.Remove(candidate.FinancialConceptId);
@@ -1032,7 +1035,8 @@ public class FinancialStatementTools
         StatementFactRepository knownFacts,
         FinancialFact quarter,
         IReadOnlyList<Guid> revenueIds,
-        (string Annual, string Interim)? original
+        (string Annual, string Interim)? original,
+        BankTopLineFacts.Components bank
     )
     {
         var annual = original?.Annual;
@@ -1056,14 +1060,30 @@ public class FinancialStatementTools
             )
             .ToListAsync();
         var preferred = revenueIds.TakeWhile(id => id != quarter.FinancialConceptId).ToHashSet();
-        var direct = evidence.FindAll(f =>
-            f.PeriodStart == quarter.PeriodStart
+        bool Direct(FinancialFact f) =>
+            f.PeriodType == FactPeriodType.Duration
+            && f.PeriodStart == quarter.PeriodStart
             && f.PeriodEnd == quarter.PeriodEnd
             && f.Unit == quarter.Unit
             && !string.IsNullOrWhiteSpace(f.AccessionNumber)
             && FinancialFactSourcePriority.Rank(f.Form) == 0
-            && StatementQuarterDerivation.OneBasis(f, quarter)
-        );
+            && StatementQuarterDerivation.OneBasis(f, quarter);
+
+        // A bank can state the fees exactly and still report a higher quarter. Both parts
+        // must be filed together, even when their fiscal stamps differ from the dates.
+        if (
+            bank != null
+            && bank.NetInterestIncome.Where(Direct).Any(interest =>
+                bank.NoninterestIncome.Exists(other =>
+                    Direct(other)
+                    && other.AccessionNumber == interest.AccessionNumber
+                    && interest.Value + other.Value > quarter.Value
+                )
+            )
+        )
+            return false;
+
+        var direct = evidence.FindAll(Direct);
         var same = direct.FindAll(f => f.FinancialConceptId == quarter.FinancialConceptId);
         if (
             same.Exists(f => f.Value != quarter.Value)

@@ -446,6 +446,160 @@ public sealed class StatementPartialRevenueTests : IDisposable
         (line?.Value).Should().Be(keep ? 54_000m : null);
     }
 
+    [Theory]
+    [InlineData("higher", false)]
+    [InlineData("sum only", false)]
+    [InlineData("equal", true)]
+    [InlineData("missing", true)]
+    [InlineData("different filing", true)]
+    [InlineData("empty filing", true)]
+    [InlineData("currency", true)]
+    [InlineData("dimensions", true)]
+    [InlineData("start", true)]
+    [InlineData("end", true)]
+    [InlineData("form", true)]
+    [InlineData("issuer", true)]
+    [InlineData("future", true)]
+    [InlineData("unrelated bank", true)]
+    public async Task RevenueLine_DirectFeesConflictOnlyWithACompletePreferredBankQuarter(
+        string evidence,
+        bool keep
+    )
+    {
+        var (filed, year, fees) = evidence == "unrelated bank"
+            ? (TotalAndItsFees, 2021, 529000)
+            : (BankAndItsFees, 2022, 7125);
+        var interest = evidence switch
+        {
+            "sum only" => 4000,
+            "equal" => 2125,
+            "unrelated bank" => 600000,
+            _ => 32954,
+        };
+        var other = evidence is "sum only" or "equal" ? 5000 : 8228;
+        var period = $"{year}-10-01 {year}-12-31";
+        await Seed(
+            filed
+                + $"\n{Contract} {period} {fees} 2023-03-14"
+                + $"\nInterestIncomeExpenseNet {period} {interest} 2023-03-14"
+                + $"\nNoninterestIncome {period} {other} 2023-03-14"
+        );
+        var fourth = _db.Set<FinancialFact>().Local.Where(f => f.FiscalPeriod == SecFiscalPeriod.Q4);
+        foreach (var fact in fourth.ToList())
+        {
+            fact.FiscalYear++;
+            fact.FiscalPeriod = SecFiscalPeriod.Q1;
+            if (fact.FinancialConcept.Tag == Contract)
+                continue;
+            if (evidence == "empty filing")
+                fact.AccessionNumber = "";
+            if (fact.FinancialConcept.Tag != "NoninterestIncome")
+                continue;
+            switch (evidence)
+            {
+                case "missing":
+                    _db.Remove(fact);
+                    break;
+                case "different filing":
+                    fact.AccessionNumber = "another";
+                    break;
+                case "currency":
+                    fact.Unit = "CAD";
+                    break;
+                case "dimensions":
+                    fact.DimensionsKey = "segment";
+                    break;
+                case "start":
+                    fact.PeriodStart = fact.PeriodStart.AddDays(1);
+                    break;
+                case "end":
+                    fact.PeriodEnd = fact.PeriodEnd.AddDays(-1);
+                    break;
+                case "form":
+                    fact.Form = DocumentType.EightK;
+                    break;
+                case "issuer":
+                    fact.EquityIssuerId = Guid.NewGuid();
+                    break;
+                case "future":
+                    fact.FiledDate = new DateOnly(2026, 1, 1);
+                    break;
+            }
+        }
+        await _db.SaveChangesAsync();
+
+        var line = await CapturedLine("revenue", asOf: "2025-12-31");
+        (line?.Fact.Value).Should().Be(keep ? fees * 1_000m : null);
+    }
+
+    [Theory]
+    [InlineData(2000, 71080, true)]
+    [InlineData(5000, 71080, true)]
+    [InlineData(71080, 5000, true)]
+    [InlineData(2000, 5000, false)]
+    public async Task RevenueLine_AgreementOrASmallerYearClearsOnlyThatMeasure(
+        int first,
+        int second,
+        bool hidden
+    )
+    {
+        await Seed(
+            $"""
+            Revenues 2021-01-01 2021-03-31 500 2021-05-06
+            Revenues 2021-04-01 2021-06-30 500 2021-08-06
+            Revenues 2021-07-01 2021-09-30 500 2021-11-09
+            Revenues 2021-01-01 2021-12-31 {first} 2022-02-18
+            Revenues 2021-01-01 2021-12-31 1900 2024-02-16
+            RevenuesNetOfInterestExpense 2021-01-01 2021-03-31 1000 2021-05-06
+            RevenuesNetOfInterestExpense 2021-04-01 2021-06-30 1000 2021-08-06
+            RevenuesNetOfInterestExpense 2021-07-01 2021-09-30 1000 2021-11-09
+            RevenuesNetOfInterestExpense 2021-01-01 2021-12-31 {second} 2022-02-18
+            RevenuesNetOfInterestExpense 2021-01-01 2021-12-31 68696 2024-02-16
+            {Contract} 2021-01-01 2021-03-31 500 2021-05-06
+            {Contract} 2021-04-01 2021-06-30 500 2021-08-06
+            {Contract} 2021-07-01 2021-09-30 500 2021-11-09
+            {Contract} 2021-01-01 2021-12-31 5000 2022-02-18
+            """
+        );
+
+        var line = await RevenueLine();
+        (line?.Value).Should().Be(hidden ? null : 3_500_000m);
+    }
+
+    [Fact]
+    public async Task RevenueLine_BankHasNoLargerPart_AWithheldTagCanStillBlock()
+    {
+        await Seed(
+            BankAndItsFees.Replace("29364", "120000")
+                + "\nRevenues 2022-01-01 2022-03-31 30000 2022-05-05"
+                + "\nRevenues 2022-04-01 2022-06-30 30000 2022-08-03"
+                + "\nRevenues 2022-07-01 2022-09-30 30000 2022-11-04"
+                + "\nRevenues 2022-01-01 2022-12-31 130000 2023-03-14"
+                + "\nRevenues 2022-01-01 2022-12-31 129000 2025-03-11"
+        );
+
+        (await RevenueLine()).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(711, true)]
+    [InlineData(712, false)]
+    public async Task RevenueLine_OriginalRemaindersMustMatchEachBlockingTag(int second, bool keep)
+    {
+        var additional = string.Join(
+            '\n',
+            MatchingRemainders.Split('\n').Where(row => row.StartsWith("Revenues "))
+        );
+        await Seed(
+            MatchingRemainders + "\n"
+                + additional.Replace("Revenues ", "RevenuesNetOfInterestExpense ")
+                    .Replace("711", second.ToString(CultureInfo.InvariantCulture))
+        );
+
+        var line = await RevenueLine();
+        (line?.Value).Should().Be(keep ? 54_000m : null);
+    }
+
     // The contract tag's rows under a later tag of the line.
     private static string SalesOf(string filed) =>
         string.Join('\n', filed.Split('\n').Where(row => row.StartsWith(Contract)))
@@ -509,7 +663,8 @@ public sealed class StatementPartialRevenueTests : IDisposable
 
     private async Task<FinancialStatementCaptureLine> CapturedLine(
         string concept,
-        AsFirstFiledRevenueQuarterOptIn optIn = null
+        AsFirstFiledRevenueQuarterOptIn optIn = null,
+        string asOf = null
     )
     {
         using var captured = McpResultCapture.Begin();
@@ -522,7 +677,7 @@ public sealed class StatementPartialRevenueTests : IDisposable
             NullLogger<FinancialStatementTools>.Instance,
             asFirstFiledRevenueOptIn: optIn,
             statedRevenueRepository: new ReleaseStatedRevenueRepository(_db)
-        ).GetFinancialStatement("PART", "income", _yearEnd.Year, "Q4");
+        ).GetFinancialStatement("PART", "income", _yearEnd.Year, "Q4", asOf: asOf);
         return captured
             .Get<FinancialStatementCapture>()
             ?.Lines.SingleOrDefault(line => line.Concept == concept);

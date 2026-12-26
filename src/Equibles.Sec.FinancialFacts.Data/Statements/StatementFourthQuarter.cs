@@ -157,10 +157,13 @@ public static class StatementFourthQuarter
         }
         return result;
 
-        // A later restatement can disagree with a valid quarter. Only a filing stating both
-        // amounts can show the fallback to be smaller, and any agreeing version clears it.
-        void FindPartialRevenue(List<Guid> concepts, IReadOnlyCollection<FinancialFact> withheld)
+        // A smaller or agreeing measure does not clear a different, higher total. Compare
+        // each fallback with every withheld measure ahead of it, including a bank's sum.
+        void FindPartialRevenue(List<Guid> concepts, IReadOnlyCollection<FinancialFact> bankYears)
         {
+            var withheld = new List<IReadOnlyCollection<FinancialFact>>();
+            if (bankYears.Count > 0)
+                withheld.Add(bankYears);
             foreach (var id in concepts)
             {
                 var quarter = IsAsked(id) && firstFiled != null
@@ -168,48 +171,62 @@ public static class StatementFourthQuarter
                     : derived.Find(f => f.FinancialConceptId == id);
                 if (quarter == null)
                 {
-                    if (withheld.Count == 0 && FiledUnder(id) is { } preferred)
-                        withheld = preferred
-                            .Versions.Where(v => FilingVintage.SamePeriod(v, preferred.Year))
-                            .Select(v => v.Fact)
-                            .ToList();
+                    if (FiledUnder(id) is { } preferred)
+                        withheld.Add(
+                            preferred.Versions
+                                .Where(v => FilingVintage.SamePeriod(v, preferred.Year))
+                                .Select(v => v.Fact)
+                                .ToList()
+                        );
                     continue;
                 }
 
-                var year = quarter.WorkedOutFrom[0];
-                var smaller = false;
-                foreach (var version in withheld)
+                foreach (var measure in withheld)
                 {
-                    if (!Comparable(version, year))
+                    if (!SmallerThan(quarter.WorkedOutFrom[0], measure))
                         continue;
-                    if (FilingVintage.Agree(version.Value, year.Value))
-                    {
-                        smaller = false;
-                        break;
-                    }
-                    if (
-                        version.Value > year.Value
-                        && RevenueFiling.TryOf(version, out var filing)
-                        && !string.IsNullOrWhiteSpace(filing.AccessionNumber)
-                        && (version.FinancialConceptId == BankTopLine.ConceptId
-                            ? LargerBankPart(version, year, filing)
-                            : years[version.FinancialConceptId].Contains(version))
-                        && years[id].Any(f =>
-                            f.Value == year.Value
-                            && Comparable(f, year)
-                            && f.AccessionNumber == filing.AccessionNumber
-                        )
-                    )
-                        smaller = true;
-                }
-                if (smaller)
-                    partialRevenue[id] = OriginalRemainders(
+                    // Every matching pair must use the fallback's own two original filings.
+                    // One unmatched total rules out this exception for the whole line.
+                    var pair = OriginalRemainders(
                         quarter,
-                        withheld.First().FinancialConceptId,
+                        measure.First().FinancialConceptId,
                         own,
                         years
                     );
+                    partialRevenue[id] = pair;
+                    if (pair == null)
+                        break;
+                }
             }
+        }
+
+        // A later restatement can disagree with a valid quarter. Only a filing stating both
+        // amounts can show the fallback to be smaller, and any agreeing version clears it.
+        bool SmallerThan(FinancialFact year, IReadOnlyCollection<FinancialFact> measure)
+        {
+            var smaller = false;
+            foreach (var version in measure)
+            {
+                if (!Comparable(version, year))
+                    continue;
+                if (FilingVintage.Agree(version.Value, year.Value))
+                    return false;
+                if (
+                    version.Value > year.Value
+                    && RevenueFiling.TryOf(version, out var filing)
+                    && !string.IsNullOrWhiteSpace(filing.AccessionNumber)
+                    && (version.FinancialConceptId == BankTopLine.ConceptId
+                        ? LargerBankPart(version, year, filing)
+                        : years[version.FinancialConceptId].Contains(version))
+                    && years[year.FinancialConceptId].Any(f =>
+                        f.Value == year.Value
+                        && Comparable(f, year)
+                        && f.AccessionNumber == filing.AccessionNumber
+                    )
+                )
+                    smaller = true;
+            }
+            return smaller;
         }
 
         bool Comparable(FinancialFact fact, FinancialFact year) =>

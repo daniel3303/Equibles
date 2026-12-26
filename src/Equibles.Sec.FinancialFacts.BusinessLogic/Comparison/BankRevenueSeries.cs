@@ -24,6 +24,8 @@ public static class BankRevenueSeries
         List<FinancialFact> WithheldYears
     )
     {
+        public BankTopLineFacts.Components Parts { get; init; }
+
         public static Rows None { get; } = new([], [], []);
     }
 
@@ -90,7 +92,7 @@ public static class BankRevenueSeries
                     )
                 )
                 .ToList()
-        );
+        ) { Parts = bank };
 
         List<FinancialFact> Read(FirstFiledReleaseChecks checks) =>
             FlowFactRows
