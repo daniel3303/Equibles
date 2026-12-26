@@ -104,6 +104,32 @@ public class FactSplitBasisTests
         Kind(FactTaxonomy.UsGaap, tag).Should().Be(FactSplitKind.StatedShareCount);
     }
 
+    [Theory]
+    [InlineData("edinet:SingleClassOrdinarySharesIssued")]
+    [InlineData("dart:SingleClassOrdinarySharesIssued")]
+    public void IssuedCount_TwoForOneSplitBeforeFiling_PreservesTheLegalCountOnItsOwnDate(
+        string tag
+    )
+    {
+        var kind = Kind(FactTaxonomy.Custom, tag);
+        var end = new DateOnly(2025, 3, 31);
+        var filed = end.AddMonths(3);
+        var split = Split(2025, 4, 1, 2m, ListingId);
+        var count = Fact(12_810_089m, "shares", end, filed);
+
+        var shown = FactSplitBasis.Restate(count, kind, [split], ListingId);
+
+        shown.AsFiled.Should().BeTrue();
+        shown.Unresolved.Should().BeFalse();
+        shown.Adjusted.Should().BeFalse();
+        shown.Value.Should().Be(count.Value);
+        FactSplitBasis.BasisDate(kind, end, filed).Should().Be(end);
+        FactSplitBasis
+            .RestateScoped(count.Value, kind, end, filed, [split])
+            .Should()
+            .Be(count.Value);
+    }
+
     // An unqualified note may count options or a single class. A raw chart keeps its filed value.
     [Fact]
     public void Restate_IfrsNoteCount_KeepsTheFiledFigureAcrossASplit()

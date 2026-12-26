@@ -30,6 +30,17 @@ public static class FinancialConceptAliases
         public string Tag { get; }
     }
 
+    static FinancialConceptAliases()
+    {
+        // These are direct balances only. In particular, issued shares include treasury stock
+        // and must never supply shares outstanding or a valuation based on them.
+        foreach (var line in RegulatorBalances.Aliases)
+        {
+            Map.Add(line.Key, [.. line.Select(tag => new ConceptRef(FactTaxonomy.Custom, tag))]);
+            InstantAliases.Add(line.Key);
+        }
+    }
+
     private static ConceptRef G(string tag) => new(FactTaxonomy.UsGaap, tag);
 
     private static ConceptRef I(string tag) => new(FactTaxonomy.IfrsFull, tag);
@@ -393,10 +404,6 @@ public static class FinancialConceptAliases
             new(FactTaxonomy.Dei, "EntityCommonStockSharesOutstanding"),
             G("CommonStockSharesOutstanding"),
         ],
-        // The shares in issue at a period's end, treasury shares included, as the report states them.
-        // More than are outstanding, so never a member of that alias: a market value read from it
-        // would count the shares the company bought back.
-        ["shares-issued"] = [I("NumberOfSharesIssued")],
 
         // ── Cash flow ───────────────────────────────────────────────────────
         ["depreciation-and-amortization"] =
@@ -620,7 +627,6 @@ public static class FinancialConceptAliases
         "stockholders-equity",
         "total-liabilities-and-equity",
         "shares-outstanding",
-        "shares-issued",
         "nav-per-share",
         "remaining-performance-obligation",
         "unrecognized-share-based-compensation",

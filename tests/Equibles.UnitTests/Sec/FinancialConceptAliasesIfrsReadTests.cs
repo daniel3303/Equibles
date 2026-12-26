@@ -159,18 +159,28 @@ public class FinancialConceptAliasesIfrsReadTests
             .BeNull();
     }
 
-    [Fact]
-    public void TryResolve_IssuedShareCount_AnswersItsOwnConceptAndNeverSharesOutstanding()
+    [Theory]
+    [InlineData("edinet:SingleClassOrdinarySharesIssued")]
+    [InlineData("dart:SingleClassOrdinarySharesIssued")]
+    public void TryResolve_IssuedShares_IgnoreTheIfrsNoteAndKeepOutstandingSeparate(string tag)
     {
-        // The issued count includes treasury shares, so it may not stand in for the shares outstanding.
-        Fact[] facts = [Count(2023, 12_810_089m), Count(2024, 12_810_089m)];
+        var count = Balance(new(FactTaxonomy.Custom, tag), 2024, 12_810_089m, "shares");
+        var note = Balance(I("NumberOfSharesIssued"), 2024, 931_000m, "shares");
         var date = new DateOnly(2024, 12, 31);
 
-        ReadBalance("shares-issued", facts, date).Should().Be(12_810_089m);
-        ReadBalance("shares-outstanding", facts, date).Should().BeNull();
+        ReadBalance("shares-issued", [note, count], date).Should().Be(12_810_089m);
+        ReadBalance("shares-issued", [note], date).Should().BeNull();
+        ReadBalance("shares-outstanding", [count], date).Should().BeNull();
+    }
 
-        static Fact Count(int year, decimal value) =>
-            Balance(I("NumberOfSharesIssued"), year, value, "shares");
+    [Fact]
+    public void Interest_OnlyTheExpenseAnswersEvenWhenTheCashFlowAddBackDiffers()
+    {
+        var expense = Year(I("InterestExpense"), 2026, 97_000_000m, "JPY");
+        var addBack = Year(I("AdjustmentsForInterestExpense"), 2026, 383_000_000m, "JPY");
+
+        ReadYear("interest-expense", [addBack, expense], 2026).Should().Be(97_000_000m);
+        ReadYear("interest-expense", [addBack], 2026).Should().BeNull();
     }
 
     private sealed record Fact(FinancialConceptAliases.ConceptRef Concept, FinancialFact Row);
