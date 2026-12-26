@@ -166,6 +166,7 @@ public class StandaloneXbrlParser
                         reader.GetAttribute("contextRef") ?? "",
                         out var context
                     )
+                    || context.HasUnparsedContext
                 )
                 {
                     reader.Skip();
@@ -274,6 +275,7 @@ public class StandaloneXbrlParser
     )
     {
         contexts = new Dictionary<string, ParsedContext>(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         units = new Dictionary<string, string>(StringComparer.Ordinal);
 
         using var reader = CreateReader(xml);
@@ -290,7 +292,7 @@ public class StandaloneXbrlParser
             if (reader.LocalName == ContextElement.LocalName)
             {
                 using var subtree = reader.ReadSubtree();
-                AddContext(contexts, XElement.Load(subtree));
+                AddContext(contexts, seen, XElement.Load(subtree));
             }
             else if (reader.LocalName == UnitElement.LocalName)
             {
@@ -304,12 +306,16 @@ public class StandaloneXbrlParser
 
     private static void AddContext(
         Dictionary<string, ParsedContext> contexts,
+        HashSet<string> seen,
         XElement contextElement
     )
     {
         var id = (string)contextElement.Attribute("id");
         if (string.IsNullOrEmpty(id))
             return;
+        var duplicate = !seen.Add(id);
+        if (duplicate && contexts.TryGetValue(id, out var earlier))
+            contexts[id] = earlier.WithoutIdentity();
 
         var period = contextElement.Element(PeriodElement);
         if (period == null)
@@ -322,9 +328,12 @@ public class StandaloneXbrlParser
         var identifier = contextElement
             .Element(XName.Get("entity", XbrliNamespace))
             ?.Element(XName.Get("identifier", XbrliNamespace));
-        var unqualified =
-            !contextElement.Descendants(XName.Get("segment", XbrliNamespace)).Any()
-            && !contextElement.Descendants(XName.Get("scenario", XbrliNamespace)).Any();
+        var qualifiers = contextElement
+            .Descendants(XName.Get("segment", XbrliNamespace))
+            .Concat(contextElement.Descendants(XName.Get("scenario", XbrliNamespace)))
+            .ToList();
+        var unqualified = qualifiers.Count == 0;
+        var unparsed = qualifiers.Sum(group => group.Elements().Count()) != dimensions.Count;
         var scheme = (string)identifier?.Attribute("scheme");
         var cik =
             unqualified && scheme == "http://www.sec.gov/CIK" ? identifier?.Value.Trim() : null;
@@ -333,12 +342,18 @@ public class StandaloneXbrlParser
             unqualified && scheme == "http://standards.iso.org/iso/17442"
                 ? identifier?.Value.Trim()
                 : null;
-        if (contexts.ContainsKey(id))
-        {
-            cik = null;
-            lei = null;
-        }
-        contexts[id] = new ParsedContext(isInstant, start, end, dimensions, cik, lei);
+        var filerCik = scheme == "http://www.sec.gov/CIK" ? identifier?.Value.Trim() : null;
+        var context = new ParsedContext(
+            isInstant,
+            start,
+            end,
+            dimensions,
+            cik,
+            lei,
+            filerCik,
+            unparsed
+        );
+        contexts[id] = duplicate ? context.WithoutIdentity() : context;
     }
 
     private static bool TryParsePeriod(
@@ -652,7 +667,9 @@ public class StandaloneXbrlParser
             PeriodStart = context.Start,
             PeriodEnd = context.End,
             Dimensions = context.Dimensions,
+            HasUnparsedContext = context.HasUnparsedContext,
             ConsolidatedCik = context.ConsolidatedCik,
+            ContextCik = context.FilerCik,
             ConsolidatedLei = context.ConsolidatedLei,
             Decimals = decimals,
         };

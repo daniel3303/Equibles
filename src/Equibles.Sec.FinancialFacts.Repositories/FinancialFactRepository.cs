@@ -1,4 +1,5 @@
 using Equibles.Data;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
@@ -58,8 +59,30 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     /// </summary>
     public virtual IQueryable<ReportedFinancialStatement> GetReportedStatements()
     {
-        var statements = DbContext.Set<ReportedFinancialStatement>().AsQueryable();
+        var statements = ReportedStatementOwnership.Readable(
+            DbContext,
+            DbContext.Set<ReportedFinancialStatement>()
+        );
         return _knownOn is { } day ? statements.Where(s => s.FiledDate <= day) : statements;
+    }
+
+    internal IQueryable<Document> GetTrackedReportedStatementFilings(
+        IReadOnlyCollection<Guid> issuerIds,
+        IReadOnlyCollection<string> accessions
+    )
+    {
+        var documents = DbContext
+            .Set<Document>()
+            .Where(document =>
+                issuerIds.Contains(document.EquityIssuerId)
+                && accessions.Contains(document.AccessionNumber)
+            );
+        if (_knownOn is { } day)
+            documents = documents.Where(document => document.ReportingDate <= day);
+        return ReportedStatementOwnership
+            .Read(DbContext, documents)
+            .Where(state => state.RequiresProof)
+            .Select(state => state.Document);
     }
 
     public IQueryable<FinancialFact> GetByIssuerId(Guid issuerId)

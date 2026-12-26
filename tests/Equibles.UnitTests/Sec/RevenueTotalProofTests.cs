@@ -1258,6 +1258,63 @@ public class RevenueTotalProofTests
         totals.Comparable(Shown(totals, year), Shown(totals, before)).Should().BeTrue();
     }
 
+    // The same two years, the earlier one filed for several registrants: its sums can add up under the wrong
+    // one, so its own statement is asked and nothing is proven while none is owned.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Comparable_OnlyTheSumsProveASharedFiling_IsRefused(bool shared)
+    {
+        var year = Year(
+            "0001185185-26-001520",
+            2025,
+            (Revenues, 809_000),
+            (ContractWithTax, 24_518_000),
+            (GrossProfit, 9_137_000),
+            (CostOfRevenue, 15_381_000),
+            (OperatingExpenses, 27_206_000),
+            (OperatingIncome, -18_069_000)
+        );
+        // The total's own tag, so neither the shown figures nor a part's tag has it asked.
+        var before = Year(
+            "0001213900-25-036244",
+            2024,
+            (ContractWithTax, 41_477_000),
+            (GrossProfit, 25_674_000),
+            (CostOfRevenue, 15_803_000),
+            (OperatingExpenses, 30_225_000),
+            (OperatingIncome, -4_551_000)
+        );
+        List<FinancialFact> facts = [.. year, .. before];
+        var revenue = RevenueOf(facts);
+        var totals = Settle(year);
+        var readings = RevenueTotalProof.Readings(totals, revenue, forComparison: true);
+        var sharedFilings = shared
+            ? new HashSet<(Guid, string)> { (Issuer, "0001213900-25-036244") }
+            : null;
+
+        var asked = RevenueTotalProof.StatementsToAsk(
+            totals,
+            readings,
+            revenue,
+            EvidenceOf(facts),
+            ConceptsById,
+            sharedFilings
+        );
+        var weighed = RevenueTotalProof.Weigh(
+            totals,
+            readings,
+            revenue,
+            EvidenceOf(facts),
+            ConceptsById,
+            NoStatements,
+            sharedFilings
+        );
+
+        asked.Should().HaveCount(shared ? 1 : 0);
+        weighed.Comparable(Shown(weighed, year), Shown(weighed, before)).Should().Be(!shared);
+    }
+
     // Tonix, second quarter: 2023's total is proven, 2022's is 2.399M under the part's tag. An older filing
     // states that figure under the total's tag, and a tag alone is no proof of a total.
     [Fact]

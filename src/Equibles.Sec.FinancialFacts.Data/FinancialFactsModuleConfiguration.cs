@@ -106,6 +106,9 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasForeignKey(row => row.EquityIssuerId)
                 .OnDelete(DeleteBehavior.Restrict);
             b.Property(e => e.Form).HasConversion(docTypeConversion);
+            b.HasIndex(row => row.DocumentId, "IX_ReportedFinancialStatement_LegacyEntityHeading")
+                .HasFilter(ReportedFinancialStatement.LegacyEntityHeadingPredicate)
+                .IsCreatedConcurrently();
         });
 
         builder

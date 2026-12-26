@@ -81,20 +81,29 @@ public static class RevenueTotalFacts
             proven.EvidenceIds,
             cancellationToken
         );
+        // The sums of a shared filing prove nothing without its own statement, so it is asked as well.
+        var sharedFilings = await LoadSharedFilings(
+            financialFactRepository,
+            readings.Select(filing => filing.Key).ToList(),
+            cancellationToken
+        );
         var asked = RevenueTotalProof.StatementsToAsk(
             proven.Totals,
             readings,
             proven.History,
             evidence,
-            proven.Concepts
+            proven.Concepts,
+            sharedFilings
         );
+        var statements = await LoadStatements(financialFactRepository, asked, cancellationToken);
         return RevenueTotalProof.Weigh(
             proven.Totals,
             readings,
             proven.History,
             evidence,
             proven.Concepts,
-            await LoadStatements(financialFactRepository, asked, cancellationToken)
+            statements.Payloads,
+            statements.SharedFilings
         );
     }
 
@@ -144,13 +153,15 @@ public static class RevenueTotalFacts
         if (claims.Count == 0)
             return null;
 
+        var statements = await LoadStatements(
+            financialFactRepository,
+            claims.Select(claim => claim.Filing).ToList(),
+            cancellationToken
+        );
         var totals = RevenueTotalProof.Settle(
             claims,
-            await LoadStatements(
-                financialFactRepository,
-                claims.Select(claim => claim.Filing).ToList(),
-                cancellationToken
-            )
+            statements.Payloads,
+            statements.SharedFilings
         );
         var issuers = totals.Claims.Select(claim => claim.Filing.IssuerId).ToHashSet();
         return issuers.Count == 0
@@ -229,12 +240,32 @@ public static class RevenueTotalFacts
             .ToListAsync(cancellationToken);
     }
 
+    private static async Task<
+        IReadOnlySet<(Guid IssuerId, string AccessionNumber)>
+    > LoadSharedFilings(
+        FinancialFactRepository financialFactRepository,
+        IReadOnlyCollection<RevenueFiling> filings,
+        CancellationToken cancellationToken
+    )
+    {
+        var issuers = filings.Select(filing => filing.IssuerId).Distinct().ToList();
+        var accessions = filings.Select(filing => filing.AccessionNumber).Distinct().ToList();
+        var shared = await financialFactRepository
+            .GetTrackedReportedStatementFilings(issuers, accessions)
+            .Select(document => new { document.EquityIssuerId, document.AccessionNumber })
+            .ToListAsync(cancellationToken);
+        return shared
+            .Select(document => (document.EquityIssuerId, document.AccessionNumber))
+            .ToHashSet();
+    }
+
     // The income statements of the filings; a filer without other comprehensive income
     // presents one under that kind too. One filing can cover several registrants, and a statement speaks
     // only for its own.
-    private static async Task<
-        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload>
-    > LoadStatements(
+    private static async Task<(
+        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload> Payloads,
+        IReadOnlySet<(Guid IssuerId, string AccessionNumber)> SharedFilings
+    )> LoadStatements(
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<RevenueFiling> filings,
         CancellationToken cancellationToken
@@ -258,13 +289,31 @@ public static class RevenueTotalFacts
                 s.EquityIssuerId,
                 s.AccessionNumber,
                 s.Payload,
+                SharedFiling = false,
             })
+            // Read the proof requirement and the eligible payloads from the same snapshot.
+            .Concat(
+                financialFactRepository
+                    .GetTrackedReportedStatementFilings(issuers, accessions)
+                    .Select(document => new
+                    {
+                        document.EquityIssuerId,
+                        document.AccessionNumber,
+                        Payload = (string)null,
+                        SharedFiling = true,
+                    })
+            )
             .ToListAsync(cancellationToken);
-        return statements
+        var shared = statements
+            .Where(statement => statement.SharedFiling)
+            .Select(statement => (statement.EquityIssuerId, statement.AccessionNumber))
+            .ToHashSet();
+        var payloads = statements
             .Where(s => !string.IsNullOrEmpty(s.Payload))
             .ToLookup(
                 s => (s.EquityIssuerId, s.AccessionNumber),
                 s => JsonSerializer.Deserialize<ReportedStatementPayload>(s.Payload)
             );
+        return (payloads, shared);
     }
 }

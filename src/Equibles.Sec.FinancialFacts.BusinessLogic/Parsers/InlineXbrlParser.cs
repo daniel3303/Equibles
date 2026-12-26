@@ -609,6 +609,11 @@ public partial class InlineXbrlParser
                 element.GetAttribute("contextRef") ?? element.GetAttribute("contextref");
             if (string.IsNullOrEmpty(contextRef))
                 continue;
+            if (
+                contexts.TryGetValue(contextRef, out var identityContext)
+                && identityContext.HasUnparsedContext
+            )
+                continue;
 
             byContext.TryGetValue(contextRef, out var listing);
             if (
@@ -1036,7 +1041,11 @@ public partial class InlineXbrlParser
                 continue;
             var contextRef =
                 element.GetAttribute("contextRef") ?? element.GetAttribute("contextref");
-            if (contextRef == null || !contexts.TryGetValue(contextRef, out var context))
+            if (
+                contextRef == null
+                || !contexts.TryGetValue(contextRef, out var context)
+                || context.HasUnparsedContext
+            )
                 continue;
             var isCik = parts[1] == EntityCentralIndexKeyName;
             var value = CollapseWhitespace(element.TextContent);
@@ -1065,7 +1074,9 @@ public partial class InlineXbrlParser
         if (filerCiks.Count == 0)
             filerCiks.UnionWith(
                 contexts
-                    .Values.Where(context => context.Dimensions.Count == 0)
+                    .Values.Where(context =>
+                        !context.HasUnparsedContext && context.Dimensions.Count == 0
+                    )
                     .Select(context => CikNormalizer.Canonicalize(context.FilerCik))
                     .Where(cik => cik != null)
             );
@@ -1177,12 +1188,16 @@ public partial class InlineXbrlParser
     private static Dictionary<string, ParsedContext> BuildContextMap(IDocument document)
     {
         var contexts = new Dictionary<string, ParsedContext>(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var contextElement in FindByLocalName(document, ContextLocalName))
         {
             var id = contextElement.GetAttribute("id");
             if (string.IsNullOrEmpty(id))
                 continue;
+            var duplicate = !seen.Add(id);
+            if (duplicate && contexts.TryGetValue(id, out var earlier))
+                contexts[id] = earlier.WithoutIdentity();
 
             var period = FindFirstChildByLocalName(contextElement, PeriodLocalName);
             if (period == null)
@@ -1195,9 +1210,11 @@ public partial class InlineXbrlParser
             var entity = FindFirstChildByLocalName(contextElement, "xbrli:entity");
             var identifier =
                 entity == null ? null : FindFirstChildByLocalName(entity, "xbrli:identifier");
-            var unqualified =
-                !FindByLocalName(contextElement, "xbrli:segment").Any()
-                && !FindByLocalName(contextElement, "xbrli:scenario").Any();
+            var qualifiers = FindByLocalName(contextElement, "xbrli:segment")
+                .Concat(FindByLocalName(contextElement, "xbrli:scenario"))
+                .ToList();
+            var unqualified = qualifiers.Count == 0;
+            var unparsed = qualifiers.Sum(group => group.Children.Length) != dimensions.Count;
             var scheme = identifier?.GetAttribute("scheme");
             var cik =
                 unqualified && scheme == "http://www.sec.gov/CIK"
@@ -1210,14 +1227,17 @@ public partial class InlineXbrlParser
                     : null;
             var filerCik =
                 scheme == "http://www.sec.gov/CIK" ? identifier.TextContent?.Trim() : null;
-            // Repeated IDs across concatenated exhibits cannot prove one source context.
-            if (contexts.ContainsKey(id))
-            {
-                cik = null;
-                lei = null;
-                filerCik = null;
-            }
-            contexts[id] = new ParsedContext(isInstant, start, end, dimensions, cik, lei, filerCik);
+            var context = new ParsedContext(
+                isInstant,
+                start,
+                end,
+                dimensions,
+                cik,
+                lei,
+                filerCik,
+                unparsed
+            );
+            contexts[id] = duplicate ? context.WithoutIdentity() : context;
         }
 
         return contexts;
@@ -1421,7 +1441,9 @@ public partial class InlineXbrlParser
             PeriodStart = context.Start,
             PeriodEnd = context.End,
             Dimensions = context.Dimensions,
+            HasUnparsedContext = context.HasUnparsedContext,
             ConsolidatedCik = context.ConsolidatedCik,
+            ContextCik = context.FilerCik,
             ConsolidatedLei = context.ConsolidatedLei,
             Decimals = XbrlValueParser.ParseDecimals(element.GetAttribute("decimals")),
             FiledScale = TryReadScale(element, out var scale) ? scale : null,

@@ -20,6 +20,8 @@ internal sealed class FinancialFactsTestModuleConfiguration : IModuleConfigurati
 
         new Equibles.Media.Data.MediaModuleConfiguration().ConfigureEntities(builder);
         new DocumentOnlyModuleConfiguration().ConfigureEntities(builder);
+        builder.Entity<SecSubmissionParty>().Property(party => party.Role).HasConversion<string>();
+        builder.Entity<IssuerCoverStatement>().Property(cover => cover.Form).HasConversion(conv);
         builder.Entity<FinancialConcept>();
         builder.Entity<FinancialFact>(b =>
         {

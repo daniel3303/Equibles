@@ -393,6 +393,13 @@ public class Document
     /// </summary>
     public int ReportedStatementsParseAttemptVersion { get; set; }
 
+    /// <summary>
+    /// Ownership evidence used by the last statement parse attempt. Null means the filing has
+    /// never entered combined-filing statement processing.
+    /// </summary>
+    [MaxLength(320)]
+    public string ReportedStatementsOwnershipKey { get; set; }
+
     /// <summary>Retry ceiling for <see cref="ReportedStatementsParseAttempts"/>.</summary>
     public const int MaxReportedStatementsParseAttempts = 5;
 

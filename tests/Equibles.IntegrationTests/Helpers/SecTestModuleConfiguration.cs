@@ -28,6 +28,7 @@ public class SecTestModuleConfiguration : Equibles.Data.IModuleConfiguration
         });
 
         builder.Entity<SecArchiveDocument>();
+        builder.Entity<SecSubmissionParty>().Property(party => party.Role).HasConversion<string>();
         builder.Entity<FailToDeliver>();
         builder.Entity<BackfillState>();
         builder.Entity<FundSeries>();

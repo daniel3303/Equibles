@@ -59,7 +59,7 @@ public class FinancialFactsToolsPresentedCashFlowTests : ParadeDbMcpTestBase
             NullLogger<FinancialStatementTools>()
         );
 
-    private async Task Seed(
+    private async Task<Guid> Seed(
         string ticker,
         string accession,
         string statement,
@@ -120,14 +120,21 @@ public class FinancialFactsToolsPresentedCashFlowTests : ParadeDbMcpTestBase
             );
         foreach (var (tag, millions) in figures)
         {
-            var concept = new FinancialConcept
+            var concepts = DbContext.Set<FinancialConcept>();
+            var concept = concepts.Local.SingleOrDefault(row =>
+                row.Taxonomy == FactTaxonomy.UsGaap && row.Tag == tag
+            );
+            if (concept == null)
             {
-                Id = Guid.NewGuid(),
-                Taxonomy = FactTaxonomy.UsGaap,
-                Tag = tag,
-                Label = tag,
-            };
-            DbContext.Set<FinancialConcept>().Add(concept);
+                concept = new FinancialConcept
+                {
+                    Id = Guid.NewGuid(),
+                    Taxonomy = FactTaxonomy.UsGaap,
+                    Tag = tag,
+                    Label = tag,
+                };
+                concepts.Add(concept);
+            }
             DbContext
                 .Set<FinancialFact>()
                 .Add(
@@ -151,6 +158,7 @@ public class FinancialFactsToolsPresentedCashFlowTests : ParadeDbMcpTestBase
                 );
         }
         await DbContext.SaveChangesAsync();
+        return issuer.Id;
     }
 
     private Task SeedFix() =>
@@ -245,6 +253,72 @@ public class FinancialFactsToolsPresentedCashFlowTests : ParadeDbMcpTestBase
             );
 
         result.Should().Contain("141,959,000").And.NotContain("62,400,000");
+    }
+
+    [Fact]
+    public async Task LoadReportedSums_SharedAccession_MatchesSeparateCashFlowReads()
+    {
+        const string joint = "0001104659-26-017530";
+        (string Tag, decimal Millions)[] parts =
+        [
+            ("Depreciation", 62.379m),
+            ("AmortizationOfIntangibleAssets", 79.58m),
+        ];
+        var parent = await Seed("PARENT", joint, "fix-10k-2025-cashflow", parts);
+        var other = await Seed("SUB", joint, "it-10k-2025-cashflow", parts);
+
+        var stored = DbContext.Set<ReportedFinancialStatement>().Local.ToList();
+        foreach (var statement in stored)
+        {
+            var filer = statement.EquityIssuerId == parent;
+            statement.Document.XbrlContent = statement.Document.Content;
+            DbContext.Add(
+                new IssuerCoverStatement
+                {
+                    Document = statement.Document,
+                    EquityIssuerId = statement.EquityIssuerId,
+                    AccessionNumber = joint,
+                    Form = statement.Form,
+                    RegistrantRole = filer
+                        ? FilingRegistrantRole.Filer
+                        : FilingRegistrantRole.CoRegistrant,
+                    RegistrantMember = filer ? null : "filer:SubsidiaryMember",
+                }
+            );
+        }
+        await DbContext.SaveChangesAsync();
+
+        var statements = new ReportedFinancialStatementRepository(DbContext);
+        foreach (var statement in stored)
+        {
+            var ownership = await statements.GetOwnership(statement.Document).SingleAsync();
+            statement.Document.ReportedStatementsParseVersion =
+                Document.ReportedStatementsParserVersion;
+            statement.Document.ReportedStatementsOwnershipKey = ownership.Key;
+            statement.OwnershipKey = ownership.Key;
+        }
+        await DbContext.SaveChangesAsync();
+        (await statements.GetAll().CountAsync()).Should().Be(2);
+
+        Task<List<FinancialFact>> Read(params Guid[] issuerIds) =>
+            DepreciationTotalFacts.LoadReportedSums(
+                new FinancialFactRepository(DbContext),
+                new FinancialConceptRepository(DbContext),
+                new FinancialConceptAnchorRepository(DbContext),
+                issuerIds
+            );
+        var parentOnly = await Read(parent);
+        var otherOnly = await Read(other);
+        var batch = await Read(parent, other);
+
+        parentOnly.Should().ContainSingle().Which.Value.Should().Be(141_959_000m);
+        otherOnly.Should().BeEmpty();
+        batch
+            .Select(sum => (sum.EquityIssuerId, sum.Value))
+            .Should()
+            .BeEquivalentTo(
+                parentOnly.Concat(otherOnly).Select(sum => (sum.EquityIssuerId, sum.Value))
+            );
     }
 
     // The same filing stored under a subsidiary too, which tags the same figures: FIX's statement says nothing about the

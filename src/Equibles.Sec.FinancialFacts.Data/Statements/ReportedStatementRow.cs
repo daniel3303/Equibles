@@ -9,6 +9,8 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// </summary>
 public class ReportedStatementRow
 {
+    public const string LegalEntityReferencePrefix = "defref_dei_LegalEntityAxis=";
+
     /// <summary>The issuer's line label as rendered, e.g. <c>"Research and development"</c>.</summary>
     public string Label { get; set; }
 

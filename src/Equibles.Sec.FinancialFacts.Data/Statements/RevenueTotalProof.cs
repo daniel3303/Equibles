@@ -365,12 +365,13 @@ public static class RevenueTotalProof
     /// </summary>
     public static RevenueTotals Settle(
         IReadOnlyCollection<RevenueTotalClaim> claims,
-        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload> statements
+        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload> statements,
+        IReadOnlySet<(Guid IssuerId, string AccessionNumber)> sharedFilings = null
     )
     {
         var standing = claims
             .Where(claim =>
-                Ask(claim.Filing, claim.Total, statements) switch
+                Ask(claim.Filing, claim.Total, statements, sharedFilings) switch
                 {
                     StatementAnswer.Refused => false,
                     StatementAnswer.Confirmed => true,
@@ -415,14 +416,16 @@ public static class RevenueTotalProof
     /// <summary>
     /// The filings of <paramref name="readings"/> whose income statement can change what
     /// <see cref="Weigh"/> finds: those that decide what is shown, those on a part's tag, and those whose
-    /// own sums do not prove every figure they state, since only the statement can prove the rest.
+    /// own sums do not prove every figure they state, since only the statement can prove the rest. The sums
+    /// of <paramref name="sharedFilings"/> prove nothing without it.
     /// </summary>
     public static List<RevenueFiling> StatementsToAsk(
         RevenueTotals totals,
         IReadOnlyCollection<IGrouping<RevenueFiling, FinancialFact>> readings,
         IReadOnlyCollection<FinancialFact> revenue,
         IReadOnlyCollection<FinancialFact> evidence,
-        IReadOnlyDictionary<Guid, (FactTaxonomy Taxonomy, string Tag)> conceptsById
+        IReadOnlyDictionary<Guid, (FactTaxonomy Taxonomy, string Tag)> conceptsById,
+        IReadOnlySet<(Guid IssuerId, string AccessionNumber)> sharedFilings = null
     )
     {
         var shown = Readings(totals, revenue, forComparison: false)
@@ -440,6 +443,8 @@ public static class RevenueTotalProof
                 || filing.Any(f =>
                     parts.Contains((filing.Key.IssuerId, filing.Key.Unit, f.FinancialConceptId))
                 )
+                || sharedFilings?.Contains((filing.Key.IssuerId, filing.Key.AccessionNumber))
+                    == true
                 || !SumsProveEveryFigure(filing)
             )
             .Select(filing => filing.Key)
@@ -475,7 +480,8 @@ public static class RevenueTotalProof
         IReadOnlyCollection<FinancialFact> revenue,
         IReadOnlyCollection<FinancialFact> evidence,
         IReadOnlyDictionary<Guid, (FactTaxonomy Taxonomy, string Tag)> conceptsById,
-        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload> statements
+        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload> statements,
+        IReadOnlySet<(Guid IssuerId, string AccessionNumber)> sharedFilings = null
     )
     {
         var evidenceByFiling = Filings(evidence).ToLookup(g => g.Key);
@@ -498,7 +504,7 @@ public static class RevenueTotalProof
             foreach (var (tag, value) in OneFigureTags(filing))
             {
                 var figure = new RevenueFigure(filing.Key, tag);
-                var answer = Ask(filing.Key, value, statements);
+                var answer = Ask(filing.Key, value, statements, sharedFilings);
                 if (
                     answer == StatementAnswer.Confirmed
                     || answer == StatementAnswer.Silent
@@ -743,7 +749,8 @@ public static class RevenueTotalProof
     private static StatementAnswer Ask(
         RevenueFiling filing,
         decimal total,
-        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload> statements
+        ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload> statements,
+        IReadOnlySet<(Guid IssuerId, string AccessionNumber)> sharedFilings
     )
     {
         var answer = StatementAnswer.Silent;
@@ -757,7 +764,13 @@ public static class RevenueTotalProof
             if (one == StatementAnswer.Confirmed)
                 answer = one;
         }
-        return answer;
+        // A shared filing's figures can add up under the wrong registrant. Its own statement
+        // must confirm the total before arithmetic or a later filing can settle it.
+        return
+            answer == StatementAnswer.Silent
+            && sharedFilings?.Contains((filing.IssuerId, filing.AccessionNumber)) == true
+            ? StatementAnswer.Refused
+            : answer;
     }
 
     // The statement's one total confirms the figure or refuses it: its only revenue figure, or the only
