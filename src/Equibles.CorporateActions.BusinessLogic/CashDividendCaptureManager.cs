@@ -320,6 +320,7 @@ public class CashDividendCaptureManager
                     SecondSourceAmountPerShare = otherAmount,
                     Kinds = dividend.Kinds,
                     ReturnOfCapitalPerShare = dividend.ReturnOfCapitalPerShare,
+                    InKindPerShare = dividend.InKindPerShare,
                 };
                 ApplyConversion(row, dividend.Conversion);
                 _dividendRepository.Add(row);
@@ -735,24 +736,14 @@ public class CashDividendCaptureManager
     {
         dividend.RecordDate ??= other.RecordDate;
         dividend.PaymentDate ??= other.PaymentDate;
-        if (dividend.Kinds != CashDividendKinds.None || other.Kinds == CashDividendKinds.None)
-            return;
-        dividend.Kinds = other.Kinds;
-        dividend.ReturnOfCapitalPerShare = PartOf(
-            dividend.AmountPerShare,
-            other.ReturnOfCapitalPerShare,
-            other.AmountPerShare
-        );
+        (dividend.Kinds, dividend.ReturnOfCapitalPerShare, dividend.InKindPerShare) =
+            CashDividendParts
+                .Of(other)
+                .Within(dividend.AmountPerShare, other.AmountPerShare)
+                .RestatedBy(CashDividendParts.Of(dividend), amountChanged: false);
     }
 
-    // A rounding source holds an amount a fraction off the classifying one's: a payment that is all of one part stays
-    // so, and no part exceeds the kept amount.
-    private static decimal PartOf(decimal keptAmount, decimal? part, decimal statedAmount) =>
-        part == statedAmount ? keptAmount : Math.Min(part ?? 0m, keptAmount);
-
-    // Stated kinds replace the stored ones with the capital part they measure, and never touch the price adjustment,
-    // which depends on the amount alone. A capture that states none keeps the stored ones unless it changes the amount
-    // they described.
+    // The stated parts never touch the price adjustment, which depends on the amount alone.
     private static bool ApplyStatedKinds(
         CashDividend match,
         CapturedDividend dividend,
@@ -760,17 +751,14 @@ public class CashDividendCaptureManager
         bool amountChanged
     )
     {
-        if (dividend.Kinds == CashDividendKinds.None)
-        {
-            if (!amountChanged || match.Kinds == CashDividendKinds.None)
-                return false;
-            (match.Kinds, match.ReturnOfCapitalPerShare) = (CashDividendKinds.None, null);
-            return true;
-        }
-        var capital = PartOf(keptAmount, dividend.ReturnOfCapitalPerShare, dividend.AmountPerShare);
-        if (match.Kinds == dividend.Kinds && match.ReturnOfCapitalPerShare == capital)
+        var held = CashDividendParts.Of(match);
+        var parts = held.RestatedBy(
+            CashDividendParts.Of(dividend).Within(keptAmount, dividend.AmountPerShare),
+            amountChanged
+        );
+        if (parts == held)
             return false;
-        (match.Kinds, match.ReturnOfCapitalPerShare) = (dividend.Kinds, capital);
+        (match.Kinds, match.ReturnOfCapitalPerShare, match.InKindPerShare) = parts;
         return true;
     }
 
@@ -871,6 +859,7 @@ public class CashDividendCaptureManager
             ReturnOfCapitalPerShare = classified
                 ? dividends.Sum(dividend => dividend.ReturnOfCapitalPerShare ?? 0m)
                 : null,
+            InKindPerShare = CombinedInKind(dividends.ToList(), classified),
             Conversion = dividends.First().Conversion is { } conversion
                 ? new CashDividendConversion
                 {
@@ -883,6 +872,19 @@ public class CashDividendCaptureManager
                 }
                 : null,
         };
+    }
+
+    // The day is all cash only when every payment of it is established as cash; one of open form leaves it open, though a
+    // part known to be shares still counts.
+    private static decimal? CombinedInKind(
+        IReadOnlyList<CapturedDividend> dividends,
+        bool classified
+    )
+    {
+        if (dividends.All(dividend => dividend.InKindPerShare == 0m))
+            return 0m;
+        var inShares = dividends.Sum(dividend => dividend.InKindPerShare ?? 0m);
+        return classified && inShares > 0m ? inShares : null;
     }
 
     // A day sums into one payment only when none of its parts is converted or all were converted at one rate from one
@@ -906,14 +908,17 @@ public class CashDividendCaptureManager
         );
     }
 
-    // The capital part is stated with the kinds and lies within the amount; a source that classifies nothing states
-    // neither.
+    // The capital part is stated with the kinds, and so is a part in shares, which only its own kind names; together
+    // they lie within the amount. A source that classifies nothing states neither, but may know the payment is all cash.
     private static bool IsConsistentlyClassified(CapturedDividend dividend) =>
         dividend.Kinds == CashDividendKinds.None
-            ? dividend.ReturnOfCapitalPerShare == null
+            ? dividend.ReturnOfCapitalPerShare == null && (dividend.InKindPerShare ?? 0m) == 0m
             : dividend.ReturnOfCapitalPerShare is { } capital
                 && capital >= 0
-                && capital <= dividend.AmountPerShare;
+                && (dividend.InKindPerShare ?? 0m) >= 0
+                && capital + (dividend.InKindPerShare ?? 0m) <= dividend.AmountPerShare
+                && dividend.Kinds.HasFlag(CashDividendKinds.DistributionInShares)
+                    == dividend.InKindPerShare > 0;
 
     // Components summed into one payment keep a date only when every stated one agrees.
     private static DateOnly? SharedDate(IEnumerable<DateOnly?> dates)

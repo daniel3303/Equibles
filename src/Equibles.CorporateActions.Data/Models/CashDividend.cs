@@ -45,11 +45,19 @@ public class CashDividend
     public decimal? ReturnOfCapitalPerShare { get; set; }
 
     /// <summary>
-    /// The amount less its return of capital; the whole amount where the source classifies nothing. Not a column: a
-    /// query subtracts the two columns itself.
+    /// The part of <see cref="AmountPerShare"/> paid in shares and not in cash, at the value the source gives it, which
+    /// is no income: null while the form of payment is not established, zero where it is established as all cash. It
+    /// stands while the amount does; a new amount leaves the form open again.
+    /// </summary>
+    public decimal? InKindPerShare { get; set; }
+
+    /// <summary>
+    /// The amount less its return of capital and its part in shares; the whole amount where neither is known. Not a
+    /// column: a query subtracts the columns itself.
     /// </summary>
     [NotMapped]
-    public decimal IncomePerShare => AmountPerShare - (ReturnOfCapitalPerShare ?? 0m);
+    public decimal IncomePerShare =>
+        AmountPerShare - (ReturnOfCapitalPerShare ?? 0m) - (InKindPerShare ?? 0m);
 
     /// <summary>
     /// The record and payment dates the issuer declared, where the capturing source states them

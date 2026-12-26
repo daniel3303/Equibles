@@ -23,7 +23,8 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     }
 
     // Added by 20261029100726_AddCashDividendPriceAdjustmentUnservedTime (the reconcile selection
-    // filters on it), by RecordSupersededDividendExDate, AddCashDividendKinds, AddCashDividendConversion and AddCashDividendRefusal (current
+    // filters on it), by RecordSupersededDividendExDate, AddCashDividendKinds, AddCashDividendInKind, AddCashDividendConversion
+    // and AddCashDividendRefusal (current
     // dividend inserts write them), by AddGovernmentContractCountry (every contract insert writes it) and by
     // AddEquityListingWasReferenceListed (the issuer merge carries the mark over in SQL); AddEquityIssuerSuccession's table
     // is read by the fails-to-deliver CUSIP seeder and every CUSIP write; MarkRepeatedInsiderReports' column is written by
@@ -44,6 +45,7 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "ALTER TABLE \"CashDividend\" ADD COLUMN \"ConversionRate\" numeric NULL;"
         + "ALTER TABLE \"CashDividend\" ADD COLUMN \"ConversionRateDate\" date NULL;"
         + "ALTER TABLE \"CashDividend\" ADD COLUMN \"SecondSourceAmountPerShare\" numeric NULL;"
+        + "ALTER TABLE \"CashDividend\" ADD COLUMN \"InKindPerShare\" numeric NULL;"
         + "ALTER TABLE \"GovernmentContract\" ADD COLUMN \"CountryCode\" character varying(2) NOT NULL DEFAULT 'US';"
         + "ALTER TABLE \"EquityListing\" ADD COLUMN \"WasReferenceListed\" boolean NOT NULL DEFAULT false;"
         + "CREATE TABLE \"EquityIssuerSuccession\" (\"Id\" uuid PRIMARY KEY, \"EquityIssuerId\" uuid NOT NULL REFERENCES \"EquityIssuer\" (\"Id\"), "

@@ -71,6 +71,7 @@ public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpT
         CashDividendSource source,
         string recordDate = null,
         decimal? capital = null,
+        decimal? inShares = null,
         CashDividendConversion conversion = null
     ) =>
         Manager()
@@ -87,10 +88,11 @@ public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpT
                         Source = source,
                         RecordDate = recordDate == null ? null : DateOnly.Parse(recordDate),
                         Kinds =
-                            capital == null
-                                ? CashDividendKinds.None
-                                : CashDividendKinds.CapitalReduction,
-                        ReturnOfCapitalPerShare = capital,
+                            capital != null ? CashDividendKinds.CapitalReduction
+                            : inShares > 0m ? CashDividendKinds.DistributionInShares
+                            : CashDividendKinds.None,
+                        ReturnOfCapitalPerShare = capital ?? (inShares > 0m ? 0m : null),
+                        InKindPerShare = inShares,
                         Conversion = conversion,
                     },
                 ]
@@ -326,6 +328,33 @@ public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpT
         (stored.Kinds, stored.IncomePerShare)
             .Should()
             .Be((CashDividendKinds.CapitalReduction, 1.4m));
+    }
+
+    // The form of a refused payment is established after the refusal: all in shares, or all cash of unknown kind. It
+    // outlives the source's next plain statement, the restoration, and a second refusal of the stored row.
+    [Theory]
+    [InlineData(10.4, 0)]
+    [InlineData(0, 10.4)]
+    public async Task RestoreAllowed_FormOfPaymentEstablishedAfterTheRefusal_IsKept(
+        decimal inShares,
+        decimal income
+    )
+    {
+        await Seed("LINE", "USD", 1m, ("2026-11-05", 8.42m, 2900), ("2026-11-06", 8.75m, 19600));
+        await Capture("2026-11-06", 10.4m, CashDividendSource.External);
+        await Capture("2026-11-06", 10.4m, CashDividendSource.External, inShares: inShares);
+        await Capture("2026-11-06", 10.4m, CashDividendSource.External);
+        await RestateCloses(10m);
+        (await Review().RestoreAllowed()).Should().Be(1);
+        await RestateCloses(0.1m);
+        (await Review().RefuseStored(new(2026, 1, 1), new(2026, 12, 31))).Should().Be(1);
+        await RestateCloses(10m);
+
+        (await Review().RestoreAllowed()).Should().Be(1);
+
+        var stored = (await Stored()).Should().ContainSingle().Subject;
+        stored.InKindPerShare.Should().Be(inShares);
+        stored.IncomePerShare.Should().Be(income);
     }
 
     // The closes allow the refused amount by now, but its source corrects it while the restoration waits for the lock.
@@ -797,5 +826,24 @@ public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpT
                 (CashDividendSource.External, 45m),
                 (CashDividendSource.ChartFeed, 15m),
             ]);
+    }
+
+    // The reference states $15 paid in shares and the chart agrees. When the chart leaves, the reference's statement keeps
+    // the form, and the chart, which states none, finds it there when it comes back.
+    [Fact]
+    public async Task RefuseStored_AgreementEnds_KeepsTheFormOfPaymentWithTheOtherStatement()
+    {
+        await SeedTenDollarLine();
+        await Capture("2026-11-06", 1m, CashDividendSource.External);
+        await Capture("2026-11-06", 15m, CashDividendSource.External, inShares: 15m);
+        await Capture("2026-11-06", 15m, CashDividendSource.ChartFeed);
+        (await Stored()).Should().ContainSingle().Which.InKindPerShare.Should().Be(15m);
+
+        await Capture("2026-11-06", 45m, CashDividendSource.ChartFeed);
+        (await RefuseStoredOfTheYear()).Should().Be(1);
+        (await Capture("2026-11-06", 15m, CashDividendSource.ChartFeed)).Should().Be(1);
+
+        var row = (await Stored()).Should().ContainSingle().Subject;
+        (row.Kinds, row.InKindPerShare).Should().Be((CashDividendKinds.DistributionInShares, 15m));
     }
 }

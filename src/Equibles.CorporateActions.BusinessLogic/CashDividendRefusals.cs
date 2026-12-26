@@ -25,18 +25,17 @@ internal static class CashDividendRefusals
             refusal != null
             && refusal.AmountPerShare == dividend.AmountPerShare
             && refusal.Currency == dividend.Currency;
-        var (kinds, capital) =
-            repeated && dividend.Kinds == CashDividendKinds.None
-                ? (refusal.Kinds, refusal.ReturnOfCapitalPerShare)
-                : (dividend.Kinds, dividend.ReturnOfCapitalPerShare);
+        var stated = CashDividendParts.Of(dividend);
+        var parts = repeated
+            ? CashDividendParts.Of(refusal).RestatedBy(stated, amountChanged: false)
+            : stated;
         var recordDate = dividend.RecordDate ?? refusal?.RecordDate;
         var paymentDate = dividend.PaymentDate ?? refusal?.PaymentDate;
         if (
             repeated
             && refusal.RecordDate == recordDate
             && refusal.PaymentDate == paymentDate
-            && refusal.Kinds == kinds
-            && refusal.ReturnOfCapitalPerShare == capital
+            && CashDividendParts.Of(refusal) == parts
         )
             return false;
         if (refusal == null)
@@ -56,8 +55,7 @@ internal static class CashDividendRefusals
         refusal.Currency = dividend.Currency;
         refusal.RecordDate = recordDate;
         refusal.PaymentDate = paymentDate;
-        refusal.Kinds = kinds;
-        refusal.ReturnOfCapitalPerShare = capital;
+        (refusal.Kinds, refusal.ReturnOfCapitalPerShare, refusal.InKindPerShare) = parts;
         (refusal.PreviousCloseDate, refusal.PreviousClose) = previousClose;
         return true;
     }
@@ -105,6 +103,7 @@ internal static class CashDividendRefusals
             Source = row.Source,
             Kinds = row.Kinds,
             ReturnOfCapitalPerShare = row.ReturnOfCapitalPerShare,
+            InKindPerShare = row.InKindPerShare,
         };
 
     public static CapturedDividend AsCaptured(CashDividendRefusal row) =>
@@ -118,5 +117,6 @@ internal static class CashDividendRefusals
             Source = row.Source,
             Kinds = row.Kinds,
             ReturnOfCapitalPerShare = row.ReturnOfCapitalPerShare,
+            InKindPerShare = row.InKindPerShare,
         };
 }
