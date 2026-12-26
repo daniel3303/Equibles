@@ -392,6 +392,73 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
             );
     }
 
+    // The other report states 2024 only, and the JSON report shows no scale for 2025.
+    [Theory]
+    // Nothing proves either year.
+    [InlineData("1470", "2290", null, null, null, null, null)]
+    // The same share count behind 2024 proves that year, and the line's other year with it.
+    [InlineData("1470", "2290", 58_000_000L, "58.000.000", null, "1.47", "2.29")]
+    // The report's own profit and share count prove 2024.
+    [InlineData("1470", "2290", 58_000_000L, null, 85_260_000L, "1.47", "2.29")]
+    // Only 2024 is a thousand times too large.
+    [InlineData("1470", "2.29", null, null, null, null, "2.29")]
+    public async Task Extract_JsonReportContradictedForOneYear_JudgesTheOtherYearToo(
+        string value,
+        string otherYear,
+        long? shares,
+        string otherShares,
+        long? profit,
+        string expected,
+        string expectedOtherYear
+    )
+    {
+        var report = Right();
+        if (otherShares != null)
+            report.Shares(EsefPerShareReport.WeightedShares, 2024, otherShares);
+        await Extract(await Seed(2024, report.Build(Lei)));
+        var json = await Seed(
+            2025,
+            Json(2024, value, shares, profit, secondYear: (2025, otherYear)),
+            XbrlType.JsonXbrl
+        );
+
+        await Extract(json);
+        await Extract(json);
+
+        (await Stored(json))
+            .Should()
+            .BeEquivalentTo(
+                new[] { (2024, expected), (2025, expectedOtherYear) }
+                    .Where(year => year.Item2 != null)
+                    .Select(year =>
+                        (year.Item1, decimal.Parse(year.Item2, CultureInfo.InvariantCulture))
+                    )
+            );
+    }
+
+    // A report that settles the contradicted year settles the one withheld beside it.
+    [Fact]
+    public async Task Extract_JsonYearWithheldWithItsSibling_IsStoredOnceTheSiblingIsConfirmed()
+    {
+        await Extract(await Seed(2024, Right().Build(Lei)));
+        var json = await Seed(
+            2025,
+            Json(2024, "1470.5", secondYear: (2025, "2290")),
+            XbrlType.JsonXbrl
+        );
+        await Extract(json);
+        (await Stored(json)).Should().BeEmpty();
+
+        await Extract(
+            await Seed(
+                2026,
+                new EsefPerShareReport().PerShare(Eps, 2024, "1.470,5", decimals: 1).Build(Lei)
+            )
+        );
+
+        (await Stored(json)).Should().BeEquivalentTo([(2024, 1470.5m), (2025, 2290m)]);
+    }
+
     // Iberpapel's 3,841-style figure stays as filed when it comes alone. The report that contradicts it sends it back.
     [Theory]
     [InlineData(true)]
@@ -1393,8 +1460,29 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
             .Select(d => d.XbrlFactsVersion)
             .SingleAsync();
 
-    private static string Json(int year, string value, long? shares = null, long? profit = null)
+    private static string Json(
+        int year,
+        string value,
+        long? shares = null,
+        long? profit = null,
+        (int Year, string Value)? secondYear = null
+    )
     {
+        var second = secondYear is { } other
+            ? $$"""
+                ,
+                "f4": {
+                  "value": "{{other.Value}}",
+                  "decimals": 0,
+                  "dimensions": {
+                    "concept": "ifrs-full:{{Eps}}",
+                    "entity": "scheme:{{Lei}}",
+                    "period": "{{other.Year}}-01-01T00:00:00/{{other.Year + 1}}-01-01T00:00:00",
+                    "unit": "iso4217:EUR/xbrli:shares"
+                  }
+                }
+                """
+            : "";
         var count =
             shares == null
                 ? ""
@@ -1450,7 +1538,7 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
                     "period": "{{year}}-01-01T00:00:00/{{year + 1}}-01-01T00:00:00",
                     "unit": "iso4217:EUR/xbrli:shares"
                   }
-                }{{count}}{{earned}}
+                }{{count}}{{earned}}{{second}}
               }
             }
             """;
