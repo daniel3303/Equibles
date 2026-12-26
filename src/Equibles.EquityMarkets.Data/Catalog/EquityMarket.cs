@@ -131,9 +131,10 @@ public sealed record EquityMarket(
     // The last continuous print and the closing-auction end on the market's own clock for one trading day.
     public (TimeOnly SessionClose, TimeOnly ClosingAuctionEnd) CloseOn(DateOnly day)
     {
-        var (continuous, auction) = PreviousClosingHours is { } previous && day <= previous.Through
-            ? (previous.SessionClose, previous.ClosingAuctionEnd)
-            : (SessionClose, ClosingAuctionEnd);
+        var (continuous, auction) =
+            PreviousClosingHours is { } previous && day <= previous.Through
+                ? (previous.SessionClose, previous.ClosingAuctionEnd)
+                : (SessionClose, ClosingAuctionEnd);
         if (CloseTimeZoneId == null)
             return (continuous, auction);
         var shift = DaylightShift(CloseTimeZoneId, day) - DaylightShift(TimeZoneId, day);
