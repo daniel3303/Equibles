@@ -1,9 +1,11 @@
 using System.Text;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Media.Repositories;
 using Equibles.Messaging.Contracts.Sec;
+using Equibles.Sec.BusinessLogic;
 using Equibles.Sec.BusinessLogic.Embeddings;
 using Equibles.Sec.BusinessLogic.Search;
 using Equibles.Sec.Data.Models;
@@ -29,7 +31,7 @@ namespace Equibles.IntegrationTests.Sec;
 /// after every change of its catalogue row. The copies are one report; a corrected one is another.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class RepeatedReportTests : ParadeDbMcpTestBase
+public partial class RepeatedReportTests : ParadeDbMcpTestBase
 {
     private const string Text = "Annual report\nRevenue 1,250\nEquity 830\n";
 
@@ -44,6 +46,137 @@ public class RepeatedReportTests : ParadeDbMcpTestBase
 
     public RepeatedReportTests(ParadeDbFixture fixture)
         : base(fixture) { }
+
+    [Theory]
+    [InlineData(0, 0, false)]
+    [InlineData(5, 5, false)]
+    [InlineData(6, 9, false)]
+    [InlineData(6, 6, true)]
+    [InlineData(0, 0, false, true)]
+    [InlineData(1, 1, true, true)]
+    [InlineData(1, 2, false, true)]
+    public async Task Mark_EqualTextRequiresOneReadableVersion(
+        int one,
+        int two,
+        bool linked,
+        bool json = false
+    )
+    {
+        await SeedCompany();
+        var first = await Save(Text, First);
+        var second = await Save(Text, Later);
+        await DbContext.Set<RepeatedReport>().ExecuteDeleteAsync();
+        await SetDocument(
+            first,
+            set =>
+                set.SetProperty(d => d.NormalizedContentVersion, one)
+                    .SetProperty(d => d.XbrlType, json ? XbrlType.JsonXbrl : XbrlType.InlineIxbrl)
+        );
+        await SetDocument(
+            second,
+            set =>
+                set.SetProperty(d => d.NormalizedContentVersion, two)
+                    .SetProperty(d => d.XbrlType, json ? XbrlType.JsonXbrl : XbrlType.InlineIxbrl)
+        );
+
+        await Mark();
+
+        (await Marks()).Should().HaveCount(linked ? 1 : 0);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Lists_ManyNewerCopies_ApplyTheLimitToStandingDocuments(bool tab)
+    {
+        await SeedCompany();
+        var first = await Save(Text, First);
+        var corrected = await Save(Corrected, First.AddDays(-1));
+        var content = await DbContext
+            .Set<Document>()
+            .Where(d => d.Id == first)
+            .Select(d => d.ContentId)
+            .SingleAsync();
+        for (var index = 0; index < 101; index++)
+        {
+            var copy = new Document
+            {
+                EquityIssuerId = _company.Id,
+                ReportingDate = Later,
+                ReportingForDate = Period,
+                DocumentType = DocumentType.EsefAnnualReport,
+                ContentId = content,
+            };
+            DbContext.Add(copy);
+            DbContext.Add(new RepeatedReport { DocumentId = copy.Id, StandingDocumentId = first });
+        }
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var repository = new DocumentRepository(DbContext);
+        if (tab)
+        {
+            Equibles.Web.Services.StockTabService Tabs(
+                IOptions<RepeatedReportOptions> options = null
+            ) =>
+                new(
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    repository,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    repeatedReports: options
+                );
+            (await Tabs().LoadDocumentsTab(_company))
+                .Documents.Should()
+                .OnlyContain(d => d.ReportingDate == Later);
+            var tabs = Tabs(Once());
+            (await tabs.LoadDocumentsTab(_company))
+                .Documents.Select(d => d.Id)
+                .Should()
+                .Equal(first, corrected);
+        }
+        else
+        {
+            var searcher = HybridChunkSearcherFactory.Bm25Only(DbContext);
+            var provider = new SecDocumentSearchProvider(searcher, repository, Once());
+            var request = new Equibles.Search.Abstractions.SearchRequest
+            {
+                Query = "ADYEY",
+                MaxPerProvider = 2,
+            };
+            (
+                await new SecDocumentSearchProvider(searcher, repository).Search(
+                    request,
+                    CancellationToken.None
+                )
+            )
+                .Hits.Should()
+                .HaveCount(2)
+                .And.OnlyContain(hit => hit.Date == Later);
+            (await provider.Search(request, CancellationToken.None))
+                .Hits.Select(hit => hit.RouteValues["id"])
+                .Should()
+                .Equal(first.ToString(), corrected.ToString());
+            var window = new Equibles.Search.Abstractions.SearchRequest
+            {
+                Query = "ADYEY",
+                MaxPerProvider = 2,
+                DateFrom = Later,
+            };
+            (await provider.Search(window, CancellationToken.None)).Hits.Should().BeEmpty();
+        }
+    }
 
     [Theory]
     [InlineData(false)]
@@ -264,6 +397,7 @@ public class RepeatedReportTests : ParadeDbMcpTestBase
             older,
             set =>
                 set.SetProperty(d => d.NormalizedContentVersion, 6)
+                    .SetProperty(d => d.NormalizedContentAttempts, 2)
                     .SetProperty(d => d.XbrlStatus, XbrlCaptureStatus.Captured)
                     .SetProperty(d => d.XbrlType, XbrlType.InlineIxbrl)
                     .SetProperty(d => d.XbrlContentId, envelope)
@@ -271,12 +405,16 @@ public class RepeatedReportTests : ParadeDbMcpTestBase
 
         var result = await Mark();
 
-        result.SentToRebuild.Should().Be(1);
+        (await DbContext.Set<Document>().SingleAsync(d => d.Id == older))
+            .NormalizedContentVersion.Should()
+            .Be(6);
+        result.Rebuilds.Single().Attempts.Should().Be(2);
+        result.Rebuilds.Select(copy => copy.DocumentId).Should().Equal(older);
         result.LeftApart.Should().Be(2);
         (await new DocumentRepository(DbContext).GetPendingNormalizedContent().ToListAsync())
             .Select(d => d.Id)
             .Should()
-            .BeEquivalentTo([older]);
+            .BeEmpty();
     }
 
     [Theory]
@@ -819,7 +957,9 @@ public class RepeatedReportTests : ParadeDbMcpTestBase
     private async Task Pass(
         bool markStored = true,
         bool listOnce = false,
-        IFileManager files = null
+        IFileManager files = null,
+        ISecDocumentHtmlToMarkdownConverter converter = null,
+        EsefVisualReportTestHandler visual = null
     )
     {
         await using var services = new ServiceCollection()
@@ -832,6 +972,23 @@ public class RepeatedReportTests : ParadeDbMcpTestBase
             )
             .AddSingleton(NullLogger<RepeatedReportMarker>())
             .AddScoped<RepeatedReportMarker>()
+            .AddScoped<DocumentRepository>()
+            .AddScoped<ChunkRepository>()
+            .AddScoped<DocumentImageRepository>()
+            .AddScoped<DocumentImageService>()
+            .AddSingleton(Substitute.For<IBufferedFileWriter>())
+            .AddSingleton(Substitute.For<IBus>())
+            .AddScoped<DocumentPersistenceService>()
+            .AddScoped<IDocumentPersistenceService>(provider =>
+                provider.GetRequiredService<DocumentPersistenceService>()
+            )
+            .AddSingleton(Substitute.For<ISecEdgarClient>())
+            .AddSingleton<ISecDocumentHtmlNormalizer, SecDocumentHtmlNormalizer>()
+            .AddSingleton(converter ?? new SecDocumentHtmlToMarkdownConverter())
+            .AddSingleton((visual ?? new EsefVisualReportTestHandler()).Service())
+            .AddSingleton(NullLogger<DocumentNormalizationBackfillService>())
+            .AddScoped<DocumentNormalizationBackfillService>()
+            .AddScoped<RepeatedReportReplay>()
             .BuildServiceProvider();
         var options = Substitute.For<IOptionsMonitor<RepeatedReportOptions>>();
         options.CurrentValue.Returns(
@@ -919,6 +1076,7 @@ public class RepeatedReportTests : ParadeDbMcpTestBase
             Name: "Adyen N.V.",
             Cik: "0001800001"
         );
+        _company.LegalEntityIdentifier = "2549001EPXH6NK7I2R78";
         var amsterdam = new EquitySecurity
         {
             Issuer = _company,

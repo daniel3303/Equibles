@@ -4,6 +4,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Equibles.Sec.BusinessLogic.Search;
 
@@ -20,14 +21,17 @@ public class SecDocumentSearchProvider : ISearchProvider
 
     private readonly HybridChunkSearcher _chunkSearcher;
     private readonly DocumentRepository _documentRepository;
+    private readonly bool _listOnce;
 
     public SecDocumentSearchProvider(
         HybridChunkSearcher chunkSearcher,
-        DocumentRepository documentRepository
+        DocumentRepository documentRepository,
+        IOptions<RepeatedReportOptions> repeatedReports = null
     )
     {
         _chunkSearcher = chunkSearcher;
         _documentRepository = documentRepository;
+        _listOnce = repeatedReports?.Value.ListOnce == true;
     }
 
     public string Category => "SEC Filings";
@@ -70,6 +74,9 @@ public class SecDocumentSearchProvider : ISearchProvider
         }
 
         var query = _documentRepository.GetByTicker(ticker);
+        // Only the visible filing's own publication date can put it inside the window.
+        if (_listOnce)
+            query = _documentRepository.EachReportOnce(query);
         if (request.DateFrom.HasValue)
         {
             query = query.Where(document => document.ReportingDate >= request.DateFrom.Value);

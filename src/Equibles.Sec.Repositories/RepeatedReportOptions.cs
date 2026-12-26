@@ -4,8 +4,7 @@ namespace Equibles.Sec.Repositories;
 public class RepeatedReportOptions
 {
     /// <summary>
-    /// Compares stored texts daily and checks all marks. It sends texts of an earlier converter to the
-    /// normalization backfill, so that backfill must be able to read every retained original first.
+    /// Compares stored texts daily, checks all marks and replays selected older texts from retained originals.
     /// </summary>
     public bool MarkStored { get; set; }
 

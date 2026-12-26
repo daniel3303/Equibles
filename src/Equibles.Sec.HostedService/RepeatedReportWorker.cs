@@ -52,35 +52,79 @@ public class RepeatedReportWorker : BaseScraperWorker
 
         var (cleared, compared, repeated, rebuilt, apart) = (0, 0, 0, 0, 0);
         var (failed, failedInARow) = (0, 0);
+        var (changed, unchanged, parked, stale) = (0, 0, 0, 0);
+        const int maxReplaysPerPass = 16;
 
-        async Task Process(ReportLink link, ReportKey report)
+        async Task<IReadOnlyList<ReportCopy>> Check(ReportLink link, ReportKey report)
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            var repository = scope.ServiceProvider.GetRequiredService<RepeatedReportRepository>();
+            var marker = scope.ServiceProvider.GetRequiredService<RepeatedReportMarker>();
+            await using var transaction = await repository.CreateTransaction(
+                IsolationLevel.ReadCommitted,
+                stoppingToken
+            );
+            if (link != null)
+            {
+                var removed = await marker.ClearInvalid(link, stoppingToken);
+                await transaction.CommitAsync(stoppingToken);
+                if (removed)
+                    cleared++;
+                return [];
+            }
+
+            var result = await marker.Mark(report, rebuildOlderTexts: true, stoppingToken);
+            await transaction.CommitAsync(stoppingToken);
+            repeated += result.Repeated;
+            apart += result.LeftApart;
+            return result.Rebuilds;
+        }
+
+        async Task Replay(ReportCopy candidate)
+        {
+            rebuilt++;
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            var replay = scope.ServiceProvider.GetRequiredService<RepeatedReportReplay>();
+            try
+            {
+                switch (await replay.Run(candidate, stoppingToken))
+                {
+                    case RepeatedReportReplay.Outcome.Changed:
+                        changed++;
+                        break;
+                    case RepeatedReportReplay.Outcome.Unchanged:
+                        unchanged++;
+                        break;
+                    case RepeatedReportReplay.Outcome.Parked:
+                        parked++;
+                        break;
+                }
+            }
+            catch (Exception ex)
+                when (replay.LastAttemptReserved
+                    && ex is not DbUpdateConcurrencyException and not OperationCanceledException
+                )
+            {
+                // A transient failure can also spend the final attempt.
+                parked++;
+                throw;
+            }
+        }
+
+        async Task Process(ReportLink link, ReportKey report, bool retry = true)
         {
             try
             {
-                await using var scope = ScopeFactory.CreateAsyncScope();
-                var repository =
-                    scope.ServiceProvider.GetRequiredService<RepeatedReportRepository>();
-                var marker = scope.ServiceProvider.GetRequiredService<RepeatedReportMarker>();
-                await using var transaction = await repository.CreateTransaction(
-                    IsolationLevel.ReadCommitted,
-                    stoppingToken
-                );
-                if (link != null)
-                {
-                    var removed = await marker.ClearInvalid(link, stoppingToken);
-                    await transaction.CommitAsync(stoppingToken);
-                    if (removed)
-                        cleared++;
-                }
-                else
-                {
-                    var result = await marker.Mark(report, rebuildOlderTexts: true, stoppingToken);
-                    await transaction.CommitAsync(stoppingToken);
-                    repeated += result.Repeated;
-                    rebuilt += result.SentToRebuild;
-                    apart += result.LeftApart;
-                }
+                var candidates = await Check(link, report);
+                foreach (var candidate in candidates.Take(maxReplaysPerPass - rebuilt))
+                    await Replay(candidate);
                 failedInARow = 0;
+            }
+            catch (DbUpdateConcurrencyException)
+                when (retry && report != null && !stoppingToken.IsCancellationRequested)
+            {
+                stale++;
+                await Process(null, report, retry: false);
             }
             catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
             {
@@ -152,11 +196,15 @@ public class RepeatedReportWorker : BaseScraperWorker
         }
 
         Logger.LogInformation(
-            "Repeated reports checked. Cleared: {Cleared}, Reports: {Reports}, Repeated: {Repeated}, SentToRebuild: {SentToRebuild}, Failed: {Failed}, LeftApart: {LeftApart}",
+            "Repeated reports checked. Cleared: {Cleared}, Reports: {Reports}, Repeated: {Repeated}, Replays: {Replays}, Changed: {Changed}, Unchanged: {Unchanged}, Parked: {Parked}, Stale: {Stale}, Failed: {Failed}, LeftApart: {LeftApart}",
             cleared,
             compared,
             repeated,
             rebuilt,
+            changed,
+            unchanged,
+            parked,
+            stale,
             failed,
             apart
         );

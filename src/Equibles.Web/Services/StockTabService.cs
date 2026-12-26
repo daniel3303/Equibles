@@ -42,6 +42,7 @@ public class StockTabService
     private readonly ShortInterestRepository _shortInterestRepository;
     private readonly FailToDeliverRepository _failToDeliverRepository;
     private readonly DocumentRepository _documentRepository;
+    private readonly bool _listOnce;
     private readonly InsiderTransactionRepository _insiderTransactionRepository;
     private readonly Form144FilingRepository _form144FilingRepository;
     private readonly FormDFilingRepository _formDFilingRepository;
@@ -109,7 +110,8 @@ public class StockTabService
         IEnumerable<IStandInFactSource> standInSources = null,
         ReportedFinancialStatementRepository reportedStatementRepository = null,
         FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
-        RevenueTotalsOptIn revenueTotalsOptIn = null
+        RevenueTotalsOptIn revenueTotalsOptIn = null,
+        IOptions<RepeatedReportOptions> repeatedReports = null
     )
     {
         _revenueTotalsOptIn = revenueTotalsOptIn;
@@ -126,6 +128,7 @@ public class StockTabService
         _shortInterestRepository = shortInterestRepository;
         _failToDeliverRepository = failToDeliverRepository;
         _documentRepository = documentRepository;
+        _listOnce = repeatedReports?.Value.ListOnce == true;
         _insiderTransactionRepository = insiderTransactionRepository;
         _form144FilingRepository = form144FilingRepository;
         _formDFilingRepository = formDFilingRepository;
@@ -481,8 +484,10 @@ public class StockTabService
 
     public async Task<DocumentsTabViewModel> LoadDocumentsTab(EquityIssuer stock)
     {
+        // Filter before the tab limit so copies cannot displace another filing.
+        var query = _documentRepository.GetByIssuerId(stock.Id);
         var documents = await TakeMostRecent(
-            _documentRepository.GetByIssuerId((stock).Id),
+            _listOnce ? _documentRepository.EachReportOnce(query) : query,
             d => d.ReportingDate
         );
         return new DocumentsTabViewModel

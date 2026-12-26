@@ -46,7 +46,11 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IFilingProcessor, NCenFilingProcessor>();
         services.AddScoped<IFilingProcessor, NportFilingProcessor>();
         services.AddScoped<RepeatedReportMarker>();
-        services.AddScoped<IDocumentPersistenceService, DocumentPersistenceService>();
+        services.AddScoped<RepeatedReportReplay>();
+        services.AddScoped<DocumentPersistenceService>();
+        services.AddScoped<IDocumentPersistenceService>(provider =>
+            provider.GetRequiredService<DocumentPersistenceService>()
+        );
         services.AddScoped<ICompanySyncService, CompanySyncService>();
         services.AddScoped<XbrlEnvelopeCaptureService>();
         services.AddScoped<AsFiledHtmlCaptureService>();

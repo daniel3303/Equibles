@@ -10,6 +10,23 @@ namespace Equibles.Sec.HostedService.Services;
 /// </summary>
 public static class EsefReportContent
 {
+    // Most reports start with printable ASCII. Stop at the first non-space without
+    // materializing a second, potentially very large, copy of the text.
+    internal static bool IsBlank(ReadOnlySpan<byte> content)
+    {
+        while (!content.IsEmpty)
+        {
+            if (
+                Rune.DecodeFromUtf8(content, out var rune, out var length)
+                    != System.Buffers.OperationStatus.Done
+                || !Rune.IsWhiteSpace(rune)
+            )
+                return false;
+            content = content[length..];
+        }
+        return true;
+    }
+
     private const string Marker = "data:";
     private const string Encoded = ";base64,";
 

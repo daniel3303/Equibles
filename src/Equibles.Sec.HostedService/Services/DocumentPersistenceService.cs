@@ -333,6 +333,22 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         if (report != null && _repeatedReports != null)
             await _repeatedReports.Lock(report, cancellationToken);
 
+        await ReplaceInTransaction(document, content, cancellationToken, madeFromAsFiledHtmlId);
+        await MarkRepeated(report, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    // Retained-source replay owns the same transaction so its input check, replacement
+    // and comparison from preloaded texts commit together.
+    internal async Task ReplaceInTransaction(
+        Document document,
+        byte[] content,
+        CancellationToken cancellationToken,
+        Guid? madeFromAsFiledHtmlId = null
+    )
+    {
+        if (!_documentRepository.HasActiveTransaction())
+            throw new InvalidOperationException("Replacing document text requires a transaction.");
         // The update holds the row until the commit, so the text compared here cannot change any more: content made
         // from a text that another writer has replaced meanwhile must not undo that writer.
         var replacedContentId = document.ContentId;
@@ -343,6 +359,7 @@ public class DocumentPersistenceService : IDocumentPersistenceService
             .Select(d => new
             {
                 d.ContentId,
+                d.Content.Size,
                 d.AsFiledHtmlContentId,
                 d.EquityIssuerId,
                 d.DocumentType,
@@ -371,6 +388,16 @@ public class DocumentPersistenceService : IDocumentPersistenceService
                 $"The as-filed page of document {document.Id} was replaced since it was loaded."
             );
 
+        // Check the locked row too: a caller may have loaded an empty or unstamped body.
+        if (
+            current.DocumentType?.IsEsef() == true
+            && current.Size > 0
+            && EsefReportContent.IsBlank(content)
+        )
+            throw new InvalidDataException(
+                "A readable European report cannot be replaced with blank text."
+            );
+
         // Swap in a new content file and recount lines. The document keeps its id, so every soft
         // reference to it (e.g. an earnings call's TranscriptDocumentId) stays valid with no re-link.
         var oldContent = document.Content;
@@ -389,8 +416,6 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         await DeleteChunks(document.Id, cancellationToken);
 
         await _documentRepository.SaveChanges();
-        await MarkRepeated(report, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
     }
 
     // Before the commit: neither a list nor a consumer of the save may see a further copy unmarked.

@@ -109,7 +109,7 @@ public class RepeatedReportRepository : BaseRepository<RepeatedReport>
                 .Where(d => ids.Contains(d.Id))
         );
 
-    private static IQueryable<ReportCopy> Copies(IQueryable<Document> documents) =>
+    private IQueryable<ReportCopy> Copies(IQueryable<Document> documents) =>
         documents.Select(d => new ReportCopy
         {
             DocumentId = d.Id,
@@ -118,6 +118,13 @@ public class RepeatedReportRepository : BaseRepository<RepeatedReport>
             LineCount = d.LineCount,
             TextSize = d.Content.Size,
             ContentVersion = d.NormalizedContentVersion,
+            Attempts = d.NormalizedContentAttempts,
+            Representation = d.XbrlType,
+            EnvelopeId = d.XbrlContentId,
+            PageId = d.AsFiledHtmlContentId,
+            EnvelopeBytes = d.XbrlUncompressedSize,
+            PageBytes = d.AsFiledHtmlUncompressedSize,
+            IssuerLei = d.Issuer.LegalEntityIdentifier,
             ReportingDate = d.ReportingDate,
             HasOriginal =
                 d.AsFiledHtmlContentId != null
@@ -127,6 +134,7 @@ public class RepeatedReportRepository : BaseRepository<RepeatedReport>
             CanBeRebuilt =
                 d.XbrlStatus == XbrlCaptureStatus.Captured
                 && d.XbrlContentId != null
+                && !DbContext.Set<SecArchiveDocument>().Any(a => a.DocumentId == d.Id)
                 && (d.XbrlType == XbrlType.InlineIxbrl || d.XbrlType == XbrlType.JsonXbrl),
         });
 
@@ -187,21 +195,6 @@ public class RepeatedReportRepository : BaseRepository<RepeatedReport>
                 report.ReportingForDate
             ));
     }
-
-    /// <summary>Sends texts to the normalization backfill, which writes them again from their originals.</summary>
-    public Task<int> RequestRebuild(
-        IReadOnlyCollection<Guid> documentIds,
-        CancellationToken cancellationToken
-    ) =>
-        DbContext
-            .Set<Document>()
-            .Where(d => documentIds.Contains(d.Id))
-            .ExecuteUpdateAsync(
-                set =>
-                    set.SetProperty(d => d.NormalizedContentVersion, 0)
-                        .SetProperty(d => d.NormalizedContentAttempts, 0),
-                cancellationToken
-            );
 
     private IQueryable<Document> Documents(ReportKey report) =>
         DbContext

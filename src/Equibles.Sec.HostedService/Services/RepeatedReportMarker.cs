@@ -16,6 +16,7 @@ namespace Equibles.Sec.HostedService.Services;
 /// </summary>
 public class RepeatedReportMarker
 {
+    private static readonly byte[] EmptyDigest = SHA256.HashData(Array.Empty<byte>());
     private readonly RepeatedReportRepository _repeatedReports;
     private readonly FileRepository _files;
     private readonly IFileManager _fileManager;
@@ -76,9 +77,8 @@ public class RepeatedReportMarker
 
     /// <summary>
     /// Brings the marks of one report in line with its stored copies. The caller owns the transaction, so a
-    /// document and its mark appear together. <paramref name="rebuildOlderTexts"/> also sends a text to the
-    /// normalization backfill when a newer converter wrote the text it differs from: such a difference does
-    /// not tell a correction from a change of the converter.
+    /// document and its mark appear together. The daily caller sets <paramref name="rebuildOlderTexts"/>
+    /// to receive older copies for replay after committing the comparison.
     /// </summary>
     public async Task<RepeatedReportResult> Mark(
         ReportKey report,
@@ -86,23 +86,57 @@ public class RepeatedReportMarker
         CancellationToken cancellationToken
     )
     {
-        await _repeatedReports.Lock(report, cancellationToken);
-        var copies = await _repeatedReports.GetCopies(report).ToListAsync(cancellationToken);
-        if (rebuildOlderTexts && copies.Count > 1)
+        if (!rebuildOlderTexts)
         {
-            await _repeatedReports.LockDocuments(
-                copies.Select(copy => copy.DocumentId).ToArray(),
-                cancellationToken
-            );
-            var current = await _repeatedReports.GetCopies(report).ToListAsync(cancellationToken);
-            if (
-                !copies
-                    .OrderBy(copy => copy.DocumentId)
-                    .SequenceEqual(current.OrderBy(copy => copy.DocumentId))
-            )
-                throw new DbUpdateConcurrencyException("Report changed before comparison.");
+            await _repeatedReports.Lock(report, cancellationToken);
+            var saved = await _repeatedReports.GetCopies(report).ToListAsync(cancellationToken);
+            return await Compare(report, saved, false, null, cancellationToken);
         }
-        return await Compare(report, copies, rebuildOlderTexts, null, cancellationToken);
+
+        // A daily comparison can read large bodies. Take its snapshot before acquiring locks
+        // and reject a changed snapshot instead of extending the lock set.
+        var copies = await _repeatedReports.GetCopies(report).ToListAsync(cancellationToken);
+        var links = await Links(report, cancellationToken);
+        var digests = await ReadDigests(
+            copies,
+            links
+                .Where(link => link.Valid)
+                .Select(link => (link.DocumentId, link.StandingDocumentId, link.ContentVersion)),
+            cancellationToken
+        );
+        await LockSnapshot(report, copies, links, cancellationToken);
+        return await Compare(report, copies, true, digests, cancellationToken);
+    }
+
+    internal async Task<List<ReportLink>> Links(ReportKey report, CancellationToken token)
+    {
+        var links = await _repeatedReports
+            .GetLinks(_repeatedReports.GetByReport(report))
+            .ToListAsync(token);
+        return links.OrderBy(link => link.DocumentId).ToList();
+    }
+
+    internal async Task LockSnapshot(
+        ReportKey report,
+        List<ReportCopy> copies,
+        List<ReportLink> links,
+        CancellationToken token
+    )
+    {
+        await _repeatedReports.Lock(
+            [report],
+            copies.Select(copy => copy.DocumentId).ToArray(),
+            token
+        );
+        var current = await _repeatedReports.GetCopies(report).ToListAsync(token);
+        var currentLinks = await Links(report, token);
+        if (
+            !copies
+                .OrderBy(copy => copy.DocumentId)
+                .SequenceEqual(current.OrderBy(copy => copy.DocumentId))
+            || !links.SequenceEqual(currentLinks)
+        )
+            throw new DbUpdateConcurrencyException("Report changed before comparison.");
     }
 
     internal async Task<RepeatedReportResult> Compare(
@@ -128,7 +162,7 @@ public class RepeatedReportMarker
         copies.RemoveAll(copy => invalid.Contains(copy.DocumentId));
         marks.RemoveAll(mark => invalid.Contains(mark.DocumentId));
         if (copies.Count < 2)
-            return new RepeatedReportResult(0, 0, 0);
+            return new RepeatedReportResult(0, 0, []);
 
         var digests =
             prepared
@@ -149,12 +183,15 @@ public class RepeatedReportMarker
             var standing = byId[mark.StandingDocumentId];
             var text = Digest(copy);
             var original = Digest(standing);
-            if (copy.TextSize > 0 && standing.TextSize > 0 && text != null && text == original)
+            if (
+                copy.CanProveMatch
+                && standing.CanProveMatch
+                && copy.ContentVersion == standing.ContentVersion
+                && text != null
+                && text == original
+            )
             {
-                if (
-                    copy.ContentVersion == standing.ContentVersion
-                    && copy.ContentVersion > mark.ContentVersion
-                )
+                if (copy.ContentVersion > mark.ContentVersion)
                     mark.ContentVersion = copy.ContentVersion;
                 continue;
             }
@@ -162,7 +199,9 @@ public class RepeatedReportMarker
             // A reader may rewrite just one copy. Only a common newer converter can
             // disprove the pair, and this exception never proves a link to a third text.
             if (
-                copy.ContentVersion == standing.ContentVersion
+                copy.CanProveMatch
+                && standing.CanProveMatch
+                && copy.ContentVersion == standing.ContentVersion
                 && copy.ContentVersion > mark.ContentVersion
                 && text != null
                 && original != null
@@ -176,11 +215,11 @@ public class RepeatedReportMarker
         foreach (
             var same in copies
                 .Where(copy =>
-                    copy.TextSize > 0
+                    copy.CanProveMatch
                     && reports[copy.DocumentId] == copy.DocumentId
                     && Digest(copy) != null
                 )
-                .GroupBy(Digest)
+                .GroupBy(copy => (copy.ContentVersion, Text: Digest(copy)))
         )
         {
             // Moving an existing standing document would make the copies that still
@@ -198,16 +237,10 @@ public class RepeatedReportMarker
             .GroupBy(copy => copy.LineCount)
             .Where(lines => lines.Select(copy => reports[copy.DocumentId]).Distinct().Count() > 1)
             .ToList();
-        var outdated = rebuildOlderTexts
-            ? apart.SelectMany(lines => Outdated(lines.ToList(), reports)).ToList()
-            : [];
-        if (outdated.Count > 0)
-            await _repeatedReports.RequestRebuild(outdated, cancellationToken);
-
         return new RepeatedReportResult(
             repeated,
-            outdated.Count,
-            apart.Sum(lines => lines.Select(copy => reports[copy.DocumentId]).Distinct().Count())
+            apart.Sum(lines => lines.Select(copy => reports[copy.DocumentId]).Distinct().Count()),
+            rebuildOlderTexts ? Outdated(copies, reports).ToList() : []
         );
     }
 
@@ -226,7 +259,7 @@ public class RepeatedReportMarker
             foreach (var copy in report.Where(copy => copy.DocumentId != standing))
             {
                 repeated++;
-                var version = Math.Min(copy.ContentVersion, first.ContentVersion);
+                var version = first.ContentVersion;
                 if (!known.Remove(copy.DocumentId, out var mark))
                     _repeatedReports.Add(
                         new RepeatedReport
@@ -255,20 +288,29 @@ public class RepeatedReportMarker
             .ThenBy(copy => copy.DocumentId)
             .First();
 
-    private static IEnumerable<Guid> Outdated(
-        List<ReportCopy> sameLines,
+    // A linked document can lag behind its partner even after a layout change split
+    // their line counts. A link alone never asks for a replay of two settled versions.
+    internal static IEnumerable<ReportCopy> Outdated(
+        List<ReportCopy> copies,
         Dictionary<Guid, Guid> reports
     ) =>
-        sameLines
-            .Where(copy =>
-                copy.ContentVersion > 0
-                && copy.CanBeRebuilt
-                && sameLines.Any(other =>
-                    other.ContentVersion > copy.ContentVersion
-                    && reports[other.DocumentId] != reports[copy.DocumentId]
+        copies.Where(copy =>
+            copy.CanBeRebuilt
+            && copy.ContentVersion >= 0
+            && copy.ContentVersion < Document.ContentBuilderVersion(copy.Key.DocumentType)
+            && copy.Attempts < Document.MaxNormalizedContentAttempts
+            && copies.Any(other =>
+                other.ContentVersion > copy.ContentVersion
+                && (
+                    (
+                        copy.LineCount == other.LineCount
+                        && reports[other.DocumentId] != reports[copy.DocumentId]
+                    )
+                    || reports[copy.DocumentId] == other.DocumentId
+                    || reports[other.DocumentId] == copy.DocumentId
                 )
             )
-            .Select(copy => copy.DocumentId);
+        );
 
     // File hashes describe compressed bytes. Read the actual text for candidates, and for
     // previously linked pairs even if a newer converter changed their length.
@@ -282,8 +324,8 @@ public class RepeatedReportMarker
         var existing = marks.ToDictionary(mark => mark.Copy);
         var candidates = new HashSet<Guid>();
         var possible = byId
-            .Values.Where(copy => copy.TextSize > 0)
-            .GroupBy(copy => (copy.Key, copy.LineCount, copy.TextSize));
+            .Values.Where(copy => copy.CanProveMatch)
+            .GroupBy(copy => (copy.Key, copy.ContentVersion, copy.LineCount, copy.TextSize));
         foreach (var same in possible.Where(group => group.Count() > 1))
         {
             // Do not reopen every settled report each day. A different preferred copy,
@@ -305,6 +347,8 @@ public class RepeatedReportMarker
             if (
                 byId.TryGetValue(id, out var copy)
                 && byId.TryGetValue(target, out var standing)
+                && copy.CanProveMatch
+                && standing.CanProveMatch
                 && copy.Key == standing.Key
                 && copy.ContentVersion == standing.ContentVersion
                 && copy.ContentVersion > version
@@ -323,7 +367,7 @@ public class RepeatedReportMarker
 
     // Null when the text cannot be read: an unreadable older copy must not refuse the document being saved,
     // and the next pass compares it again.
-    private async Task<string> ReadDigest(Guid contentId, CancellationToken cancellationToken)
+    internal async Task<string> ReadDigest(Guid contentId, CancellationToken cancellationToken)
     {
         var file = await _files
             .GetAll()
@@ -337,7 +381,8 @@ public class RepeatedReportMarker
         try
         {
             await using var text = await _fileManager.OpenRead(file);
-            return Convert.ToHexString(await SHA256.HashDataAsync(text, cancellationToken));
+            var digest = await SHA256.HashDataAsync(text, cancellationToken);
+            return digest.AsSpan().SequenceEqual(EmptyDigest) ? null : Convert.ToHexString(digest);
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException)
         {
