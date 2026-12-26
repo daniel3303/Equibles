@@ -273,9 +273,8 @@ public sealed class StatementPartialRevenueTests : IDisposable
     {
         await Seed(TotalAndItsFees + $"\n{Contract} 2021-10-01 2021-12-31 529000 2022-02-18");
 
-        (await RevenueLine())
-            .Should()
-            .Match<FinancialFactCaptureRow>(row => row.Value == 529_000_000m && !row.Derived);
+        var line = await CapturedLine("revenue");
+        (line.Fact.Value, line.Basis).Should().Be((529_000_000m, "Reported"));
     }
 
     // The line is empty without the option, so with it the total's own quarter as first filed fills it once the
@@ -313,6 +312,138 @@ public sealed class StatementPartialRevenueTests : IDisposable
         (line?.Value, line?.AsFirstFiled)
             .Should()
             .Be((thousands * 1_000m, thousands == null ? null : true));
+    }
+
+    // A filing can stamp its last quarter as the following year's first. The exact dates and
+    // value corroborate a remainder, but a conflicting filing must still leave the line empty.
+    [Theory]
+    [InlineData("same", true)]
+    [InlineData("changed", false)]
+    [InlineData("start", false)]
+    [InlineData("end", false)]
+    [InlineData("currency", false)]
+    [InlineData("dimensions", false)]
+    [InlineData("form", false)]
+    [InlineData("conflict", false)]
+    [InlineData("higher", false)]
+    public async Task RevenueLine_QuarterFiledUnderAnotherStamp_RequiresExactSupport(
+        string evidence,
+        bool keep
+    )
+    {
+        var extra = evidence switch
+        {
+            "higher" => "\nRevenues 2021-10-01 2021-12-31 20089000 2023-02-23",
+            "conflict" => $"\n{Contract} 2021-10-01 2021-12-31 529001 2023-02-23",
+            _ => "",
+        };
+        await Seed(TotalAndItsFees + $"\n{Contract} 2021-10-01 2021-12-31 529000 2022-02-18" + extra);
+        foreach (var fact in _db.Set<FinancialFact>().Local.Where(f => f.FiscalPeriod == SecFiscalPeriod.Q4))
+        {
+            fact.FiscalYear++;
+            fact.FiscalPeriod = SecFiscalPeriod.Q1;
+            switch (evidence)
+            {
+                case "changed":
+                    fact.Value++;
+                    break;
+                case "start":
+                    fact.PeriodStart = fact.PeriodStart.AddDays(1);
+                    break;
+                case "end":
+                    fact.PeriodEnd = fact.PeriodEnd.AddDays(-1);
+                    break;
+                case "currency":
+                    fact.Unit = "CAD";
+                    break;
+                case "dimensions":
+                    fact.DimensionsKey = "segment";
+                    break;
+                case "form":
+                    fact.Form = DocumentType.EightK;
+                    break;
+            }
+        }
+        await _db.SaveChangesAsync();
+
+        var line = await CapturedLine("revenue");
+        (line?.Fact.Value).Should().Be(keep ? 529_000_000m : null);
+        if (keep)
+            line.Basis.Should().Be("Derived quarter");
+    }
+
+    private const string MatchingRemainders = """
+        Revenues 2021-01-01 2021-03-31 93 2021-05-14
+        Revenues 2021-04-01 2021-06-30 422 2021-08-13
+        Revenues 2021-07-01 2021-09-30 142 2021-11-10
+        Revenues 2021-01-01 2021-09-30 657 2021-11-10
+        Revenues 2021-01-01 2021-12-31 711 2022-02-24
+        Revenues 2021-01-01 2021-03-31 93 2022-05-09
+        Revenues 2021-04-01 2021-06-30 346 2022-08-08
+        Revenues 2021-07-01 2021-09-30 120 2022-11-08
+        Revenues 2021-01-01 2021-09-30 479 2022-11-08
+        RevenueFromContractWithCustomerIncludingAssessedTax 2021-01-01 2021-03-31 13 2021-05-14
+        RevenueFromContractWithCustomerIncludingAssessedTax 2021-04-01 2021-06-30 346 2021-08-13
+        RevenueFromContractWithCustomerIncludingAssessedTax 2021-07-01 2021-09-30 120 2021-11-10
+        RevenueFromContractWithCustomerIncludingAssessedTax 2021-01-01 2021-09-30 479 2021-11-10
+        RevenueFromContractWithCustomerIncludingAssessedTax 2021-01-01 2021-12-31 533 2022-02-24
+        RevenueFromContractWithCustomerIncludingAssessedTax 2021-01-01 2021-12-31 533 2023-03-09
+        """;
+
+    [Theory]
+    [InlineData("original", true)]
+    [InlineData("changed", false)]
+    [InlineData("interim filing", false)]
+    [InlineData("annual filing", false)]
+    [InlineData("amended", false)]
+    [InlineData("start", false)]
+    [InlineData("end", false)]
+    [InlineData("currency", false)]
+    [InlineData("label", false)]
+    [InlineData("later", false)]
+    public async Task RevenueLine_BothRemaindersMatch_RequiresOriginalPairedReports(
+        string evidence,
+        bool keep
+    )
+    {
+        // Keep the later co-filing as evidence for suppression when the first reports differ.
+        var earlier = evidence == "annual filing"
+            ? "\nRevenueFromContractWithCustomerIncludingAssessedTax 2021-01-01 2021-12-31 533 2022-02-23"
+            : "";
+        await Seed(MatchingRemainders + earlier);
+        var facts = _db.Set<FinancialFact>().Local;
+        var nine = facts.Single(f => f.Value == 657_000m);
+        switch (evidence)
+        {
+            case "changed":
+                nine.Value++;
+                break;
+            case "interim filing":
+                nine.AccessionNumber = "another";
+                break;
+            case "amended":
+                nine.Form = DocumentType.TenQa;
+                break;
+            case "start":
+                nine.PeriodStart = nine.PeriodStart.AddDays(1);
+                break;
+            case "end":
+                nine.PeriodEnd = nine.PeriodEnd.AddDays(-1);
+                break;
+            case "currency":
+                nine.Unit = "CAD";
+                break;
+            case "label":
+                nine.FiscalYear++;
+                break;
+            case "later":
+                nine.FiledDate = nine.FiledDate.AddYears(1);
+                break;
+        }
+        await _db.SaveChangesAsync();
+
+        var line = await RevenueLine();
+        (line?.Value).Should().Be(keep ? 54_000m : null);
     }
 
     // The contract tag's rows under a later tag of the line.
@@ -374,6 +505,11 @@ public sealed class StatementPartialRevenueTests : IDisposable
     private async Task<FinancialFactCaptureRow> Line(
         string concept,
         AsFirstFiledRevenueQuarterOptIn optIn = null
+    ) => (await CapturedLine(concept, optIn))?.Fact;
+
+    private async Task<FinancialStatementCaptureLine> CapturedLine(
+        string concept,
+        AsFirstFiledRevenueQuarterOptIn optIn = null
     )
     {
         using var captured = McpResultCapture.Begin();
@@ -389,8 +525,7 @@ public sealed class StatementPartialRevenueTests : IDisposable
         ).GetFinancialStatement("PART", "income", _yearEnd.Year, "Q4");
         return captured
             .Get<FinancialStatementCapture>()
-            ?.Lines.SingleOrDefault(line => line.Concept == concept)
-            ?.Fact;
+            ?.Lines.SingleOrDefault(line => line.Concept == concept);
     }
 
     private static EquiblesFinancialDbContext NewDb()
