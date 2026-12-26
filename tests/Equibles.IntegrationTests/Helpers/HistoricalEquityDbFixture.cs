@@ -31,7 +31,7 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     // Form D insert; AddEquityIssuerPreviousPresentation's column is read by every US ticker lookup;
     // AddInsiderTradingPlans' Document columns are written by every document insert;
     // AddReportedStatementKindVersion's columns are written by every statement insert.
-    // Current XBRL cover extraction checks SecArchiveDocument when it compares filing copies.
+    // Current XBRL cover extraction records the document that proved a title and checks SecArchiveDocument for copies.
     // Every 13F import records its filings in Form13FSubmission (AddForm13FSubmission).
     // The FTD sweep reads and writes its claim dates and span table on the same historical schema.
     protected override string PostMigrationSql =>
@@ -60,6 +60,7 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "CREATE TABLE \"FailToDeliverCusipSpan\" (\"Cusip\" character varying(9) NOT NULL, "
         + "\"Symbol\" character varying(32) NOT NULL, \"FirstSettledOn\" date NOT NULL, \"LastSettledOn\" date NOT NULL, "
         + "PRIMARY KEY (\"Cusip\", \"Symbol\"));"
+        + "ALTER TABLE \"IssuerSecurityRegistration\" ADD COLUMN \"FullTitleDocumentId\" uuid NULL;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansAttempts\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansVersion\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"XbrlFactsAttemptVersion\" integer NOT NULL DEFAULT 0;"

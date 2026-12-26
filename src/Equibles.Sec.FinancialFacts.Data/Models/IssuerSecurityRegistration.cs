@@ -46,6 +46,12 @@ public class IssuerSecurityRegistration
     [MaxLength(32)]
     public string AccessionNumber { get; set; }
 
+    /// <summary>
+    /// The SEC inline cover that established "Common" as this symbol's whole title. A later change
+    /// to the title rules must invalidate this proof explicitly: even a skipped read advances the version.
+    /// </summary>
+    public Guid? FullTitleDocumentId { get; set; }
+
     /// <summary>Filing date of that filing — newer statements replace older ones.</summary>
     public DateOnly FiledDate { get; set; }
 }

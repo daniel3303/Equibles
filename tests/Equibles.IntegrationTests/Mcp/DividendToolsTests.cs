@@ -9,7 +9,6 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
-using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Xunit;
 
@@ -44,7 +43,8 @@ public class DividendToolsTests : ParadeDbMcpTestBase
     private async Task SeedRegistration(
         EquityIssuer stock,
         string symbol,
-        string title = "Common Stock, par value $0.01 per share"
+        string title = "Common Stock, par value $0.01 per share",
+        Guid? fullTitleDocumentId = null
     )
     {
         DbContext.Add(
@@ -53,6 +53,7 @@ public class DividendToolsTests : ParadeDbMcpTestBase
                 EquityIssuerId = stock.Id,
                 TradingSymbol = symbol,
                 Title = title,
+                FullTitleDocumentId = fullTitleDocumentId,
                 AccessionNumber = "0000000000-26-000001",
                 FiledDate = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(-2),
             }
@@ -246,14 +247,9 @@ public class DividendToolsTests : ParadeDbMcpTestBase
     )
     {
         var stock = await SeedStock("BHF", "Brighthouse Financial, Inc.");
-        await SeedRegistration(stock, "BHF", title);
-        DbContext.Add(
-            CoverFilingSeed.Create(
-                stock.Id,
-                "0000000000-26-000001",
-                BareCommonTitle.ReadInFullVersion
-            )
-        );
+        var filing = CoverFilingSeed.Create(stock.Id, "0000000000-26-000001", 25);
+        DbContext.Add(filing);
+        await SeedRegistration(stock, "BHF", title, title == "Common" ? filing.Id : null);
         await SeedFact(stock, "Revenues", 8_000_000_000m);
         if (preferredOnly)
         {
@@ -304,6 +300,8 @@ public class DividendToolsTests : ParadeDbMcpTestBase
     {
         var stock = await SeedStock("BHF", "Brighthouse Financial, Inc.", "BHFAP");
         await SeedRegistration(stock, "BHF");
+        if (title == "Common")
+            DbContext.Add(CoverFilingSeed.Create(stock.Id, "0000000000-26-000001", 25));
         if (title != null)
             await SeedRegistration(stock, "BHFAP", title);
         await SeedFact(stock, "Revenues", 8_000_000_000m);

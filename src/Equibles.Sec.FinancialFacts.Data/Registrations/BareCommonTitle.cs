@@ -25,8 +25,8 @@ public static class BareCommonTitle
 
     /// <summary>
     /// The stored rows with this title whose own filing was read in full. Each row proves the title of its own
-    /// issuer and symbol only. A filing kept in several captured copies counts once all of them were read,
-    /// since the row does not say which copy it came from.
+    /// issuer and symbol only. A skipped extraction can advance the version without reading the cover,
+    /// and an older captured copy can still hold a different ending.
     /// </summary>
     public static IQueryable<IssuerSecurityRegistration> ReadInFull(
         IQueryable<IssuerSecurityRegistration> registrations,
@@ -35,8 +35,10 @@ public static class BareCommonTitle
         registrations.Where(row =>
             row.Title.Trim().ToLower() == "common"
             && row.AccessionNumber != null
+            && row.FullTitleDocumentId != null
             && documents.Any(document =>
-                document.AccessionNumber != null
+                document.Id == row.FullTitleDocumentId
+                && document.AccessionNumber != null
                 && document.AccessionNumber == row.AccessionNumber
                 && document.EquityIssuerId == row.EquityIssuerId
                 && document.XbrlFactsVersion >= ReadInFullVersion

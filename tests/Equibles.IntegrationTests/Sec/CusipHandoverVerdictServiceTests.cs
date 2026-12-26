@@ -13,7 +13,6 @@ using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
 using Equibles.Sec.FinancialFacts.Data.Models;
-using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
@@ -138,10 +137,12 @@ public class CusipHandoverVerdictServiceTests : IAsyncLifetime
 
     // A listing gets a verdict even when its class is unread. Aliases only get one on a conflict.
     [Theory]
-    [InlineData(BareCommonTitle.ReadInFullVersion, "common (12b)")]
-    [InlineData(BareCommonTitle.ReadInFullVersion - 1, null)]
+    [InlineData(25, true, "common (12b)")]
+    [InlineData(25, false, null)]
+    [InlineData(24, true, null)]
     public async Task Refresh_CommonTitle_NamesTheClassOnlyWhenReadInFull(
         int version,
+        bool read,
         string expectedClass
     )
     {
@@ -152,7 +153,9 @@ public class CusipHandoverVerdictServiceTests : IAsyncLifetime
                 .Set<IssuerSecurityRegistration>()
                 .SingleAsync(row => row.TradingSymbol == "OLDW");
             row.Title = "Common";
-            context.Add(CoverFilingSeed.Create(_issuerId, row.AccessionNumber, version));
+            var filing = CoverFilingSeed.Create(_issuerId, row.AccessionNumber, version);
+            row.FullTitleDocumentId = read ? filing.Id : null;
+            context.Add(filing);
             await context.SaveChangesAsync();
         }
 

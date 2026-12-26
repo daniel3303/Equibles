@@ -9,7 +9,6 @@ using Equibles.Integrations.Sec.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Prices.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Models;
-using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.HostedService.Services;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
@@ -169,10 +168,12 @@ public class CompanySyncServicePresentationChoiceTests : ParadeDbMcpTestBase
 
     // The sibling filed as "Common" wins as the common share only once its filing was read in full.
     [Theory]
-    [InlineData(BareCommonTitle.ReadInFullVersion, "BEAT")]
-    [InlineData(BareCommonTitle.ReadInFullVersion - 1, "BEATX")]
+    [InlineData(25, true, "BEAT")]
+    [InlineData(25, false, "BEATX")]
+    [InlineData(24, true, "BEATX")]
     public async Task FiledWarrantPresentation_CommonTitle_CountsOnlyWhenReadInFull(
         int version,
+        bool read,
         string presented
     )
     {
@@ -185,7 +186,9 @@ public class CompanySyncServicePresentationChoiceTests : ParadeDbMcpTestBase
         var common = Registration(existing.Id, "BEAT", "Common");
         DbContext.Add(existing);
         DbContext.AddRange(Registration(existing.Id, "BEATW", "Warrant"), common);
-        DbContext.Add(CoverFilingSeed.Create(existing.Id, common.AccessionNumber, version));
+        var filing = CoverFilingSeed.Create(existing.Id, common.AccessionNumber, version);
+        common.FullTitleDocumentId = read ? filing.Id : null;
+        DbContext.Add(filing);
         await DbContext.SaveChangesAsync();
         DbContext.ChangeTracker.Clear();
 

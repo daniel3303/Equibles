@@ -84,7 +84,7 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
             Cik: "4",
             Ticker: "FULL",
-            SecondaryTickers: ["PART", "GONE", "NEWSYM"]
+            SecondaryTickers: ["PART", "GONE", "NEWSYM", "UNREAD"]
         );
         foreach (var security in issuer.Securities)
         {
@@ -93,7 +93,18 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
         }
         var full = issuer.Presentation.Listing.EquitySecurityId;
         DbContext.Add(issuer);
-        SeedCommonCover(issuer, "FULL", BareCommonTitle.ReadInFullVersion);
+        var fullRow = SeedCommonCover(issuer, "FULL", BareCommonTitle.ReadInFullVersion);
+        // Even a sibling named on this same filing must have its own proof.
+        DbContext.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = issuer.Id,
+                TradingSymbol = "UNREAD",
+                Title = "Common",
+                AccessionNumber = fullRow.AccessionNumber,
+                FiledDate = fullRow.FiledDate,
+            }
+        );
         SeedCommonCover(issuer, "PART", BareCommonTitle.ReadInFullVersion - 1);
         SeedCommonCover(issuer, "OLDSYM", BareCommonTitle.ReadInFullVersion);
         await DbContext.SaveChangesAsync();
@@ -112,7 +123,7 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
             .Equal(full);
     }
 
-    // The filing's version vouches for its row only when every captured copy of it was read in full.
+    // A captured copy below the title threshold still blocks proof from the identified document.
     [Fact]
     public async Task Apply_AnotherCopyOfTheFilingNotReadInFull_KeepsTheStoredKind()
     {
@@ -130,19 +141,24 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
         (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
     }
 
-    private void SeedCommonCover(EquityIssuer issuer, string symbol, int version)
+    private IssuerSecurityRegistration SeedCommonCover(
+        EquityIssuer issuer,
+        string symbol,
+        int version
+    )
     {
         var filing = CoverFilingSeed.Create(issuer.Id, $"{issuer.Cik}-{symbol}", version);
         DbContext.Add(filing);
-        DbContext.Add(
-            new IssuerSecurityRegistration
-            {
-                EquityIssuerId = issuer.Id,
-                TradingSymbol = symbol,
-                Title = "Common",
-                AccessionNumber = filing.AccessionNumber,
-                FiledDate = filing.ReportingDate,
-            }
-        );
+        var row = new IssuerSecurityRegistration
+        {
+            EquityIssuerId = issuer.Id,
+            TradingSymbol = symbol,
+            Title = "Common",
+            AccessionNumber = filing.AccessionNumber,
+            FullTitleDocumentId = filing.Id,
+            FiledDate = filing.ReportingDate,
+        };
+        DbContext.Add(row);
+        return row;
     }
 }

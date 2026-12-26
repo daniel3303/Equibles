@@ -256,30 +256,7 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             unresolved.Value.Should().Be(123m);
             unresolved.FiscalPeriod.Should().Be(originalUnresolvedPeriod);
 
-            var scopes = ServiceScopeSubstitute.Create(
-                (typeof(EquiblesFinancialDbContext), DbContext),
-                (typeof(DocumentRepository), new DocumentRepository(DbContext)),
-                (typeof(XbrlFactExtractionService), BuildSut(true)),
-                (
-                    typeof(BalanceSheetRefusalGate),
-                    new BalanceSheetRefusalGate(
-                        ServiceScopeSubstitute.Create(
-                            (typeof(EquiblesFinancialDbContext), DbContext)
-                        ),
-                        NullLogger<BalanceSheetRefusalGate>()
-                    )
-                )
-            );
-            var worker = new XbrlFactsExtractionWorker(
-                NullLogger<XbrlFactsExtractionWorker>(),
-                scopes,
-                new ErrorReporter(scopes, NullLogger<ErrorReporter>()),
-                Options.Create(new XbrlFactsExtractionOptions { BatchSize = 1 })
-            );
-            await (Task)
-                typeof(XbrlFactsExtractionWorker)
-                    .GetMethod("DoWork", BindingFlags.Instance | BindingFlags.NonPublic)!
-                    .Invoke(worker, [CancellationToken.None])!;
+            await RunWorker(BuildSut(true));
             document.XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
             document.XbrlFactsVersion.Should().BeLessThan(XbrlFactExtractionService.CurrentVersion);
             (await DbContext.Set<Error>().CountAsync()).Should().Be(0);
@@ -306,6 +283,68 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         fact.FiscalYear.Should().Be(2025);
         fact.FiscalPeriod.Should().Be(SecFiscalPeriod.Q1);
         document.Issuer.FiscalYearEndMonth.Should().Be(6);
+    }
+
+    [Theory]
+    [InlineData(0, 25)]
+    [InlineData(Document.MaxXbrlFactsAttempts, 24)]
+    public async Task Worker_MissingCover_CannotProveCommonEvenWithATerminalStamp(
+        int attempts,
+        int expectedVersion
+    )
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "PLAIN");
+        var filing = CoverFilingSeed.Create(issuer.Id, Accession, 24);
+        filing.XbrlFactsAttempts = attempts;
+        filing.XbrlFactsAttemptVersion = 24;
+        DbContext.AddRange(
+            issuer,
+            filing,
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = issuer.Id,
+                TradingSymbol = "PLAIN",
+                Title = "Common",
+                FiledDate = filing.ReportingDate,
+                AccessionNumber = Accession,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        await RunWorker(BuildSut());
+
+        await DbContext.Entry(filing).ReloadAsync();
+        filing.XbrlFactsVersion.Should().Be(expectedVersion);
+        filing.XbrlFactsAttempts.Should().Be(attempts);
+        var registrations = new IssuerSecurityRegistrationRepository(DbContext);
+        (await registrations.GetAll().SingleAsync()).Title.Should().Be("Common");
+        (await registrations.GetCommonTitlesReadInFull().AnyAsync()).Should().BeFalse();
+    }
+
+    private async Task RunWorker(XbrlFactExtractionService service)
+    {
+        var scopes = ServiceScopeSubstitute.Create(
+            (typeof(EquiblesFinancialDbContext), DbContext),
+            (typeof(DocumentRepository), new DocumentRepository(DbContext)),
+            (typeof(XbrlFactExtractionService), service),
+            (
+                typeof(BalanceSheetRefusalGate),
+                new BalanceSheetRefusalGate(
+                    ServiceScopeSubstitute.Create((typeof(EquiblesFinancialDbContext), DbContext)),
+                    NullLogger<BalanceSheetRefusalGate>()
+                )
+            )
+        );
+        var worker = new XbrlFactsExtractionWorker(
+            NullLogger<XbrlFactsExtractionWorker>(),
+            scopes,
+            new ErrorReporter(scopes, NullLogger<ErrorReporter>()),
+            Options.Create(new XbrlFactsExtractionOptions { BatchSize = 1 })
+        );
+        await (Task)
+            typeof(XbrlFactsExtractionWorker)
+                .GetMethod("DoWork", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(worker, [CancellationToken.None])!;
     }
 
     private XbrlFactExtractionService BuildSut(
