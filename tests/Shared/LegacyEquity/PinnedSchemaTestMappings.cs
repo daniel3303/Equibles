@@ -17,6 +17,7 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
     internal PinnedSchemaTestMappings() { }
 
     protected virtual bool HasPreviousPresentation => false;
+    protected virtual bool HasFinancialFactSource => false;
 
     public void ConfigureEntities(ModelBuilder builder)
     {
@@ -127,8 +128,9 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Entity<NCenFiling>().Ignore(filing => filing.ParserVersion);
         builder.Entity<NCenFiling>().Ignore(filing => filing.ReprocessAttempts);
 
-        // Added by 20261017203549_AddFinancialFactSource.
-        builder.Entity<FinancialFact>().Ignore(fact => fact.Source);
+        // Added by 20261017205920_AddFinancialFactSource.
+        if (!HasFinancialFactSource)
+            builder.Entity<FinancialFact>().Ignore(fact => fact.Source);
 
         // Added by 20261018160523_AddCongressLegislatorTerms.
         builder.Ignore<CongressMemberTerm>();
@@ -164,7 +166,7 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
 
 // The historical fixtures add the previous-presentation column after their migrations, because every US ticker lookup
 // reads it. A type of its own, since the model cache tells configurations apart by their types.
-internal sealed class HistoricalSchemaTestMappings : PinnedSchemaTestMappings
+internal class HistoricalSchemaTestMappings : PinnedSchemaTestMappings
 {
     // Not public, so the module scan leaves it out of every other test's model.
     internal HistoricalSchemaTestMappings() { }
