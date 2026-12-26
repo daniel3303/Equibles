@@ -64,7 +64,7 @@ internal sealed class FundSearchEvidence(
             .ToList();
         if (telling.Count == 0)
             telling = content;
-        var best = (Part: (Chunk)null, Score: 0);
+        (Chunk Part, int Score) best = default;
         foreach (var part in parts)
         {
             var words = IndexWords.Of(part.Content).ToList();

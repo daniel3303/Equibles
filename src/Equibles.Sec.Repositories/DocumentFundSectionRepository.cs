@@ -17,7 +17,7 @@ public class DocumentFundSectionRepository : BaseRepository<DocumentFundSection>
     public IQueryable<DocumentFundSeries> GetDeclaredFunds(IReadOnlyCollection<Guid> documentIds) =>
         DbContext.Set<DocumentFundSeries>().Where(fund => documentIds.Contains(fund.DocumentId));
 
-    // Repeat the scoped fallback's predicate on just the supplied cuts, never on a table. Ordinality
+    // Apply the fallback predicate only to these excerpts. Bind them as one text[] so ordinality
     // distinguishes equal text at different offsets, including two parts of one passage.
     internal virtual async Task<List<int>> MatchingParts(
         string query,
@@ -25,21 +25,19 @@ public class DocumentFundSectionRepository : BaseRepository<DocumentFundSection>
         CancellationToken cancellationToken
     )
     {
+        const string sql = """
+            SELECT (part.ordinal - 1)::int AS "Value"
+            FROM unnest({0}::text[]) WITH ORDINALITY AS part(content, ordinal)
+            WHERE to_tsvector('english', part.content)
+                  @@ websearch_to_tsquery('english', {1})
+            """;
         var database = DbContext.Database;
         var previous = database.GetCommandTimeout();
         database.SetCommandTimeout(1);
         try
         {
-            return await database
-                .SqlQuery<int>(
-                    $"""
-                    SELECT (part.ordinal - 1)::int AS "Value"
-                    FROM unnest({parts}::text[]) WITH ORDINALITY AS part(content, ordinal)
-                    WHERE to_tsvector('english', part.content)
-                          @@ websearch_to_tsquery('english', {query})
-                    """
-                )
-                .ToListAsync(cancellationToken);
+            var matches = database.SqlQueryRaw<int>(sql, parts, query);
+            return await matches.ToListAsync(cancellationToken);
         }
         finally
         {
