@@ -101,6 +101,44 @@ public class RevenueTotalProofTests
         totals.ForSelection(selected).Should().BeSameAs(selected);
     }
 
+    [Theory]
+    [InlineData(7_988, 7_988, true)]
+    [InlineData(7_987, 7_987, false)]
+    [InlineData(7_988, 7_841, false)]
+    public void Weigh_AmendmentWithoutCosts_OnlyAnUnchangedCorroboratedQuarterCompares(
+        int amount,
+        int other,
+        bool comparable
+    )
+    {
+        var (claim, annual) = Claimed(
+            "0001493152-24-014652", new(2022, 1, 1), new(2022, 12, 31), 34_741, 36_025
+        );
+        var original = Filing(
+            "0001493152-23-040518", new(2022, 7, 1), new(2022, 9, 30),
+            (Revenues, 7_988), (GrossProfit, 7_005), (CostOfRevenue, 983)
+        );
+        var amendment = Filing(
+            "0001493152-24-014651", new(2022, 7, 1), new(2022, 9, 30),
+            (Revenues, amount), (Contract, other)
+        );
+        foreach (var fact in amendment)
+            fact.Form = DocumentType.TenQa;
+        var totals = new RevenueTotals([claim]);
+        var revenue = RevenueOf([.. annual, .. original, .. amendment]);
+        var verdict = RevenueTotalProof.Weigh(
+            totals,
+            RevenueTotalProof.Readings(totals, revenue, forComparison: true),
+            revenue,
+            EvidenceOf(original),
+            ConceptsById,
+            StatementsOf(),
+            confirmUnchangedAmendments: true
+        ).AsOriginallyReported();
+
+        verdict.Comparable(annual[1], amendment[0]).Should().Be(comparable);
+    }
+
     // Andersons 2015: "Revenues" holds a side line, and gross profit plus cost is the sales figure.
     [Fact]
     public void Settle_GrossProfitTiesToALargerFigure_RaisesThePart()

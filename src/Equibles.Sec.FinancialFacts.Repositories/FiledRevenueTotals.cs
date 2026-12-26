@@ -117,7 +117,15 @@ public sealed record FiledRevenueTotals(
 
         // Keep the comparability checks for derivations, but never move a total between filings.
         var readings = RevenueTotalProof.Readings(totals, history, forComparison: true);
-        var verdict = RevenueTotalProof.Weigh(totals, readings, history, evidence, byId, statements);
+        var verdict = RevenueTotalProof.Weigh(
+            totals,
+            readings,
+            history,
+            evidence,
+            byId,
+            statements,
+            confirmUnchangedAmendments: true
+        );
         return new(verdict.AsOriginallyReported(), history);
     }
 }

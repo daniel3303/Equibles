@@ -207,6 +207,16 @@ public static class BankTopLine
         var sum = stating.Restamped(netInterestIncome.FiscalYear, netInterestIncome.FiscalPeriod);
         sum.FinancialConceptId = ConceptId;
         sum.Value = value;
+        // A copy inherits just one component's document. Cite it only when both rows
+        // identify that same report, even outside a reader that confirms the sum.
+        if (
+            netInterestIncome.DocumentId != noninterestIncome.DocumentId
+            || netInterestIncome.EquityIssuerId != noninterestIncome.EquityIssuerId
+            || netInterestIncome.AccessionNumber != noninterestIncome.AccessionNumber
+            || netInterestIncome.Form != noninterestIncome.Form
+            || netInterestIncome.FiledDate != noninterestIncome.FiledDate
+        )
+            sum.DocumentId = null;
         if (
             StatementQuarterDerivation.IsDerived(netInterestIncome)
             || StatementQuarterDerivation.IsDerived(noninterestIncome)
