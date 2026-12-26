@@ -359,6 +359,48 @@ public static class RevenueTotalProof
     }
 
     /// <summary>
+    /// Two revenue figures can be totals on different tax bases. Require the smaller amount
+    /// inside a complete breakdown of the larger one on the same column and scale.
+    /// </summary>
+    public static bool ShowsBreakdown(
+        ReportedStatementPayload statement,
+        RevenueTotalClaim claim,
+        (FactTaxonomy Taxonomy, string Tag) total
+    )
+    {
+        var filing = claim.Filing;
+        if (
+            OffStatementFigures.ColumnFor(statement, filing.Start, filing.End) is not { } index
+            || statement.Columns[index] is not { IsInstant: false, Scale: > 0 } column
+            || column.Currency != filing.Unit
+            || HeadlineRevenue.Find(statement) is not { } line
+            || FilerStatementLines.ConceptOf(line) is not { } concept
+            || (concept.Taxonomy, concept.Tag) != total
+            || index >= line.Values.Count
+            || line.Values[index] * column.Scale != claim.Total
+        )
+            return false;
+
+        var members = statement.Rows
+            .Where(row =>
+                !row.IsAbstract
+                && row.Taxonomy == line.Taxonomy
+                && row.Concept == line.Concept
+                && row.PresentationContext != null
+            )
+            .Select(row => (Row: row, Parts: row.PresentationContext.Split('=')))
+            .Where(m => m.Parts is [not "", not ""])
+            .GroupBy(m => m.Parts[0]);
+        return members.Any(axis =>
+            axis.Count() > 1
+            && axis.DistinctBy(m => m.Parts[1]).Count() == axis.Count()
+            && axis.All(m => index < m.Row.Values.Count && m.Row.Values[index] != null)
+            && axis.Any(m => m.Row.Values[index] * column.Scale == claim.Part)
+            && axis.Sum(m => m.Row.Values[index]) * column.Scale == claim.Total
+        );
+    }
+
+    /// <summary>
     /// The claims their filings' own income statements leave standing. A filing that states one figure
     /// counts only where a filing of the period states a part beside the total. <paramref name="statements"/>
     /// are the income statements of the claims' filings.

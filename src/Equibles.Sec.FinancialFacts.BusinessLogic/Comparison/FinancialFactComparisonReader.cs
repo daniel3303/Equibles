@@ -31,7 +31,7 @@ public class FinancialFactComparisonReader
     // repository is optional too: without it, capital expenditures read only the lines the alias names. Without a host
     // source, a stand-in that reads no anchors gives nothing. Without an annual facts reader, every issuer's annual
     // figures are its facts', where the statement repository proves the years later reports restated. Without the
-    // opt-in, revenue keeps the figure under the alias's first tag.
+    // opt-in, only a part proven within the selected filing gives way to its total.
     public FinancialFactComparisonReader(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
@@ -113,6 +113,9 @@ public class FinancialFactComparisonReader
             );
         // A total proven against a part tagged above it is judged on each issuer's whole history, so the
         // period compared shows the figure GetFinancialFact shows (RevenueTotalProof).
+        var filedTotals = foldsRevenue && _revenueTotalsOptIn == null
+            ? await FiledRevenueTotals.Load(_financialFactRepository, _financialConceptRepository, stockIds)
+            : null;
         var revenueTotals = foldsRevenue
             ? await RevenueTotalFacts.Load(
                 _revenueTotalsOptIn,
@@ -370,14 +373,21 @@ public class FinancialFactComparisonReader
                         priority,
                         g.Where(f => operatingCosts.Ids.Contains(f.FinancialConceptId)).ToList()
                     );
-                    return (
-                        StockId: g.Key,
-                        Fact: FinancialFactSeriesShaper.PickBestFact(
-                            candidates,
-                            priority,
-                            units: unitsByIssuer.GetValueOrDefault(g.Key)
-                        )
+                    var selected = FinancialFactSeriesShaper.PickBestFact(
+                        candidates,
+                        priority,
+                        units: unitsByIssuer.GetValueOrDefault(g.Key)
                     );
+                    if (selected?.FinancialConceptId == BankTopLine.ConceptId)
+                        selected = FiledBankRevenue.Confirm(
+                            selected,
+                            g,
+                            bankComponentIds.NetInterestIncome.Single(),
+                            bankComponentIds.NoninterestIncome.Single()
+                        );
+                    else if (filedTotals != null)
+                        selected = filedTotals.ForSelection(selected);
+                    return (StockId: g.Key, Fact: selected);
                 })
                 .Where(item => item.Fact != null)
                 .ToDictionary(item => item.StockId, item => item.Fact);

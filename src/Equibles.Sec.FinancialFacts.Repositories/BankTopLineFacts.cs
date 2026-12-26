@@ -21,6 +21,17 @@ public static class BankTopLineFacts
         /// <summary>Whether the issuer states both parts of the sum, so that revenue can read it at all.</summary>
         public bool StatesBothParts => NetInterestIncome.Count > 0 && NoninterestIncome.Count > 0;
 
+        /// <summary>Confirm a reported sum against the component filings behind the series.</summary>
+        public FinancialFact Confirm(FinancialFact selected) =>
+            selected?.FinancialConceptId != BankTopLine.ConceptId
+                ? selected
+                : FiledBankRevenue.Confirm(
+                    selected,
+                    NetInterestIncome.Concat(NoninterestIncome),
+                    NetInterestIncome.FirstOrDefault()?.FinancialConceptId ?? Guid.Empty,
+                    NoninterestIncome.FirstOrDefault()?.FinancialConceptId ?? Guid.Empty
+                );
+
         /// <summary><see cref="BankTopLine.Fold"/> over the revenue alias's facts of the same history.</summary>
         public (List<FinancialFact> Facts, Dictionary<Guid, int> Priority) Fold(
             IReadOnlyCollection<FinancialFact> revenue,

@@ -66,6 +66,21 @@ public static class RevenueTotalFacts
             : await Weigh(proven, forComparison: true, financialFactRepository, cancellationToken);
     }
 
+    /// <summary>
+    /// Revenue aliases always take a total proven inside the selected filing. Only a host opting
+    /// into the broader reading lets another filing replace a figure or supply the proof.
+    /// </summary>
+    public static async Task<ComparableRevenueTotals> LoadAlias(
+        RevenueTotalsOptIn optIn,
+        FinancialFactRepository facts,
+        FinancialConceptRepository concepts,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken = default
+    ) =>
+        optIn == null
+            ? (await FiledRevenueTotals.Load(facts, concepts, issuerIds, cancellationToken)).Verdict
+            : await LoadComparable(optIn, facts, concepts, issuerIds, cancellationToken);
+
     // A statement that names another total outweighs the filing's sums, so it is asked wherever it can.
     private static async Task<ComparableRevenueTotals> Weigh(
         Proven proven,
@@ -163,7 +178,7 @@ public static class RevenueTotalFacts
             );
     }
 
-    private static async Task<(
+    internal static async Task<(
         Dictionary<Guid, (FactTaxonomy Taxonomy, string Tag)> Concepts,
         List<Guid> RevenueIds,
         List<Guid> EvidenceIds
@@ -194,7 +209,7 @@ public static class RevenueTotalFacts
         );
     }
 
-    private static Task<List<FinancialFact>> LoadHistory(
+    internal static Task<List<FinancialFact>> LoadHistory(
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<Guid> issuerIds,
         IReadOnlyCollection<Guid> revenueIds,
@@ -209,7 +224,7 @@ public static class RevenueTotalFacts
             )
             .ToListAsync(cancellationToken);
 
-    private static Task<List<FinancialFact>> LoadEvidence(
+    internal static Task<List<FinancialFact>> LoadEvidence(
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<RevenueFiling> filings,
         IReadOnlyCollection<Guid> evidenceIds,
@@ -232,16 +247,20 @@ public static class RevenueTotalFacts
     // The income statements of the filings; a filer without other comprehensive income
     // presents one under that kind too. One filing can cover several registrants, and a statement speaks
     // only for its own.
-    private static async Task<
+    internal static async Task<
         ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload>
     > LoadStatements(
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<RevenueFiling> filings,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<FinancialFact> sources = null
     )
     {
         var issuers = filings.Select(filing => filing.IssuerId).Distinct().ToList();
         var accessions = filings.Select(filing => filing.AccessionNumber).Distinct().ToList();
+        var stamps = sources?.Select(f => (f.EquityIssuerId, f.AccessionNumber, f.FiledDate, f.Form))
+            .ToHashSet();
+        var requireConsolidated = stamps != null;
         var statements = await financialFactRepository
             .GetReportedStatements()
             .Where(s =>
@@ -251,17 +270,23 @@ public static class RevenueTotalFacts
                     || s.Kind == ReportedStatementKind.ComprehensiveIncome
                 )
                 && !s.IsParenthetical
+                && (!requireConsolidated || !s.IsLimitedScope)
                 && accessions.Contains(s.AccessionNumber)
             )
             .Select(s => new
             {
                 s.EquityIssuerId,
                 s.AccessionNumber,
+                s.Form,
+                s.FiledDate,
                 s.Payload,
             })
             .ToListAsync(cancellationToken);
         return statements
-            .Where(s => !string.IsNullOrEmpty(s.Payload))
+            .Where(s =>
+                !string.IsNullOrWhiteSpace(s.Payload)
+                && (stamps == null || stamps.Contains((s.EquityIssuerId, s.AccessionNumber, s.FiledDate, s.Form)))
+            )
             .ToLookup(
                 s => (s.EquityIssuerId, s.AccessionNumber),
                 s => JsonSerializer.Deserialize<ReportedStatementPayload>(s.Payload)

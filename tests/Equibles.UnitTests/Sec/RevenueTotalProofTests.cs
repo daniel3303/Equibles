@@ -2,6 +2,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.Repositories;
 
 namespace Equibles.UnitTests.Sec;
 
@@ -41,6 +42,64 @@ public class RevenueTotalProofTests
     private static readonly Dictionary<Guid, int> RevenuePriority = RevenueTotalProof
         .RevenueConcepts.Select((c, rank) => (Id: Id(c.Tag, c.Taxonomy), Rank: rank))
         .ToDictionary(c => c.Id, c => c.Rank);
+
+    [Theory]
+    [InlineData("ProductOrServiceAxis=ServiceMember", 23_161, true)]
+    [InlineData("ProductOrServiceAxis=ProductMember", 23_161, false)]
+    [InlineData("RegionAxis=ServiceMember", 23_161, false)]
+    [InlineData("RegionAxis=West=ServiceMember", 23_161, false)]
+    [InlineData("ProductOrServiceAxis=ServiceMember", 23_160, false)]
+    public void ShowsBreakdown_OnlyDistinctMembersOfOneCompleteAxisProveThePart(
+        string context,
+        int services,
+        bool proven
+    )
+    {
+        var claim = ClaimFor("0001007587-20-000011", new(2019, 1, 1), new(2019, 3, 31), 13_215_000, 36_376_000);
+        var statement = Statement(
+            claim.Filing.End,
+            "3 Months Ended",
+            1_000,
+            (Contract, 36_376, false),
+            (Contract, 13_215, false),
+            (Contract, services, false)
+        );
+        statement.Rows[1].PresentationContext = "ProductOrServiceAxis=ProductMember";
+        statement.Rows[2].PresentationContext = context;
+        bool Shows() => RevenueTotalProof.ShowsBreakdown(statement, claim, ConceptsById[claim.TotalConceptId]);
+
+        Shows().Should().Be(proven);
+        statement.Columns[0].Scale = 1;
+        Shows().Should().BeFalse();
+        statement.Columns[0].Scale = 1_000;
+        statement.Columns[0].Currency = "CAD";
+        Shows().Should().BeFalse();
+    }
+
+    [Fact]
+    public void ForSelection_PromotedQuarter_MatchesItsSourceAndPreservesTheNewStamp()
+    {
+        var (claim, facts) = Claimed(
+            "0001007587-20-000011",
+            new(2019, 10, 1),
+            new(2019, 12, 31),
+            30,
+            100
+        );
+        var totals = new FiledRevenueTotals(new([claim], new HashSet<RevenueFigure>()), facts);
+        var selected = facts[0].Restamped(2019, SecFiscalPeriod.Q4);
+        var result = totals.ForSelection(selected);
+
+        result.FiscalPeriod.Should().Be(SecFiscalPeriod.Q4);
+        result.FinancialConceptId.Should().Be(claim.TotalConceptId);
+        result.Value.Should().Be(100);
+        result.AccessionNumber.Should().Be(selected.AccessionNumber);
+        selected.Value++;
+        totals.ForSelection(selected).Should().BeSameAs(selected);
+        selected.Value--;
+        selected.EquityIssuerId = Guid.NewGuid();
+        totals.ForSelection(selected).Should().BeSameAs(selected);
+    }
 
     // Andersons 2015: "Revenues" holds a side line, and gross profit plus cost is the sales figure.
     [Fact]

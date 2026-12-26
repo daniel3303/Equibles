@@ -57,6 +57,86 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
     }
 
     [Fact]
+    public async Task Tools_ProductTaggedAsRevenue_ReadTheFiledNetSalesIncludingServices()
+    {
+        const string accession = "0001007587-20-000011";
+        const string tag = "RevenueFromContractWithCustomerIncludingAssessedTax";
+        var issuer = AddIssuer("KVHI");
+        var filed = new DateOnly(2020, 5, 1);
+        var second = AddIssuer("OTHER");
+        foreach (var company in new[] { issuer, second })
+            Figures(
+                company,
+                (accession, filed, SecFiscalPeriod.Q1),
+                new(2019, 1, 1),
+                new(2019, 3, 31),
+                ("RevenueFromContractWithCustomerExcludingAssessedTax", 13_215),
+                (tag, 36_376),
+                ("CostsAndExpenses", 42_610),
+                ("OperatingIncomeLoss", -6_234)
+            );
+        AddStatement(issuer, accession, filed, new(2020, 3, 31), tag, 36_568, 36_376, quarter: true);
+        await DbContext.SaveChangesAsync();
+
+        var fact = await Sut(Host.Bare).GetFinancialFact("KVHI", "revenue");
+        var statement = await Statements(Host.Bare)
+            .GetFinancialStatement("KVHI", year: 2019, period: "Q1");
+
+        var compared = await Sut(Host.Bare)
+            .CompareFinancialFact(["KVHI", "OTHER"], "revenue", 2019, "Q1");
+        compared.Should().Contain("$36,376,000").And.Contain("$13,215,000");
+        fact.Should().Contain("| 2019 | Q1 | $36,376,000 |");
+        statement.Should().Contain("| Revenue | $36,376,000 |");
+    }
+
+    [Fact]
+    public async Task Tools_InterchangeBesideABroaderYear_KeepTheYearAndReadTheQuarterFromOneFiling()
+    {
+        var issuer = AddIssuer("WBHC");
+        const string interest = "InterestIncomeExpenseNet";
+        const string fees = "NoninterestIncome";
+        const string line = "RevenueFromContractWithCustomerIncludingAssessedTax";
+        Figures(
+            issuer,
+            ("0001437749-22-011419", new(2022, 5, 9), SecFiscalPeriod.Q1),
+            new(2022, 1, 1), new(2022, 3, 31),
+            (interest, 31_355), (fees, 9_218), (line, 2_877)
+        );
+        Figures(
+            issuer,
+            ("0001437749-23-013153", new(2023, 5, 9), SecFiscalPeriod.Q1),
+            new(2022, 1, 1), new(2022, 3, 31),
+            (interest, 31_355), (fees, 8_135), (line, 1_794)
+        );
+        Figures(
+            issuer,
+            ("0000950170-25-029576", new(2025, 2, 28), SecFiscalPeriod.FullYear),
+            new(2022, 1, 1), new(2022, 12, 31),
+            (interest, 141_407), (fees, 27_281), ("Revenues", 184_821),
+            ("InterestExpenseOperating", 16_133)
+        );
+        Figures(
+            issuer,
+            ("0000950170-25-029576", new(2025, 2, 28), SecFiscalPeriod.Q1),
+            new(2022, 1, 1), new(2022, 3, 31),
+            (interest, 31_355)
+        );
+        DbContext.Set<FinancialFact>().Local.Single(f =>
+            f.FiscalPeriod == SecFiscalPeriod.Q1 && f.AccessionNumber == "0000950170-25-029576"
+        ).Form = DocumentType.TenK;
+        await DbContext.SaveChangesAsync();
+
+        var fact = await Sut(Host.Bare).GetFinancialFact("WBHC", "revenue");
+        var statement = await Statements(Host.Bare)
+            .GetFinancialStatement("WBHC", year: 2022, period: "Q1");
+
+        fact.Should().Contain("$184,821,000").And.NotContain("| 2022 | Q1 |");
+        statement.Should().Contain(
+            "| Revenue | $39,490,000 | USD | Reported | 2022-01-01 | 2022-03-31 | 10-Q | 2023-05-09 |"
+        );
+    }
+
+    [Fact]
     public async Task Load_EveryPeriodOfTheYearIsProven_ProvesEachFiling()
     {
         var issuer = await Seed();
@@ -1163,11 +1243,13 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         DateOnly yearEnd,
         string tag,
         decimal thousands,
-        decimal? yearBefore = null
+        decimal? yearBefore = null,
+        bool quarter = false
     )
     {
+        var form = quarter ? DocumentType.TenQ : DocumentType.TenK;
         var years = yearBefore == null ? new[] { yearEnd } : [yearEnd, yearEnd.AddYears(-1)];
-        var content = new FileContent { Bytes = Encoding.UTF8.GetBytes("10-K") };
+        var content = new FileContent { Bytes = Encoding.UTF8.GetBytes(form.DisplayName) };
         DbContext.Add(
             new ReportedFinancialStatement
             {
@@ -1183,7 +1265,7 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                         Size = content.Bytes.Length,
                         FileContent = content,
                     },
-                    DocumentType = DocumentType.TenK,
+                    DocumentType = form,
                     AccessionNumber = accession,
                     ReportingDate = filed,
                     ReportingForDate = yearEnd,
@@ -1193,9 +1275,9 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                 Kind = ReportedStatementKind.Income,
                 RoleUri = "http://www.example.com/role/income",
                 FiscalYear = yearEnd.AddDays(-60).Year,
-                FiscalPeriod = SecFiscalPeriod.FullYear,
+                FiscalPeriod = quarter ? SecFiscalPeriod.Q1 : SecFiscalPeriod.FullYear,
                 PrimaryPeriodEnd = yearEnd,
-                Form = DocumentType.TenK,
+                Form = form,
                 FiledDate = filed,
                 Scale = 1_000,
                 Payload = JsonSerializer.Serialize(
@@ -1207,7 +1289,7 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                             {
                                 Label = "Year",
                                 PeriodEnd = end,
-                                Duration = "12 Months Ended",
+                                Duration = quarter ? "3 Months Ended" : "12 Months Ended",
                                 Currency = "USD",
                                 Scale = 1_000,
                             }),
@@ -1221,11 +1303,24 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                                 Concept = tag,
                                 Values = yearBefore == null ? [thousands] : [thousands, yearBefore],
                             },
+                            .. quarter
+                                ? new[] { Member("Product", 13_094, 13_215), Member("Service", 23_474, 23_161) }
+                                : Array.Empty<ReportedStatementRow>(),
                         ],
                     }
                 ),
             }
         );
+
+        ReportedStatementRow Member(string member, decimal current, decimal previous) =>
+            new()
+            {
+                Label = "Net sales",
+                Taxonomy = "us-gaap",
+                Concept = tag,
+                PresentationContext = $"defref_srt_ProductOrServiceAxis=us-gaap_{member}Member",
+                Values = [current, previous],
+            };
     }
 
     private sealed class QueryCounter : DbCommandInterceptor

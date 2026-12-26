@@ -106,6 +106,87 @@ public class BankTopLineFoldTests
     }
 
     [Fact]
+    public void WithheldFee_DoesNotReturnAsADerivedQuarterOrAnOlderComparative()
+    {
+        var fee = Q1(ContractRevenue, 1.794m);
+        var earlier = Q1(ContractRevenue, 2.877m);
+        earlier.PeriodStart = earlier.PeriodStart.AddYears(-1);
+        earlier.PeriodEnd = earlier.PeriodEnd.AddYears(-1);
+        var derived = Q1(Revenues, 39.490m);
+        derived.Form = null;
+        derived.AccessionNumber = null;
+        var total = Q1(Revenues, 39.490m);
+        var concepts = new Dictionary<Guid, FinancialConceptAliases.ConceptRef>
+        {
+            [ContractRevenue] = new(
+                FactTaxonomy.UsGaap,
+                "RevenueFromContractWithCustomerIncludingAssessedTax"
+            ),
+        };
+        var fees = Q1(Noninterest, 8.135m);
+        WithheldBankRevenue Judge() => WithheldBankRevenue.Of(
+            [fee, earlier],
+            RevenuePriority,
+            concepts,
+            [Q1(NetInterest, 31.355m)],
+            [fees]
+        );
+
+        var withheld = Judge();
+        var rows = withheld.Without([fee, earlier]);
+        rows.Should().Equal(earlier);
+        withheld.Filter([earlier, derived, total], rows).Should().Equal(total);
+        fees.EquityIssuerId = Guid.NewGuid();
+        Judge().Without([fee]).Should().Equal(fee);
+    }
+
+    [Fact]
+    public void Confirm_OneComponentRepeatedLater_CitesTheFilingThatStatesBoth()
+    {
+        var interest = Q1(NetInterest, 31.355m);
+        var fees = Q1(Noninterest, 8.135m);
+        var later = Q1(NetInterest, 31.355m);
+        later.FiledDate = later.FiledDate.AddYears(1);
+        later.AccessionNumber = AnnualFiling;
+        var selected = BankTopLine.PickForPeriod(null, later, fees);
+        FinancialFact Confirm() =>
+            FiledBankRevenue.Confirm(selected, [later, interest, fees], NetInterest, Noninterest);
+
+        Confirm().AccessionNumber.Should().Be(Q1Filing);
+        Confirm().Value.Should().Be(39_490_000);
+        later.Value++;
+        Confirm().Should().BeNull();
+        later.Value--;
+        fees.EquityIssuerId = Guid.NewGuid();
+        Confirm().Should().BeNull();
+    }
+
+    [Fact]
+    public void Confirm_LaterNonPeriodicReport_UsesThePeriodicComponentsBeforeDate()
+    {
+        var interest = Q1(NetInterest, 31.355m);
+        var fees = Q1(Noninterest, 8.135m);
+        var selected = BankTopLine.PickForPeriod(null, interest, fees);
+        var other = new[] { Q1(NetInterest, 31.355m), Q1(Noninterest, 9.218m) };
+        foreach (var fact in other)
+        {
+            fact.AccessionNumber = Q2Filing;
+            fact.Form = DocumentType.EightK;
+            fact.FiledDate = fact.FiledDate.AddDays(1);
+        }
+        FinancialFact Confirm() =>
+            FiledBankRevenue.Confirm(selected, [.. other, interest, fees], NetInterest, Noninterest);
+
+        Confirm().AccessionNumber.Should().Be(Q1Filing);
+        foreach (var fact in other)
+            fact.Form = DocumentType.TenQ;
+        Confirm().Should().BeNull();
+        other[0].Value -= other[1].Value - fees.Value;
+        other[0].AccessionNumber = AnnualFiling;
+        Confirm().Should().BeNull();
+    }
+
+    [Fact]
     public void Fold_RevenuesIsAFeeSlice_EveryPeriodReadsTheBankSum()
     {
         var picked = PickMillions(

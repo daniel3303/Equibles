@@ -313,15 +313,14 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
     }
 
     // Northern Trust's fiscal 2021: the year's own Revenues equals the bank sum, so the series keeps the bank's
-    // tags, and its quarters are contract revenue, a part. The statement keeps the sum its own components give,
-    // in a quarter the series shows as that part and in the fourth, which the series cannot work out.
+    // tags. Its contract fees cannot stand for a quarter of that total. The statement can still show
+    // both the first quarter's sum and the fourth quarter derived from the components.
     [Theory]
-    [InlineData("Q1", "$1,583,400,000 | USD |", "$1,063,700,000")]
-    [InlineData("Q4", "$1,667,000,000 | USD | Derived quarter |", null)]
+    [InlineData("Q1", "$1,583,400,000 | USD |")]
+    [InlineData("Q4", "$1,667,000,000 | USD | Derived quarter |")]
     public async Task GetFinancialStatement_TheSeriesShowsNoBankSum_KeepsItsOwnComponents(
         string period,
-        string shown,
-        string part
+        string shown
     )
     {
         var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
@@ -394,10 +393,8 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             .GetFinancialStatement("NTRS", statement: "income", year: 2021, period: period);
 
         var row = series.Split('\n').SingleOrDefault(line => line.Contains($"| 2021 | {period} |"));
-        if (part == null)
-            row.Should().BeNull();
-        else
-            row.Should().Contain(part);
+        row.Should().BeNull();
+        series.Should().Contain("$6,464,500,000");
         statement.Should().Contain($"| Revenue | {shown}");
     }
 

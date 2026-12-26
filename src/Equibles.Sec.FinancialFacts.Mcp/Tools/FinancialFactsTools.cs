@@ -314,9 +314,10 @@ public class FinancialFactsTools
                 // The alias's rows as filed, before any reading below replaces one.
                 var filedFacts = facts;
                 var revenueTotals = ComparableRevenueTotals.None;
+                var withheld = WithheldBankRevenue.None;
                 if (BankTopLine.IsRevenue(conceptRefs))
                 {
-                    revenueTotals = await RevenueTotalFacts.LoadComparable(
+                    revenueTotals = await RevenueTotalFacts.LoadAlias(
                         _revenueTotalsOptIn,
                         _financialFactRepository,
                         _financialConceptRepository,
@@ -330,6 +331,16 @@ public class FinancialFactsTools
                         stock.Id
                     );
                     (facts, conceptPriority) = bank.Fold(facts, conceptPriority, revenueTotals);
+                    withheld = WithheldBankRevenue.Of(
+                        facts,
+                        conceptPriority,
+                        conceptsById,
+                        bank.NetInterestIncome,
+                        bank.NoninterestIncome
+                    );
+                    facts = withheld.Without(facts);
+                    if (!asOriginallyReported && formFilter == null)
+                        facts.RemoveAll(f => bank.Confirm(f) == null);
                 }
                 // The operating-expenses and total-costs lines continue through a filer's
                 // operating costs where its history proves them one line (OperatingCostsContinuation).
@@ -440,7 +451,8 @@ public class FinancialFactsTools
                     asOriginallyReported,
                     formFilter,
                     derived,
-                    firstFiled
+                    firstFiled,
+                    withheld
                 );
                 // A year a later annual report restates under another tag shows that report's figure
                 // (LaterReportRevenue), read after the quarters are worked out so they keep the year as
@@ -608,7 +620,8 @@ public class FinancialFactsTools
                             false,
                             null,
                             new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
-                            firstFiled
+                            firstFiled,
+                            withheld
                         );
                         onRecord = [.. onRecord, .. HalfYearRows(onRecord, false, null)];
                     }
@@ -785,7 +798,8 @@ public class FinancialFactsTools
         bool asOriginallyReported,
         DocumentType formFilter,
         HashSet<FinancialFact> derived,
-        FirstFiledReleaseChecks firstFiled
+        FirstFiledReleaseChecks firstFiled,
+        WithheldBankRevenue withheld
     )
     {
         if (FinancialConceptAliases.IsInstant(concept))
@@ -812,9 +826,13 @@ public class FinancialFactsTools
                 revenueTotals,
                 filedFacts,
                 derived,
-                firstFiled
+                firstFiled,
+                withheld
             );
-        return FlowFactRows.Pick(facts, conceptPriority, asOriginallyReported, formFilter);
+        return withheld.Filter(
+            FlowFactRows.Pick(facts, conceptPriority, asOriginallyReported, formFilter),
+            facts
+        );
     }
 
     // Why an alias answered no rows, read only then: the filters cut every row it holds, the
