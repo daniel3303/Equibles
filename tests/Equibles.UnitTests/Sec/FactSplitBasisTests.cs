@@ -119,6 +119,7 @@ public class FactSplitBasisTests
 
         var shown = FactSplitBasis.Restate(count, kind, [split], ListingId);
 
+        kind.Should().Be(FactSplitKind.IssuedShareCount);
         shown.AsFiled.Should().BeTrue();
         shown.Unresolved.Should().BeFalse();
         shown.Adjusted.Should().BeFalse();
