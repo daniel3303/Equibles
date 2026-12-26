@@ -1,3 +1,5 @@
+using Equibles.Data;
+using Equibles.TestSupport;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Helpers;
@@ -9,6 +11,16 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     protected override string MigrationTarget =>
         "20260913025100_PreserveHoldingObservationIdentity";
     protected override bool IncludeLegacyMappings => true;
+    protected override IModuleConfiguration HistoricalMappings => new FactSourceMappings();
+
+    // Consolidated reads filter on Source. Only this fixture adds it to the historical
+    // schema, so its cached model must be distinct from the shared historical model.
+    private sealed class FactSourceMappings : HistoricalSchemaTestMappings
+    {
+        internal FactSourceMappings() { }
+
+        protected override bool HasFinancialFactSource => true;
+    }
 
     // Added by 20261029100726_AddCashDividendPriceAdjustmentUnservedTime (the reconcile selection
     // filters on it), by RecordSupersededDividendExDate, AddCashDividendKinds, AddCashDividendInKind, AddCashDividendConversion
@@ -54,6 +66,7 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansVersion\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"XbrlFactsAttemptVersion\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"FinancialFact\" ADD COLUMN \"Decimals\" integer NULL;"
+        + "ALTER TABLE \"FinancialFact\" ADD COLUMN \"Source\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"ReportedFinancialStatement\" ADD COLUMN \"KindVersion\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"ReportedFinancialStatement\" ADD COLUMN \"IsLimitedScope\" boolean NOT NULL DEFAULT false;"
         + "ALTER TABLE \"ReportedFinancialStatement\" ADD COLUMN \"TitleKind\" integer NULL;"

@@ -153,6 +153,64 @@ public class InstitutionalHoldingsToolsGetMarketWide13FActivityTests : ParadeDbM
         output.Should().Contain("a first-time filer's book");
     }
 
+    [Theory]
+    [InlineData("new-positions")]
+    [InlineData("sold-out-positions")]
+    public async Task GetMarketWide13FActivity_MixedPositions_ExplainsIssuerFilerCount(
+        string bucket
+    )
+    {
+        var prior = new DateOnly(2026, 6, 30);
+        var current = new DateOnly(2026, 9, 30);
+        var held = bucket == "new-positions" ? current : prior;
+        var other = held == current ? prior : current;
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "SKHY",
+            Name: "Example Issuer",
+            Cik: "C1",
+            SecondaryTickers: ["SKHY.B"]
+        );
+        var anchor = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "KO",
+            Name: "Coca-Cola Co.",
+            Cik: "C2"
+        );
+        DbContext.AddRange(issuer, anchor);
+        var shares = new InstitutionalHolder { Cik = "1", Name = "Shares" };
+        var options = new InstitutionalHolder { Cik = "2", Name = "Options" };
+        var principal = new InstitutionalHolder { Cik = "3", Name = "Principal" };
+        var zero = new InstitutionalHolder { Cik = "4", Name = "Zero" };
+        foreach (var filer in new[] { shares, options, principal, zero })
+        {
+            DbContext.Add(filer);
+            DbContext.Add(MakeHolding(anchor, filer, other, shares: 1, value: 100));
+        }
+
+        var call = MakeHolding(issuer, options, held, shares: 100, value: 10_000);
+        call.OptionType = OptionType.Call;
+        call.ListedTicker = "SKHY.B";
+        var debt = MakeHolding(issuer, principal, held, shares: 1_000, value: 1_000);
+        debt.ShareType = ShareType.Principal;
+        DbContext.AddRange(
+            MakeHolding(issuer, shares, held, shares: 100, value: 10_000),
+            call,
+            debt,
+            MakeHolding(issuer, zero, held, shares: 0, value: 0)
+        );
+        await DbContext.SaveChangesAsync();
+
+        await using var verify = Fixture.CreateDbContext();
+        var output = await NewSut(verify)
+            .GetMarketWide13FActivity(bucket, reportDate: "2026-09-30", maxResults: 25);
+
+        output.Should().Contain("| SKHY | Example Issuer | 4 |");
+        output.Should().Contain("across all listings of the issuer");
+        output.Should().Contain("options, principal amounts and zero-quantity rows");
+        output
+            .Should()
+            .Contain("can exceed the number of filers holding at least one common share");
+    }
+
     [Fact]
     public async Task GetMarketWide13FActivity_OpenWindow_ExplainsPriorQuarterCarryForward()
     {

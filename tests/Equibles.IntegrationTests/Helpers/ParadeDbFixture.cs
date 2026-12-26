@@ -57,6 +57,8 @@ public class ParadeDbFixture : IAsyncLifetime
 
     protected virtual string MigrationTarget => null;
     protected virtual bool IncludeLegacyMappings => false;
+    protected virtual IModuleConfiguration HistoricalMappings =>
+        new Equibles.TestSupport.HistoricalSchemaTestMappings();
 
     // Columns a pinned schema predates but the current code filters on in SQL, which an ignored
     // mapping cannot serve.
@@ -205,7 +207,7 @@ public class ParadeDbFixture : IAsyncLifetime
         if (pinned)
             configured = configured.Append(
                 pinnedSchema == null
-                    ? new Equibles.TestSupport.HistoricalSchemaTestMappings()
+                    ? HistoricalMappings
                     : new Equibles.TestSupport.PinnedSchemaTestMappings()
             );
         return new EquiblesFinancialDbContext(

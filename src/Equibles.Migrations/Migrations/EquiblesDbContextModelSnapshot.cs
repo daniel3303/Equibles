@@ -7780,6 +7780,74 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("Document");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.Data.Models.DocumentFundSection", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("EndPosition")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SeriesId")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<int>("StartPosition")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DocumentId", "StartPosition")
+                        .IsUnique();
+
+                    b.HasIndex("SeriesId", "DocumentId");
+
+                    b.ToTable("DocumentFundSection");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.Data.Models.DocumentFundSeries", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.PrimitiveCollection<List<string>>("ClassIds")
+                        .HasColumnType("text[]");
+
+                    b.PrimitiveCollection<List<string>>("ClassNames")
+                        .HasColumnType("text[]");
+
+                    b.PrimitiveCollection<List<string>>("ClassTickers")
+                        .HasColumnType("text[]");
+
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("SeriesId")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SeriesId");
+
+                    b.HasIndex("DocumentId", "SeriesId")
+                        .IsUnique();
+
+                    b.ToTable("DocumentFundSeries");
+                });
+
             modelBuilder.Entity("Equibles.Sec.Data.Models.DocumentImage", b =>
                 {
                     b.Property<Guid>("Id")
@@ -11756,6 +11824,28 @@ namespace Equibles.Migrations.Migrations
                     b.Navigation("XbrlContent");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.Data.Models.DocumentFundSection", b =>
+                {
+                    b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
+                        .WithMany("FundSections")
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Document");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.Data.Models.DocumentFundSeries", b =>
+                {
+                    b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
+                        .WithMany("FundSeries")
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Document");
+                });
+
             modelBuilder.Entity("Equibles.Sec.Data.Models.DocumentImage", b =>
                 {
                     b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
@@ -12361,6 +12451,10 @@ namespace Equibles.Migrations.Migrations
                     b.Navigation("Artifacts");
 
                     b.Navigation("Chunks");
+
+                    b.Navigation("FundSections");
+
+                    b.Navigation("FundSeries");
 
                     b.Navigation("Images");
                 });
