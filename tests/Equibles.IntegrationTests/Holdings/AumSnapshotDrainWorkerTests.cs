@@ -304,24 +304,22 @@ public class AumSnapshotDrainWorkerTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task DrainOnce_MissingListingGenerationRunsBeforeMaterializedQuarter()
+    public async Task DrainOnce_MissingRankingGenerationRunsBeforeMaterializedQuarter()
     {
         await SeedHoldings();
         var missingDate = new DateOnly(2025, 3, 31);
         var dirtyAt = DateTime.UtcNow.AddHours(-2);
         await using (var seed = FreshContext())
         {
-            var stockId = await seed.Set<EquityIssuer>().Select(s => s.Id).FirstAsync();
+            // Ranked, whatever it ranks: a quarter without a ranking row is not one still to do.
             seed.AddRange(
-                new AumQuarterlySnapshot { ReportDate = Q4, DirtyAt = dirtyAt },
-                new AumQuarterlySnapshot { ReportDate = missingDate, DirtyAt = dirtyAt },
-                new StockQuarterlyListingActivity
+                new AumQuarterlySnapshot
                 {
-                    EquityIssuerId = stockId,
                     ReportDate = Q4,
-                    PriceSeriesTicker = "AAPL",
-                    CurrentShares = 1,
-                }
+                    DirtyAt = dirtyAt,
+                    RankedAt = dirtyAt,
+                },
+                new AumQuarterlySnapshot { ReportDate = missingDate, DirtyAt = dirtyAt }
             );
             await seed.SaveChangesAsync();
         }

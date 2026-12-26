@@ -298,6 +298,16 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasFilter("\"AssetCategory\" = 'EC' AND \"Isin\" IS NOT NULL")
                 .IsCreatedConcurrently();
         });
+        builder.Entity<NportDerivative>(b =>
+        {
+            b.Property(row => row.Part).HasConversion<string>().HasMaxLength(16);
+            // A schedule is replaced with a set-based delete of its holdings, which only a
+            // database cascade follows.
+            b.HasOne(row => row.NportHolding)
+                .WithMany(holding => holding.Derivatives)
+                .HasForeignKey(row => row.NportHoldingId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
         builder.Entity<ProcessedNportFiling>();
         builder
             .Entity<TranscriptCheckStatus>()

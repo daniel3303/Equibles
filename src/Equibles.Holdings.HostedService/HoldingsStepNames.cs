@@ -19,6 +19,7 @@ internal static class HoldingsStepNames
     public const string HolderFilerProfiles = "holder-filer-profiles";
     public const string HolderProfiles = "holder-profiles";
     public const string Form13FNotices = "form-13f-notices";
+    public const string Form13FSubmissions = "form-13f-submissions";
     public const string ConfidentialGap = "confidential-gap";
     public const string HolderSuccessions = "holder-successions";
     public const string HolderLinks = "holder-links";

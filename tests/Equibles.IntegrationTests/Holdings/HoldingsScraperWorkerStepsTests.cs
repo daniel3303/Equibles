@@ -121,7 +121,7 @@ public class HoldingsScraperWorkerStepsTests : IAsyncLifetime
     public async Task Round_StoppedInEachStepInTurn_RunsEveryStepOnceInTheDeclaredOrder()
     {
         var names = DeclaredSteps((_, _) => Task.CompletedTask).Select(step => step.Name).ToList();
-        names.Should().HaveCount(22);
+        names.Should().HaveCount(23);
         foreach (var stoppedIn in names)
         {
             _log.Clear();

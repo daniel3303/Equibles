@@ -108,6 +108,7 @@
 - Backfill a split only when its exact recorded U.S. symbol or alias identifies one listing and no second retained event claims that listing/date.
 - Historical dividends have no recorded listing or currency; leave both absent until source-backed capture supplies a separate attributed observation.
 - Exact native actions are unique per listing/date; unattributed source rows retain their original uniqueness without blocking another venue.
+- A payment the listing's traded closes contradict is kept in `CashDividendRefusal`, never in `CashDividend`; `CashDividendPriceReview` judges both again as prices and splits change.
 - Recorded listing attribution is immutable, and reverse directory changes cannot invalidate an action's ownership or dividend denomination.
 - Action validation locks its listing/security while checking ownership; native reads select an exact listing and never include sibling or unattributed events.
 - Capture and reconciliation consumers must complete their native transition before foreign price writes are enabled.

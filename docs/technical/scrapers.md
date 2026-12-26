@@ -10,7 +10,7 @@
 - Capture at most one missing period per issuer per cycle; issuers missing their latest report take priority over historical backfill.
 - Stored reports and terminal size refusals do not block earlier periods or consume download budget.
 - An HTML size refusal makes the index's exact `json_url` eligible on the next cycle; the refused HTML is not downloaded again.
-- Both representations retain the 50 MiB ceiling and shared host pacing; a JSON size refusal closes that filing until its representation or ceiling changes.
+- An inline report is read up to the client's 160 MB ceiling, JSON up to the 50 MiB envelope limit, both under the shared host pacing. An inline report past 50 MiB is stored only when it proves an annual report whose figures fit the envelope, with the original beside it; any other is recorded as refused at the 160 MB ceiling. A JSON size refusal closes that filing until its representation or ceiling changes.
 - Preserve the HTML URL and ceiling independently when recording a JSON refusal; a changed JSON URL must not redownload unchanged oversized HTML.
 - Require conflict-free facts at the indexed period and reject later supported issuer periods; a comparative alone cannot validate a misaddressed report.
 - JSON capture retains the original bytes and source URL, with no invented retrieval text; unsupported or mismatched issuer/period evidence stays retryable.
@@ -143,7 +143,11 @@ Workers that fetch from a paginated / batched feed maintain a dedup ledger so re
 
 ### SEC — `Document` rows act as the ledger
 
-Per-document `Equibles.Sec.Data.Models.Document` rows carry the accession + the processing status. `DocumentScraper` writes the row on first sight; `DocumentProcessorWorker` flips it to processed after the per-document-type processor (`InsiderTradingFilingProcessor`, etc.) returns successfully. A failure leaves the row in its current state so the next cycle retries.
+`DocumentChunkWorker` polls for pending live documents every 15 seconds and drains the queue without taking a cycle permit. Each transaction claims a document with `FOR UPDATE SKIP LOCKED` and commits its searchable passages and `ChunkedAt` together.
+
+`DocumentProcessorWorker` takes a permit for each batch. It checks new passages first, then looks back hourly for late commits. Once a day it also checks older passages for missing embeddings in ranges of 200,000 IDs, loading at most 1,024 candidates per step. Between steps it checks new passages again. The archive gets a turn when live embedding work drains.
+
+Each queue keeps its own creation-time floor and last completed walk in `BackfillState`. The first walk initializes a missing floor one hour behind its start. Older finds leave that floor alone. An interrupted walk restarts from the beginning. A failed step waits 30 minutes and a second failure at the same position defers that batch to the next walk.
 
 ### SEC Financial Facts — per-stock filing watermark + per-document version stamp
 

@@ -16,21 +16,12 @@ public static class EsefAnnualPeriod
         DateOnly periodEnd
     )
     {
-        if (string.IsNullOrEmpty(issuerLei))
-            return false;
-
-        var matching = facts
-            .Where(fact =>
-                string.Equals(fact.ConsolidatedLei, issuerLei, StringComparison.OrdinalIgnoreCase)
-                && fact.Dimensions.Count == 0
-                && !string.IsNullOrEmpty(fact.Unit)
-                && Uri.TryCreate(fact.Namespace, UriKind.Absolute, out var address)
-                && address.Scheme is "http" or "https"
-                && address.Host == "xbrl.ifrs.org"
-                && address.AbsolutePath.EndsWith("/ifrs-full", StringComparison.Ordinal)
-            )
-            .ToList();
-        if (matching.Any(fact => fact.PeriodEnd > periodEnd))
+        var matching = EsefReportYear.OfIssuer(facts, issuerLei);
+        // A year followed by later figures needs the whole statement; without any, one flow and one balance do.
+        if (
+            matching.Any(fact => fact.PeriodEnd > periodEnd)
+            && EsefReportYear.Find(matching, issuerLei, periodEnd)?.End != periodEnd
+        )
             return false;
 
         var current = matching
@@ -41,8 +32,48 @@ public static class EsefAnnualPeriod
             .ToList();
         return current.Any(fact => fact.IsInstant)
             && current.Any(fact =>
-                !fact.IsInstant
-                && fact.PeriodEnd.DayNumber - fact.PeriodStart.DayNumber is >= 350 and <= 380
+                !fact.IsInstant && EsefReportYear.IsFullYear(fact.PeriodStart, fact.PeriodEnd)
             );
+    }
+
+    /// <summary>
+    /// The last day of the year an inline report proves: the day it is catalogued under, or else the year it states
+    /// itself, because a catalogue can take the date of one later figure. Null when it proves none.
+    /// </summary>
+    public static DateOnly? ProveInline(
+        string html,
+        string issuerLei,
+        DateOnly cataloguedEnd,
+        DateOnly filingDay
+    ) =>
+        EsefInlineXbrlParser.TryParse(html, out var facts)
+        && Prove(facts, issuerLei, cataloguedEnd, filingDay) is { } end
+        && EsefDeclaredReportingPeriod.AllowsAnnual(html, issuerLei, end)
+            ? end
+            : null;
+
+    /// <inheritdoc cref="ProveInline" />
+    public static DateOnly? Prove(
+        IReadOnlyCollection<ParsedXbrlFact> facts,
+        string issuerLei,
+        DateOnly cataloguedEnd,
+        DateOnly filingDay
+    )
+    {
+        // The catalogue can repeat a mistyped future date. Clamping it to filing day would
+        // let the weaker catalogue test invent a period on that day.
+        var filed = EsefReportYear.Usable(filingDay);
+        if (
+            EsefReportYear.Usable(cataloguedEnd)
+            && (!filed || cataloguedEnd <= filingDay)
+            && IsProven(facts, issuerLei, cataloguedEnd)
+        )
+            return cataloguedEnd;
+        return
+            filed
+            && EsefReportYear.Find(facts, issuerLei, filingDay) is { } year
+            && IsProven(facts, issuerLei, year.End)
+            ? year.End
+            : null;
     }
 }
