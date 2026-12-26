@@ -619,7 +619,13 @@ public static class EquityMarketCatalog
             ".VI",
             "Europe/Vienna",
             "XWBO"
-        ),
+        ) with
+        {
+            AwaitsPrices = false,
+            SessionOpen = new(9, 0),
+            SessionClose = new(17, 30),
+            ClosingAuctionEnd = new(17, 35),
+        },
         RegisterMarket(
             "athens",
             "Athens Exchange",
