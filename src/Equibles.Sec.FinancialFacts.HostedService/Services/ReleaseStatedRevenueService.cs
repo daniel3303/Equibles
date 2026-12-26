@@ -230,6 +230,7 @@ public class ReleaseStatedRevenueService
             EquityIssuerId = issuerId,
             PeriodEnd = end,
             Version = ReleaseStatedRevenue.CurrentVersion,
+            Unit = currency,
         };
         // The one still without its text may state another figure, so the year stays unchecked until it is read.
         if (releases.Exists(release => release.LineCount == 0))

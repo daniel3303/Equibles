@@ -18,7 +18,6 @@ using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.TestSupport;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Equibles.UnitTests.Sec;
@@ -101,25 +100,59 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
         result.Should().Contain("may not add up to it");
     }
 
-    // The same quarter under the opt-in: 120M is the 2023 report's own figure, so it is one first filed.
-    [Fact]
-    public async Task Series_AReplacedYearsDerivedQuarterReadAsFirstFiled_IsMarked()
+    // The same quarter under the opt-in: 120M is the 2023 report's own figure, so it is one first filed. It is
+    // marked where the release agrees, or states nothing and the host shows unchecked quarters; the figure stays
+    // either way.
+    [Theory]
+    [InlineData(true, 30, false, true)]
+    [InlineData(true, 34, false, false)]
+    [InlineData(true, 34, true, false)]
+    [InlineData(true, null, false, false)]
+    [InlineData(true, null, true, true)]
+    [InlineData(false, null, true, false)]
+    public async Task Series_AReplacedYearsDerivedQuarter_IsMarkedAsFirstFiledOnlyWhereTheReleasePassesIt(
+        bool lookedUp,
+        int? stated,
+        bool showsUnchecked,
+        bool marked
+    )
     {
         await SeedRestatedYear(withFourthQuarter: false);
+        // Figures as round as the seed's allow for too much to be checked, so these show thousands.
+        foreach (var fact in await _db.Set<FinancialFact>().ToListAsync())
+            if (fact.AccessionNumber == OwnReport)
+                fact.Value += 3_000m;
+            else if (fact.FiscalPeriod != SecFiscalPeriod.FullYear)
+                fact.Value += 1_000m;
+        if (lookedUp)
+            _db.Add(
+                new ReleaseStatedRevenue
+                {
+                    EquityIssuerId = (await _db.Set<EquityIssuer>().SingleAsync()).Id,
+                    PeriodEnd = new(2023, 12, 31),
+                    Version = ReleaseStatedRevenue.CurrentVersion,
+                    TextsFingerprint = "one",
+                    Unit = "USD",
+                    Quarter = stated,
+                    Year = stated == null ? null : 120.003m,
+                }
+            );
+        await _db.SaveChangesAsync();
 
         using var captured = McpResultCapture.Begin();
-        var result = await Sut(asFirstFiled: new AsFirstFiledRevenueQuarterOptIn())
+        await Sut(asFirstFiled: new AsFirstFiledRevenueQuarterOptIn(showsUnchecked))
             .GetFinancialFact("SOLD", "revenue");
 
-        result.Should().Contain("$30,000,000 (derived, as first filed)");
         captured
             .Get<FinancialFactHistoryCapture>()
-            .Rows.Where(row => row.AsFirstFiled)
-            .Should()
-            .ContainSingle()
+            .Rows.Should()
+            .ContainSingle(row => row.Period == SecFiscalPeriod.Q4)
             .Which.Should()
             .Match<FinancialFactCaptureRow>(row =>
-                row.Period == SecFiscalPeriod.Q4 && row.FiscalYear == 2023 && row.Derived
+                row.FiscalYear == 2023
+                && row.Value == 30_000_000m
+                && row.Derived
+                && row.AsFirstFiled == marked
             );
     }
 
@@ -306,7 +339,8 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
             NullLogger<FinancialFactsTools>.Instance,
             reportedStatementRepository: new ReportedFinancialStatementRepository(_db),
             annualFactsReader: host,
-            asFirstFiledRevenueOptIn: asFirstFiled
+            asFirstFiledRevenueOptIn: asFirstFiled,
+            statedRevenueRepository: new ReleaseStatedRevenueRepository(_db)
         );
 
     private sealed class HostReader(bool readsLaterReports, AnnualFactsReading reading = null)
@@ -371,6 +405,7 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
                 PeriodStart = DateOnly.Parse(start),
                 PeriodEnd = DateOnly.Parse(end),
                 Value = millions * 1_000_000m,
+                Decimals = -3,
                 FiscalYear = stamp,
                 FiscalPeriod = period,
                 Form = accession == null ? DocumentType.TenQ : DocumentType.TenK,
@@ -448,24 +483,10 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
                 new CommonStocksModuleConfiguration(),
                 new CorporateActionsModuleConfiguration(),
                 new FinancialFactsTestModuleConfiguration(),
-                new ReportedStatementsModule(),
+                new ReportedStatementsTestModuleConfiguration(),
             }
         );
         db.Database.EnsureCreated();
         return db;
-    }
-
-    private sealed class ReportedStatementsModule : IModuleConfiguration
-    {
-        public void ConfigureEntities(ModelBuilder builder) =>
-            builder
-                .Entity<ReportedFinancialStatement>()
-                .Property(e => e.Form)
-                .HasConversion(
-                    new ValueConverter<DocumentType, string>(
-                        v => v.Value,
-                        v => DocumentType.FromValue(v) ?? new DocumentType(v)
-                    )
-                );
     }
 }

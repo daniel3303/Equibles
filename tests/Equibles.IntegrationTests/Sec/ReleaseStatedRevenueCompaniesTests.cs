@@ -9,7 +9,7 @@ namespace Equibles.IntegrationTests.Sec;
 
 /// <summary>
 /// Two companies' own filed figures and year-end releases through both tools. Each restated the year since, and
-/// each has a quarter some route would show that its release states at another figure.
+/// each has a quarter some route reads as first filed that its release states at another figure.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class ReleaseStatedRevenueCompaniesTests : ReleaseStatedRevenueTestBase
@@ -24,11 +24,12 @@ public class ReleaseStatedRevenueCompaniesTests : ReleaseStatedRevenueTestBase
         : base(fixture) { }
 
     /// <summary>
-    /// Peoples Bancorp's 2020: noninterest income was first tagged on a part of it, which makes the quarter
-    /// 35.660M, and a tag of 128 thousand is left where the sum is withheld. The release states 50.809M.
+    /// Peoples Bancorp's release states $50.809M for Q4 2020, contradicting the $35.660M sum
+    /// as first filed. The $128,000 quarter covers only part of revenue, so neither reading
+    /// shows a revenue line. Net interest income keeps its own derived quarter.
     /// </summary>
     [Fact]
-    public async Task Peoples2020_EveryRouteIsContradicted_IsBlankInBothTools()
+    public async Task Peoples2020_TheReleaseContradictsTheQuarterFirstFiled_AnswersAsWithoutTheOption()
     {
         var stock = AddCompany("PEBO", "Peoples Bancorp Inc.", "0000318300");
         AddYear(stock, 2020, _interest, [34_636, 34_860, 35_119, 138_923], new(2021, 3, 1));
@@ -37,20 +38,23 @@ public class ReleaseStatedRevenueCompaniesTests : ReleaseStatedRevenueTestBase
         Restate(stock, 2020, _interest, 138_923, new(2023, 2, 27));
         Restate(stock, 2020, _noninterest, 63_672, new(2023, 2, 27));
         await SeedRelease(stock, YearEndReleases.PeoplesRevenue, new(2021, 1, 26));
-        (await Statement("PEBO", 2020, optedIn: false)).Should().Contain("$128,000");
+        var statement = await Statement("PEBO", 2020, optedIn: false);
+        var facts = await Facts(false).GetFinancialFact("PEBO", "revenue");
+        statement
+            .Should()
+            .NotContain("| Revenue |")
+            .And.Contain("| Net Interest Income | $34,308,000 | USD | Derived quarter |");
+        facts.Should().Contain("| 2020 | Q3 |").And.NotContain("| 2020 | Q4 |");
 
         (await LookUp(stock)).Should().Be(1);
 
         foreach (var showsUnchecked in new[] { false, true })
         {
-            (await Statement("PEBO", 2020, optedIn: true, showsUnchecked))
-                .Should()
-                .NotContain("| Revenue |");
+            (await Statement("PEBO", 2020, optedIn: true, showsUnchecked)).Should().Be(statement);
             (await Facts(true, showsUnchecked).GetFinancialFact("PEBO", "revenue"))
                 .Should()
-                .NotContain("| 2020 | Q4 |");
+                .Be(facts);
         }
-        (await Facts(true).GetFinancialFact("PEBO", "revenue")).Should().Contain("| 2020 | Q3 |");
     }
 
     /// <summary>
@@ -60,7 +64,7 @@ public class ReleaseStatedRevenueCompaniesTests : ReleaseStatedRevenueTestBase
     [Theory]
     [InlineData(2022, "$3,763,000", "$71,269,000")]
     [InlineData(2023, "$3,060,000", "$90,195,000")]
-    public async Task Xponential_TheTagCoversAPart_IsBlankInBothTools(
+    public async Task Xponential_TheTagCoversAPart_IsNotAddedInEitherTool(
         int year,
         string part,
         string total

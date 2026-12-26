@@ -1,3 +1,4 @@
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 
@@ -25,10 +26,20 @@ public static class StatementFourthQuarter
     /// <param name="rejectNegativeConceptIds">Concepts whose worked-out quarter is dropped below zero.</param>
     /// <param name="fiscalYear">The fiscal stamp of the requested year.</param>
     /// <param name="asFirstFiledConceptIds">Concepts whose quarter is read as first filed where a later annual report restates the year without its quarters (<see cref="FirstFiledFourthQuarter"/>); null or empty keeps it withheld.</param>
-    /// <param name="firstFiled">What the company's releases say of those quarters; without it only a quarter the line shows at the same figure anyway is.</param>
+    /// <param name="firstFiled">What the company's releases say of those quarters; without it none is read as first filed. A quarter of the concept that does not need it stays (<see cref="DerivedFourthQuarter.Append"/>).</param>
     /// <param name="laterReports">Those concepts' figures under the next fiscal stamp, which show a report to be a later year's.</param>
-    /// <param name="refusedStandIns">Filled with the concepts that may not stand in for the line whose preferred one the first-filed reading withholds: they state its year at another figure, so they measure a part of it, or state it only since it was restated and nothing since then states their quarters. Withheld is a year that changed basis with nothing to prove its quarters on it, asked for as first filed or not. A line that names such a concept as its own keeps it.</param>
+    /// <param name="refusedStandIns">
+    /// Filled with the concepts that may not stand in, as first filed, for the line's preferred one where that one is
+    /// withheld: its year changed basis with nothing to prove its quarters on it.
+    /// <para>
+    /// Refused is a concept that states another figure for the year, so it measures a part of it, or that states the
+    /// year only since it was restated, with nothing since then to state its quarters.
+    /// </para>
+    /// <para>A quarter the line shows without that reading stays, and so does a line that names the concept as its own.</para>
+    /// </param>
     /// <param name="removed">As <see cref="FourthQuarterProof.Read"/> takes it, for the year and the one before.</param>
+    /// <param name="withheldBankYears">The filed versions of the year as a bank's sum, where the series shows that sum for the year and no fourth quarter of it; the revenue line prefers it to every tag.</param>
+    /// <param name="partialRevenue">Tags whose derived quarter the revenue line alone must skip. A filing states the year used beside a higher, withheld measure, and no comparable version agrees with it. The optional pair names the original reports whose two remainders match.</param>
     public static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlyCollection<FinancialFact> annualEvidence,
@@ -41,7 +52,9 @@ public static class StatementFourthQuarter
         FirstFiledReleaseChecks firstFiled = null,
         IReadOnlyCollection<FinancialFact> laterReports = null,
         ISet<Guid> refusedStandIns = null,
-        IReadOnlyCollection<FinancialFact> removed = null
+        IReadOnlyCollection<FinancialFact> removed = null,
+        IReadOnlyCollection<FinancialFact> withheldBankYears = null,
+        IDictionary<Guid, (string Annual, string Interim)?> partialRevenue = null
     )
     {
         removed ??= [];
@@ -76,13 +89,14 @@ public static class StatementFourthQuarter
             )
             .ToLookup(f => f.FinancialConceptId);
 
+        List<Guid> IdsOf(StatementLine line) =>
+            line
+                .Concepts.Select(c => conceptIdByKey.GetValueOrDefault((c.Taxonomy, c.Tag)))
+                .Where(id => id != Guid.Empty)
+                .ToList();
         var lineConcepts = lines
             .Where(line => FinancialConceptAliases.IsAdditiveFlow(line.Alias))
-            .Select(line =>
-                line.Concepts.Select(c => conceptIdByKey.GetValueOrDefault((c.Taxonomy, c.Tag)))
-                    .Where(id => id != Guid.Empty)
-                    .ToList()
-            )
+            .Select(IdsOf)
             // A reported fourth quarter of a line wins over a worked-out one, whatever the
             // priority of the tags.
             .Where(concepts => !concepts.Any(reportedFourth.Contains))
@@ -109,29 +123,22 @@ public static class StatementFourthQuarter
                 removed
             );
         bool IsAsked(Guid conceptId) => asFirstFiledConceptIds?.Contains(conceptId) == true;
-        // The line shows its first tag with a worked-out quarter, whichever tag is then read as first filed.
-        FirstFiledReleaseChecks ChecksOf(List<Guid> concepts) =>
-            concepts.Exists(IsAsked)
-                ? (firstFiled ?? FirstFiledReleaseChecks.NoStore).Beside(
-                    concepts
-                        .Select(conceptId => Work(conceptId, null))
-                        .Where(fact => fact != null)
-                        .Take(1)
-                )
-                : null;
         var derived = lineConcepts
-            .SelectMany(concepts =>
-            {
-                var checks = ChecksOf(concepts);
-                return concepts.Select(conceptId =>
-                    (Id: conceptId, Checks: IsAsked(conceptId) ? checks : null)
-                );
-            })
-            .DistinctBy(concept => concept.Id)
-            .Select(concept => Work(concept.Id, concept.Checks))
+            .SelectMany(concepts => concepts)
+            .Distinct()
+            .Select(conceptId => Work(conceptId, IsAsked(conceptId) ? firstFiled : null))
             .Where(fact => fact != null)
             .ToList();
         result.AddRange(derived);
+        if (
+            partialRevenue != null
+            && lines.FirstOrDefault(line => BankTopLine.IsRevenue(line.Concepts)) is { } revenue
+        )
+        {
+            var concepts = IdsOf(revenue);
+            if (!concepts.Any(reportedFourth.Contains))
+                FindPartialRevenue(concepts, withheldBankYears ?? []);
+        }
         if (refusedStandIns == null)
             return result;
 
@@ -140,9 +147,7 @@ public static class StatementFourthQuarter
         {
             var withheld = concepts
                 .TakeWhile(conceptId => !workedOut.Contains(conceptId))
-                .FirstOrDefault(conceptId =>
-                    Work(conceptId, null) != null || ChangedBasis(conceptId)
-                );
+                .FirstOrDefault(ChangedBasis);
             if (withheld != Guid.Empty)
                 refusedStandIns.UnionWith(
                     concepts.Where(conceptId =>
@@ -151,6 +156,98 @@ public static class StatementFourthQuarter
                 );
         }
         return result;
+
+        // A smaller or agreeing measure does not clear a different, higher total. Compare
+        // each fallback with every withheld measure ahead of it, including a bank's sum.
+        void FindPartialRevenue(List<Guid> concepts, IReadOnlyCollection<FinancialFact> bankYears)
+        {
+            var withheld = new List<IReadOnlyCollection<FinancialFact>>();
+            if (bankYears.Count > 0)
+                withheld.Add(bankYears);
+            foreach (var id in concepts)
+            {
+                var quarter =
+                    IsAsked(id) && firstFiled != null
+                        ? Work(id, null)
+                        : derived.Find(f => f.FinancialConceptId == id);
+                if (quarter == null)
+                {
+                    if (FiledUnder(id) is { } preferred)
+                        withheld.Add(
+                            preferred
+                                .Versions.Where(v => FilingVintage.SamePeriod(v, preferred.Year))
+                                .Select(v => v.Fact)
+                                .ToList()
+                        );
+                    continue;
+                }
+
+                // Every matching pair must use the fallback's own two original filings.
+                // One unmatched total rules out this exception for the whole line.
+                var pairs = withheld
+                    .Where(m => SmallerThan(quarter.WorkedOutFrom[0], m))
+                    .Select(m =>
+                        OriginalRemainders(quarter, m.First().FinancialConceptId, own, years)
+                    );
+                foreach (var pair in pairs)
+                {
+                    partialRevenue[id] = pair;
+                    if (pair == null)
+                        break;
+                }
+            }
+        }
+
+        // A later restatement can disagree with a valid quarter. Only a filing stating both
+        // amounts can show the fallback to be smaller, and any agreeing version clears it.
+        bool SmallerThan(FinancialFact year, IReadOnlyCollection<FinancialFact> measure)
+        {
+            var smaller = false;
+            foreach (var version in measure.Where(v => Comparable(v, year)))
+            {
+                if (FilingVintage.Agree(version.Value, year.Value))
+                    return false;
+                if (
+                    version.Value > year.Value
+                    && RevenueFiling.TryOf(version, out var filing)
+                    && !string.IsNullOrWhiteSpace(filing.AccessionNumber)
+                    && (
+                        version.FinancialConceptId == BankTopLine.ConceptId
+                            ? LargerBankPart(version, year, filing)
+                            : years[version.FinancialConceptId].Contains(version)
+                    )
+                    && years[year.FinancialConceptId]
+                        .Any(f =>
+                            f.Value == year.Value
+                            && Comparable(f, year)
+                            && f.AccessionNumber == filing.AccessionNumber
+                        )
+                )
+                    smaller = true;
+            }
+            return smaller;
+        }
+
+        bool Comparable(FinancialFact fact, FinancialFact year) =>
+            fact.FiscalYear == fiscalYear
+            && fact.FiscalPeriod == SecFiscalPeriod.FullYear
+            && fact.EquityIssuerId == year.EquityIssuerId
+            && fact.Unit == year.Unit
+            && fact.DimensionsKey == year.DimensionsKey
+            && fact.PeriodStart == year.PeriodStart
+            && fact.PeriodEnd == year.PeriodEnd
+            && StatementQuarterDerivation.OneBasis(fact, year)
+            && !StatementQuarterDerivation.IsDerived(fact);
+
+        // A sum can exceed another measure of the whole bank. A larger filed component
+        // is stronger evidence, but only when it belongs to this very sum.
+        bool LargerBankPart(FinancialFact sum, FinancialFact year, RevenueFiling filing) =>
+            sum.BankParts is { } parts
+            && Comparable(parts.Interest, year)
+            && Comparable(parts.Other, year)
+            && parts.Interest.AccessionNumber == filing.AccessionNumber
+            && parts.Other.AccessionNumber == filing.AccessionNumber
+            && Math.Max(parts.Interest.Value, parts.Other.Value) > Math.Max(0m, year.Value);
 
         bool ChangedBasis(Guid conceptId) =>
             FiledUnder(conceptId) is { } figures
@@ -206,6 +303,88 @@ public static class StatementFourthQuarter
                 ]
             );
         }
+    }
+
+    // The first annual and interim reports must each state both measures. A later comparative
+    // can revise just one of the nine-month figures and manufacture a matching remainder.
+    private static (string Annual, string Interim)? OriginalRemainders(
+        FinancialFact quarter,
+        Guid preferredId,
+        IReadOnlyCollection<FinancialFact> own,
+        ILookup<Guid, FinancialFact> years
+    )
+    {
+        if (preferredId == BankTopLine.ConceptId)
+            return null;
+
+        var year = quarter.WorkedOutFrom[0];
+        var nineEnd = quarter.PeriodStart.AddDays(-1);
+        var fallback = Original(quarter.FinancialConceptId);
+        var preferred = Original(preferredId);
+        if (
+            fallback is not { } tag
+            || preferred is not { } total
+            || tag.Year.Value != year.Value
+            || total.Year.Value <= tag.Year.Value
+            || !Together(tag.Year, total.Year)
+            || !Together(tag.Nine, total.Nine)
+            || tag.Year.AccessionNumber == tag.Nine.AccessionNumber
+            || tag.Nine.FiledDate >= tag.Year.FiledDate
+        )
+            return null;
+        return (tag.Year.AccessionNumber, tag.Nine.AccessionNumber);
+
+        (FinancialFact Year, FinancialFact Nine)? Original(Guid id)
+        {
+            var annual = First(
+                years[id]
+                    .Where(f =>
+                        f.PeriodEnd == year.PeriodEnd
+                        && FinancialFactSourcePriority.IsOriginalAnnualReport(f.Form)
+                    )
+            );
+            var nine = First(
+                own.Where(f =>
+                    f.FinancialConceptId == id
+                    && f.FiscalPeriod == SecFiscalPeriod.Q3
+                    && f.PeriodEnd == nineEnd
+                    && f.Form == DocumentType.TenQ
+                )
+            );
+            if (
+                annual == null
+                || nine == null
+                || annual.FiledDate < annual.PeriodEnd
+                || nine.FiledDate < nine.PeriodEnd
+                || annual.Value - nine.Value != quarter.Value
+            )
+                return null;
+            return (annual, nine);
+        }
+
+        FinancialFact First(IEnumerable<FinancialFact> rows)
+        {
+            var originals = rows.Where(f =>
+                    f.PeriodType == FactPeriodType.Duration
+                    && f.PeriodStart == year.PeriodStart
+                    && f.DimensionsKey == ""
+                    && f.Unit == year.Unit
+                    && StatementQuarterDerivation.OneBasis(f, year)
+                )
+                .OrderBy(f => f.FiledDate)
+                .Take(2)
+                .ToList();
+            return
+                originals.Count == 0
+                || originals.Count == 2 && originals[0].FiledDate == originals[1].FiledDate
+                ? null
+                : originals[0];
+        }
+
+        static bool Together(FinancialFact left, FinancialFact right) =>
+            !string.IsNullOrWhiteSpace(left.AccessionNumber)
+            && left.AccessionNumber == right.AccessionNumber
+            && left.FiledDate == right.FiledDate;
     }
 
     private static FinancialFact Derive(

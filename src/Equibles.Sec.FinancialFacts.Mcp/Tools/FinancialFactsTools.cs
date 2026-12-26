@@ -483,7 +483,8 @@ public class FinancialFactsTools
                     picked = LaterReportRevenue.MarkFirstFiledQuarters(
                         picked,
                         restatedYears.Keys,
-                        facts
+                        facts,
+                        firstFiled
                     );
                     derived.UnionWith(picked.Where(f => f.AsFirstFiled));
                 }

@@ -147,6 +147,10 @@ public class FinancialFact
     [NotMapped]
     public IReadOnlyList<FinancialFact> WorkedOutFrom { get; init; }
 
+    // A bank sum is not a quarter subtraction. Keep the two actual inputs separate from WorkedOutFrom.
+    [NotMapped]
+    internal (FinancialFact Interest, FinancialFact Other)? BankParts { get; set; }
+
     /// <summary>
     /// A worked-out fourth quarter that stands on its year's own annual report, where a later one
     /// restates the year: it need not add up to the year shown beside it
