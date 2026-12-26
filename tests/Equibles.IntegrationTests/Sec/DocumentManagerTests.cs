@@ -995,6 +995,11 @@ public class DocumentManagerTests : ParadeDbMcpTestBase
     public async Task GenerateEmbeddingBatch_RestartAfterFirstRange_RevisitsItAndOnlyStampsAtEnd()
     {
         var chunks = await SeedWalk(2);
+        DbContext.Add(
+            new BackfillState { Name = "walk", LastFullRescanAt = DateTime.UtcNow.AddHours(-2) }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
         SaveVectors();
         var cursor = new BackfillCursor("walk") { RangeSize = 1 };
         (await NewEmbeddingManager().GenerateEmbeddingBatch(cursor, CancellationToken.None))
@@ -1002,6 +1007,7 @@ public class DocumentManagerTests : ParadeDbMcpTestBase
             .BeTrue();
         DbContext.ChangeTracker.Clear();
         var state = await new BackfillStateRepository(DbContext).GetByName(cursor.Name);
+        state.Floor.Should().NotBeNull();
         state.LastFullRescanAt.Should().BeNull();
 
         var restarted = new BackfillCursor("walk") { RangeSize = 1 };
@@ -1018,10 +1024,18 @@ public class DocumentManagerTests : ParadeDbMcpTestBase
             .Should()
             .BeFalse();
         DbContext.ChangeTracker.Clear();
-        (await new BackfillStateRepository(DbContext).GetByName(cursor.Name))
-            .LastFullRescanAt.Should()
-            .NotBeNull();
+        var completed = await new BackfillStateRepository(DbContext).GetByName(cursor.Name);
+        completed.LastFullRescanAt.Should().NotBeNull();
         (await DbContext.Set<Embedding>().CountAsync()).Should().Be(2);
+
+        var afterCompletion = new BackfillCursor("walk") { RangeSize = 1 };
+        (
+            await NewEmbeddingManager()
+                .GenerateEmbeddingBatch(afterCompletion, CancellationToken.None)
+        )
+            .Should()
+            .BeFalse();
+        afterCompletion.LastFullRescanAt.Should().Be(completed.LastFullRescanAt);
     }
 
     [Fact]

@@ -64,7 +64,7 @@ public class BackfillCursorTests
 
         cursor.TryStartFullRescan(Now).Should().BeTrue();
         cursor.Floor.Should().Be(Now - BackfillCursor.BoundedRescanCommitMargin);
-        cursor.LastFullRescanAt.Should().Be(Now.AddHours(-2));
+        cursor.LastFullRescanAt.Should().BeNull();
     }
 
     [Fact]

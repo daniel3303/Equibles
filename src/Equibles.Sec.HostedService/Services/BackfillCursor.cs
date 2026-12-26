@@ -129,12 +129,16 @@ public class BackfillCursor
         if (WalkStartedAt.HasValue)
             return _retryAt is null || utcNow >= _retryAt;
 
-        // A legacy cursor may have a stamp but no frontier. Give new commits a bounded
-        // path immediately, even while the first walk is still catching up.
-        if (Floor.HasValue && LastFullRescanAt is { } last && utcNow - last < FullRescanInterval)
+        if (Floor is null)
+        {
+            // A legacy timestamp without a frontier proves only that a scan started.
+            // Persisting it with the new floor would suppress a restart mid-walk.
+            LastFullRescanAt = null;
+            Floor = utcNow - BoundedRescanCommitMargin;
+        }
+        else if (LastFullRescanAt is { } last && utcNow - last < FullRescanInterval)
             return false;
 
-        Floor ??= utcNow - BoundedRescanCommitMargin;
         WalkStartedAt = utcNow;
         Ranges = 0;
         Found = 0;
