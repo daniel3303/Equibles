@@ -242,6 +242,69 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
         (await DbContext.Set<FinancialConceptAnchor>().CountAsync()).Should().BePositive();
     }
 
+    // A replay never holds back a new report, and takes a bounded share of a cycle.
+    [Fact]
+    public async Task Import_MoreReplaysThanACycleTakes_ReadsTheNewReportFirstAndLeavesTheRest()
+    {
+        var (added, capex) = await Seed();
+        var replays = Enumerable
+            .Range(0, EsefTaxonomyAnchorService.ReplayBatchSize + 1)
+            .Select(index => new Document
+            {
+                EquityIssuerId = added.EquityIssuerId,
+                ContentId = added.ContentId,
+                DocumentType = added.DocumentType,
+                // Newer than the new report, so only its priority puts that one in the cycle.
+                ReportingDate = added.ReportingDate.AddDays(1),
+                ReportingForDate = added.ReportingForDate,
+                AccessionNumber = $"esef-replay-{index}",
+                SourceUrl = $"https://filings.xbrl.org/{Lei}/{index}.json",
+                XbrlType = added.XbrlType,
+            })
+            .ToList();
+        foreach (var document in replays)
+        {
+            DbContext.Add(document);
+            DbContext.Add(new EsefTaxonomyRead { Document = document, Version = 2 });
+            DbContext.Add(
+                new FinancialFact
+                {
+                    EquityIssuerId = added.EquityIssuerId,
+                    FinancialConceptId = capex.Id,
+                    Document = document,
+                    Unit = "EUR",
+                    PeriodType = FactPeriodType.Duration,
+                    PeriodStart = new(2025, 1, 1),
+                    PeriodEnd = new(2025, 12, 31),
+                    FiscalYear = 2025,
+                    FiscalPeriod = SecFiscalPeriod.FullYear,
+                    Value = 1m,
+                    Form = document.DocumentType,
+                    FiledDate = document.ReportingDate,
+                    AccessionNumber = document.AccessionNumber,
+                    DimensionsKey = "",
+                }
+            );
+        }
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        await Service().Import(CancellationToken.None);
+
+        DbContext.ChangeTracker.Clear();
+        var reads = await DbContext.Set<EsefTaxonomyRead>().ToListAsync();
+        reads
+            .Single(read => read.DocumentId == added.Id)
+            .Version.Should()
+            .Be(EsefTaxonomyAnchorService.Version);
+        // The index lists no package for the replayed addresses, so each one tried is charged.
+        reads
+            .Count(read => read.Attempts == 1)
+            .Should()
+            .Be(EsefTaxonomyAnchorService.ReplayBatchSize);
+        reads.Count(read => read is { Version: 2, Attempts: 0 }).Should().Be(1);
+    }
+
     // A read report is not read again at the same version, so a cycle makes no further requests.
     [Fact]
     public async Task Import_ReportAlreadyRead_IsNotReadAgain()

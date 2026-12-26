@@ -11,6 +11,7 @@ internal static class EsefIncomeLineFacts
     // order nor labels. Only the exact document behind the current statement can supply those.
     internal static async Task<FilerStatementLineFacts.Statement> Read(
         FinancialFactRepository knownFacts,
+        FinancialConceptRepository concepts,
         Guid issuerId,
         IReadOnlyList<StatementLine> lines,
         IReadOnlyCollection<FinancialFact> statementFacts,
@@ -69,7 +70,6 @@ internal static class EsefIncomeLineFacts
                 && fact.PeriodStart == span.Start
                 && fact.PeriodEnd == span.End
                 && fact.FiscalPeriod == SecFiscalPeriod.FullYear
-                && fact.FiscalYear == span.End.Year
                 && (fact.Unit == source.Unit || fact.Unit == perShare)
             )
             .Select(fact => new
@@ -92,31 +92,64 @@ internal static class EsefIncomeLineFacts
         )
             return null;
 
+        // The concept each template line shows, which can be another of its variants than the one
+        // the filing presents in this row.
+        var shownFacts = statementFacts
+            .DistinctBy(fact => fact.FinancialConceptId)
+            .ToDictionary(fact => fact.FinancialConceptId);
+        var shownIds = shownFacts.Keys.ToList();
+        var shownKeys = (
+            await concepts
+                .GetAll()
+                .Where(concept => shownIds.Contains(concept.Id))
+                .Select(concept => new
+                {
+                    concept.Id,
+                    concept.Taxonomy,
+                    concept.Tag,
+                })
+                .ToListAsync(cancellationToken)
+        ).ToDictionary(concept => (concept.Taxonomy, concept.Tag), concept => concept.Id);
         var template = lines
             .SelectMany(line => line.Concepts.Select(c => (Key: (c.Taxonomy, c.Tag), Line: line)))
             .ToLookup(pair => pair.Key, pair => pair.Line);
+        var presentedKeys = candidates.Values.Select(item => (item.Taxonomy, item.Tag)).ToHashSet();
+
         var ordered = new List<StatementLine>();
+        var filedLabels = new Dictionary<StatementLine, string>();
         var byKey = new Dictionary<(FactTaxonomy, string), Guid>();
         var facts = new Dictionary<Guid, FinancialFact>();
-        var owners = candidates.Values.Any(row =>
-            row.Taxonomy == FactTaxonomy.IfrsFull
-            && row.Tag == "ProfitLossAttributableToOwnersOfParent"
-            && anchors.Any(fact => fact.FinancialConceptId == row.Fact.FinancialConceptId)
-        );
         foreach (var row in presentation.Rows)
         {
             if (!candidates.TryGetValue(row.ConceptId, out var item))
                 continue;
             var key = (item.Taxonomy, item.Tag);
-            // The template prefers owners' earnings. The consolidated profit above the two
-            // attribution lines is a distinct disclosure, even when both amounts coincide.
-            if (template.Contains(key) && !(owners && key == (FactTaxonomy.IfrsFull, "ProfitLoss")))
+            var covered = false;
+            foreach (var line in template[key])
             {
-                foreach (var line in template[key])
-                    if (!ordered.Contains(line))
-                        ordered.Add(line);
-                continue;
+                var (concept, shown) = StatementLineFacts.PickConceptFact(
+                    line,
+                    shownKeys,
+                    shownFacts
+                );
+                var isShownHere =
+                    shown == null || concept != null && (concept.Taxonomy, concept.Tag) == key;
+                covered |= isShownHere;
+                // A line showing another row of the filing waits for that row.
+                if (
+                    !ordered.Contains(line)
+                    && (
+                        isShownHere
+                        || concept == null
+                        || !presentedKeys.Contains((concept.Taxonomy, concept.Tag))
+                    )
+                )
+                    ordered.Add(line);
+                if (isShownHere && !string.IsNullOrWhiteSpace(row.Label))
+                    filedLabels.TryAdd(line, row.Label);
             }
+            if (covered)
+                continue;
 
             // Per-share template rows anchor the order and retain the standard split rules.
             // A company-specific per-share concept alone does not establish a split basis.
@@ -124,7 +157,7 @@ internal static class EsefIncomeLineFacts
                 continue;
             var label = row.Label;
             if (string.IsNullOrWhiteSpace(label) && item.Taxonomy == FactTaxonomy.IfrsFull)
-                label = StandardLabel(item.Tag);
+                label = EsefLineLabels.OfIfrsElement(item.Tag);
             if (string.IsNullOrWhiteSpace(label))
                 continue;
             ordered.Add(
@@ -137,29 +170,21 @@ internal static class EsefIncomeLineFacts
             byKey.Add(key, row.ConceptId);
             facts.Add(row.ConceptId, item.Fact);
         }
-        if (facts.Count == 0)
+        if (ordered.Count == 0)
             return null;
         ordered.AddRange(lines.Except(ordered));
-        return new FilerStatementLineFacts.Statement(ordered, byKey, facts);
+        return new FilerStatementLineFacts.Statement(
+            ordered.ConvertAll(line =>
+                filedLabels.TryGetValue(line, out var filed)
+                    ? new StatementLine(line.Alias, line.Label, line.Concepts)
+                    {
+                        IsOffStatement = line.IsOffStatement,
+                        FiledLabel = filed,
+                    }
+                    : line
+            ),
+            byKey,
+            facts
+        );
     }
-
-    // Global concept labels may come from a different report or a note about the timing
-    // of sales. Use standard IFRS meanings where the package supplies no label.
-    private static string StandardLabel(string tag) =>
-        tag switch
-        {
-            "RevenueFromSaleOfGoods" => "Revenue from sale of goods",
-            "RevenueFromRenderingOfServices" => "Revenue from rendering of services",
-            "FinanceIncome" => "Finance income",
-            "OtherIncome" => "Other income",
-            "EmployeeBenefitsExpense" => "Employee benefits expense",
-            "ProfitLoss" => "Profit (loss) for the year",
-            "ProfitLossAttributableToNoncontrollingInterests" =>
-                "Profit (loss) attributable to non-controlling interests",
-            "ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod" =>
-                "Share of profit (loss) of associates and joint ventures accounted for using the equity method",
-            "ImpairmentLossImpairmentGainAndReversalOfImpairmentLossDeterminedInAccordanceWithIFRS9" =>
-                "Impairment loss (gain) and reversal of impairment loss under IFRS 9",
-            _ => tag,
-        };
 }

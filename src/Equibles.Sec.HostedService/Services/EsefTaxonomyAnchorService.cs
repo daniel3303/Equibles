@@ -42,9 +42,14 @@ public class EsefTaxonomyAnchorService(
     /// presentation without replacing the anchors and calculations already read at version 2.
     /// </summary>
     public const int Version = 3;
-    private const int ReplayBatchSize = 20;
+
+    // The version that last changed the stored anchors, labels or calculations.
+    private const int AnchorsVersion = 2;
 
     public const int BatchSize = 100;
+
+    // Reports already read at an earlier version, per cycle and inside BatchSize.
+    public const int ReplayBatchSize = 20;
     public const int MaxAttempts = 4;
     private const int IndexPageSize = 100;
     private const int LabelMaxLength = 512;
@@ -150,8 +155,9 @@ public class EsefTaxonomyAnchorService(
                 ?? throw new InvalidDataException(
                     "The filing index lists no package for this report."
                 );
-            var files = await client.GetPackageTaxonomy(packageUrl, cancellationToken);
-            taxonomy = EsefExtensionTaxonomyParser.Parse(files, requireComplete: true);
+            taxonomy = EsefExtensionTaxonomyParser.Parse(
+                await client.GetPackageTaxonomy(packageUrl, cancellationToken)
+            );
         }
         // A host refusing requests says nothing about the report, so the try is not charged to it.
         catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
@@ -243,6 +249,8 @@ public class EsefTaxonomyAnchorService(
             )
             .Where(group => group.Count() == 1)
             .ToDictionary(group => group.Key, group => group.Single(), StringComparer.Ordinal);
+        // Always replaced: a later version that no longer proves an order must not leave the earlier one behind.
+        read.IncomePresentation = null;
         if (taxonomy.IncomeLines.Count > 0)
         {
             var names = taxonomy
@@ -274,9 +282,8 @@ public class EsefTaxonomyAnchorService(
                     new EsefIncomePresentation(EsefIncomePresentation.CurrentVersion, rows)
                 );
         }
-        // A replay's only new evidence is the presentation. A partial package cannot undo
-        // previously stored anchors or calculations, even when it contains no presentation.
-        if (read.Version >= 2)
+        // The anchors and calculations are unchanged since version 2, so a replay keeps the stored rows.
+        if (read.Version >= AnchorsVersion)
             return;
 
         var arcEnds = taxonomy

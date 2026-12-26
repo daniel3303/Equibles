@@ -3,10 +3,16 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.Congress.Repositories;
 using Equibles.CorporateActions.Repositories;
+using Equibles.Finra.Repositories;
+using Equibles.Holdings.Repositories;
+using Equibles.InsiderTrading.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Mcp;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
@@ -15,6 +21,7 @@ using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
+using Equibles.Web.Services;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
 using File = Equibles.Media.Data.Models.File;
@@ -40,6 +47,14 @@ public class FinancialStatementToolsEsefTests(ParadeDbFixture fixture)
         var before = await Statement();
         before.Where(line => line.Concept != "comprehensive-income").Should().HaveCount(5);
         before.Should().NotContain(line => line.Label == label);
+        // The combined total never reads as sales alone, also before its package is read.
+        before
+            .Should()
+            .ContainSingle(line =>
+                line.Label == (company == "galp" ? "Revenue and other operating income" : "Revenue")
+                && line.Concept == "revenue"
+            );
+        before.Should().Contain(line => line.Label == "Finance costs");
 
         await ReadPresentation(document, company);
         var lines = await Statement();
@@ -86,7 +101,7 @@ public class FinancialStatementToolsEsefTests(ParadeDbFixture fixture)
                     "Revenue from rendering of services",
                     "Other income",
                     "Finance income",
-                    "Revenue and other income",
+                    "Revenue and other operating income",
                     "Cost of sales and variation in production",
                     "Expenses, by nature",
                     label,
@@ -98,7 +113,7 @@ public class FinancialStatementToolsEsefTests(ParadeDbFixture fixture)
                 .Should()
                 .NotContain(line => line.Label == "Revenue" || line.Fact.Value == 19507000000m);
             lines
-                .Single(line => line.Label == "Revenue and other income")
+                .Single(line => line.Label == "Revenue and other operating income")
                 .Fact.Value.Should()
                 .Be(20238000000m);
             lines.Single(line => line.Label == "Finance income").Fact.Value.Should().Be(121000000m);
@@ -140,6 +155,11 @@ public class FinancialStatementToolsEsefTests(ParadeDbFixture fixture)
                 .Be(8667300000m);
             lines.Should().ContainSingle(line => line.Fact.Value == -2071416000m);
         }
+
+        // The same lines on the web page, whose reader shares the loader.
+        (await WebLabels(document.Issuer))
+            .Should()
+            .Equal(lines.Select(line => line.Label));
 
         // No partial as-reported statement or additional fact reaches other readers.
         (await DbContext.Set<ReportedFinancialStatement>().AnyAsync())
@@ -205,6 +225,96 @@ public class FinancialStatementToolsEsefTests(ParadeDbFixture fixture)
             .NotContain("Cost of energy sales and other");
     }
 
+    // A filer can state revenue in a note and present only the wider total on the statement. The template line reads
+    // the revenue, so the presented total needs a line of its own.
+    [Fact]
+    public async Task GetFinancialStatement_RevenueStatedBesideThePresentedTotal_ShowsBothUnderTheirOwnNames()
+    {
+        var document = await Seed("galp");
+        var combined = await DbContext
+            .Set<FinancialFact>()
+            .SingleAsync(fact => fact.FinancialConcept.Tag == "RevenueAndOperatingIncome");
+        DbContext.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = combined.EquityIssuerId,
+                DocumentId = combined.DocumentId,
+                FinancialConcept = new FinancialConcept
+                {
+                    Taxonomy = FactTaxonomy.IfrsFull,
+                    Tag = "Revenue",
+                },
+                Unit = combined.Unit,
+                PeriodType = combined.PeriodType,
+                PeriodStart = combined.PeriodStart,
+                PeriodEnd = combined.PeriodEnd,
+                FiscalYear = combined.FiscalYear,
+                FiscalPeriod = combined.FiscalPeriod,
+                Value = 19000000000m,
+                Form = combined.Form,
+                FiledDate = combined.FiledDate,
+                AccessionNumber = combined.AccessionNumber,
+                Source = combined.Source,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        await ReadPresentation(document, "galp");
+
+        var lines = await Statement();
+
+        lines.Single(line => line.Label == "Revenue").Fact.Value.Should().Be(19000000000m);
+        lines
+            .Single(line => line.Label == "Revenue and other operating income")
+            .Fact.Value.Should()
+            .Be(20238000000m);
+    }
+
+    [Fact]
+    public async Task Store_LaterReadProvesNoPresentation_RemovesTheEarlierOne()
+    {
+        var document = await Seed("galp");
+        await ReadPresentation(document, "galp");
+        var read = await DbContext.Set<EsefTaxonomyRead>().SingleAsync();
+        read.IncomePresentation.Should().NotBeNull();
+
+        await AnchorService().Store(read, new EsefExtensionTaxonomy(), CancellationToken.None);
+        await DbContext.SaveChangesAsync();
+
+        (await DbContext.Set<EsefTaxonomyRead>().AnyAsync(row => row.IncomePresentation == null))
+            .Should()
+            .BeTrue();
+        (await DbContext.Set<FinancialConceptCalculation>().AnyAsync()).Should().BeTrue();
+    }
+
+    private async Task<IReadOnlyList<string>> WebLabels(EquityIssuer issuer)
+    {
+        var tab = await new StockTabService(
+            new InstitutionalHoldingRepository(DbContext),
+            new InstitutionalHolderRepository(DbContext),
+            new DailyShortVolumeRepository(DbContext),
+            new ShortInterestRepository(DbContext),
+            new FailToDeliverRepository(DbContext),
+            new DocumentRepository(DbContext),
+            new InsiderTransactionRepository(DbContext),
+            new Form144FilingRepository(DbContext),
+            new FormDFilingRepository(DbContext),
+            new NCenFilingRepository(DbContext),
+            new NportFilingRepository(DbContext),
+            new CongressionalTradeRepository(DbContext),
+            new EquityDailyStockPriceRepository(DbContext),
+            new FinancialFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            new EquityIssuerRepository(DbContext),
+            reportedStatementRepository: new ReportedFinancialStatementRepository(DbContext)
+        ).LoadFinancialsTab(
+            issuer,
+            FinancialStatementType.IncomeStatement,
+            2025,
+            SecFiscalPeriod.FullYear
+        );
+        return tab.Lines.Where(line => line.HasValue).Select(line => line.Label).ToList();
+    }
+
     private async Task<IReadOnlyList<FinancialStatementCaptureLine>> Statement()
     {
         using var scope = McpResultCapture.Begin();
@@ -229,7 +339,16 @@ public class FinancialStatementToolsEsefTests(ParadeDbFixture fixture)
                 return bytes.ToArray();
             }
         );
-        var service = new EsefTaxonomyAnchorService(
+        var read = new EsefTaxonomyRead { DocumentId = document.Id, Version = 2 };
+        DbContext.Add(read);
+        await AnchorService()
+            .Store(read, EsefExtensionTaxonomyParser.Parse(files), CancellationToken.None);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+    }
+
+    private EsefTaxonomyAnchorService AnchorService() =>
+        new(
             new DocumentRepository(DbContext),
             new FinancialFactRepository(DbContext),
             new FinancialConceptRepository(DbContext),
@@ -240,12 +359,6 @@ public class FinancialStatementToolsEsefTests(ParadeDbFixture fixture)
             TimeProvider.System,
             NullLogger<EsefTaxonomyAnchorService>()
         );
-        var read = new EsefTaxonomyRead { DocumentId = document.Id, Version = 2 };
-        DbContext.Add(read);
-        await service.Store(read, EsefExtensionTaxonomyParser.Parse(files), CancellationToken.None);
-        await DbContext.SaveChangesAsync();
-        DbContext.ChangeTracker.Clear();
-    }
 
     private FinancialStatementTools Tool() =>
         new(

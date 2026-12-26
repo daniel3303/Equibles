@@ -264,7 +264,11 @@ public class EsefExtensionTaxonomyParserTests
         bool accepted
     )
     {
-        var files = Calculation("");
+        var files = Calculation(
+            """
+            <link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="total" xlink:to="a" weight="1"/>
+            """
+        );
         files["pkg/ex_pre.xml"] = Encoding.UTF8.GetBytes(
             $"""
             <link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink">
@@ -283,10 +287,18 @@ public class EsefExtensionTaxonomyParserTests
 
         var taxonomy = EsefExtensionTaxonomyParser.Parse(files);
         if (accepted)
+        {
             taxonomy
                 .IncomeLines.Select(line => line.Name)
                 .Should()
                 .Equal("ProfitLossAbstract", "ProfitLoss", "PartA");
+
+            // A file that cannot be read may prohibit an arc, so it takes the order with it and nothing else.
+            files["pkg/ex_other.xml"] = Encoding.UTF8.GetBytes("<link:linkbase");
+            var partial = EsefExtensionTaxonomyParser.Parse(files);
+            partial.IncomeLines.Should().BeEmpty();
+            partial.Calculations.Should().BeEquivalentTo(taxonomy.Calculations);
+        }
         else
             taxonomy.IncomeLines.Should().BeEmpty();
     }

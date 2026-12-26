@@ -1135,24 +1135,8 @@ public class FinancialStatementTools
                     : $"{basis}, {OffStatementFigures.Basis.ToLowerInvariant()}";
             }
             var documentId = sources.IdFor(fact);
-            // Annual overrides can retain the original concept id without the concept object.
-            // A combined top line must never read as sales alone, even before a package replay.
-            var label = line.Label;
-            if (fact.Form?.IsEsef() == true)
-            {
-                esefLinesShown |= FilerStatementLines.IsFilerLine(line);
-                if (
-                    line.Alias == BankTopLine.RevenueAlias
-                    && conceptIdByKey.TryGetValue(
-                        (FactTaxonomy.IfrsFull, "RevenueAndOperatingIncome"),
-                        out var combined
-                    )
-                    && combined == fact.FinancialConceptId
-                )
-                    label = "Revenue and other income";
-                if (reportedConcept is { Taxonomy: FactTaxonomy.IfrsFull, Tag: "FinanceCosts" })
-                    label = "Finance costs";
-            }
+            var label = EsefLineLabels.For(line, fact, conceptIdByKey);
+            esefLinesShown |= fact.Form?.IsEsef() == true && FilerStatementLines.IsFilerLine(line);
             lines.Add(
                 new FinancialStatementCaptureLine(
                     label,

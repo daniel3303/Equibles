@@ -126,6 +126,7 @@ public static class FilerStatementLineFacts
                 && fiscalPeriod == SecFiscalPeriod.FullYear
                 ? await EsefIncomeLineFacts.Read(
                     knownFacts,
+                    financialConceptRepository,
                     issuerId,
                     lines,
                     statementFacts,

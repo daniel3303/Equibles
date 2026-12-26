@@ -28,10 +28,7 @@ public static partial class EsefExtensionTaxonomyParser
     private static readonly XNamespace XLink = "http://www.w3.org/1999/xlink";
     private static readonly XNamespace Catalog = "urn:oasis:names:tc:entity:xmlns:xml:catalog";
 
-    public static EsefExtensionTaxonomy Parse(
-        IReadOnlyDictionary<string, byte[]> files,
-        bool requireComplete = false
-    )
+    public static EsefExtensionTaxonomy Parse(IReadOnlyDictionary<string, byte[]> files)
     {
         var documents = files
             .Where(file =>
@@ -40,17 +37,11 @@ public static partial class EsefExtensionTaxonomyParser
             )
             .Select(file => (Path: Normalize(file.Key), Document: Load(file.Value)))
             .ToList();
-        if (
-            requireComplete
-            && (
-                documents.Count == 0
-                || documents.Any(file => file.Path == null || file.Document?.Root == null)
-            )
-        )
-            throw new InvalidDataException(
-                "The ESEF taxonomy is empty or contains unreadable files."
-            );
-        documents.RemoveAll(file => file.Path == null || file.Document?.Root == null);
+        // An unreadable file may hold the arcs that prohibit or complete the ones read, so it leaves the order of
+        // the lines unproven. The labels, anchors and calculations of the other files stand on their own.
+        var unreadable = documents.RemoveAll(file =>
+            file.Path == null || file.Document?.Root == null
+        );
         var elements = Elements(documents);
         var rewrites = CatalogRewrites(documents);
         var resolve = (string linkbase, string href) => Resolve(linkbase, href, elements, rewrites);
@@ -74,9 +65,12 @@ public static partial class EsefExtensionTaxonomyParser
                     Label = item.Value,
                 })
                 .ToList(),
-            IncomeLines = IncomeLines(documents, resolve, labels)
-                .Where(line => line.Namespace == null || !ambiguous.Contains(line.Name))
-                .ToList(),
+            IncomeLines =
+                unreadable > 0
+                    ? []
+                    : IncomeLines(documents, resolve, labels)
+                        .Where(line => line.Namespace == null || !ambiguous.Contains(line.Name))
+                        .ToList(),
             Anchors = Anchors(documents, resolve),
             Calculations = Calculations(documents, resolve),
         };
