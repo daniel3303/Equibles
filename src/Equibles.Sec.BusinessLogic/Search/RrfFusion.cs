@@ -10,9 +10,17 @@ public static class RrfFusion
 {
     public const int DefaultK = 60;
 
-    public static List<Guid> Fuse(IEnumerable<IReadOnlyList<Guid>> rankedLists, int k = DefaultK)
+    public static List<Guid> Fuse(IEnumerable<IReadOnlyList<Guid>> rankedLists, int k = DefaultK) =>
+        Fuse(rankedLists, k, out _);
+
+    // Keep the actual scores for callers that need to distinguish a tie from adjacent ranks.
+    internal static List<Guid> Fuse(
+        IEnumerable<IReadOnlyList<Guid>> rankedLists,
+        int k,
+        out Dictionary<Guid, double> scores
+    )
     {
-        var scores = new Dictionary<Guid, double>();
+        scores = new Dictionary<Guid, double>();
         foreach (var list in rankedLists)
         {
             for (var rank = 0; rank < list.Count; rank++)

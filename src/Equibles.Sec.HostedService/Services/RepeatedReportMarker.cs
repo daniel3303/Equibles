@@ -11,8 +11,8 @@ namespace Equibles.Sec.HostedService.Services;
 
 /// <summary>
 /// Finds the stored copies of one European report and records which one stands for the others
-/// (<see cref="RepeatedReport"/>). Two documents are one report only when their texts are the same byte for
-/// byte: a corrected figure keeps the line count and often the length.
+/// (<see cref="RepeatedReport"/>). A new link requires equal texts at a common readable version.
+/// A link retained across a rewrite still records the original comparison.
 /// </summary>
 public class RepeatedReportMarker
 {

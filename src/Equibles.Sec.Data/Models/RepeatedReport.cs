@@ -3,8 +3,9 @@ using System.ComponentModel.DataAnnotations;
 namespace Equibles.Sec.Data.Models;
 
 /// <summary>
-/// A stored European report whose text is that of another stored copy of the same company, form and
-/// period. Lists, searches and alerts show the standing copy only; this one still opens by its id.
+/// A European report previously matched to another copy for the same company, form and period.
+/// Lists use the standing copy. Market-wide search can return this copy for its stronger match.
+/// Each document still opens by its own ID.
 /// </summary>
 public class RepeatedReport
 {
@@ -17,9 +18,9 @@ public class RepeatedReport
     public virtual Document StandingDocument { get; set; }
 
     /// <summary>
-    /// The older <see cref="Models.Document.NormalizedContentVersion"/> of the two copies when they were
-    /// found to be one report. The row outlives a rewrite of one copy; the texts are compared again only
-    /// once one version, newer than this, wrote both, and the row goes if they then differ.
+    /// The common <see cref="Models.Document.NormalizedContentVersion"/> at which the texts matched.
+    /// A rewrite at that version can leave the mark intact without proving the current texts equal.
+    /// Different texts at a common newer version retire the mark.
     /// </summary>
     public int ContentVersion { get; set; }
 }

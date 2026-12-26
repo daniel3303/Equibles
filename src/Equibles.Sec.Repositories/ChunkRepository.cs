@@ -4,6 +4,7 @@ using Equibles.ParadeDB.EntityFrameworkCore;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
 using Equibles.Sec.Repositories.Extensions;
+using Equibles.Sec.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Npgsql;
@@ -319,11 +320,10 @@ public class ChunkRepository : BaseRepository<Chunk>
             .ForListingSymbol(ticker, DbContext);
 
     /// <summary>
-    /// For each of these documents that is a repeated report, the filing day of the copy that stands for
-    /// it, as that copy's passages carry it; null while every copy is still shown.
+    /// Resolve only the European document IDs in the ranked pool. Return null while every copy is shown.
     /// </summary>
     // virtual: unit tests stub the search seam by subclassing.
-    public virtual async Task<Dictionary<Guid, DateTime>> GetStandingReports(
+    public virtual async Task<Dictionary<Guid, StandingReport>> GetStandingReports(
         IReadOnlyCollection<Guid> documentIds,
         CancellationToken cancellationToken
     ) =>
@@ -335,11 +335,15 @@ public class ChunkRepository : BaseRepository<Chunk>
             .Select(repeated => new
             {
                 repeated.DocumentId,
+                repeated.StandingDocumentId,
                 repeated.StandingDocument.ReportingDate,
             })
             .ToDictionaryAsync(
                 repeated => repeated.DocumentId,
-                repeated => repeated.ReportingDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
+                repeated => new StandingReport(
+                    repeated.StandingDocumentId,
+                    repeated.ReportingDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc)
+                ),
                 cancellationToken
             );
 

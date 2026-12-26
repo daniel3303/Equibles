@@ -2,12 +2,18 @@ using Equibles.Core.AutoWiring;
 using Equibles.Data;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Media.BusinessLogic;
+using Equibles.Media.Repositories;
+using Equibles.Sec.BusinessLogic;
 using Equibles.Sec.HostedService;
 using Equibles.Sec.HostedService.Contracts;
 using Equibles.Sec.HostedService.Extensions;
 using Equibles.Sec.HostedService.Services;
+using Equibles.Sec.Repositories;
+using MassTransit;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using NSubstitute;
 
 namespace Equibles.UnitTests.Sec;
 
@@ -161,56 +167,60 @@ public class SecHostedServiceCollectionExtensionsTests
     [Fact]
     public void AddSecWorker_RegistersIDocumentPersistenceServiceAsScoped()
     {
-        // Fourth pin in the AddSecWorker DI-binding family. Existing pins
-        // cover IDocumentScraper (Scoped), IFilingProcessor
-        // (InsiderTradingFilingProcessor, Scoped), and ICompanySyncService
-        // (CompanySyncService, Scoped). This pin closes the family by
-        // covering the LAST explicit AddScoped binding in AddSecWorker:
-        // IDocumentPersistenceService → DocumentPersistenceService.
-        //
-        // The full set of four pins now exhaustively covers every
-        // explicit `services.AddScoped<I…, …>()` in AddSecWorker:
-        //   • IFilingProcessor       — strategy-pattern dispatch
-        //   • IDocumentPersistenceService — this pin
-        //   • ICompanySyncService    — cross-process seam
-        //   • IDocumentScraper       — primary worker collaborator
-        // The auto-wired DocumentManager / SecEdgarClient / hosted-service
-        // bindings are not part of this pinned set (they're discovered via
-        // attribute scanning and a different drift class).
-        //
-        // IDocumentPersistenceService's binding shape matters because:
-        //   • DocumentPersistenceService.Save opens an EF Core transaction
-        //     and persists both the Document row AND the underlying
-        //     file blob (via IFileManager) atomically. The transaction
-        //     scope is per-request, so a SINGLETON lifetime would
-        //     accumulate disposed-DbContext references across requests
-        //     and throw ObjectDisposedException at the second Save call.
-        //   • A TRANSIENT lifetime would create a new
-        //     DocumentPersistenceService per resolution — fine for the
-        //     service itself, but the DocumentRepository it captures
-        //     would be a DIFFERENT scoped instance than the one
-        //     SecScraperWorker is already using for its EF Core change
-        //     tracking. Mixed-context regressions are hard to debug at
-        //     runtime: writes appear to succeed but never SaveChanges()
-        //     against the right context.
-        //   • A dropped binding would NRE the first time DocumentScraper
-        //     tries to Save a newly downloaded filing — every SEC scraper
-        //     iteration would crash and burn at the persistence boundary.
-        //
-        // Assert ALL THREE: descriptor exists, ImplementationType is the
-        // concrete DocumentPersistenceService, Lifetime is Scoped. Matches
-        // the assertion shape of the IFilingProcessor and ICompanySyncService
-        // siblings.
         var services = new ServiceCollection();
-
         services.AddSecWorker();
+        services.AddLogging();
+        services.AddScoped(_ => new EquiblesFinancialDbContext(
+            new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
+                .UseInMemoryDatabase(Guid.NewGuid().ToString())
+                .Options,
+            Array.Empty<IModuleConfiguration>()
+        ));
+        services.AddScoped<DocumentRepository>();
+        services.AddScoped<ChunkRepository>();
+        services.AddScoped<DocumentImageRepository>();
+        services.AddScoped<FileRepository>();
+        services.AddScoped<RepeatedReportRepository>();
+        services.AddSingleton(Substitute.For<IFileManager>());
+        services.AddSingleton(Substitute.For<IBufferedFileWriter>());
+        services.AddSingleton(Substitute.For<IBus>());
+        services.AddSingleton(Substitute.For<ISecEdgarClient>());
+        services.AddSingleton<ISecDocumentHtmlNormalizer, SecDocumentHtmlNormalizer>();
+        services.AddSingleton<
+            ISecDocumentHtmlToMarkdownConverter,
+            SecDocumentHtmlToMarkdownConverter
+        >();
 
-        var descriptor = services.SingleOrDefault(d =>
-            d.ServiceType == typeof(IDocumentPersistenceService)
-        );
-        descriptor.Should().NotBeNull();
-        descriptor.ImplementationType.Should().Be(typeof(DocumentPersistenceService));
-        descriptor.Lifetime.Should().Be(ServiceLifetime.Scoped);
+        // The interface forwards to the same scoped writer replay takes by its
+        // concrete type. A factory registration has no ImplementationType.
+        services
+            .Single(d => d.ServiceType == typeof(IDocumentPersistenceService))
+            .Lifetime.Should()
+            .Be(ServiceLifetime.Scoped);
+        services
+            .Single(d => d.ServiceType == typeof(DocumentPersistenceService))
+            .Lifetime.Should()
+            .Be(ServiceLifetime.Scoped);
+        using var root = services.BuildServiceProvider(validateScopes: true);
+        using var first = root.CreateScope();
+        using var second = root.CreateScope();
+        var writer = first.ServiceProvider.GetRequiredService<IDocumentPersistenceService>();
+        writer.Should().BeOfType<DocumentPersistenceService>();
+        first.ServiceProvider.GetRequiredService<RepeatedReportReplay>().Should().NotBeNull();
+        first
+            .ServiceProvider.GetRequiredService<DocumentPersistenceService>()
+            .Should()
+            .BeSameAs(writer);
+        first
+            .ServiceProvider.GetRequiredService<IDocumentPersistenceService>()
+            .Should()
+            .BeSameAs(writer);
+        var other = second.ServiceProvider.GetRequiredService<DocumentPersistenceService>();
+        other.Should().NotBeSameAs(writer);
+        second
+            .ServiceProvider.GetRequiredService<IDocumentPersistenceService>()
+            .Should()
+            .BeSameAs(other);
     }
 
     [Fact]

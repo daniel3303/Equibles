@@ -90,7 +90,7 @@ public partial class HybridChunkSearcher
         var fused = RrfFusion
             .Fuse([keyword.Select(passage => passage.Id).ToList(), vectorIds], _options.RrfK)
             .Select(id => byId[id]);
-        var chosen = ApplyPoolControls(fused, null, null, 0)
+        var chosen = ApplyPoolControls(fused, 0)
             .Take(maxResults)
             .Select(passage => passage.Id)
             .ToList();

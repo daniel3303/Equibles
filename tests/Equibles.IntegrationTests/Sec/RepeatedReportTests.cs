@@ -312,6 +312,95 @@ public partial class RepeatedReportTests : ParadeDbMcpTestBase
         (await Marks()).Should().BeEquivalentTo([(first, withPage)]);
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task ReplaceContent_AtTheProofVersion_RetainsThePairWithoutProvingAnotherLink(
+        bool rewriteStanding,
+        bool digit
+    )
+    {
+        await SeedCompany();
+        var standing = await Save(Text, First);
+        var copy = await Save(Text, Later);
+        var proof = (
+            await DbContext.Set<RepeatedReport>().AsNoTracking().SingleAsync()
+        ).ContentVersion;
+        var changed = digit ? Corrected : Text + "Additional text from an image";
+        await Replace(rewriteStanding ? standing : copy, changed);
+        await Mark();
+        var mark = await DbContext.Set<RepeatedReport>().AsNoTracking().SingleAsync();
+        mark.DocumentId.Should().Be(copy);
+        mark.StandingDocumentId.Should().Be(standing);
+        mark.ContentVersion.Should().Be(proof);
+
+        var unrelated = await Save(rewriteStanding ? Text : changed, Later.AddDays(1));
+        await Mark();
+        (await Marks()).Should().BeEquivalentTo([(copy, standing)]);
+        (await Listed()).Should().BeEquivalentTo([standing, unrelated]);
+    }
+
+    [Theory]
+    [InlineData(SearchMatch.Ranked)]
+    [InlineData(SearchMatch.Phrase)]
+    public async Task Searches_MarketWideRetainsOnlyTheStrongerEnrichedSource(SearchMatch match)
+    {
+        await SeedCompany();
+        var standing = await Save(Text, First);
+        var copy = await Save(Text, Later);
+        const string query = "liquidity reserve";
+        const string enrichment =
+            "liquidity reserve liquidity reserve liquidity reserve supplemental disclosure";
+        await Replace(copy, Text + enrichment);
+        AddChunk(
+            standing,
+            First,
+            query + " " + string.Concat(Enumerable.Repeat("annual financing ", 40))
+        );
+        AddChunk(copy, Later, enrichment);
+        await DbContext.SaveChangesAsync();
+        var chunks = new ChunkRepository(DbContext, Once());
+        var searcher = new HybridChunkSearcher(
+            chunks,
+            new EmbeddingRepository(DbContext, Once()),
+            null,
+            Options.Create(new HybridSearchOptions { Enabled = false }),
+            Options.Create(new EmbeddingConfig()),
+            NullLogger<HybridChunkSearcher>()
+        );
+
+        var hits = await searcher.Search(query, 10, match: match);
+        var winner = hits.Should().ContainSingle().Which;
+        winner.DocumentId.Should().Be(copy);
+        winner.Content.Should().Be(enrichment);
+        winner.ReportingDate.Should().Be(Later.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
+        (await searcher.Search("supplemental disclosure", 10, match: match))
+            .Single()
+            .DocumentId.Should()
+            .Be(copy);
+        (await searcher.Search(query, 10, endDate: First, match: match))
+            .Single()
+            .DocumentId.Should()
+            .Be(standing);
+        (await searcher.Search(query, 10, startDate: Later, match: match))
+            .Single()
+            .DocumentId.Should()
+            .Be(copy);
+        (await searcher.Search(query, 10, documentId: copy, match: match))
+            .Single()
+            .DocumentId.Should()
+            .Be(copy);
+        (await searcher.Search(query, 10, ticker: "ADYEY", match: match))
+            .Single()
+            .DocumentId.Should()
+            .Be(standing);
+        (await HybridChunkSearcherFactory.Bm25Only(DbContext).Search(query, 10, match: match))
+            .Should()
+            .HaveCount(2);
+    }
+
     // Image and table readers rewrite one document at a time.
     [Fact]
     public async Task ReplaceContent_OfOneCopy_KeepsTheMark()
