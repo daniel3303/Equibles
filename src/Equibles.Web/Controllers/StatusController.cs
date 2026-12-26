@@ -24,7 +24,7 @@ public class StatusController : BaseController
     private readonly IFlashMessage _flashMessage;
     private readonly IConfiguration _configuration;
     private readonly EquiblesFinancialDbContext _dbContext;
-    private readonly DataCountService _dataCountService;
+    private readonly StatusCountService _statusCountService;
     private readonly ActivityFeedBroadcaster _activityFeed;
     private readonly EquiblesApiOptions _equiblesApiOptions;
     private readonly EquiblesAccountConnectionManager _equiblesAccountConnectionManager;
@@ -35,7 +35,7 @@ public class StatusController : BaseController
         IFlashMessage flashMessage,
         IConfiguration configuration,
         EquiblesFinancialDbContext dbContext,
-        DataCountService dataCountService,
+        StatusCountService statusCountService,
         ActivityFeedBroadcaster activityFeed,
         IOptions<EquiblesApiOptions> equiblesApiOptions,
         EquiblesAccountConnectionManager equiblesAccountConnectionManager,
@@ -48,7 +48,7 @@ public class StatusController : BaseController
         _flashMessage = flashMessage;
         _configuration = configuration;
         _dbContext = dbContext;
-        _dataCountService = dataCountService;
+        _statusCountService = statusCountService;
         _activityFeed = activityFeed;
         _equiblesApiOptions = equiblesApiOptions.Value;
         _equiblesAccountConnectionManager = equiblesAccountConnectionManager;
@@ -62,14 +62,38 @@ public class StatusController : BaseController
     }
 
     [HttpGet]
-    public async Task<IActionResult> Index(string search, string source)
+    public async Task<IActionResult> Index(
+        string search,
+        string source,
+        CancellationToken cancellationToken = default
+    )
     {
-        var status = await BuildStatus();
+        var status = await BuildStatus(cancellationToken);
 
         // MCP API key
         status.McpApiKeyConfigured = !string.IsNullOrEmpty(_configuration["McpApiKey"]);
 
-        // Filtered errors for the table
+        var recentErrors = status.DatabaseConnected
+            ? await Read(
+                "recent errors",
+                token => ReadRecentErrors(search, source, token),
+                cancellationToken
+            )
+            : null;
+        status.RecentErrorsUnavailable = recentErrors == null;
+        status.RecentErrors = recentErrors ?? [];
+
+        ViewData["Search"] = search;
+        ViewData["SourceFilter"] = source;
+        return View(status);
+    }
+
+    private Task<List<Error>> ReadRecentErrors(
+        string search,
+        string source,
+        CancellationToken cancellationToken
+    )
+    {
         var query = _errorRepository.Search(search);
         if (!string.IsNullOrEmpty(source))
         {
@@ -77,14 +101,10 @@ public class StatusController : BaseController
             query = query.Where(e => e.Source == errorSource);
         }
 
-        status.RecentErrors = await query
+        return query
             .OrderByDescending(e => e.CreationTime)
             .Take(100)
-            .ToListAsync();
-
-        ViewData["Search"] = search;
-        ViewData["SourceFilter"] = source;
-        return View(status);
+            .ToListAsync(cancellationToken);
     }
 
     [HttpGet("{id:guid}")]
@@ -134,16 +154,16 @@ public class StatusController : BaseController
     }
 
     [HttpGet]
-    public async Task<IActionResult> Data()
+    public async Task<IActionResult> Data(CancellationToken cancellationToken = default)
     {
-        var status = await BuildStatus();
+        var status = await BuildStatus(cancellationToken);
         var workers = status.Workers;
 
         return Json(
             new
             {
                 status.DatabaseConnected,
-                DataCounts = new Dictionary<string, int>
+                DataCounts = new Dictionary<string, long?>
                 {
                     ["StockCount"] = status.StockCount,
                     ["DocumentCount"] = status.DocumentCount,
@@ -237,44 +257,34 @@ public class StatusController : BaseController
         return RedirectToAction(nameof(Index));
     }
 
-    private async Task<SystemStatusViewModel> BuildStatus()
+    private Task<T> Read<T>(
+        string name,
+        Func<CancellationToken, Task<T>> read,
+        CancellationToken cancellationToken
+    ) => BoundedRead.OrDefault(name, read, BoundedRead.DefaultTimeout, Logger, cancellationToken);
+
+    private async Task<SystemStatusViewModel> BuildStatus(CancellationToken cancellationToken)
     {
         var status = new SystemStatusViewModel();
 
-        try
-        {
-            await _dbContext.Database.CanConnectAsync();
-            status.DatabaseConnected = true;
-        }
-        catch
-        {
-            status.DatabaseConnected = false;
-        }
+        status.DatabaseConnected = await Read(
+            "database connection",
+            token => _dbContext.Database.CanConnectAsync(token),
+            cancellationToken
+        );
 
         if (status.DatabaseConnected)
-        {
-            status.StockCount = await _dataCountService.GetStockCount();
-            status.DocumentCount = await _dataCountService.GetDocumentCount();
-            status.InsiderTransactionCount = await _dataCountService.GetInsiderTransactionCount();
-            status.CongressionalTradeCount = await _dataCountService.GetCongressionalTradeCount();
-            status.InstitutionalHoldingCount =
-                await _dataCountService.GetInstitutionalHoldingCount();
-            status.FailToDeliverCount = await _dataCountService.GetFailToDeliverCount();
-            status.FredObservationCount = await _dataCountService.GetFredObservationCount();
-            status.DailyStockPriceCount = await _dataCountService.GetDailyStockPriceCount();
-            status.CftcPositionReportCount = await _dataCountService.GetCftcPositionReportCount();
-            status.CboePutCallRatioCount = await _dataCountService.GetCboePutCallRatioCount();
-            status.CboeVixDailyCount = await _dataCountService.GetCboeVixDailyCount();
-        }
+            await _statusCountService.ReadInto(status, cancellationToken);
 
-        status.Workers = await BuildWorkerStatuses(status.DatabaseConnected);
-        status.TotalErrorCount = await _errorRepository.GetAll().CountAsync();
-        status.UnseenErrorCount = await _errorRepository.GetAll().CountAsync(e => !e.Seen);
+        status.Workers = await BuildWorkerStatuses(status.DatabaseConnected, cancellationToken);
 
         return status;
     }
 
-    private async Task<List<WorkerStatus>> BuildWorkerStatuses(bool databaseConnected)
+    private async Task<List<WorkerStatus>> BuildWorkerStatuses(
+        bool databaseConnected,
+        CancellationToken cancellationToken
+    )
     {
         var secConfigured = !string.IsNullOrEmpty(_configuration["Sec:ContactEmail"]);
         var finraConfigured = !string.IsNullOrEmpty(_configuration["Finra:ClientId"]);
@@ -312,7 +322,7 @@ public class StatusController : BaseController
                 "Fred:ApiKey not set — get a free key at fred.stlouisfed.org/docs/api/api_key.html"
             ),
             _equiblesApiOptions.Enabled
-                ? await EquiblesPriceSyncStatus(databaseConnected)
+                ? await EquiblesPriceSyncStatus(databaseConnected, cancellationToken)
                 : new WorkerStatus
                 {
                     Name = "Equibles Price Sync",
@@ -336,14 +346,22 @@ public class StatusController : BaseController
         ];
     }
 
-    private async Task<WorkerStatus> EquiblesPriceSyncStatus(bool databaseConnected)
+    private async Task<WorkerStatus> EquiblesPriceSyncStatus(
+        bool databaseConnected,
+        CancellationToken cancellationToken
+    )
     {
-        var connection =
-            databaseConnected && string.IsNullOrEmpty(_equiblesApiOptions.ApiKey)
-                ? await _equiblesAccountConnectionManager.Get()
-                : null;
-        var active =
-            !string.IsNullOrEmpty(_equiblesApiOptions.ApiKey) || connection?.IsConnected == true;
+        var usesAccount = string.IsNullOrEmpty(_equiblesApiOptions.ApiKey);
+        // Answered stays false when the read fails, so a slow database never reads as "not connected".
+        var (answered, connection) =
+            usesAccount && databaseConnected
+                ? await Read(
+                    "Equibles account connection",
+                    async token => (true, await _equiblesAccountConnectionManager.Get(token)),
+                    cancellationToken
+                )
+                : default;
+        var active = !usesAccount || connection?.IsConnected == true;
         return new WorkerStatus
         {
             Name = "Equibles Price Sync",
@@ -351,7 +369,8 @@ public class StatusController : BaseController
                 "Daily OHLCV stock prices, dividends and splits from your Equibles account",
             Active = active,
             Reason =
-                !string.IsNullOrEmpty(_equiblesApiOptions.ApiKey) ? "Equibles API key configured"
+                !usesAccount ? "Equibles API key configured"
+                : !answered ? "Unknown: the database did not return the account connection"
                 : connection?.IsConnected == true ? "Connected to your Equibles account"
                 : connection?.LastError ?? "Not connected: connect your Equibles account",
             ManageUrl = Url.Action("Index", "EquiblesAccount"),

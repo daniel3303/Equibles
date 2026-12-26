@@ -8,21 +8,27 @@ public class SystemStatusViewModel
     public bool McpApiKeyConfigured { get; set; }
     public List<WorkerStatus> Workers { get; set; } = [];
     public List<Error> RecentErrors { get; set; } = [];
-    public int TotalErrorCount { get; set; }
-    public int UnseenErrorCount { get; set; }
+    // The error list could not be read, so an empty list says nothing.
+    public bool RecentErrorsUnavailable { get; set; }
 
-    // Data counts
-    public int StockCount { get; set; }
-    public int DocumentCount { get; set; }
-    public int InsiderTransactionCount { get; set; }
-    public int CongressionalTradeCount { get; set; }
-    public int InstitutionalHoldingCount { get; set; }
-    public int FailToDeliverCount { get; set; }
-    public int FredObservationCount { get; set; }
-    public int DailyStockPriceCount { get; set; }
-    public int CftcPositionReportCount { get; set; }
-    public int CboePutCallRatioCount { get; set; }
-    public int CboeVixDailyCount { get; set; }
+    // Null when the database did not answer, or has no statistics for the table yet.
+    public long? TotalErrorCount { get; set; }
+
+    // Exact up to StatusCountService.UnseenErrorLimit, where counting stops.
+    public int? UnseenErrorCount { get; set; }
+
+    // Estimated row counts, null when unknown; StatusCountService says why they are estimates.
+    public long? StockCount { get; set; }
+    public long? DocumentCount { get; set; }
+    public long? InsiderTransactionCount { get; set; }
+    public long? CongressionalTradeCount { get; set; }
+    public long? InstitutionalHoldingCount { get; set; }
+    public long? FailToDeliverCount { get; set; }
+    public long? FredObservationCount { get; set; }
+    public long? DailyStockPriceCount { get; set; }
+    public long? CftcPositionReportCount { get; set; }
+    public long? CboePutCallRatioCount { get; set; }
+    public long? CboeVixDailyCount { get; set; }
 }
 
 public class WorkerStatus
