@@ -49,7 +49,6 @@ internal static class StatementNineMonths
             halves.Select(f => f.AccessionNumber).Distinct().Count() < 2
             || halves.Any(f => f.Value != halves[0].Value || f.FiledDate > third.FiledDate)
             || halves[0].Value <= 0m
-            || halves[0].Value == first.Value + second.Value
             || second.PeriodEnd.DayNumber - year.PeriodStart.DayNumber
                 is < FiscalPeriodSpanDays.MinHalfYear or > FiscalPeriodSpanDays.MaxHalfYear
             || third.PeriodEnd.DayNumber - year.PeriodStart.DayNumber
@@ -58,6 +57,12 @@ internal static class StatementNineMonths
             || nine.AccessionNumber != third.AccessionNumber
             || nine.FiledDate != third.FiledDate
             || nine.Value != halves[0].Value + third.Value
+            // Figures rounded one by one can miss their total without any report disagreeing.
+            || Math.Abs(first.Value + second.Value - halves[0].Value)
+                <= 2m
+                    * new[] { first, second, third, nine }.Min(f =>
+                        GrossProfitMistag.RoundingUnit(f.Value)
+                    )
             || nine.Value <= 0m
             || nine.Value >= year.Value
             || totalsToDate.Any(f => f.Value != nine.Value)
