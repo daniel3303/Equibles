@@ -141,7 +141,12 @@ public class Realtime13DGIngestionService
     )
     {
         await _detailWriter.TryWrite(filing, cancellationToken);
-        filing.PositionCusip = await ResolvePositionCusip(filing, cancellationToken);
+        var resolution = await ResolvePositionCusip(filing, cancellationToken);
+        filing.PositionCusip = resolution.Cusip;
+        // Supersession and the archive otherwise reuse the filed value, even a malformed
+        // CUSIP that happens to be in the directory.
+        if (resolution.MissingTitleProof)
+            return Schedule13DGImportOutcome.Incomplete;
 
         if (await IsSupersededByStoredFiling(filing, cancellationToken))
         {
@@ -217,10 +222,7 @@ public class Realtime13DGIngestionService
         return Schedule13DGImportOutcome.Imported;
     }
 
-    // The filed CUSIP when it resolves; for a filing with no usable CUSIP, the subject company's
-    // only listed common security when the lead person's figures agree with it; else null, which
-    // leaves the filing unresolved.
-    private async Task<string> ResolvePositionCusip(
+    private async Task<Schedule13DGPositionResolver.PositionResolution> ResolvePositionCusip(
         Parsed13DGFiling filing,
         CancellationToken cancellationToken
     )
@@ -228,8 +230,9 @@ public class Realtime13DGIngestionService
         await using var scope = _scopeFactory.CreateAsyncScope();
         var issuers = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
         var lead = Realtime13DGArchiveBuilder.SelectLeadPerson(filing);
-        var cusip = await Schedule13DGPositionResolver.ResolvePositionCusip(
+        var resolution = await Schedule13DGPositionResolver.ResolvePositionCusip(
             issuers,
+            scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
             filing.IssuerCusip,
             filing.IssuerCik,
             lead?.AggregateAmountOwned,
@@ -237,7 +240,7 @@ public class Realtime13DGIngestionService
             cancellationToken
         );
         if (
-            cusip != null
+            resolution.Cusip is { } cusip
             && !string.Equals(cusip, filing.IssuerCusip?.Trim(), StringComparison.OrdinalIgnoreCase)
         )
             _logger.LogInformation(
@@ -248,7 +251,7 @@ public class Realtime13DGIngestionService
                 filing.IssuerCik,
                 cusip
             );
-        return cusip;
+        return resolution;
     }
 
     /// <summary>Why a parsed filing holds no importable position, or null when it does.</summary>

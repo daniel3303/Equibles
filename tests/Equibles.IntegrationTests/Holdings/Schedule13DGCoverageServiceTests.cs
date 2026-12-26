@@ -13,6 +13,8 @@ using Equibles.Holdings.Repositories;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.HostedService.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -665,6 +667,104 @@ public class Schedule13DGCoverageServiceTests : IAsyncLifetime
         (await Positions(sunOptaCusip))
             .Should()
             .Equal((blackRock, new DateOnly(2023, 12, 31), 9_984_820L, "1364742"));
+    }
+
+    [Fact]
+    public async Task RetryResolvable_StaleBareCommon_WaitsForTheSameSecurityToRegainProof()
+    {
+        const string accession = "0001398344-24-000853";
+        const string cusip = "88262P102";
+        var day = new DateOnly(2024, 1, 22);
+        await SeedCommonIssuer("TPL", "1811074", cusip, 7_690_000);
+        await using var db = FreshContext();
+        var security = await db.Set<EquitySecurity>().SingleAsync();
+        security.RegistrationTitle = "Common";
+        var cover = CoverFilingSeed.Create(security.EquityIssuerId, "0001811074-23-000001", 25);
+        var row = new IssuerSecurityRegistration
+        {
+            EquityIssuerId = security.EquityIssuerId,
+            TradingSymbol = "TPL",
+            Title = "Common",
+            FiledDate = cover.ReportingDate,
+            AccessionNumber = cover.AccessionNumber,
+        };
+        db.AddRange(cover, row);
+        await db.SaveChangesAsync();
+        (await RegistrationTypeRestamp.Apply(db)).Should().Be(0);
+        ListForm(day, accession, "SC 13D", "1811074", "1504304");
+        ServeSubmission(accession, "sc13d-text-bulldog.txt");
+
+        var result = await Coverage().BackfillDays(day, day, MinReportDate, 100, default);
+        result.Should().Be(new Schedule13DGBackfillResult(day, 1, 0, false));
+        await AgeDetails(TimeSpan.FromDays(2));
+        (await Coverage().RetryResolvable(10, TimeSpan.FromDays(1), MinReportDate, default))
+            .Should()
+            .Be(0);
+        (await SubmissionReads(accession)).Should().Be(1);
+        (await db.Set<BeneficialOwnershipFiling>().SingleAsync())
+            .AccessionNumber.Should()
+            .Be(accession);
+        (await db.Set<ProcessedFiling>().AnyAsync()).Should().BeFalse();
+        (await db.Set<InstitutionalHolding>().AnyAsync()).Should().BeFalse();
+
+        row.FullTitleDocumentId = cover.Id;
+        var earlierCopy = CoverFilingSeed.Create(
+            security.EquityIssuerId,
+            cover.AccessionNumber,
+            24
+        );
+        db.Add(earlierCopy);
+        await db.SaveChangesAsync();
+        (await Coverage().RetryResolvable(10, TimeSpan.FromDays(1), MinReportDate, default))
+            .Should()
+            .Be(0);
+        (await SubmissionReads(accession)).Should().Be(1);
+
+        db.Remove(earlierCopy);
+        await db.SaveChangesAsync();
+        (await Coverage().RetryResolvable(10, TimeSpan.FromDays(1), MinReportDate, default))
+            .Should()
+            .Be(1);
+        (await SubmissionReads(accession)).Should().Be(2);
+        var position = await db.Set<InstitutionalHolding>().SingleAsync();
+        position.AccessionNumber.Should().Be(accession);
+        position.Cusip.Should().Be(cusip);
+        position.Shares.Should().Be(4_502);
+    }
+
+    [Theory]
+    [InlineData("000000000")]
+    [InlineData("222222222")]
+    public async Task ImportParsedFiling_StaleBareCommon_KeepsTheEarlierFiledCusipPosition(
+        string filed
+    )
+    {
+        await SeedCommonIssuer("NVDA", "1045810", NvidiaCusip, NvidiaSharesOutstanding);
+        await using var db = FreshContext();
+        var security = await db.Set<EquitySecurity>().SingleAsync();
+        security.RegistrationTitle = "  COMMON ";
+        await db.SaveChangesAsync();
+        var earlier = ParseVanguardNvidia();
+        earlier.AccessionNumber = "0000102909-26-000001";
+        earlier.IsAmendment = false;
+        (await Ingestion().ImportParsedFiling(earlier, MinReportDate, default))
+            .Should()
+            .Be(Schedule13DGImportOutcome.Imported);
+        // A bad check digit can still match a raw directory claim.
+        await SeedIssuer("OTHER", "1236276", "222222222");
+        var amendment = ParseVanguardNvidia();
+        amendment.IssuerCusip = filed;
+
+        (await Ingestion().ImportParsedFiling(amendment, MinReportDate, default))
+            .Should()
+            .Be(Schedule13DGImportOutcome.Incomplete);
+        (await Positions(NvidiaCusip))
+            .Should()
+            .Equal((earlier.AccessionNumber, earlier.DateOfEvent, 2_266_625_855L, "102909"));
+        (await db.Set<InstitutionalHolding>().CountAsync()).Should().Be(1);
+        (await db.Set<ProcessedFiling>().AnyAsync(f => f.AccessionNumber == VanguardNvidia))
+            .Should()
+            .BeFalse();
     }
 
     [Fact]

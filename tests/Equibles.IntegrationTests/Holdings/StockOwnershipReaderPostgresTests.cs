@@ -15,6 +15,7 @@ using Equibles.Holdings.BusinessLogic.Ownership;
 using Equibles.Holdings.BusinessLogic.Ownership.Models;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
+using Equibles.Holdings.HostedService.Services.Signals;
 using Equibles.Holdings.Mcp.Tools;
 using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Models;
@@ -26,6 +27,7 @@ using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -266,9 +268,57 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
     }
 
     [Fact]
-    public async Task SharesMemoSkipsTheRealProviderWorkAndRecomputesAfterACoverPageCorrection()
+    public async Task WithdrawnCommonProof_StillExcludesMulticlassInsidersAndConsolidatedShares()
     {
-        await using var write = Fixture.CreateDbContext();
+        AddCoverCount(DbContext);
+        Equibles.TestSupport.EquityIssuerSeed.SetSecondaryTickers(_nvda, ["NVDAB"]);
+        var primary = _nvda.Presentation.Listing.Security;
+        primary.RegistrationType = ListedSecurityType.CommonShares;
+        var sibling = _nvda.Securities.Single(s => s.Id != primary.Id);
+        sibling.RegistrationTitle = "Common";
+        sibling.Listings.Single().Active = true;
+        DbContext.Add(sibling);
+        var cover = CoverFilingSeed.Create(_nvda.Id, "second-class", 25);
+        var row = new IssuerSecurityRegistration
+        {
+            EquityIssuerId = _nvda.Id,
+            Title = "Common",
+            TradingSymbol = "NVDAB",
+            AccessionNumber = cover.AccessionNumber,
+            FullTitleDocumentId = cover.Id,
+            FiledDate = cover.ReportingDate,
+        };
+        DbContext.AddRange(cover, row);
+        await DbContext.SaveChangesAsync();
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(1);
+
+        DbContext.Remove(row);
+        await DbContext.SaveChangesAsync();
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+        await DbContext.Entry(sibling).ReloadAsync();
+        sibling.RegistrationType.Should().Be(ListedSecurityType.CommonShares);
+
+        var read = await Reader().Read(_nvda, "NVDA", complete: true);
+        read.Summary.Insiders.Shares.Should().Be(0);
+        read.Summary.InsidersNotSummedReason.Should().Contain("more than one class");
+        var inputs = await StockHolderSignalsInputsLoader.LoadQuarter(
+            DbContext,
+            new SharesOutstandingAsOfReader(
+                new FinancialFactRepository(DbContext),
+                new FinancialConceptRepository(DbContext),
+                new StockSplitRepository(DbContext)
+            ),
+            Q2,
+            [],
+            false,
+            default
+        );
+        inputs.SharesOutstanding[_nvda.Id].Basis.Should().Be(SharesOutstandingBasis.ClassSum);
+        inputs.InsiderShares.Should().NotContainKey(_nvda.Id);
+    }
+
+    private FinancialFact AddCoverCount(EquiblesFinancialDbContext write)
+    {
         var cover = new FinancialConcept
         {
             Taxonomy = FactTaxonomy.Dei,
@@ -287,6 +337,14 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             AccessionNumber = "shares-cover",
         };
         write.AddRange(cover, fact);
+        return fact;
+    }
+
+    [Fact]
+    public async Task SharesMemoSkipsTheRealProviderWorkAndRecomputesAfterACoverPageCorrection()
+    {
+        await using var write = Fixture.CreateDbContext();
+        var fact = AddCoverCount(write);
         await write.SaveChangesAsync();
 
         using var cache = new MemoryCache(new MemoryCacheOptions());

@@ -1,5 +1,8 @@
+using Equibles.CommonStocks.Data.Helpers;
+using Equibles.CommonStocks.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.FinancialFacts.Data.Registrations;
 
@@ -51,4 +54,66 @@ public static class BareCommonTitle
                 && document.XbrlFactsVersion < ReadInFullVersion
             )
         );
+
+    /// <summary>
+    /// A saved kind can outlive its cover. Only a current US symbol unique to one security
+    /// of that issuer can bind the fully read title to the security.
+    /// </summary>
+    public static async Task<
+        HashSet<(Guid IssuerId, Guid SecurityId)>
+    > SecuritiesTitledCommonInFull(
+        DbContext dbContext,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken
+    )
+    {
+        if (issuerIds.Count == 0)
+            return [];
+
+        var rows = (
+            await ReadInFull(
+                    dbContext
+                        .Set<IssuerSecurityRegistration>()
+                        .AsNoTracking()
+                        .Where(row => issuerIds.Contains(row.EquityIssuerId)),
+                    dbContext.Set<Document>()
+                )
+                .Select(row => new { row.EquityIssuerId, row.TradingSymbol })
+                .ToListAsync(cancellationToken)
+        )
+            .Select(row =>
+                (row.EquityIssuerId, Symbol: TickerNormalizer.NormalizeIdentity(row.TradingSymbol))
+            )
+            .Where(row => row.Symbol != null)
+            .ToHashSet();
+        if (rows.Count == 0)
+            return [];
+
+        var provenIssuers = rows.Select(row => row.EquityIssuerId).Distinct().ToList();
+        var lines = await dbContext
+            .Set<EquityListing>()
+            .AsNoTracking()
+            .Where(listing =>
+                listing.MarketCountryCode == "US"
+                && provenIssuers.Contains(listing.Security.EquityIssuerId)
+            )
+            .Select(listing => new
+            {
+                listing.Security.EquityIssuerId,
+                listing.EquitySecurityId,
+                listing.Ticker,
+            })
+            .ToListAsync(cancellationToken);
+        return lines
+            .GroupBy(
+                line =>
+                    (line.EquityIssuerId, Symbol: TickerNormalizer.NormalizeIdentity(line.Ticker)),
+                line => (line.EquityIssuerId, line.EquitySecurityId)
+            )
+            .Where(line => rows.Contains(line.Key))
+            .Select(line => line.Distinct().ToList())
+            .Where(carriers => carriers.Count == 1)
+            .Select(carriers => carriers[0])
+            .ToHashSet();
+    }
 }

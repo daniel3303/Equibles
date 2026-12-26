@@ -191,6 +191,8 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         row.FullTitleDocumentId.Should().BeNull();
         (await proven.AnyAsync()).Should().BeFalse();
         (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+        if (reopened)
+            await AssertSavedCommonShares();
     }
 
     // An earlier version stored the first fragment of this title. The re-read corrects the row and the kind.
@@ -276,6 +278,15 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         await ExtractAndStamp(document);
 
         (await DbContext.Set<IssuerSecurityRegistration>().AnyAsync()).Should().BeFalse();
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+        await AssertSavedCommonShares();
+    }
+
+    private async Task AssertSavedCommonShares()
+    {
+        var security = await DbContext.Set<EquitySecurity>().AsNoTracking().SingleAsync();
+        security.RegistrationTitle.Should().Be("Common");
+        security.RegistrationType.Should().Be(ListedSecurityType.CommonShares);
     }
 
     // The re-read cannot find the title's end: the stored first part is withdrawn, the filing's symbol stays as

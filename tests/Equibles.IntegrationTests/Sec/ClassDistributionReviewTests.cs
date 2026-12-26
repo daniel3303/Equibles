@@ -12,6 +12,7 @@ using Equibles.Prices.Data.Models;
 using Equibles.Prices.Repositories;
 using Equibles.Sec.BusinessLogic;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
@@ -47,6 +48,7 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
 
     private ClassDistributionReview Review() =>
         new(
+            DbContext,
             new CashDividendRepository(DbContext),
             new EquityIssuerRepository(DbContext),
             new EquityListingRepository(DbContext),
@@ -63,15 +65,24 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
             NullLogger<ClassDistributionReview>()
         );
 
-    private async Task<CashDividend> Seed(bool priorTrade = false, decimal open = 11.60m)
+    private async Task<CashDividend> Seed(
+        bool priorTrade = false,
+        decimal open = 11.60m,
+        bool third = false,
+        string ticker = "CENT",
+        string cik = "887733",
+        Guid? id = null
+    )
     {
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
-            Ticker: "CENT",
-            Cik: "887733",
-            SecondaryTickers: ["CENTA"]
+            Ticker: ticker,
+            Cik: cik,
+            SecondaryTickers: third ? [ticker + "A", ticker + "B"] : [ticker + "A"]
         );
         var original = issuer.Presentation.Listing;
-        var issued = issuer.Securities.SelectMany(s => s.Listings).Single(l => l != original);
+        var issued = issuer
+            .Securities.SelectMany(s => s.Listings)
+            .Single(l => l.Ticker == ticker + "A");
         original.TradingCurrency = issued.TradingCurrency = "USD";
         original.Security.SecurityType = issued.Security.SecurityType =
             EquitySecurityKind.OrdinaryShare;
@@ -98,6 +109,7 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
             Trade(issued, ExDate.AddYears(-1), open, open);
         var row = new CashDividend
         {
+            Id = id ?? Guid.NewGuid(),
             EquityIssuerId = issuer.Id,
             EquityListingId = original.Id,
             Currency = "USD",
@@ -143,6 +155,172 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
 
     private Task<CashDividend> Saved() =>
         DbContext.Set<CashDividend>().AsNoTracking().SingleAsync();
+
+    private async Task<(Document Cover, IssuerSecurityRegistration Row)> BareLine(
+        string ticker,
+        bool proven
+    )
+    {
+        var line = DbContext.Set<EquityListing>().Local.Single(line => line.Ticker == ticker);
+        line.Security.SecurityType = EquitySecurityKind.Unknown;
+        line.Security.RegistrationTitle = "Common";
+        line.Security.RegistrationType = ListedSecurityType.CommonShares;
+        var cover = CoverFilingSeed.Create(
+            line.Security.EquityIssuerId,
+            "0000887733-07-000001",
+            25
+        );
+        var row = new IssuerSecurityRegistration
+        {
+            EquityIssuerId = cover.EquityIssuerId,
+            TradingSymbol = ticker,
+            Title = "Common",
+            AccessionNumber = cover.AccessionNumber,
+            FiledDate = cover.ReportingDate,
+            FullTitleDocumentId = proven ? cover.Id : null,
+        };
+        DbContext.AddRange(cover, row);
+        await DbContext.SaveChangesAsync();
+        return (cover, row);
+    }
+
+    [Theory]
+    [InlineData("CENT")]
+    [InlineData("CENTA")]
+    public async Task Run_StaleBareCommonOnEitherSide_DefersBeforeReadingUntilProofReturns(
+        string symbol
+    )
+    {
+        var dividend = await Seed();
+        var (cover, row) = await BareLine(symbol, false);
+        DbContext.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = cover.EquityIssuerId,
+                TradingSymbol = symbol == "CENT" ? "CENTA" : "CENT",
+                Title = "Common",
+                FiledDate = cover.ReportingDate,
+                AccessionNumber = cover.AccessionNumber,
+                FullTitleDocumentId = cover.Id,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        Archive();
+        await Review().Run(null, default);
+
+        _edgar.ReceivedCalls().Should().BeEmpty();
+        _files.ReceivedCalls().Should().BeEmpty();
+        (await Saved()).InKindPerShare.Should().BeNull();
+        (await DbContext.Set<CashDividendRefusal>().AnyAsync()).Should().BeFalse();
+
+        row.FullTitleDocumentId = cover.Id;
+        await DbContext.SaveChangesAsync();
+        await Review().Run(null, default);
+        var saved = await Saved();
+        saved.Id.Should().Be(dividend.Id);
+        saved.InKindPerShare.Should().Be(Value);
+    }
+
+    [Theory]
+    [InlineData("CENT")]
+    [InlineData("CENTA")]
+    public async Task Run_StaleBareCommonDuringDownload_DoesNotApply(string symbol)
+    {
+        await Seed();
+        var (_, row) = await BareLine(symbol, true);
+        Archive(async () =>
+        {
+            await using var other = Fixture.CreateDbContext();
+            await other
+                .Set<IssuerSecurityRegistration>()
+                .Where(r => r.Id == row.Id)
+                .ExecuteDeleteAsync();
+        });
+
+        await Review().Run(null, default);
+
+        (await DbContext.Set<IssuerSecurityRegistration>().AnyAsync()).Should().BeFalse();
+        (await Saved()).InKindPerShare.Should().BeNull();
+        (await DbContext.Set<CashDividendRefusal>().AnyAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Run_ThirdLineWithUnprovenCommon_StillVetoesThePair()
+    {
+        await Seed(third: true);
+        await BareLine("CENTB", false);
+        Archive();
+        await Review().Run(null, default);
+
+        _edgar.ReceivedCalls().Should().BeEmpty();
+        (await Saved()).InKindPerShare.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Run_OrdinaryShareDoesNotDependOnItsSavedCommonTitle()
+    {
+        await Seed();
+        await BareLine("CENT", false);
+        DbContext
+            .Set<EquityListing>()
+            .Local.Single(line => line.Ticker == "CENT")
+            .Security.SecurityType = EquitySecurityKind.OrdinaryShare;
+        await DbContext.SaveChangesAsync();
+        Archive();
+
+        await Review().Run(null, default);
+
+        (await Saved()).InKindPerShare.Should().Be(Value);
+    }
+
+    [Fact]
+    public async Task Run_ProofOnAnAmbiguousSymbol_CannotQualifyEitherSecurity()
+    {
+        var dividend = await Seed();
+        await BareLine("CENTA", true);
+        var original = DbContext
+            .Set<EquityListing>()
+            .Local.Single(line => line.Id == dividend.EquityListingId);
+        original.Ticker = "CENT-A";
+        await DbContext.SaveChangesAsync();
+        Archive();
+
+        await Review().Run(null, default);
+
+        _edgar.ReceivedCalls().Should().BeEmpty();
+        (await Saved()).InKindPerShare.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Run_UnprovenPairsDoNotConsumeTheBatchOrAdvanceItsCursor()
+    {
+        // Leave an entire page of unproven pairs ahead of the only eligible dividend.
+        const int unproven = 32;
+        for (var i = 1; i <= unproven; i++)
+        {
+            var ticker = $"TEST{i}";
+            await Seed(ticker: ticker, cik: $"12345{i}", id: new Guid(i, 0, 0, new byte[8]));
+            var line = DbContext.Set<EquityListing>().Local.Single(line => line.Ticker == ticker);
+            line.Security.SecurityType = EquitySecurityKind.Unknown;
+            line.Security.RegistrationTitle = "Common";
+            line.Security.RegistrationType = ListedSecurityType.CommonShares;
+        }
+        var target = await Seed(id: new Guid(unproven + 1, 0, 0, new byte[8]));
+        Archive();
+
+        (await Review().Run(null, default)).Should().BeNull();
+
+        (
+            await DbContext
+                .Set<CashDividend>()
+                .Where(row => row.InKindPerShare != null)
+                .Select(row => row.Id)
+                .ToListAsync()
+        )
+            .Should()
+            .Equal(target.Id);
+        await _edgar.ReceivedWithAnyArgs(1).GetCompanyFilings(default, default, default, default);
+    }
 
     [Fact]
     public async Task Run_CandidateAtCursor_IsSkippedUntilNextPass()
