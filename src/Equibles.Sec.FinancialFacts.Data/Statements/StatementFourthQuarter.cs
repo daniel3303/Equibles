@@ -8,7 +8,9 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// discrete fourth quarter: it sits inside the fiscal year. A reported one comes first, including the
 /// discrete quarter a filer tags under the year's own fiscal stamp; a line with none is the year less
 /// its first three quarters, worked out per concept from that concept's own complete chain in one
-/// currency and one accounting basis (<see cref="DerivedFourthQuarter"/>). Only additive flow lines
+/// currency and one accounting basis (<see cref="DerivedFourthQuarter"/>). A repeated first half and
+/// a separately stated third quarter can instead prove revenue's nine months (<see cref="StatementNineMonths"/>).
+/// Only additive flow lines
 /// are worked out: per-share figures, share counts and ratios show only where a quarter states them.
 /// </summary>
 public static class StatementFourthQuarter
@@ -29,6 +31,7 @@ public static class StatementFourthQuarter
     /// <param name="laterReports">Those concepts' figures under the next fiscal stamp, which show a report to be a later year's.</param>
     /// <param name="refusedStandIns">Filled with the concepts that may not stand in for the line whose preferred one the first-filed reading withholds: they state its year at another figure, so they measure a part of it, or state it only since it was restated and nothing since then states their quarters. Withheld is a year that changed basis with nothing to prove its quarters on it, asked for as first filed or not. A line that names such a concept as its own keeps it.</param>
     /// <param name="removed">As <see cref="FourthQuarterProof.Read"/> takes it, for the year and the one before.</param>
+    /// <param name="revenueTotals">The verdict used to select revenue, for comparing the half and nine months with their quarters.</param>
     public static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlyCollection<FinancialFact> annualEvidence,
@@ -41,7 +44,8 @@ public static class StatementFourthQuarter
         FirstFiledReleaseChecks firstFiled = null,
         IReadOnlyCollection<FinancialFact> laterReports = null,
         ISet<Guid> refusedStandIns = null,
-        IReadOnlyCollection<FinancialFact> removed = null
+        IReadOnlyCollection<FinancialFact> removed = null,
+        RevenueTotals revenueTotals = null
     )
     {
         removed ??= [];
@@ -97,8 +101,13 @@ public static class StatementFourthQuarter
                 .Concat(vintages)
                 .Where(f => IsAsked(f.FinancialConceptId)),
         ];
-        FinancialFact Work(Guid conceptId, FirstFiledReleaseChecks checks) =>
-            Derive(
+        FinancialConceptAliases.TryResolve(BankTopLine.RevenueAlias, out var revenue);
+        var revenueIds = revenue
+            .Select(c => conceptIdByKey.GetValueOrDefault((c.Taxonomy, c.Tag)))
+            .ToHashSet();
+        FinancialFact Work(Guid conceptId, FirstFiledReleaseChecks checks)
+        {
+            var fourth = Derive(
                 conceptId,
                 years[conceptId],
                 own,
@@ -108,6 +117,10 @@ public static class StatementFourthQuarter
                 reports,
                 removed
             );
+            return fourth != null && revenueIds.Contains(conceptId)
+                ? StatementNineMonths.Correct(fourth, own, vintages, removed, revenueTotals)
+                : fourth;
+        }
         bool IsAsked(Guid conceptId) => asFirstFiledConceptIds?.Contains(conceptId) == true;
         // The line shows its first tag with a worked-out quarter, whichever tag is then read as first filed.
         FirstFiledReleaseChecks ChecksOf(List<Guid> concepts) =>

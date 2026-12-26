@@ -99,7 +99,7 @@ public static class FirstFiledRevenueYears
             var stamped = Stamped(reading.Read(revenue));
             var removed = Stamped(reading.RemovedFrom(revenue));
             foreach (var fiscalYear in stamped)
-                Add(StatementQuarters(fiscalYear.Key, stamped, removed));
+                Add(StatementQuarters(fiscalYear.Key, stamped, removed, reading));
         }
         return
         [
@@ -127,7 +127,8 @@ public static class FirstFiledRevenueYears
         List<FinancialFact> StatementQuarters(
             int fiscalYear,
             ILookup<int, FinancialFact> stamped,
-            ILookup<int, FinancialFact> removed
+            ILookup<int, FinancialFact> removed,
+            ComparableRevenueTotals reading
         )
         {
             var asked = revenueIds.ToHashSet();
@@ -148,7 +149,8 @@ public static class FirstFiledRevenueYears
                 asked,
                 FirstFiledReleaseChecks.ToLookUp,
                 [.. stamped[fiscalYear + 1]],
-                removed: [.. removed[fiscalYear], .. removed[fiscalYear - 1]]
+                removed: [.. removed[fiscalYear], .. removed[fiscalYear - 1]],
+                revenueTotals: reading
             );
         }
     }

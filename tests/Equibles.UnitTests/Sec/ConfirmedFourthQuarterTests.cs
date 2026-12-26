@@ -1,0 +1,403 @@
+using System.Globalization;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
+
+namespace Equibles.UnitTests.Sec;
+
+public class ConfirmedFourthQuarterTests
+{
+    private readonly Guid _issuer = Guid.NewGuid();
+    private readonly Guid _concept = Guid.NewGuid();
+
+    // NetIncomeLoss. The annual report recast 2023. Only the later 2024 comparatives reconcile
+    // to the nine months stated in both third-quarter reports.
+    private List<FinancialFact> Filings()
+    {
+        const string records = """
+            2023-01-02 2023-12-31 -117953000 FullYear 2024-03-18 0000950170-24-032418
+            2023-01-02 2023-12-31 -130543000 FullYear 2025-03-31 0000950170-25-047906
+            2024-01-01 2024-03-31 -46040000 Q1 2024-05-10 0000950170-24-057463
+            2024-04-01 2024-06-30 -33869000 Q2 2024-08-09 0000950170-24-094369
+            2024-07-01 2024-09-29 175000 Q3 2024-12-20 0000950170-24-139032
+            2024-01-01 2024-09-29 -71283000 Q3 2024-12-20 0000950170-24-139032
+            2024-01-01 2024-12-29 -162968000 FullYear 2025-03-31 0000950170-25-047906
+            2024-01-01 2024-03-31 -41559000 Q1 2025-05-09 0000950170-25-067502
+            2024-04-01 2024-06-30 -29899000 Q2 2025-08-08 0000950170-25-105473
+            2024-07-01 2024-09-29 175000 Q3 2025-11-07 0001193125-25-272387
+            2024-01-01 2024-09-29 -71283000 Q3 2025-11-07 0001193125-25-272387
+            """;
+        return Parse(records);
+    }
+
+    private List<FinancialFact> Parse(string records, int? fiscalYear = null) =>
+        records.Split('\n').Select(line =>
+        {
+            var fields = line.Split(' ');
+            var start = DateOnly.Parse(fields[0], CultureInfo.InvariantCulture);
+            var period = Enum.Parse<SecFiscalPeriod>(fields[3]);
+            return new FinancialFact
+            {
+                EquityIssuerId = _issuer,
+                FinancialConceptId = _concept,
+                Unit = "USD",
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = start,
+                PeriodEnd = DateOnly.Parse(fields[1], CultureInfo.InvariantCulture),
+                Value = decimal.Parse(fields[2], CultureInfo.InvariantCulture),
+                FiscalYear = fiscalYear ?? start.Year,
+                FiscalPeriod = period,
+                Form = period == SecFiscalPeriod.FullYear ? DocumentType.TenK : DocumentType.TenQ,
+                FiledDate = DateOnly.Parse(fields[4], CultureInfo.InvariantCulture),
+                AccessionNumber = fields[5],
+            };
+        }).ToList();
+
+    private FinancialFact Fourth(
+        List<FinancialFact> facts,
+        HashSet<FinancialFact> derived,
+        int year = 2024
+    ) =>
+        FlowFactRows.PickWithDerivedQuarters(
+            facts,
+            new Dictionary<Guid, int> { [_concept] = 0 },
+            false,
+            ComparableRevenueTotals.None,
+            facts,
+            derived,
+            FirstFiledReleaseChecks.NoStore
+        ).SingleOrDefault(f => f.FiscalYear == year && f.FiscalPeriod == SecFiscalPeriod.Q4);
+
+    [Fact]
+    public void History_ComparativesConfirmNineMonths_CalculatesFourthOnlyFromConfirmation()
+    {
+        var facts = Filings();
+        var confirmation = new DateOnly(2025, 11, 7);
+        Fourth(facts.FindAll(f => f.FiledDate < confirmation), []).Should().BeNull();
+
+        HashSet<FinancialFact> derived = [];
+        var fourth = Fourth(facts, derived);
+
+        fourth.Should().NotBeNull();
+        fourth.Value.Should().Be(-91_685_000m);
+        fourth.FiledDate.Should().Be(confirmation);
+        fourth.WorkedOutFrom.Should().Equal(facts[6], facts[^1]);
+        fourth.AsFirstFiled.Should().BeFalse();
+        derived.Should().Contain(fourth);
+    }
+
+    [Fact]
+    public void History_ConfirmationAfterTheLastQuarter_WaitsForTheRepeatedTotal()
+    {
+        var facts = Filings();
+        facts[^1].FiledDate = new DateOnly(2025, 11, 12);
+        facts[^1].AccessionNumber = "later-report";
+        Fourth(facts[..^1], []).Should().BeNull();
+
+        var fourth = Fourth(facts, []);
+        fourth.FiledDate.Should().Be(facts[^1].FiledDate);
+        fourth.WorkedOutFrom.Should().Equal(facts[6], facts[^1]);
+    }
+
+    [Fact]
+    public void History_DiscreteFourthUnderAnnualStamp_KeepsItAsFiled()
+    {
+        var facts = Filings();
+        var reported = facts[6].Restamped(2024, SecFiscalPeriod.FullYear);
+        reported.PeriodStart = new DateOnly(2024, 9, 30);
+        reported.Value = -90_000_000m;
+        facts.Add(reported);
+
+        HashSet<FinancialFact> derived = [];
+        var fourth = Fourth(facts, derived);
+
+        fourth.Value.Should().Be(reported.Value);
+        fourth.AccessionNumber.Should().Be(reported.AccessionNumber);
+        derived.Should().NotContain(fourth);
+    }
+
+    [Theory]
+    [InlineData("changed year")]
+    [InlineData("conflicting total")]
+    [InlineData("rounded quarters")]
+    [InlineData("no original total")]
+    [InlineData("late quarter")]
+    [InlineData("early quarter")]
+    [InlineData("same filing")]
+    [InlineData("nonperiodic confirmation")]
+    [InlineData("nonperiodic quarter")]
+    [InlineData("different tag")]
+    [InlineData("different currency")]
+    [InlineData("different basis")]
+    [InlineData("different issuer")]
+    [InlineData("different dimensions")]
+    [InlineData("different start")]
+    [InlineData("per share")]
+    [InlineData("derived quarter")]
+    [InlineData("quarter gap")]
+    [InlineData("tied comparatives")]
+    [InlineData("another quarter since confirmation")]
+    [InlineData("zero total")]
+    [InlineData("zero remainder")]
+    public void History_IncompleteOrInconsistentEvidence_LeavesFourthUnproved(string change)
+    {
+        var facts = Filings();
+        var year = facts[6];
+        var first = facts[7];
+        var total = facts[^1];
+        switch (change)
+        {
+            case "changed year":
+                var original = year.Restamped(2024, SecFiscalPeriod.FullYear);
+                original.FiledDate = year.FiledDate.AddDays(-1);
+                original.Value++;
+                facts.Add(original);
+                break;
+            case "conflicting total":
+                facts[5].Value++;
+                break;
+            case "rounded quarters":
+                first.Value++;
+                break;
+            case "no original total":
+                facts.RemoveAt(5);
+                break;
+            case "late quarter":
+                first.FiledDate = total.FiledDate.AddDays(1);
+                break;
+            case "early quarter":
+                facts[9].FiledDate = year.FiledDate;
+                break;
+            case "same filing":
+                total.AccessionNumber = facts[5].AccessionNumber;
+                break;
+            case "nonperiodic confirmation":
+                total.Form = DocumentType.EightK;
+                break;
+            case "nonperiodic quarter":
+                first.Form = DocumentType.EightK;
+                break;
+            case "different tag":
+                total.FinancialConceptId = Guid.NewGuid();
+                break;
+            case "different currency":
+                total.Unit = "CAD";
+                break;
+            case "different basis":
+                total.Source = FinancialFactSource.ReportedStatement;
+                break;
+            case "different issuer":
+                total.EquityIssuerId = Guid.NewGuid();
+                break;
+            case "different dimensions":
+                total.DimensionsKey = "segment";
+                break;
+            case "different start":
+                total.PeriodStart = total.PeriodStart.AddDays(1);
+                break;
+            case "per share":
+                facts.ForEach(f => f.Unit = "USD/shares");
+                break;
+            case "derived quarter":
+                facts[9].Form = null;
+                facts[9].AccessionNumber = null;
+                break;
+            case "quarter gap":
+                facts[8].PeriodStart = facts[8].PeriodStart.AddDays(1);
+                break;
+            case "tied comparatives":
+            case "another quarter since confirmation":
+                var other = first.Restamped(2024, SecFiscalPeriod.Q1);
+                other.AccessionNumber = "another-filing";
+                if (change == "another quarter since confirmation")
+                    other.FiledDate = total.FiledDate.AddDays(1);
+                facts.Add(other);
+                break;
+            case "zero total":
+                first.Value -= total.Value;
+                facts[5].Value = total.Value = 0m;
+                break;
+            case "zero remainder":
+                year.Value = total.Value;
+                break;
+        }
+
+        Fourth(facts, []).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(10)]
+    public void History_ConflictingPeriodicFiguresOnOneDay_RejectsBothOrders(int index)
+    {
+        var facts = Filings();
+        var row = facts[index];
+        var conflict = row.Restamped(row.FiscalYear, row.FiscalPeriod);
+        conflict.AccessionNumber = "another-filing";
+        conflict.Value--;
+        facts.Add(conflict);
+
+        Fourth(facts, []).Should().BeNull();
+        facts.Reverse();
+        Fourth(facts, []).Should().BeNull();
+    }
+
+    private FinancialFact Statement(List<FinancialFact> facts, string tag = "SalesRevenueNet")
+    {
+        var lines = FinancialStatementConcepts.For(FinancialStatementType.IncomeStatement);
+        var ids = new Dictionary<(FactTaxonomy, string), Guid> { [(FactTaxonomy.UsGaap, tag)] = _concept };
+        return StatementFourthQuarter
+            .Append(facts, facts, [], lines, ids, new HashSet<Guid> { _concept }, facts[0].FiscalYear)
+            .SingleOrDefault(f => f.FiscalPeriod == SecFiscalPeriod.Q4);
+    }
+
+    // SalesRevenueNet, year ending June 2012. The two reported quarters add to 28,749,000
+    // while three filings put the half at 28,661,000.
+    private List<FinancialFact> Sales() =>
+        Parse(
+            """
+            2011-07-01 2011-09-30 14727000 Q1 2011-11-14 0001144204-11-063719
+            2011-10-01 2011-12-31 14022000 Q2 2012-02-09 0001144204-12-006886
+            2011-07-01 2011-12-31 28661000 Q2 2012-02-09 0001144204-12-006886
+            2011-07-01 2011-12-31 28661000 Q2 2012-05-10 0001144204-12-027467
+            2011-07-01 2012-06-30 56999000 FullYear 2012-09-20 0001144204-12-052239
+            2011-07-01 2011-12-31 28661000 Q2 2013-02-13 0001144204-13-008072
+            2012-01-01 2012-03-31 13803000 Q3 2013-05-10 0001144204-13-027781
+            2011-07-01 2012-03-31 42464000 Q3 2013-05-10 0001144204-13-027781
+            2011-07-01 2012-06-30 56999000 FullYear 2013-09-18 0001144204-13-051363
+            """,
+            2012
+        );
+
+    [Fact]
+    public void History_ComparativesConfirmNineMonths_OnlyTheStandaloneStatementMayDepartFromShownRows()
+    {
+        var facts = Sales();
+        Statement(facts[..^3]).Should().BeNull();
+        Statement(facts[..^1]).Value.Should().Be(14_447_000m);
+
+        var fourth = Statement(facts);
+        fourth.Value.Should().Be(14_535_000m);
+        fourth.WorkedOutFrom.Should().Equal(facts[^1], facts[^2]);
+        fourth.FiledDate.Should().Be(new DateOnly(2013, 9, 18));
+        Fourth(facts, [], 2012).Value.Should().Be(14_447_000m);
+    }
+
+    [Fact]
+    public void Statement_RevisedThirdQuarter_UsesTheMatchingNineMonthsFromThatFiling()
+    {
+        var facts = Parse(
+            """
+            2016-01-01 2016-03-31 3356972 Q1 2016-05-16 0001354488-16-007443
+            2016-01-01 2016-06-30 6319929 Q2 2016-08-15 0001654954-16-001544
+            2016-04-01 2016-06-30 3014394 Q2 2016-08-15 0001654954-16-001544
+            2016-07-01 2016-09-30 2843142 Q3 2016-11-14 0001654954-16-003863
+            2016-01-01 2016-09-30 9166628 Q3 2016-11-14 0001654954-16-003863
+            2016-01-01 2016-12-31 11890135 FullYear 2017-03-31 0001654954-17-002854
+            2016-01-01 2016-03-31 3322203 Q1 2017-05-15 0001654954-17-004639
+            2016-01-01 2016-06-30 6319929 Q2 2017-08-14 0001654954-17-007405
+            2016-04-01 2016-06-30 3014394 Q2 2017-08-14 0001654954-17-007405
+            2016-07-01 2016-09-30 2846699 Q3 2017-11-14 0001654954-17-010507
+            2016-01-01 2016-09-30 9166628 Q3 2017-11-14 0001654954-17-010507
+            2016-01-01 2016-12-31 11890135 FullYear 2018-04-02 0001654954-18-003447
+            """
+        );
+
+        var fourth = Statement(facts, "Revenues");
+        fourth.Value.Should().Be(2_723_507m);
+        fourth.WorkedOutFrom.Should().Equal(facts[^1], facts[^2]);
+    }
+
+    [Fact]
+    public void Statement_RepeatOfTheHalfComesAfterTheYear_WaitsForTheLaterReport()
+    {
+        var facts = Parse(
+            """
+            2015-01-01 2015-03-31 429813 Q1 2016-08-26 0001019687-16-007366
+            2015-01-01 2015-06-30 758504 Q2 2016-09-08 0001683168-16-000039
+            2015-04-01 2015-06-30 329536 Q2 2016-09-08 0001683168-16-000039
+            2015-07-01 2015-09-30 315171 Q3 2016-09-12 0001683168-16-000067
+            2015-01-01 2015-09-30 1073675 Q3 2016-09-12 0001683168-16-000067
+            2015-01-01 2015-12-31 1389601 FullYear 2016-10-31 0001683168-16-000415
+            2015-01-01 2015-06-30 758504 Q2 2016-12-08 0001683168-16-000879
+            2015-07-01 2015-09-30 315171 Q3 2016-12-20 0001683168-16-000994
+            2015-01-01 2015-09-30 1073675 Q3 2016-12-20 0001683168-16-000994
+            2015-01-01 2015-12-31 1389601 FullYear 2017-04-17 0001683168-17-000954
+            """
+        );
+
+        Statement(facts[..6], "Revenues").Value.Should().Be(315_081m);
+        Statement(facts, "Revenues").Value.Should().Be(315_926m);
+    }
+
+    [Theory]
+    [InlineData("one half")]
+    [InlineData("conflicting half")]
+    [InlineData("another accession")]
+    [InlineData("another unit")]
+    [InlineData("another basis")]
+    [InlineData("another tag")]
+    [InlineData("different total")]
+    [InlineData("late half")]
+    [InlineData("zero third")]
+    public void Statement_WithoutIndependentConfirmation_KeepsTheDiscreteSum(string change)
+    {
+        var facts = Sales();
+        var total = facts[^2];
+        switch (change)
+        {
+            case "one half":
+                facts.RemoveAt(5);
+                facts.RemoveAt(3);
+                break;
+            case "conflicting half":
+                facts[2].Value++;
+                break;
+            case "another accession":
+                total.AccessionNumber = "another-filing";
+                break;
+            case "another unit":
+                total.Unit = "CAD";
+                break;
+            case "another basis":
+                total.Source = FinancialFactSource.ReportedStatement;
+                break;
+            case "another tag":
+                total.FinancialConceptId = Guid.NewGuid();
+                break;
+            case "different total":
+                total.Value++;
+                break;
+            case "late half":
+                facts[5].FiledDate = total.FiledDate.AddDays(1);
+                break;
+            case "zero third":
+                facts[^3].Value = 0m;
+                total.Value = facts[2].Value;
+                break;
+        }
+        Statement(facts).Value.Should().Be(change == "zero third" ? 28_250_000m : 14_447_000m);
+    }
+
+    [Fact]
+    public void Statement_NineMonthsCopiesTheHalf_KeepsTheReportedThirdQuarter()
+    {
+        var facts = Parse(
+            """
+            2025-01-01 2025-03-31 1587144 Q1 2025-05-15 0001520138-25-000156
+            2025-04-01 2025-06-30 2490036 Q2 2025-08-15 0001520138-25-000260
+            2025-01-01 2025-06-30 4077180 Q2 2025-08-15 0001520138-25-000260
+            2025-07-01 2025-09-30 491338 Q3 2025-11-14 0001520138-25-000360
+            2025-01-01 2025-09-30 4077180 Q3 2025-11-14 0001520138-25-000360
+            2025-01-01 2025-12-31 6122633 FullYear 2026-03-31 0001520138-26-000093
+            """
+        );
+
+        Statement(facts, "RevenueFromContractWithCustomerIncludingAssessedTax")
+            .Value.Should().Be(1_554_115m);
+    }
+}

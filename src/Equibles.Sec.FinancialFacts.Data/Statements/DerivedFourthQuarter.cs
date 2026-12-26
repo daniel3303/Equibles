@@ -64,15 +64,15 @@ public static class DerivedFourthQuarter
                 (stated ?? []).Concat(rows).Append(year),
                 firstFiled,
                 laterReports,
-                removed
+                removed,
+                totals
             );
             if (reading == null)
                 continue;
-            var sources = reading.FirstFiled is { } first
+            List<FinancialFact> sources = reading.FirstFiled is { } first
                 ? [first.Year.Fact, .. first.Subtracted.Select(period => period.Fact)]
-                : new List<FinancialFact> { year }
-                    .Concat(rows)
-                    .ToList();
+                : reading.ConfirmedNineMonths is { } confirmed ? [reading.Witness, confirmed]
+                : [year, .. rows];
 
             var start = rows[2].PeriodEnd.AddDays(1);
             if (
@@ -81,34 +81,37 @@ public static class DerivedFourthQuarter
                     or > FiscalPeriodSpanDays.MaxQuarter
             )
                 continue;
-            var value = sources[0].Value - sources.Skip(1).Sum(f => f.Value);
-            if (rejectNegative && value < 0m)
-                continue;
-
-            result.Add(
-                new FinancialFact
-                {
-                    EquityIssuerId = year.EquityIssuerId,
-                    FinancialConceptId = year.FinancialConceptId,
-                    Unit = year.Unit,
-                    PeriodType = FactPeriodType.Duration,
-                    PeriodStart = start,
-                    PeriodEnd = year.PeriodEnd,
-                    Value = value,
-                    FiscalYear = year.FiscalYear,
-                    FiscalPeriod = SecFiscalPeriod.Q4,
-                    FiledDate = sources.Max(f => f.FiledDate),
-                    DimensionsKey = year.DimensionsKey,
-                    // The basis of the figures that prove it, so a statement-table year stays apart
-                    // from tagged figures downstream.
-                    Source = reading.Witness.Source,
-                    WorkedOutFrom = sources,
-                    AsFirstFiled = reading.FirstFiled != null,
-                }
-            );
+            var fourth = Remainder(year, start, sources, reading);
+            if (!rejectNegative || fourth.Value >= 0m)
+                result.Add(fourth);
         }
         return result;
     }
+
+    internal static FinancialFact Remainder(
+        FinancialFact year,
+        DateOnly start,
+        IReadOnlyList<FinancialFact> sources,
+        FourthQuarterReading reading
+    ) =>
+        new()
+        {
+            EquityIssuerId = year.EquityIssuerId,
+            FinancialConceptId = year.FinancialConceptId,
+            Unit = year.Unit,
+            PeriodType = FactPeriodType.Duration,
+            PeriodStart = start,
+            PeriodEnd = year.PeriodEnd,
+            Value = sources[0].Value - sources.Skip(1).Sum(f => f.Value),
+            FiscalYear = year.FiscalYear,
+            FiscalPeriod = SecFiscalPeriod.Q4,
+            FiledDate = sources.Max(f => f.FiledDate),
+            DimensionsKey = year.DimensionsKey,
+            // A statement-table year stays apart from tagged figures downstream.
+            Source = reading.Witness.Source,
+            WorkedOutFrom = sources,
+            AsFirstFiled = reading.FirstFiled != null,
+        };
 
     private static bool IsYear(FinancialFact fact) =>
         fact.FiscalPeriod == SecFiscalPeriod.FullYear

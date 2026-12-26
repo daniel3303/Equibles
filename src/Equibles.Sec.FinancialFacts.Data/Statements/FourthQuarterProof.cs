@@ -27,6 +27,8 @@ public static class FourthQuarterProof
     /// The year is the version the series shows where the concept states it. A superseded quarter
     /// version that happens to match never proves a row, and under a year that changed basis the
     /// quarters must be stated alike since the change (<see cref="FilingVintage.Refuses"/>).
+    /// For an unchanged year, three refiled quarters may instead confirm the original nine months
+    /// exactly (<see cref="FilingVintage.ConfirmedNineMonths{T}"/>).
     /// </remarks>
     public static FinancialFact Witness(
         FinancialFact year,
@@ -53,6 +55,16 @@ public static class FourthQuarterProof
         FirstFiledReleaseChecks firstFiled = null,
         IEnumerable<FinancialFact> laterReports = null,
         IEnumerable<FinancialFact> removed = null
+    ) => Read(year, quarters, stated, firstFiled, laterReports, removed, null);
+
+    internal static FourthQuarterReading Read(
+        FinancialFact year,
+        IReadOnlyList<FinancialFact> quarters,
+        IEnumerable<FinancialFact> stated,
+        FirstFiledReleaseChecks firstFiled,
+        IEnumerable<FinancialFact> laterReports,
+        IEnumerable<FinancialFact> removed,
+        ComparableRevenueTotals totals
     )
     {
         if (year == null || quarters is not { Count: 3 })
@@ -91,20 +103,17 @@ public static class FourthQuarterProof
                     .Select(f => new FiledFactVersion(f))
                     .ToList()
                 : null;
+        static List<FiledFactVersion> Under(Guid tag, List<FinancialFact> facts) =>
+            facts.Where(f => f.FinancialConceptId == tag).Select(f => new FiledFactVersion(f)).ToList();
+
         FourthQuarterReading plain = null;
         foreach (var concept in concepts)
         {
             var (reading, decides) = ReadUnder(
                 year,
                 quarters,
-                filed
-                    .Where(f => f.FinancialConceptId == concept)
-                    .Select(f => new FiledFactVersion(f))
-                    .ToList(),
-                evidence
-                    .Where(f => f.FinancialConceptId == concept)
-                    .Select(f => new FiledFactVersion(f))
-                    .ToList(),
+                Under(concept, filed),
+                Under(concept, evidence),
                 reports,
                 firstFiled
             );
@@ -114,7 +123,29 @@ public static class FourthQuarterProof
             if (plain != null && reports == null)
                 return plain;
         }
-        return plain;
+
+        // Only a single tag's own, directly filed quarters can independently confirm its nine
+        // months. Try this after every ordinary and first-filed reading has had its say.
+        if (
+            plain != null
+            || !CurrencyUnits.IsCurrency(year.Unit)
+            || quarters.Any(q => q.FinancialConceptId != year.FinancialConceptId)
+            || OnTheYearsBasis([year, .. quarters]).Count != 4
+        )
+            return plain;
+
+        var confirmed = FilingVintage.ConfirmedNineMonths(
+            new FiledFactVersion(year),
+            quarters.Select(q => new FiledFactVersion(q)).ToList(),
+            Under(year.FinancialConceptId, filed),
+            inputs =>
+                inputs.All(v => v.Fact.WorkedOutFrom == null)
+                && totals?.Comparable(inputs.Select(v => v.Fact)) != false,
+            Under(year.FinancialConceptId, evidence)
+        );
+        return confirmed == null
+            ? null
+            : new FourthQuarterReading(year) { ConfirmedNineMonths = confirmed.Fact };
     }
 
     /// <summary>

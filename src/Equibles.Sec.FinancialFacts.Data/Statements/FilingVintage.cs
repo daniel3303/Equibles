@@ -57,6 +57,114 @@ public static class FilingVintage
     }
 
     /// <summary>
+    /// The later filing that confirms the original nine months of an unchanged year, or null. Use
+    /// that filing as the subtraction source: the earlier total alone cannot date the result.
+    /// </summary>
+    /// <param name="year">The shown annual figure.</param>
+    /// <param name="quarters">The three shown discrete quarters in order.</param>
+    /// <param name="versions">All filed versions through the reading date, including the prior year,
+    /// for one issuer, concept, currency, set of dimensions and accounting basis.</param>
+    /// <param name="canCorrect">Checks the full evidence for an additive flow, comparable amounts
+    /// and directly filed inputs. An average or a calculated quarter cannot confirm a total.</param>
+    /// <param name="removed">Replaced figures that can contradict the proof but never supply it.</param>
+    public static T ConfirmedNineMonths<T>(
+        T year,
+        IReadOnlyList<T> quarters,
+        IReadOnlyCollection<T> versions,
+        Func<IReadOnlyCollection<T>, bool> canCorrect,
+        IReadOnlyCollection<T> removed = null
+    )
+        where T : class, IFiledPeriod
+    {
+        if (
+            quarters.Count != 3
+            || canCorrect == null
+            || !IsAnnual(year.PeriodStart, year.PeriodEnd)
+            || year.SourceRank != 0
+        )
+            return null;
+
+        var end = quarters[2].PeriodEnd;
+        if (
+            end.DayNumber - year.PeriodStart.DayNumber
+                is < FiscalPeriodSpanDays.MinNineMonths or > FiscalPeriodSpanDays.MaxNineMonths
+            || year.PeriodEnd.DayNumber - end.DayNumber - 1
+                is < FiscalPeriodSpanDays.MinQuarter or > FiscalPeriodSpanDays.MaxQuarter
+        )
+            return null;
+
+        var original = AsFiledCumulative(versions, year.PeriodStart, end, year.FiledDate);
+        if (
+            original == null
+            || original.Value == 0m
+            || original.Value == year.Value
+            || quarters.Sum(q => q.Value) != original.Value
+        )
+            return null;
+        var repeated = Best(versions.Where(v => SamePeriod(v, original)));
+        if (
+            repeated.FiledDate <= year.FiledDate
+            || !string.IsNullOrEmpty(original.AccessionNumber)
+                && original.AccessionNumber == repeated.AccessionNumber
+        )
+            return null;
+
+        IReadOnlyCollection<T> all = removed is { Count: > 0 } ? [.. versions, .. removed] : versions;
+        if (
+            all.Any(v =>
+                SamePeriod(v, year) && v.Value != year.Value
+                || SamePeriod(v, original) && v.Value != original.Value
+            )
+        )
+            return null;
+
+        List<T> evidence = [year, original, repeated];
+        var start = year.PeriodStart;
+        foreach (var quarter in quarters)
+        {
+            // A later comparative can correct a quarter. It cannot supply a missing original,
+            // or confirm a total that was already on record before that comparative.
+            if (
+                quarter.PeriodStart != start
+                || quarter.PeriodEnd.DayNumber - start.DayNumber
+                    is < FiscalPeriodSpanDays.MinQuarter or > FiscalPeriodSpanDays.MaxQuarter
+                || quarter.FiledDate <= year.FiledDate
+                || quarter.FiledDate > repeated.FiledDate
+                || AsFiledCumulative(versions, start, quarter.PeriodEnd, year.FiledDate)
+                    is not { } before
+                || all.Any(v =>
+                    SamePeriod(v, quarter) && v.SourceRank == 0 && v.FiledDate > quarter.FiledDate
+                )
+            )
+                return null;
+            evidence.Add(before);
+            evidence.Add(quarter);
+            start = quarter.PeriodEnd.AddDays(1);
+        }
+
+        // Best breaks ties for display. A tied filing cannot independently prove the subtraction.
+        return evidence.TrueForAll(UniquePeriodicVersion)
+            && canCorrect(evidence)
+            && !Refuses(year, [original, .. quarters], all)
+            ? repeated
+            : null;
+
+        bool UniquePeriodicVersion(T period)
+        {
+            if (period.SourceRank != 0)
+                return false;
+            bool SameVintage(T v) =>
+                SamePeriod(v, period) && v.SourceRank == 0 && v.FiledDate == period.FiledDate;
+            return all.Count(SameVintage) == 1
+                && versions.Any(v =>
+                    SameVintage(v)
+                    && v.Value == period.Value
+                    && v.AccessionNumber == period.AccessionNumber
+                );
+        }
+    }
+
+    /// <summary>
     /// One version per exact period for a rolling window (year + current year-to-date − prior
     /// year-to-date): a period inside an annual period is taken as filed with that year, and left out
     /// where <see cref="Refuses"/> finds nothing that proves it on that year's basis. Part of the public
