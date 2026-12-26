@@ -893,7 +893,7 @@ public partial class InlineXbrlParser
         container
             .QuerySelectorAll("*")
             .Any(element =>
-                element != titleElement
+                !ReferenceEquals(element, titleElement)
                 && !(IsNamed(element, ExcludeLocalName) && titleElement.Contains(element))
                 && IsInlineXbrlElement(element)
             );
@@ -902,7 +902,7 @@ public partial class InlineXbrlParser
         container
             .QuerySelectorAll("*")
             .Any(element =>
-                element != titleElement
+                !ReferenceEquals(element, titleElement)
                 && !(IsNamed(element, ExcludeLocalName) && titleElement.Contains(element))
                 && (
                     IsInlineXbrlElement(element)

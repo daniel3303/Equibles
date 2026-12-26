@@ -98,7 +98,7 @@ public partial class InlineXbrlParser
         for (var i = 0; i < fragments.Count; i++)
         {
             var currentBlock = FindNearestEnclosingBlock(fragments[i]);
-            if (i > 0 && currentBlock != previousBlock)
+            if (i > 0 && !ReferenceEquals(currentBlock, previousBlock))
                 builder.Append(' ');
             builder.Append(TextWithoutExcluded(fragments[i]));
             previousBlock = currentBlock;
@@ -171,7 +171,7 @@ public partial class InlineXbrlParser
         container
             .QuerySelectorAll("*")
             .Any(element =>
-                element != titleElement
+                !ReferenceEquals(element, titleElement)
                 && !element.Contains(titleElement)
                 && (IsNamed(element, NonNumericLocalName) || IsNamed(element, NonFractionLocalName))
             );
