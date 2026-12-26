@@ -38,6 +38,20 @@ public class FinancialConceptAliasesIfrsReadTests
             .Be(4_061_344_000m);
     }
 
+    [Fact]
+    public void TryResolve_IssuedShareCount_AnswersItsOwnConceptAndNeverSharesOutstanding()
+    {
+        // The issued count includes treasury shares, so it may not stand in for the shares outstanding.
+        Fact[] facts = [Count(2023, 12_810_089m), Count(2024, 12_810_089m)];
+        var date = new DateOnly(2024, 12, 31);
+
+        ReadBalance("shares-issued", facts, date).Should().Be(12_810_089m);
+        ReadBalance("shares-outstanding", facts, date).Should().BeNull();
+
+        static Fact Count(int year, decimal value) =>
+            Balance(I("NumberOfSharesIssued"), year, value, "shares");
+    }
+
     private sealed record Fact(FinancialConceptAliases.ConceptRef Concept, FinancialFact Row);
 
     private static FinancialConceptAliases.ConceptRef I(string tag) =>
@@ -63,14 +77,19 @@ public class FinancialConceptAliasesIfrsReadTests
             )
         );
 
-    private static Fact Balance(FinancialConceptAliases.ConceptRef concept, int year, decimal value)
+    private static Fact Balance(
+        FinancialConceptAliases.ConceptRef concept,
+        int year,
+        decimal value,
+        string unit = "USD"
+    )
     {
         var date = new DateOnly(year, 12, 31);
         return new(
             concept,
             Row(
                 value,
-                "USD",
+                unit,
                 date,
                 date,
                 year,

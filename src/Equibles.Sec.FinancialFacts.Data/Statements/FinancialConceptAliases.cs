@@ -357,6 +357,10 @@ public static class FinancialConceptAliases
             new(FactTaxonomy.Dei, "EntityCommonStockSharesOutstanding"),
             G("CommonStockSharesOutstanding"),
         ],
+        // The shares in issue at a period's end, treasury shares included, as the report states them.
+        // More than are outstanding, so never a member of that alias: a market value read from it
+        // would count the shares the company bought back.
+        ["shares-issued"] = [I("NumberOfSharesIssued")],
 
         // ── Cash flow ───────────────────────────────────────────────────────
         ["depreciation-and-amortization"] =
@@ -561,6 +565,7 @@ public static class FinancialConceptAliases
         "stockholders-equity",
         "total-liabilities-and-equity",
         "shares-outstanding",
+        "shares-issued",
         "nav-per-share",
         "remaining-performance-obligation",
         "unrecognized-share-based-compensation",
