@@ -8,4 +8,5 @@ public enum CusipClassSource
     Filers,
     Both,
     SameNumber,
+    OwnershipFilings,
 }

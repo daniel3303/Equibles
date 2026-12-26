@@ -20,6 +20,7 @@ public static class HoldingActivityLegQueries
             InstitutionalHolderId = holding.InstitutionalHolderId,
             ReportDate = holding.ReportDate,
             ListedTicker = holding.ListedTicker,
+            Cusip = holding.Cusip,
             Shares =
                 holding.ShareType == ShareType.Shares && holding.OptionType == null
                     ? holding.Shares

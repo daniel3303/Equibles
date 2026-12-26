@@ -128,10 +128,51 @@ public class FinancialFact
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 
     /// <summary>
+    /// The concept whose place in an alias's order this figure takes, set only on a read model's copy:
+    /// a proven revenue total read where its filing states a part under a better-ranked tag
+    /// (<see cref="Statements.RevenueTotals"/>). Null for every stored fact.
+    /// </summary>
+    [NotMapped]
+    public Guid? AliasPlaceConceptId { get; private set; }
+
+    /// <summary>The concept an alias ranks this figure by; the figure's own tag stays <see cref="FinancialConceptId"/>.</summary>
+    [NotMapped]
+    public Guid AliasRankConceptId => AliasPlaceConceptId ?? FinancialConceptId;
+
+    /// <summary>
+    /// The figures a worked-out quarter was subtracted from and by, null for every stored fact. A rule
+    /// that judges a figure by the filing that states it judges these instead
+    /// (<see cref="Statements.ComparableRevenueTotals"/>).
+    /// </summary>
+    [NotMapped]
+    public IReadOnlyList<FinancialFact> WorkedOutFrom { get; init; }
+
+    /// <summary>
+    /// A worked-out fourth quarter that stands on its year's own annual report, where a later one
+    /// restates the year: it need not add up to the year shown beside it
+    /// (<see cref="Statements.FirstFiledFourthQuarter"/>). False for every stored fact.
+    /// </summary>
+    [NotMapped]
+    public bool AsFirstFiled { get; init; }
+
+    /// <summary>
+    /// The figure a read-model copy was re-homed from by <see cref="Restamped"/>, null for every stored
+    /// fact. Lets provenance checks follow a sign-corrected figure across promotion or restamping.
+    /// </summary>
+    [NotMapped]
+    internal FinancialFact RestampedFrom { get; private set; }
+
+    /// <summary>
     /// A consolidated copy filed under another fiscal stamp, for read models that re-home a figure;
     /// a copy, never a mutation, since the source rows may be EF-tracked.
     /// </summary>
     public FinancialFact Restamped(int fiscalYear, SecFiscalPeriod fiscalPeriod) =>
+        Copy(fiscalYear, fiscalPeriod, AsFirstFiled);
+
+    /// <summary>A copy marked <see cref="AsFirstFiled"/>.</summary>
+    public FinancialFact MarkedAsFirstFiled() => Copy(FiscalYear, FiscalPeriod, true);
+
+    private FinancialFact Copy(int fiscalYear, SecFiscalPeriod fiscalPeriod, bool asFirstFiled) =>
         new()
         {
             EquityIssuerId = EquityIssuerId,
@@ -142,6 +183,7 @@ public class FinancialFact
             PeriodStart = PeriodStart,
             PeriodEnd = PeriodEnd,
             Value = Value,
+            Decimals = Decimals,
             FiscalYear = fiscalYear,
             FiscalPeriod = fiscalPeriod,
             Form = Form,
@@ -150,5 +192,23 @@ public class FinancialFact
             Frame = Frame,
             DimensionsKey = DimensionsKey,
             Source = Source,
+            AliasPlaceConceptId = AliasPlaceConceptId,
+            WorkedOutFrom = WorkedOutFrom,
+            AsFirstFiled = asFirstFiled,
+            RestampedFrom = this,
         };
+
+    /// <summary>
+    /// A copy that ranks in its alias where <paramref name="conceptId"/> does, under the fiscal stamp of the
+    /// figure it stands in for; never a mutation of a tracked row.
+    /// </summary>
+    public FinancialFact InPlaceOf(Guid conceptId, int fiscalYear, SecFiscalPeriod fiscalPeriod)
+    {
+        var copy = Restamped(fiscalYear, fiscalPeriod);
+        copy.Id = Id;
+        copy.Decimals = Decimals;
+        copy.CreationTime = CreationTime;
+        copy.AliasPlaceConceptId = conceptId;
+        return copy;
+    }
 }

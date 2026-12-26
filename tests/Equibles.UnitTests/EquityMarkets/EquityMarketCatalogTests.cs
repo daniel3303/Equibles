@@ -30,7 +30,7 @@ public class EquityMarketCatalogTests
                 market.SymbolSuffix.Should().StartWith(".");
             TimeZoneInfo.FindSystemTimeZoneById(market.TimeZoneId).Should().NotBeNull();
             if (
-                !market.AwaitsPrices
+                (!market.AwaitsPrices && !market.UseRegularWeekOutsideCalendar)
                 || market.SessionOpen != default
                 || market.SessionClose != default
             )
@@ -61,6 +61,111 @@ public class EquityMarketCatalogTests
     }
 
     [Fact]
+    public void OpenCatalogMarkets_RemainEligibleForDailySettlement()
+    {
+        var markets = EquityMarketCatalog.All.Where(market => !market.AwaitsPrices);
+        foreach (var market in markets)
+        {
+            if (!market.UseRegularWeekOutsideCalendar)
+                market.HasSessionTimes.Should().BeTrue(market.Code);
+            market.CanSettleDailyPrices.Should().BeTrue(market.Code);
+        }
+    }
+
+    [Theory]
+    [InlineData("XJSE", false)]
+    [InlineData("XKLS", false)]
+    [InlineData("XBKK", false)]
+    [InlineData("XMEX", false)]
+    [InlineData("XNZE", false)]
+    [InlineData("XSAU", true)]
+    [InlineData("DSMD", true)]
+    [InlineData("XKUW", true)]
+    [InlineData("XIST", false)]
+    [InlineData("XSGO", false)]
+    [InlineData("XDFM", null)]
+    public void StagedMarket_StaysOutOfPriceAndRegisterReaders(string mic, bool? tradesSunday)
+    {
+        var market = EquityMarketCatalog.ByMarketIdentifierCode(mic);
+        market.Should().NotBeNull();
+        EquityMarketCatalog.CodesAwaitingPrices.Should().Contain(mic);
+        var issuingCountriesHomedOutsideFirds =
+            EquityMarketCatalog.IssuingCountriesHomedOutsideFirds;
+        issuingCountriesHomedOutsideFirds.Should().NotContain(market.CountryCode);
+        market.UseRegularWeekOutsideCalendar.Should().BeFalse();
+        market.CanSettleDailyPrices.Should().BeFalse();
+        if (tradesSunday is { } sunday)
+        {
+            market.IsRegularTradingDay(new DateOnly(2026, 8, 2)).Should().Be(sunday);
+            market.IsRegularTradingDay(new DateOnly(2026, 7, 31)).Should().Be(!sunday);
+        }
+    }
+
+    [Fact]
+    public void LocalDailySettlement_UnprovenHoursRequireAnOptInAndACompletedLocalDay()
+    {
+        var date = new DateOnly(2026, 12, 21);
+        var deliveryDelay = TimeSpan.FromMinutes(30);
+        var staged = EquityMarketCatalog.ByMarketIdentifierCode("XJSE");
+        var optedIn = staged with { UseRegularWeekOutsideCalendar = true };
+
+        staged.LocalDailySettlement(date, deliveryDelay).Should().BeNull();
+        optedIn.CanSettleDailyPrices.Should().BeTrue();
+        optedIn.HasSessionTimes.Should().BeFalse();
+        optedIn.LocalDailySettlement(date, deliveryDelay).Should().Be(new DateTime(2026, 12, 22));
+
+        var established = EquityMarketCatalog.ByMarketIdentifierCode("XLON");
+        established
+            .LocalDailySettlement(date, deliveryDelay)
+            .Should()
+            .Be(date.ToDateTime(established.CloseOn(date).ClosingAuctionEnd).Add(deliveryDelay));
+    }
+
+    [Theory]
+    [InlineData(7, 30, true, true)]
+    [InlineData(7, 31, true, false)]
+    [InlineData(8, 1, false, false)]
+    [InlineData(8, 2, false, true)]
+    [InlineData(8, 3, true, true)]
+    public void IsRegularTradingDay_FollowsTheMarketWeek(
+        int month,
+        int day,
+        bool mondayToFriday,
+        bool sundayToThursday
+    )
+    {
+        var current = EquityMarketCatalog.ByMarketIdentifierCode("XLON");
+        var sundayMarket = current with { RegularTradingWeek = EquityTradingWeek.SundayToThursday };
+        var date = new DateOnly(2026, month, day);
+
+        current.IsRegularTradingDay(date).Should().Be(mondayToFriday);
+        sundayMarket.IsRegularTradingDay(date).Should().Be(sundayToThursday);
+    }
+
+    [Theory]
+    [InlineData("2021-12-26", true)]
+    [InlineData("2021-12-31", false)]
+    [InlineData("2022-01-02", false)]
+    [InlineData("2022-01-07", true)]
+    public void IsRegularTradingDay_UsesTheWeekThatAppliedOnTheDate(string date, bool expected)
+    {
+        var staged = EquityMarketCatalog.ByMarketIdentifierCode("XDFM");
+        var market = staged with
+        {
+            RegularTradingWeek = EquityTradingWeek.SundayToThursday,
+            RegularTradingWeekChanges =
+            [
+                new EquityTradingWeekChange(
+                    new DateOnly(2022, 1, 1),
+                    EquityTradingWeek.MondayToFriday
+                ),
+            ],
+        };
+
+        market.IsRegularTradingDay(DateOnly.Parse(date)).Should().Be(expected);
+    }
+
+    [Fact]
     public void VenueCodes_PlaceEveryHomeVenueInExactlyOneMarketAndFileXetraBySegment()
     {
         EquityMarketCatalog
@@ -76,15 +181,24 @@ public class EquityMarketCatalogTests
             );
         foreach (var market in EquityMarketCatalog.All)
         {
-            market.FirdsVenueCodes.Should().NotBeEmpty();
+            // Jakarta is already catalogued with session hours. Only the staged metadata entries
+            // that have neither a register authority nor hours carry an empty register-code list.
+            var catalogOnly =
+                market is { AwaitsPrices: true, FirdsAuthority: null, HasSessionTimes: false };
+            if (catalogOnly)
+                market.FirdsVenueCodes.Should().BeEmpty();
+            else
+                market.FirdsVenueCodes.Should().NotBeEmpty();
             market
                 .FirdsVenueCodes.Should()
                 .AllSatisfy(mic => mic.Should().MatchRegex("^[A-Z0-9]{4}$"));
             market.HomeVenueCodes.Should().Contain(market.MarketIdentifierCodes);
-            market.HomeVenueCodes.Should().Contain(market.FirdsVenueCodes);
+            foreach (var mic in market.FirdsVenueCodes)
+                market.HomeVenueCodes.Should().Contain(mic);
             if (!SegmentFiledMarkets.Contains(market.Code))
             {
-                market.FirdsVenueCodes.Should().Equal(market.MarketIdentifierCodes);
+                if (!catalogOnly)
+                    market.FirdsVenueCodes.Should().Equal(market.MarketIdentifierCodes);
                 // SGX alone adds boards of its own that no listing stores: Catalist and the Global Listing board.
                 string[] unstoredBoards = market.Code == "sgx" ? ["XSCA", "XSGL"] : [];
                 market

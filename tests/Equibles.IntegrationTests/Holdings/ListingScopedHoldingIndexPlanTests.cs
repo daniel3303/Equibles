@@ -275,17 +275,7 @@ public class ListingScopedHoldingIndexPlanTests(ParadeDbFixture fixture) : IAsyn
             }
         }
         await context.SaveChangesAsync();
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync();
-        // Testcontainers runs Postgres with synchronous_commit off; the checkpoint flushes the
-        // seed's commit record so VACUUM can mark the pages all-visible for an index-only scan.
-        await using (var checkpoint = new NpgsqlCommand("CHECKPOINT;", connection))
-            await checkpoint.ExecuteNonQueryAsync();
-        await using var vacuum = new NpgsqlCommand(
-            "VACUUM (ANALYZE) \"InstitutionalHolding\";",
-            connection
-        );
-        await vacuum.ExecuteNonQueryAsync();
+        await fixture.SettleForIndexOnlyReadsAsync("InstitutionalHolding");
         return issuer.Id;
     }
 

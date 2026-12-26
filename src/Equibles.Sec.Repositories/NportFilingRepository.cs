@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
 using Equibles.Sec.Data.Models;
@@ -42,6 +43,51 @@ public class NportFilingRepository : BaseRepository<NportFiling>
     {
         return DbContext.Set<NportHolding>().Where(h => h.NportFilingId == filing.Id);
     }
+
+    /// <summary>
+    /// The derivative contracts among the holdings, by holding id. Basket components and extra
+    /// reference identifiers stay out: one contract can list a thousand of them.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<Guid, NportContract>> GetContracts(
+        IReadOnlyCollection<Guid> holdingIds,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (holdingIds.Count == 0)
+            return new Dictionary<Guid, NportContract>();
+
+        return await ReadContracts(
+            DbContext.Set<NportDerivative>().Where(row => holdingIds.Contains(row.NportHoldingId)),
+            cancellationToken
+        );
+    }
+
+    /// <summary>Every derivative contract of one filing, by holding id.</summary>
+    public async Task<IReadOnlyDictionary<Guid, NportContract>> GetContracts(
+        NportFiling filing,
+        CancellationToken cancellationToken = default
+    ) =>
+        await ReadContracts(
+            GetHoldings(filing).SelectMany(holding => holding.Derivatives),
+            cancellationToken
+        );
+
+    private static async Task<Dictionary<Guid, NportContract>> ReadContracts(
+        IQueryable<NportDerivative> rows,
+        CancellationToken cancellationToken
+    ) =>
+        (
+            await rows.AsNoTracking()
+                .Where(row =>
+                    row.Part != NportDerivativePart.Component
+                    && row.Part != NportDerivativePart.Identifier
+                )
+                .ToListAsync(cancellationToken)
+        )
+            .GroupBy(row => row.NportHoldingId)
+            .Select(group => (group.Key, Contract: NportContract.Read(group)))
+            .Where(pair => pair.Contract != null)
+            .ToDictionary(pair => pair.Key, pair => pair.Contract);
 
     /// <summary>
     /// The filing's holdings a reader ranks and aggregates: every row but the ones the report
@@ -153,7 +199,7 @@ public class NportFilingRepository : BaseRepository<NportFiling>
     public IQueryable<string> GetCusipIdentity(EquityIssuer stock, string listedTicker)
     {
         var isPrimary =
-            stock.Presentation?.Listing is { MarketCountryCode: "US" } primary
+            UsEquityDirectory.MainLine(stock) is { MarketCountryCode: "US" } primary
             && string.Equals(listedTicker, primary.Ticker, StringComparison.OrdinalIgnoreCase);
         var native = DbContext
             .Set<EquitySecurity>()
@@ -541,10 +587,11 @@ public class NportFilingRepository : BaseRepository<NportFiling>
 
     /// <summary>
     /// All filings of a single fund series, identified the same way as <see cref="GetLatestPerSeries"/>
-    /// — a tracked fund by its <see cref="NportFiling.EquityIssuerId"/>, a sweep-discovered trust by
-    /// its <see cref="NportFiling.RegistrantCik"/>, never name text; an id-less filing belongs to the
-    /// registrant's single fund, so an empty <paramref name="seriesId"/> matches the id-less reports.
-    /// Pass the series' own <c>CommonStockId</c> (or null for a trust) and its <c>RegistrantCik</c>.
+    /// — never by name text. An SEC series id is globally unique and decides alone: the same series'
+    /// reports can sit under a tracked stock for some periods and under the trust's registrant for
+    /// others, and scoping by either would hide the rest. Only an empty <paramref name="seriesId"/>
+    /// needs the population, a tracked fund's <see cref="NportFiling.EquityIssuerId"/> or a trust's
+    /// <see cref="NportFiling.RegistrantCik"/>, and matches that registrant's id-less reports.
     /// </summary>
     public IQueryable<NportFiling> GetSeriesFilings(
         Guid? commonStockId,
@@ -552,20 +599,15 @@ public class NportFilingRepository : BaseRepository<NportFiling>
         string seriesId
     )
     {
+        if (!string.IsNullOrEmpty(seriesId))
+            return GetAll().Where(f => f.SeriesId == seriesId);
+
         return GetAll()
+            .Where(f => string.IsNullOrEmpty(f.SeriesId))
             .Where(f =>
-                (
-                    (commonStockId != null && f.EquityIssuerId == commonStockId)
-                    || (
-                        commonStockId == null
-                        && f.EquityIssuerId == null
-                        && f.RegistrantCik == registrantCik
-                    )
-                )
-                && (
-                    f.SeriesId == seriesId
-                    || (string.IsNullOrEmpty(f.SeriesId) && string.IsNullOrEmpty(seriesId))
-                )
+                commonStockId != null
+                    ? f.EquityIssuerId == commonStockId
+                    : f.EquityIssuerId == null && f.RegistrantCik == registrantCik
             );
     }
 

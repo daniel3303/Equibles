@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Mcp;
@@ -21,6 +22,9 @@ namespace Equibles.Sec.Mcp.Tools;
 [McpServerToolType]
 public class FundDirectoryTools
 {
+    // How many report dates an answer for a month without a report lists, newest first.
+    private const int ListedReportDates = 40;
+
     private readonly FundSeriesRepository _fundSeriesRepository;
     private readonly NportFilingRepository _nportRepository;
     private readonly McpToolRunner _runner;
@@ -110,7 +114,7 @@ public class FundDirectoryTools
         ReadOnly = true
     )]
     [Description(
-        "Get a registered fund's profile and largest stored holdings from its latest SEC Form NPORT-P report: registrant, series, assets, reported and stored holding counts, and largest positions. Some multi-series trusts store only tracked-stock positions; reported counts and asset totals still describe the full filing. Securities-lending cash collateral rows are labelled in their category and totalled on one line. For the inverse lookup use GetFundsHoldingStock. An id SearchFunds gives for a fund registered outside the US reads that fund's profile and holdings, naming its regime."
+        "Get a registered fund's profile and largest stored holdings from its latest SEC Form NPORT-P report, or an earlier one with month: registrant, series, assets, reported and stored holding counts, and largest positions. Some multi-series trusts store only tracked-stock positions; reported counts and asset totals still describe the full filing. Securities-lending cash collateral rows are labelled in their category and totalled on one line. A derivative is named by its filed terms (kind, reference, counterparty, end date) with its notional, the exposure, beside a value that for swaps, futures and forwards is usually only the unrealized gain or loss. For the inverse lookup use GetFundsHoldingStock. An id SearchFunds gives for a fund registered outside the US reads that fund's profile and holdings, naming its regime."
     )]
     public Task<string> GetFundProfile(
         [Description(
@@ -119,7 +123,9 @@ public class FundDirectoryTools
             string fund,
         [Description("Holdings to return, largest first (default 20, max 500)")]
             int maxResults = 20,
-        [Description("Holdings to skip, for paging")] int offset = 0
+        [Description("Holdings to skip, for paging")] int offset = 0,
+        [Description("Read the report dated in this month, YYYY-MM (default: the latest)")]
+            string month = null
     )
     {
         return _runner.Execute(
@@ -127,6 +133,8 @@ public class FundDirectoryTools
             {
                 if (string.IsNullOrWhiteSpace(fund))
                     return "Provide a fund profile id or ticker.";
+                if (!TryParseMonth(month, out var askedMonth))
+                    return McpOutput.InvalidArgument("month", month, "YYYY-MM, such as 2026-03");
 
                 var safeFund = MarkdownText(fund);
                 var series = await _fundSeriesRepository
@@ -138,6 +146,7 @@ public class FundDirectoryTools
                 {
                     var profile = await _otherDirectories.Profile(
                         fund,
+                        askedMonth,
                         McpLimit.Clamp(maxResults),
                         McpLimit.ClampOffset(offset)
                     );
@@ -148,9 +157,35 @@ public class FundDirectoryTools
                 if (series == null)
                     return $"No registered fund found for '{safeFund}' in the tracked Form NPORT-P directory. Use SearchFunds to find a profile id. Form NPORT-P covers registered management investment companies and ETFs organized as unit investment trusts; money market funds and small business investment companies do not file it. Fixed-income-only series and vehicles outside that filing regime may be absent. This is a coverage result, not evidence that the fund does not exist.";
 
+                var reportDates = await _nportRepository
+                    .GetSeriesFilings(series.EquityIssuerId, series.RegistrantCik, series.SeriesId)
+                    .Select(f => f.ReportPeriodDate)
+                    .Distinct()
+                    .OrderByDescending(date => date)
+                    .ToListAsync();
+                var filingId = series.LatestNportFilingId;
+                if (askedMonth is { } monthStart)
+                {
+                    var asked = reportDates.FirstOrDefault(date =>
+                        date.Year == monthStart.Year && date.Month == monthStart.Month
+                    );
+                    if (asked == default)
+                        return NoReportInMonth(series, monthStart, reportDates);
+                    filingId = await _nportRepository
+                        .GetSeriesReportsByPeriod(
+                            series.EquityIssuerId,
+                            series.RegistrantCik,
+                            series.SeriesId,
+                            asked
+                        )
+                        .Where(f => f.ReportPeriodDate == asked)
+                        .Select(f => f.Id)
+                        .FirstOrDefaultAsync();
+                }
+
                 offset = McpLimit.ClampOffset(offset);
                 var latest = await _nportRepository.GetPortfolioSnapshot(
-                    series.LatestNportFilingId,
+                    filingId,
                     offset,
                     McpLimit.Clamp(maxResults)
                 );
@@ -178,17 +213,38 @@ public class FundDirectoryTools
                     + $"{FormatCount(latest.ReportedHoldingCount)} holdings reported, {totalHoldings} stored holdings, "
                     + $"coverage: {Coverage(latest.HoldingsCoverage)}, showing stored rows {first}-{last} by value:";
 
+                var contracts = await _nportRepository.GetContracts(
+                    holdings.Select(h => h.Id).ToList()
+                );
+                // Most funds hold no derivative, so only a page with one carries the column.
+                var hasContracts = contracts.Count > 0;
                 var result = MarkdownTable.Start(
                     header,
-                    "| Holding | CUSIP | Balance | Units | Value (USD) | % Net Assets | Category | Country |",
+                    "| Holding | CUSIP | Balance | Units | Value (USD) | % Net Assets | Category | Country |"
+                        + (hasContracts ? " Notional |" : ""),
                     "|---------|-------|---------|-------|-------------|--------------|----------|---------|"
+                        + (hasContracts ? "----------|" : "")
                 );
 
                 result.AppendRows(
                     holdings,
                     h =>
-                        $"| {MarkdownText(h.Name) ?? "-"} | {MarkdownText(h.Cusip) ?? "-"} | {FundCodes.Balance(h.Balance)} | {MarkdownText(NportCodes.Unit(h.Units))} | ${FormatAmount(h.ValueUsd)} | {FormatPercent(h.PercentValue)} | {MarkdownText(NportCodes.AssetCategory(h.AssetCategory))}{(h.IsLendingCollateral ? NportLendingCollateralLabels.CategorySuffix : "")} | {MarkdownText(h.InvestmentCountry) ?? "-"} |"
+                        $"| {MarkdownText(NportContract.DisplayName(h, contracts.GetValueOrDefault(h.Id))) ?? "-"} | {MarkdownText(h.Cusip) ?? "-"} | {FundCodes.Balance(h.Balance)} | {MarkdownText(NportCodes.Unit(h.Units))} | ${FormatAmount(h.ValueUsd)} | {FormatPercent(h.PercentValue)} | {MarkdownText(NportCodes.AssetCategory(h.AssetCategory))}{(h.IsLendingCollateral ? NportLendingCollateralLabels.CategorySuffix : "")} | {MarkdownText(h.InvestmentCountry) ?? "-"} |{(hasContracts ? $" {Notional(contracts.GetValueOrDefault(h.Id))} |" : "")}"
                 );
+
+                if (hasContracts)
+                {
+                    result.AppendLine();
+                    result.AppendLine($"_{NportContract.NotionalNote}_");
+                }
+
+                if (reportDates.Count > 1)
+                {
+                    result.AppendLine();
+                    result.AppendLine(
+                        $"_{reportDates.Count} reports of this fund are stored, {reportDates[^1]:yyyy-MM-dd} to {reportDates[0]:yyyy-MM-dd}; pass month (YYYY-MM) to read another one._"
+                    );
+                }
 
                 if (latest.LendingCollateralCount > 0)
                 {
@@ -216,11 +272,57 @@ public class FundDirectoryTools
                 return result.ToString();
             },
             "GetFundProfile",
-            $"fund: {fund}, offset: {offset}"
+            $"fund: {fund}, offset: {offset}, month: {month}"
         );
     }
 
+    // A blank month asks for nothing: some clients send one for every argument they leave out.
+    private static bool TryParseMonth(string month, out DateOnly? parsed)
+    {
+        parsed = null;
+        if (string.IsNullOrWhiteSpace(month))
+            return true;
+        if (
+            !DateOnly.TryParseExact(
+                month.Trim(),
+                "yyyy-MM",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var value
+            )
+        )
+            return false;
+        parsed = value;
+        return true;
+    }
+
+    private static string NoReportInMonth(
+        FundSeries series,
+        DateOnly month,
+        IReadOnlyList<DateOnly> reportDates
+    )
+    {
+        var name = MarkdownText(series.SeriesName ?? series.RegistrantName);
+        var missing = $"No Form NPORT-P report of {name} dated in {month:yyyy-MM} is stored.";
+        if (reportDates.Count == 0)
+            return missing;
+
+        var listed = string.Join(
+            ", ",
+            reportDates.Take(ListedReportDates).Select(date => $"{date:yyyy-MM-dd}")
+        );
+        var earlier = reportDates.Count - ListedReportDates;
+        return $"{missing} Funds report by their own fiscal quarters. Stored report dates, newest first: {listed}"
+            + (earlier > 0 ? $" and {earlier} earlier, back to {reportDates[^1]:yyyy-MM-dd}" : "")
+            + ".";
+    }
+
     private static string FormatAmount(decimal value) => McpFormat.Invariant(value, "N2");
+
+    private static string Notional(NportContract contract) =>
+        contract?.Notional is { } notional
+            ? $"{MarkdownText(contract.NotionalCurrency)} {FormatAmount(notional)}".Trim()
+            : "-";
 
     private static string Coverage(string value) =>
         value switch

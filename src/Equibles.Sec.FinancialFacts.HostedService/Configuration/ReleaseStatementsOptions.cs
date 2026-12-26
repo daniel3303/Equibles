@@ -24,4 +24,10 @@ public class ReleaseStatementsOptions
 
     /// <summary>Releases read per drain iteration.</summary>
     public int BatchSize { get; set; } = 100;
+
+    /// <summary>
+    /// Issuers a cycle passes over to look up restated years' revenue; every issuer once a day. Zero
+    /// turns the lookup off, and a year not looked up yet shows no fourth quarter as first filed.
+    /// </summary>
+    public int RevenueIssuersPerCycle { get; set; } = 500;
 }

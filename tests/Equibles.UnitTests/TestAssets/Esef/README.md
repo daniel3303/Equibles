@@ -11,6 +11,7 @@
 
 ## Index captures
 
+- `maurel-prom-2024-per-share-excerpt.json` retains the source document metadata and six unchanged facts of the xBRL-JSON copy of Maurel & Prom's FY2024 report (`969500ZTYI9C1C594X25-20241231-FR`, SHA-256 `3bf2fe7dbadce9c31d5c450588b4cf4897e4d120fbd403d1ecb77e501a193628`), captured on 2026-12-24: the owners' profit and the basic and diluted EPS of both years; all other facts are omitted.
 - `ctt-2022-json-excerpt.json` retains the source document metadata and unchanged facts `f-3`/`f-4` from `https://filings.xbrl.org/529900G4A1IKOKC22K56/2022-12-31/ESEF/PT/0/002367-2022-12-31.json`, captured on 2026-09-21; all other facts are omitted. The xBRL-JSON midnight instants correspond to the preceding calendar day, and `decimals` is precision, not a scaling factor.
 - `legrand-2025-json-excerpt.json` retains the source document metadata and four unchanged facts from `https://filings.xbrl.org/969500XXRPGD7HCAFA90/2025-12-31/ESEF/FR/0/Legrand-2025-12-31-1-FR.json`, captured on 2026-11-29: both consolidated `Legrand:AcquisitionActifsImmobilises` years, the 2025 `ifrs-full:CashFlowsFromUsedInInvestingActivities` fact and one dimensional filer fact; all other facts are omitted.
 - `arkema-2020-json-excerpt.json` retains the source document metadata and unchanged first fact `fact_16961` from `https://filings.xbrl.org/9695000EHMS84KKP2785/2020-12-31/ESEF/FR/0/arkema-2021-12-31AR.json`, captured on 2026-09-22; all other facts are omitted. The report declares the published 2021-02-03 candidate-recommendation document type.
@@ -129,3 +130,82 @@
 ## Schneider Electric FY2025 calculation linkbase
 
 - `schneider-2025-calculation/` holds the unchanged `969500A1YF1XUYYXS284-2025-12-31_cal.xml` and `969500A1YF1XUYYXS284-2025-12-31.xsd` of Schneider Electric's FY2025 ESEF package (`969500A1YF1XUYYXS284-2025-12-31-fr`, filings.xbrl.org), at their package paths. The linkbase states its summation-item arcs with the Calculations 1.1 arcrole and mixes filer and IFRS concepts, so it exercises the calculation read of the package taxonomy parser.
+
+## Per-share figures filed a hundred to a hundred thousand times too large
+
+Excerpts of annual reports read from the filings.xbrl.org index on 2026-12-24. Each keeps, unchanged, the first tagged
+copy of its consolidated per-share figures, profit to owners and weighted-average shares, with the contexts and units
+they reference and the namespace declarations those need; everything else is left out.
+
+| Fixture | Report | Original SHA-256 | What it states |
+|---|---|---|---|
+| `luve-2025-per-share-excerpt.xhtml` | [LU-VE FY2025](https://filings.xbrl.org/815600E90F75EE920594/2025-12-31/ESEF/IT/0/815600E90F75EE920594-2025-12-31-1-it/reports/815600E90F75EE920594-2025-12-31-1-it.html) | `3f811271ed42412cb6b593ad443a3ac26e40616f57a1d171eabe9714c63f3ffd` | EPS of 1,72 and 1,55 with a scale of 3 |
+| `martela-2020-per-share-excerpt.xhtml` | [Martela FY2020](https://filings.xbrl.org/743700M4EIEVD61PNN55/2020-12-31/ESEF/FI/0/743700M4EIEVD61PNN55-2020-12-31_en/reports/743700M4EIEVD61PNN55-2020-12-31_en.html) | `a673fbf20f57ed51c5f23cd204efbef72e89dcba6bbc67c239f6d83cc6d443fd` | A loss per share of 1,16 as dot-decimal beside a loss of 4,806 thousand |
+| `bioarctic-2024-per-share-excerpt.xhtml` | [BioArctic FY2024](https://filings.xbrl.org/549300Y0OI2WVUNHLC33/2024-12-31/ESEF/SE/0/bioa-2024-12-31-0-sv/reports/bioa-2024-12-31-0-sv.xhtml) | `73daa56bde860fb9db2895071250a01bfcf312363e7935521d7f88d422999045` | Both faults: 2,60 as dot-decimal with a scale of 3 |
+| `revenio-2022-en-per-share-excerpt.xhtml` | [Revenio FY2022, English](https://filings.xbrl.org/743700I27E0FWSXLKK04/2022-12-31/ESEF/FI/0/reveniogroup-2022-12-31-en/reports/reveniogroup-2022-12-31-en.xhtml) | `fb30d9c4bcec6630ddda4514b773732fe66c6ee75b8c067044c0738fd976c4ea` | 0,818 as dot-decimal beside 0.652 |
+| `revenio-2022-fi-per-share-excerpt.xhtml` | [Revenio FY2022, Finnish](https://filings.xbrl.org/743700I27E0FWSXLKK04/2022-12-31/ESEF/FI/1/reveniogroup-2022-12-31-fi/reports/reveniogroup-2022-12-31-fi.xhtml) | `d5a8fdf839744d04a46b7879b235bbdb63612b491a351cea19c5e421a1877c5f` | The same report with 0,818 as comma-decimal |
+| `gvs-2021-per-share-excerpt.xhtml` | GVS FY2021, edition `81560013EACB40B52D17-20211231-IT` of the same index, from the stored copy | `e780a1d442723adb8a99214d38fcf33e388ffbf42fda792facf17fb8c94f99e6` | A right EPS printed in thousands: 0,00039 and 0,00057 with a scale of 3 and two stated decimals |
+| `hydratec-2025-per-share-excerpt.xhtml` | [Hydratec FY2025](https://filings.xbrl.org/724500V8D4IPLZ5TWT46/2025-12-31/ESEF/NL/0/724500V8D4IPLZ5TWT46-2025-12-31-1-nl/reports/724500V8D4IPLZ5TWT46-2025-12-31-1-nl.xhtml) | `6c4f23113184050cc8fbdb5ced3b8f5a37620454571b3e707c1ae4c8e9675100` | A right EPS beside a share count printed in full with a scale of 3 |
+
+## Per-share figures printed in pence or cents
+
+Excerpts of annual reports downloaded on 2026-12-24 (UTC). Each is one unbroken piece of the income statement's markup,
+from a few printed lines above the first tagged earnings per share to the last one, with the contexts and units it
+references. The page layout is what they are here for, so nothing inside that piece is changed; tags opened before or
+closed after it stand around it without their attributes. SHA-256 is of the report as downloaded, for Rainbow of the page inside the downloaded zip.
+
+| Fixture | Report | Original SHA-256 | What it states |
+|---|---|---|---|
+| `lsl-2024-per-share-excerpt.xhtml` | [LSL Property Services FY2024](https://filings.xbrl.org/213800T4VM5VR3C7S706/2024-12-31/ESEF/GB/0/213800T4VM5VR3C7S706-2024-12-31/reports/213800T4VM5VR3C7S706-2024-12-31.xhtml) | `281c44223ead1224e8261bec9fea71624b9ccd3160e0d3fd7465cbfef2378004` | 16.9 and 36.9 under "expressed in pence per share" |
+| `rainbow-2025-per-share-excerpt.xhtml` | [Rainbow Rare Earths FY2025](https://data.fca.org.uk/artefacts/NSM/Portal/NI-000132326/NI-000132326_213800HONYSAXTG6KS11-2025-06-30.zip) | `993f96a35b842931bfe182a087c34f63abe991aec4c3455ce38b88917a877257` | 0.49 and 0.67 under "Loss per share (cents)" |
+| `zotefoams-2020-per-share-excerpt.xhtml` | [Zotefoams FY2020](https://filings.xbrl.org/213800B6P256B5XN8D32/2020-12-31/ESEF/GB/0/213800B6P256B5XN8D32-2020-12-31/reports/213800B6P256B5XN8D32-2020-12-31-T01.html) | `c84d2f713b8680a72622a95e0010d32701dc062b667c6648f9a0e4a892bdf4af` | 14.87 and 17.10 in rows named "Basic (p)" and "Diluted (p)" |
+| `hansard-2022-per-share-excerpt.xhtml` | [Hansard Global FY2022](https://filings.xbrl.org/213800ZJ9F2EA3Q24K05/2022-06-30/ESEF/GB/0/213800ZJ9F2EA3Q24K05-2022-06-30/reports/213800ZJ9F2EA3Q24K05-2022-06-30-T01.html) | `2154680c3253160ccc1294d2c98f7d34cd57dbfe98f9c7378961275af6a1d3d2` | 2.6 and 3.6 under a column named "(p)" |
+| `dunelm-2022-per-share-excerpt.xhtml` | [Dunelm FY2022](https://filings.xbrl.org/213800WCOWEI3T5DUV19/2022-07-02/ESEF/GB/0/213800WCOWEI3T5DUV19-2022-07-02/reports/213800WCOWEI3T5DUV19-2022-07-02-T01.xhtml) | `54e953a02c2106be30a4b41ef616c47fa5cea0d83709e4815a0676a8f6344236` | 84.5 and 63.7, each followed by "p" |
+| `akzo-2021-per-share-excerpt.xhtml` | [Akzo Nobel FY2021](https://filings.xbrl.org/724500XYIJUGXAA5QD70/2021-12-31/ESEF/NL/0/724500XYIJUGXAA5QD70-2021-12-31-en/reports/724500XYIJUGXAA5QD70-2021-12-31-en.xhtml) | `548b954f28daef475af0f8830ba89da5fce96ffc0736cd9e6898a7b743aef204` | 4.48 and 3.29 under "Earnings per share, in €" |
+
+## Years of reports with later figures
+
+Read from the stored originals on 2026-12-25. `figures-after-the-year.tsv` lists, per report, the figures without a
+dimension that decide its year: total assets, equity, profit and revenue of every period, and the figures that end after
+the last full year. A refused report keeps the first six other lines of each later period; the rest are omitted. Values,
+periods and units are as parsed. SHA-256 is of the download.
+
+| Report | Source | Original SHA-256 |
+|---|---|---|
+| `aviva-2025` | [AVIVA PLC](https://data.fca.org.uk/artefacts/NSM/DirectUpload/NI-000143967/NI-000143967_YF0Y5B0IB8SM0ZFG9G81-2025-12-31.xbri) | `a485353596d1eb63c988a326658ee675827f0a18fd2402b5a3e3b1bfa609da73` |
+| `greencore-2024` | [GREENCORE GROUP PLC](https://data.fca.org.uk/artefacts/NSM/Portal/NI-000109499/NI-000109499_635400GGBEWULJXM5868-2024-09-27.zip) | `35a64a4f7a935b04027950eba866b526a5b774e1e6d1af41748a91a7caf62eaf` |
+| `go-ahead-2022` | [THE GO-AHEAD GROUP LIMITED](https://data.fca.org.uk/artefacts/NSM/Portal/NI-000069536/NI-000069536_2138009TF1SYOMQLBJ60-2022-07-02.zip) | `962db02498253b3f494e50f9a7c1480e8c2af6e3a058b5031f77b498f4d88f0b` |
+| `clas-ohlson-2024` | [Clas Ohlson Aktiebolag](https://finanscentralen.fi.se/search/GetFile.aspx?fid=54773) | `23da85e7c7a18c8e2b09ba83ecd673db13aa0974c1b73aa80038edd0e93f2cfb` |
+| `castellum-2022` | [Castellum Aktiebolag](https://finanscentralen.fi.se/search/GetFile.aspx?fid=45776) | `805276e19ebdf9b4f5841d76e44186c8bac243376972ed107085a5bd402a72b6` |
+| `hana-tour-2022` | [Hana Tour Service Inc.](https://data.fca.org.uk/artefacts/NSM/Portal/NI-000103212/NI-000103212_988400CYMN8PVIM47U40-2022-12-31.zip) | `26be80ade667cce66257990c1b9eaeaf9061b81353ded0b5b990b2c08254e122` |
+| `juventus-2024` | [JUVENTUS FOOTBALL CLUB](https://www.1info.it/PORTALE1INFO/Pdf/Pdf?pdf=146483_oneinfo.zip&data=2024&filetype=documenti&titolo=&download=1) | `a40ae1941eb599260d230ef7429f03a907ef08f3e91ee92de210c687c5438195` |
+| `morrison-2023` | [WM MORRISON (WM) SUPERMARKETS LIMITED](https://data.fca.org.uk/artefacts/NSM/Portal/NI-000090413/NI-000090413_213800IN6LSRGTZSOS29-2023-10-29.zip) | `cba95c2f9e07a6e2505ed7c27389d83c2f14301b59f11b65fbbf77b0d9dc71e8` |
+| `selcodis-2023` | [SELCODIS](https://fr.ftp.opendatasoft.com/datadila/INFOFI/148/2024/07/FC148547033_20240704.zip) | `342d908c8fb77208d69cf0badd767eab645a4a91e7d6d7a9c47fc8226d0bdf27` |
+| `de-la-rue-2022` | [DE LA RUE PLC](https://data.fca.org.uk/artefacts/NSM/Portal/NI-000054186/NI-000054186_213800DH741LZWIJXP78-2022-03-26.zip) | `9ecc6d9b768ffa025406803045f9d7f6c25443e4e97fb9cf6035572987c684d3` |
+| `rank-2026` | [THE RANK GROUP PLC](https://data.fca.org.uk/artefacts/NSM/DirectUpload/NI-000153864/NI-000153864_213800TXKD6XZWOFTE12-2026-06-30.zip) | `ff2ebaaa91722e0d2dc2811abc7e3e89a708815eb2c4ae18061056579437653e` |
+| `wickes-2021` | [Wickes Group PLC](https://data.fca.org.uk/artefacts/NSM/Portal/NI-000050569/NI-000050569_213800IEX9ZXJRAOL133-2022-01-01.zip) | `7970ce9d7f5ee53168a654b8625819a1d16da75ae006dc3a99b8a9b363f10cfb` |
+| `amigo-2025` | [AMIGO HOLDINGS PLC](https://data.fca.org.uk/artefacts/NSM/DirectUpload/NI-000138780/NI-000138780_213800PUHEBLCWDW9T74-2025-09-30.zip) | `bb6e11f3f23cd9a2c70938de9cb220390118b9093fd91d9cb6dd7d54fddae00e` |
+| `newcap-2023` | [NEWCAP HOLDING A/S](https://saegressprod.blob.core.windows.net/attachments/2ab11c6f-48cc-44f6-9e36-b06900c3385f/NewCap-2023-06-30-da-da.zip) | `e0aced2e5c46b18c8b721f0fdf3fdb2b15feb8d96f74a3fbb75646fb127a3b90` |
+| `seed-capital-2023` | [Seed Capital Solutions Plc](https://data.fca.org.uk/artefacts/NSM/Portal/NI-000089260/NI-000089260_213800NRFXJG9H18LA29-2023-12-31.zip) | `f594fcca8b1ed7f89a37a0cd1f23d9ee7f594bda86238ebd20f77df5a0547246` |
+| `tinc-2023` | [TINC](https://webapi.fsma.be/api/v1/en/stori/download?fileDataId=a67a6668-6191-4785-9336-8999f37d9f2c) | `a1f9ae99c8218e5076135a43509112159086d5d0d29cce9b439b43997f984840` |
+| `victrex-2024` | [VICTREX PLC](https://data.fca.org.uk/artefacts/NSM/Portal/NI-000110449/NI-000110449_213800UYNPHAUNHPXL67-2024-09-30.zip) | `8b943c1b1251e3f2308aa3b3dbae313e50380f2918be93c72ad74e347ab7cb7b` |
+
+`aviva-2025-declared-dividend-excerpt.xhtml` keeps the profit, the total assets and both declared dividends of the Aviva
+report above with their contexts, units and namespace declarations unchanged; everything else is omitted.
+
+## Danish reporting periods
+
+Each `*-reporting-period-excerpt.xhtml` keeps the two reporting-period fields, the year's profit and the total assets of
+one report with their contexts, units and namespace declarations unchanged; everything else is omitted. SHA-256 is of the
+stored original.
+
+| Fixture | Report | Original SHA-256 | How the fields state the period |
+|---|---|---|---|
+| `cadeler-2025-reporting-period-excerpt.xhtml` | Cadeler, year 2025 | `2ed5f1f8c401b0ed5534305b7c6676075b95c045dc38dedf8a0d11e6afdcdd1a` | Day, month and year by the registry format |
+| `dantax-2025-reporting-period-excerpt.xhtml` | Dantax, year to June 2025 | `8c6d566778ecbd53a0553c1d68df18009f5a303565e942c32a35a84a8a4ff8ec` | ISO dates, and again with Danish month names |
+| `tivoli-2025-reporting-period-excerpt.xhtml` | Tivoli, year 2025 | `3c5f8510dc863e3e0d5a600abddc8de9ecbda26b122ebf03b38c9919764aadde` | Month, day and year for the start; the end twice |
+| `pharma-equity-group-2025-reporting-period-excerpt.xhtml` | Pharma Equity Group, year 2025 | `4df11ecf2aa79a7f51ea13c3fd7b535d0d90e3fd5202259be2bb7abd750d79d7` | Digits in spans, the start in a continuation |
+| `bioporto-2025-reporting-period-excerpt.xhtml` | BioPorto, year 2025 | `d55d2449527780401a48c5a0e7b9e59ee49d2117ae1edc31d211812082d40d11` | An end typed one day short |
+| `agf-2023-reporting-period-excerpt.xhtml` | AGF, year to June 2023 | `eef28830e5bef4c04695c627801a17c888e7caf326c74d92541527d4f6504c2d` | The year before |
+| `pandora-2021-reporting-period-excerpt.xhtml` | Pandora, end of 2021 | `4f7733acce6740461b15b992cf681336d58b0dc7f3b37d6908435bee01a7d881` | A quarter |
+| `tcm-group-2025-reporting-period-excerpt.xhtml` | TCM Group, end of 2025 | `0314ca0f7001b5b7b2dec9b722001c5194633019090ee90d77c59c452c6ff520` | A quarter |

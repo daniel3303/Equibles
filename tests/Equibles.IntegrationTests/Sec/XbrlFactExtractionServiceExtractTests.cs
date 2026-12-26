@@ -7,6 +7,7 @@ using Equibles.Errors.Data.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
@@ -289,7 +290,8 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                             .Set<Document>()
                             .Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
                         DbContext.Set<FinancialFactsSyncStatus>(),
-                        DbContext.Set<IssuerSecurityRegistration>()
+                        DbContext.Set<IssuerSecurityRegistration>(),
+                        DbContext.Set<FinancialFact>()
                     )
                     .CountAsync()
             )
@@ -333,7 +335,8 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                     new InlineXbrlParser()
                 )
                 : null,
-            persistenceOptions
+            persistenceOptions,
+            trackingContext: DbContext
         );
     }
 
@@ -567,6 +570,281 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                 && fact.DimensionsKey == ""
                 && fact.AccessionNumber == Accession
             );
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task Extract_ImpossibleAnnualDate_KeepsOnlyFiledEvidence(bool json, bool proof)
+    {
+        var document = await SeedEuropeanReport(json, proof);
+        var original = document.XbrlContent.FileContent.Bytes.ToArray();
+        var service = BuildSut();
+        await service.Extract(document, CancellationToken.None);
+        await service.Extract(document, CancellationToken.None);
+
+        await using var verify = Fixture.CreateDbContext();
+        var saved = await verify
+            .Set<Document>()
+            .Include(d => d.XbrlContent)
+                .ThenInclude(file => file.FileContent)
+            .SingleAsync(d => d.Id == document.Id);
+        saved.XbrlContent.FileContent.Bytes.Should().Equal(original);
+        var text = System.Text.Encoding.UTF8.GetString(GzipCompressor.Decompress(original));
+        var lei = document.Issuer.LegalEntityIdentifier;
+        var end = json
+            ? EsefAnnualPeriod.Prove(
+                new JsonXbrlParser().Parse(text),
+                lei,
+                saved.ReportingForDate,
+                saved.ReportingDate
+            )
+            : EsefAnnualPeriod.ProveInline(text, lei, saved.ReportingForDate, saved.ReportingDate);
+        var yearEnd = new DateOnly(2022, 12, 31);
+        end.Should().Be(proof ? yearEnd : null);
+        var facts = await verify
+            .Set<FinancialFact>()
+            .Where(f => f.DocumentId == document.Id)
+            .ToListAsync();
+        facts.Should().HaveCount(json ? 2 : 3);
+        facts.Should().OnlyContain(f => f.PeriodEnd == yearEnd && f.FiscalYear == 2022);
+        facts.Where(f => f.DimensionsKey != "").Should().HaveCount(json ? 0 : 1);
+        (await verify.Set<FinancialFactRefusal>().AnyAsync(r => r.DocumentId == document.Id))
+            .Should()
+            .BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Extract_ReopenedDuringRead_RejectsFactsAndLateStamp(bool changePeriod)
+    {
+        var document = await SeedEuropeanReport(false, true);
+        document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion - 1;
+        document.XbrlCalendarEvidenceFingerprint = "before";
+        await DbContext.SaveChangesAsync();
+        XbrlFactExtractionService.BeginAttempt(document, "after");
+
+        await using var other = Fixture.CreateDbContext();
+        await using var correction = await other.Database.BeginTransactionAsync();
+        var period = changePeriod ? new DateOnly(2022, 12, 31) : document.ReportingForDate;
+        await other
+            .Set<Document>()
+            .Where(d => d.Id == document.Id)
+            .ExecuteUpdateAsync(setters =>
+                setters
+                    .SetProperty(d => d.ReportingForDate, period)
+                    .SetProperty(d => d.XbrlFactsVersion, 0)
+                    .SetProperty(d => d.XbrlFactsAttempts, 0)
+            );
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var extraction = BuildSut().Extract(document, limit.Token);
+        await correction.CommitAsync(limit.Token);
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => extraction);
+        (await other.Set<FinancialFact>().AnyAsync(f => f.DocumentId == document.Id))
+            .Should()
+            .BeFalse();
+        (await other.Set<FinancialDimensionSetMember>().AnyAsync()).Should().BeFalse();
+
+        document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        (await EsefExtractionAttempt.TrySave(DbContext, document, limit.Token)).Should().BeFalse();
+        await DbContext.SaveChangesAsync();
+        var saved = await other.Set<Document>().SingleAsync(d => d.Id == document.Id);
+        saved.XbrlFactsVersion.Should().Be(0);
+        saved.XbrlFactsAttempts.Should().Be(0);
+        saved.XbrlCalendarEvidenceFingerprint.Should().Be("before");
+        saved.ReportingForDate.Should().Be(period);
+    }
+
+    [Fact]
+    public async Task TrySave_VersionResetWhileStampWaits_DoesNotMarkReopenedReportComplete()
+    {
+        var document = await SeedEuropeanReport(false, true);
+        document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion - 1;
+        await DbContext.SaveChangesAsync();
+        XbrlFactExtractionService.BeginAttempt(document, "new-calendar");
+        await using var reader = Fixture.CreateDbContext();
+        await BuildSut(context: reader).Extract(document, CancellationToken.None);
+        document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+
+        await using var other = Fixture.CreateDbContext();
+        await using var correction = await other.Database.BeginTransactionAsync();
+        await other
+            .Set<Document>()
+            .Where(d => d.Id == document.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(d => d.XbrlFactsVersion, 0));
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var pending = EsefExtractionAttempt.TrySave(DbContext, document, limit.Token);
+        await correction.CommitAsync(limit.Token);
+        (await pending).Should().BeFalse();
+        var saved = await other.Set<Document>().SingleAsync(d => d.Id == document.Id);
+        saved.XbrlFactsVersion.Should().Be(0);
+        saved.XbrlCalendarEvidenceFingerprint.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Extract_MissingBounds_DefersWithoutPublishing()
+    {
+        var document = await SeedEuropeanReport(true, false);
+        document.ReportingForDate = default;
+        document.ReportingDate = default;
+        await DbContext.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            BuildSut().Extract(document, CancellationToken.None)
+        );
+        (await DbContext.Set<FinancialFact>().AnyAsync()).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(Document.MaxXbrlFactsAttempts)]
+    public async Task TrySave_OnlyUnchangedReportKeepsAttemptFingerprint(int attempts)
+    {
+        var document = await SeedEuropeanReport(true, true);
+        XbrlFactExtractionService.BeginAttempt(document, "current");
+        document.XbrlFactsAttempts = attempts;
+        (await EsefExtractionAttempt.TrySave(DbContext, document, CancellationToken.None))
+            .Should()
+            .BeTrue();
+        var saved = await DbContext
+            .Set<Document>()
+            .Include(d => d.Issuer)
+            .SingleAsync(d => d.Id == document.Id);
+        saved.XbrlFactsAttempts.Should().Be(attempts);
+        saved.XbrlCalendarEvidenceFingerprint.Should().Be("current");
+        saved.XbrlFactsVersion.Should().Be(0);
+
+        await using var other = Fixture.CreateDbContext();
+        await other
+            .Set<Document>()
+            .Where(d => d.Id == saved.Id)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(d => d.XbrlContentId, saved.ContentId)
+            );
+        XbrlFactExtractionService.BeginAttempt(saved, "late");
+        saved.XbrlFactsAttempts++;
+        (await EsefExtractionAttempt.TrySave(DbContext, saved, CancellationToken.None))
+            .Should()
+            .BeFalse();
+        var current = await other.Set<Document>().SingleAsync(d => d.Id == saved.Id);
+        current.XbrlFactsAttempts.Should().Be(attempts);
+        current.XbrlCalendarEvidenceFingerprint.Should().Be("current");
+    }
+
+    private async Task<Document> SeedEuropeanReport(bool json, bool proof)
+    {
+        const string lei = "YF0Y5B0IB8SM0ZFG9G81";
+        var flow = proof ? "ProfitLoss" : "Revenue";
+        var envelope = json
+            ? $$$"""
+                {"documentInfo":{"documentType":"https://xbrl.org/2021/xbrl-json","taxonomy":["report.xsd"],
+                  "namespaces":{"ifrs-full":"https://xbrl.ifrs.org/taxonomy/2022/ifrs-full","iso4217":"http://www.xbrl.org/2003/iso4217","lei":"http://standards.iso.org/iso/17442"}},
+                 "facts":{
+                  "a":{"value":"100","dimensions":{"concept":"ifrs-full:Assets","entity":"lei:{{{lei}}}","unit":"iso4217:EUR","period":"2023-01-01T00:00:00"}},
+                  "b":{"value":"10","dimensions":{"concept":"ifrs-full:{{{flow}}}","entity":"lei:{{{lei}}}","unit":"iso4217:EUR","period":"2022-01-01T00:00:00/2023-01-01T00:00:00"}},
+                  "c":{"value":"11","dimensions":{"concept":"ifrs-full:Equity","entity":"lei:{{{lei}}}","unit":"iso4217:EUR","period":"2033-01-01T00:00:00"}}
+                 }}
+                """
+            : (
+                await System.IO.File.ReadAllTextAsync(
+                    Path.Combine(
+                        AppContext.BaseDirectory,
+                        "TestAssets",
+                        "Esef",
+                        "aviva-2025-declared-dividend-excerpt.xhtml"
+                    )
+                )
+            )
+                .Replace("2025-", "2022-")
+                .Replace("2026-03-02", "2032-12-31")
+                .Replace("ifrs-full:ProfitLoss", $"ifrs-full:{flow}")
+                .Replace(
+                    "</ix:resources>",
+                    $"""
+                    <xbrli:context id="cut"><xbrli:entity><xbrli:identifier scheme="http://standards.iso.org/iso/17442">{lei}</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2022-12-31</xbrli:instant></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="ifrs-full:ComponentsOfEquityAxis">ifrs-full:IssuedCapitalMember</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+                    </ix:resources>
+                    """
+                )
+                .Replace(
+                    "</body>",
+                    """<ix:nonFraction name="ifrs-full:Equity" contextRef="cut" unitRef="u-5" decimals="0">7</ix:nonFraction></body>"""
+                );
+        var document = await SeedDocument(envelope);
+        document.DocumentType = DocumentType.EsefAnnualReport;
+        document.XbrlType = json ? XbrlType.JsonXbrl : XbrlType.InlineIxbrl;
+        document.ReportingForDate = new DateOnly(2032, 12, 31);
+        document.ReportingDate = new DateOnly(2023, 4, 4);
+        document.Issuer.Cik = null;
+        document.Issuer.LegalEntityIdentifier = lei;
+        await DbContext.SaveChangesAsync();
+        return document;
+    }
+
+    // Aviva's FY2025 report dates the dividend its board declared on 2 March 2026. An annual report publishes nothing
+    // later than its year, with or without a dimension; a general one nothing later than its filing day.
+    [Theory]
+    [InlineData("EsefAnnualReport", "2025-12-31", "2026-03-05", new[] { "Assets", "ProfitLoss" })]
+    [InlineData("EsefAnnualReport", "2032-12-31", "2026-03-01", new[] { "Assets", "ProfitLoss" })]
+    [InlineData("EsefReport", "2026-03-02", "2026-03-01", new[] { "Assets", "ProfitLoss" })]
+    [InlineData(
+        "EsefReport",
+        "2026-03-02",
+        "2026-03-05",
+        new[]
+        {
+            "Assets",
+            "DividendsProposedOrDeclaredBeforeFinancialStatementsAuthorisedForIssueButNotRecognisedAsDistributionToOwners",
+            "DividendsProposedOrDeclaredBeforeFinancialStatementsAuthorisedForIssueButNotRecognisedAsDistributionToOwnersPerShare",
+            "Equity",
+            "ProfitLoss",
+        }
+    )]
+    public async Task Extract_EuropeanReportWithLaterFigures_LeavesThemOut(
+        string form,
+        string reportingFor,
+        string filed,
+        string[] expected
+    )
+    {
+        const string lei = "YF0Y5B0IB8SM0ZFG9G81";
+        var html = await System.IO.File.ReadAllTextAsync(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "TestAssets",
+                "Esef",
+                "aviva-2025-declared-dividend-excerpt.xhtml"
+            )
+        );
+        html = html.Replace(
+                "</ix:resources>",
+                $"""
+                <xbrli:context id="qualified"><xbrli:entity><xbrli:identifier scheme="http://standards.iso.org/iso/17442">{lei}</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2026-03-02</xbrli:instant></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="ifrs-full:ComponentsOfEquityAxis">ifrs-full:IssuedCapitalMember</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+                </ix:resources>
+                """
+            )
+            .Replace(
+                "</body>",
+                """<ix:nonFraction name="ifrs-full:Equity" contextRef="qualified" unitRef="u-5" decimals="0">7</ix:nonFraction></body>"""
+            );
+        var document = await SeedDocument(html);
+        document.DocumentType = DocumentType.FromValue(form);
+        document.XbrlType = XbrlType.InlineIxbrl;
+        document.ReportingForDate = DateOnly.Parse(reportingFor);
+        document.ReportingDate = DateOnly.Parse(filed);
+        document.Issuer.Cik = null;
+        document.Issuer.LegalEntityIdentifier = lei;
+        await DbContext.SaveChangesAsync();
+
+        await BuildSut().Extract(document, CancellationToken.None);
+
+        var tags = await DbContext
+            .Set<FinancialFact>()
+            .Where(fact => fact.EquityIssuerId == document.EquityIssuerId)
+            .Select(fact => fact.FinancialConcept.Tag)
+            .ToListAsync();
+        tags.Should().BeEquivalentTo(expected);
     }
 
     // Legrand tags its fixed-asset purchases with its own concept from FY2023; the JSON years must land on the same
@@ -872,6 +1150,122 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             .Be(0);
     }
 
+    // The cover page of the same 10-Q states 40,796,083 shares as of 24 July 2026.
+    [Fact]
+    public async Task Extract_TenQCompanyFactsLacks_FillsItsCoverShareCount()
+    {
+        var document = await SeedChefQuarter(coverCount: true);
+
+        (await BuildSut().Extract(document, CancellationToken.None)).Should().Be(6);
+        (await BuildSut().Extract(document, CancellationToken.None)).Should().Be(6);
+
+        var count = await CoverCounts(document).SingleAsync();
+        count.Value.Should().Be(40_796_083m);
+        count.PeriodEnd.Should().Be(new DateOnly(2026, 7, 24));
+        count.Unit.Should().Be("shares");
+        count.DimensionsKey.Should().BeEmpty();
+        count.Source.Should().Be(FinancialFactSource.FilingXbrl);
+        count.FiledDate.Should().Be(new DateOnly(2026, 7, 29));
+        count.Form.Should().Be(DocumentType.TenQ);
+    }
+
+    // After a fiscal-year change only the report states the calendar its period follows, and its cover counts the shares
+    // on a day weeks after that period.
+    [Fact]
+    public async Task Extract_CoverCountAfterAFiscalYearChange_TakesTheReportsOwnPeriod()
+    {
+        var document = await SeedChefQuarter(coverCount: true);
+        var annual = new Document
+        {
+            Issuer = document.Issuer,
+            Content = document.Content,
+            DocumentType = DocumentType.TenK,
+            ReportingForDate = new(2025, 6, 27),
+            ReportingDate = new(2025, 8, 20),
+            AccessionNumber = "0001517175-25-000001",
+        };
+        DbContext.Add(annual);
+        DbContext.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = document.EquityIssuerId,
+                FinancialConcept = new() { Taxonomy = FactTaxonomy.UsGaap, Tag = "NetIncomeLoss" },
+                Document = annual,
+                Unit = "USD",
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = new(2024, 6, 29),
+                PeriodEnd = new(2025, 6, 27),
+                FiscalYear = 2025,
+                FiscalPeriod = SecFiscalPeriod.FullYear,
+                Value = 100m,
+                Form = DocumentType.TenK,
+                FiledDate = annual.ReportingDate,
+                AccessionNumber = annual.AccessionNumber,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        await BuildSut(true).Extract(document, CancellationToken.None);
+
+        var count = await CoverCounts(document).SingleAsync();
+        count.Value.Should().Be(40_796_083m);
+        count.PeriodEnd.Should().Be(new DateOnly(2026, 7, 24));
+        (count.FiscalYear, count.FiscalPeriod).Should().Be((2026, SecFiscalPeriod.Q2));
+    }
+
+    // Company Facts can carry a filing's statements and omit its cover count: that one figure is filled, and the
+    // statements stay the API's.
+    [Fact]
+    public async Task Extract_CompanyFactsCoversTheFilingWithoutItsCoverCount_FillsOnlyThatCount()
+    {
+        var document = await SeedChefQuarter(coverCount: true);
+        await SeedCompanyFactsCoverage(document);
+
+        (await BuildSut().Extract(document, CancellationToken.None)).Should().Be(1);
+        (await BuildSut().Extract(document, CancellationToken.None)).Should().Be(1);
+
+        var filled = await DbContext
+            .Set<FinancialFact>()
+            .Where(f =>
+                f.EquityIssuerId == document.EquityIssuerId
+                && f.Source == FinancialFactSource.FilingXbrl
+            )
+            .SingleAsync();
+        filled.Value.Should().Be(40_796_083m);
+        (await CoverCounts(document).CountAsync()).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Extract_CompanyFactsStatesTheCoverCount_LeavesItsRowAlone()
+    {
+        var document = await SeedChefQuarter(coverCount: true);
+        await SeedCompanyFactsCoverage(document);
+        await SeedCompanyFactsCoverCount(document);
+
+        (await BuildSut().Extract(document, CancellationToken.None)).Should().Be(0);
+
+        var count = await CoverCounts(document).SingleAsync();
+        count.Source.Should().Be(FinancialFactSource.CompanyFacts);
+        count.Value.Should().Be(40_796_083m);
+    }
+
+    // A combined filing's cover count belongs to the registrant its context names, never to the co-registrant
+    // that stores another copy of the filing.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Extract_CoverCountOfAnotherRegistrant_IsNeverFilled(bool covered)
+    {
+        var document = await SeedChefQuarter(coverCount: true);
+        document.Issuer.Cik = "0000320193";
+        await DbContext.SaveChangesAsync();
+        if (covered)
+            await SeedCompanyFactsCoverage(document);
+
+        (await BuildSut().Extract(document, CancellationToken.None)).Should().Be(0);
+        (await CoverCounts(document).CountAsync()).Should().Be(0);
+    }
+
     // Company Facts coverage means a consolidated standard row on this accession: extension and
     // dimensional rows (which predate Source and read CompanyFacts) and the issuer's other
     // accessions never stand in for it.
@@ -1007,7 +1401,8 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                         .Set<Document>()
                         .Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
                     DbContext.Set<FinancialFactsSyncStatus>(),
-                    DbContext.Set<IssuerSecurityRegistration>()
+                    DbContext.Set<IssuerSecurityRegistration>(),
+                    DbContext.Set<FinancialFact>()
                 )
                 .CountAsync()
         )
@@ -1158,7 +1553,7 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         return fact;
     }
 
-    private async Task<Document> SeedChefQuarter()
+    private async Task<Document> SeedChefQuarter(bool coverCount = false)
     {
         var context = (string id, string period) =>
             $"<xbrli:context id=\"{id}\"><xbrli:entity><xbrli:identifier scheme=\"http://www.sec.gov/CIK\">0001517175</xbrli:identifier></xbrli:entity><xbrli:period>{period}</xbrli:period></xbrli:context>";
@@ -1171,8 +1566,11 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             + "xmlns:ix=\"http://www.xbrl.org/2013/inlineXBRL\" "
             + "xmlns:xbrli=\"http://www.xbrl.org/2003/instance\" "
             + "xmlns:iso4217=\"http://www.xbrl.org/2003/iso4217\" "
+            + "xmlns:dei=\"http://xbrl.sec.gov/dei/2025\" "
             + "xmlns:us-gaap=\"http://fasb.org/us-gaap/2025\">"
             + "<body><div style=\"display:none\"><ix:header><ix:resources>"
+            + context("Cover", "<xbrli:instant>2026-07-24</xbrli:instant>")
+            + "<xbrli:unit id=\"shares\"><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unit>"
             + context("Q2", duration("2026-03-28", "2026-06-26"))
             + context("H1", duration("2025-12-27", "2026-06-26"))
             + context("PriorQ2", duration("2025-03-29", "2025-06-27"))
@@ -1182,6 +1580,13 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             + "<xbrli:unit id=\"usdPerShare\"><xbrli:divide><xbrli:unitNumerator><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unitNumerator>"
             + "<xbrli:unitDenominator><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unitDenominator></xbrli:divide></xbrli:unit>"
             + "</ix:resources></ix:header></div>"
+            + (
+                coverCount
+                    ? "<ix:nonFraction name=\"dei:EntityCommonStockSharesOutstanding\" contextRef=\"Cover\" "
+                        + "unitRef=\"shares\" decimals=\"INF\" scale=\"0\">40,796,083</ix:nonFraction>"
+                        + "<ix:nonNumeric name=\"dei:CurrentFiscalYearEndDate\" contextRef=\"H1\">--12-25</ix:nonNumeric>"
+                    : ""
+            )
             + fact(
                 "RevenueFromContractWithCustomerExcludingAssessedTax",
                 "Q2",
@@ -1211,6 +1616,41 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         document.ReportingForDate = new DateOnly(2026, 6, 26);
         await DbContext.SaveChangesAsync();
         return document;
+    }
+
+    private IQueryable<FinancialFact> CoverCounts(Document document) =>
+        DbContext
+            .Set<FinancialFact>()
+            .AsNoTracking()
+            .Where(f =>
+                f.EquityIssuerId == document.EquityIssuerId
+                && f.FinancialConcept.Taxonomy == FactTaxonomy.Dei
+            );
+
+    private async Task SeedCompanyFactsCoverCount(Document document)
+    {
+        var concept = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        DbContext.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = document.EquityIssuerId,
+                FinancialConcept = concept,
+                Unit = "shares",
+                PeriodType = FactPeriodType.Instant,
+                PeriodStart = new DateOnly(2026, 7, 24),
+                PeriodEnd = new DateOnly(2026, 7, 24),
+                Value = 40_796_083m,
+                Form = document.DocumentType,
+                FiledDate = document.ReportingDate,
+                AccessionNumber = document.AccessionNumber,
+                Source = FinancialFactSource.CompanyFacts,
+            }
+        );
+        await DbContext.SaveChangesAsync();
     }
 
     // A consolidated standard fact Company Facts wrote under the document's accession: the API

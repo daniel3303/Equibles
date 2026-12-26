@@ -1,0 +1,3 @@
+### Added
+
+- Record every 13F holdings report as filed (`Form13FSubmission`: accession, filer, report date, filing date, amendment kind). The import keeps only the filings whose positions survive, so a restatement erased the day the original became public: about 6,600 stored books held an amendment and no original in December 2026. The import now records each accession before it drops superseded ones, and `Form13FSubmissionSyncService` reads the SEC's 13F data sets back to the oldest stored book, newest first, up to 20 a cycle. A book's original is its earliest filing that EDGAR received as a 13F-HR: the cover page's amendment box is not used, since some filers tick it on every original. No page, tool or score reads the table yet.

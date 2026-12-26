@@ -224,7 +224,7 @@ public static class OwnersProfitSign
 
     // A negated copy of `fact`, recorded in `negated`; the stored fact is never rewritten. The copy
     // keeps the fact's id and concept, so a reader that matches facts by either still finds it.
-    private static FinancialFact Negated(FinancialFact fact, HashSet<FinancialFact> negated)
+    internal static FinancialFact Negated(FinancialFact fact, HashSet<FinancialFact> negated)
     {
         var copy = fact.Restamped(fact.FiscalYear, fact.FiscalPeriod);
         copy.Id = fact.Id;
@@ -233,6 +233,19 @@ public static class OwnersProfitSign
         negated.Add(copy);
         return copy;
     }
+
+    /// <summary>
+    /// Whether the row shows a figure <see cref="Read"/> negated: the figure itself, or the copy of it
+    /// a half-year row is (<see cref="HalfYearReporting"/>).
+    /// </summary>
+    public static bool ShowsNegated(IReadOnlySet<FinancialFact> negated, FinancialFact row) =>
+        negated.Contains(row)
+        || row.FiscalPeriod is SecFiscalPeriod.H1 or SecFiscalPeriod.H2
+            && negated.Any(f =>
+                f.PeriodStart == row.PeriodStart
+                && f.PeriodEnd == row.PeriodEnd
+                && f.AccessionNumber == row.AccessionNumber
+            );
 
     /// <summary>A reading that changed nothing.</summary>
     public static Reading Unchanged(IReadOnlyCollection<FinancialFact> facts) =>
@@ -308,10 +321,10 @@ public static class OwnersProfitSign
         }
     }
 
-    private static bool IsSpan(FinancialFact fact) =>
+    internal static bool IsSpan(FinancialFact fact) =>
         fact.PeriodType == FactPeriodType.Duration && fact.PeriodStart < fact.PeriodEnd;
 
-    private static bool IsConsolidatedSpanOfAFiling(FinancialFact fact) =>
+    internal static bool IsConsolidatedSpanOfAFiling(FinancialFact fact) =>
         fact.PeriodType == FactPeriodType.Duration
         && fact.DimensionsKey == ""
         && fact.PeriodStart < fact.PeriodEnd

@@ -104,6 +104,20 @@ public class FactSplitBasisTests
         Kind(FactTaxonomy.UsGaap, tag).Should().Be(FactSplitKind.StatedShareCount);
     }
 
+    // An unqualified note may count options or a single class. A raw chart keeps its filed value.
+    [Fact]
+    public void Restate_IfrsNoteCount_KeepsTheFiledFigureAcrossASplit()
+    {
+        var kind = Kind(FactTaxonomy.IfrsFull, "NumberOfSharesOutstanding");
+        var fact = Fact(931_000m, "shares", new DateOnly(2021, 12, 31), new DateOnly(2022, 3, 15));
+
+        kind.Should().Be(FactSplitKind.None);
+        FactSplitBasis
+            .Restate(fact, kind, [Split(2022, 1, 20, 2m, ListingId)], ListingId)
+            .Value.Should()
+            .Be(931_000m);
+    }
+
     [Fact]
     public void Classify_IfrsWeightedAverageShares_IsStatedOnTheFilingBasis()
     {
@@ -434,5 +448,161 @@ public class FactSplitBasisTests
             )
             .Should()
             .Be(10m);
+    }
+
+    private static StockSplit JudgedSplit(
+        DateOnly effective,
+        decimal numerator,
+        decimal denominator,
+        StockSplitPerShareEvidence? perShare,
+        StockSplitShareCountEvidence? shareCount = null
+    ) =>
+        new()
+        {
+            EffectiveDate = effective,
+            Numerator = numerator,
+            Denominator = denominator,
+            EquityListingId = ListingId,
+            PriceSeriesTicker = "X",
+            PerShareEvidence = perShare,
+            ShareCountEvidence = shareCount,
+        };
+
+    [Fact]
+    public void Restate_AnEventTheComparativesLeftAlone_KeepsEveryFiledFigure()
+    {
+        // AstraZeneca's receipt-ratio change and Sturm Ruger's split that never happened.
+        var yearEnd = new DateOnly(2022, 12, 31);
+        var astraZeneca = new[]
+        {
+            JudgedSplit(new DateOnly(2026, 2, 2), 1m, 2m, StockSplitPerShareEvidence.Unmoved),
+        };
+        var ruger = new[]
+        {
+            JudgedSplit(
+                new DateOnly(2025, 10, 24),
+                374m,
+                1000m,
+                StockSplitPerShareEvidence.Unmoved
+            ),
+        };
+
+        decimal Shown(
+            decimal value,
+            FactSplitKind kind,
+            DateOnly filed,
+            IReadOnlyCollection<StockSplit> splits
+        )
+        {
+            var restated = FactSplitBasis.Restate(value, kind, yearEnd, filed, splits, ListingId);
+            restated.Adjusted.Should().BeFalse();
+            restated.Unresolved.Should().BeFalse();
+            return restated.Value;
+        }
+
+        var azFiled = new DateOnly(2025, 2, 18);
+        Shown(2.11m, FactSplitKind.PerShare, azFiled, astraZeneca).Should().Be(2.11m);
+        // The weighted average those earnings are divided by is counted in the same shares.
+        Shown(1_560_000_000m, FactSplitKind.StatedShareCount, azFiled, astraZeneca)
+            .Should()
+            .Be(1_560_000_000m);
+        Shown(4.96m, FactSplitKind.PerShare, new DateOnly(2025, 2, 19), ruger).Should().Be(4.96m);
+    }
+
+    [Fact]
+    public void Restate_VisionMarinesThreeLaterConsolidations_StillMultiply()
+    {
+        // Undecided by its comparatives, so they apply as before: -2,228.34 for FY2023, times 40, 10 and 10.
+        var splits = new[]
+        {
+            JudgedSplit(new DateOnly(2025, 3, 31), 1m, 10m, null),
+            JudgedSplit(new DateOnly(2026, 1, 14), 1m, 40m, null),
+            JudgedSplit(new DateOnly(2026, 6, 17), 1m, 10m, null),
+            JudgedSplit(new DateOnly(2026, 8, 26), 1m, 10m, null),
+        };
+
+        FactSplitBasis
+            .Restate(
+                -2228.34m,
+                FactSplitKind.PerShare,
+                new DateOnly(2023, 8, 31),
+                new DateOnly(2025, 11, 28),
+                splits,
+                ListingId
+            )
+            .Value.Should()
+            .Be(-8_913_360m);
+    }
+
+    [Fact]
+    public void Restate_AnEventOneWitnessConfirms_AppliesWhateverTheOtherSays()
+    {
+        DateOnly effective = new(2024, 2, 16),
+            yearEnd = new(2022, 12, 31),
+            filed = new(2023, 3, 30);
+        decimal Shown(FactSplitKind kind, StockSplit split) =>
+            FactSplitBasis.Restate(10m, kind, yearEnd, filed, [split], ListingId).Value;
+
+        // The counts moved; the issuer filed its old comparatives again without restating them.
+        var counted = JudgedSplit(
+            effective,
+            1m,
+            10m,
+            StockSplitPerShareEvidence.Unmoved,
+            StockSplitShareCountEvidence.Confirmed
+        );
+        Shown(FactSplitKind.PerShare, counted).Should().Be(100m);
+        Shown(FactSplitKind.StatedShareCount, counted).Should().Be(1m);
+
+        // Earnings per receipt were restated for a ratio change that left the share count alone.
+        var perReceipt = JudgedSplit(
+            effective,
+            1m,
+            10m,
+            StockSplitPerShareEvidence.Moved,
+            StockSplitShareCountEvidence.Contradicted
+        );
+        Shown(FactSplitKind.PerShare, perReceipt).Should().Be(100m);
+        Shown(FactSplitKind.StatedShareCount, perReceipt).Should().Be(10m);
+        Shown(FactSplitKind.ObservedShareCount, perReceipt).Should().Be(10m);
+    }
+
+    [Fact]
+    public void Restate_AnUnattributedRowTheComparativesRefute_LeavesNothingUnresolved()
+    {
+        var split = JudgedSplit(
+            new DateOnly(2025, 10, 24),
+            374m,
+            1000m,
+            StockSplitPerShareEvidence.Unmoved
+        );
+        split.EquityListingId = null;
+        var fact = Fact(4.96m, "USD/shares", new DateOnly(2022, 12, 31), new DateOnly(2025, 2, 19));
+
+        var restated = FactSplitBasis.Restate(fact, FactSplitKind.PerShare, [split], ListingId);
+
+        restated.Value.Should().Be(4.96m);
+        restated.Unresolved.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Restate_ThomsonReutersConsolidationWithACashReturn_StillMovesTheLiteralCount()
+    {
+        // Earnings per share are not restated for it (IAS 33.29), yet the shares were cancelled.
+        var split = JudgedSplit(
+            new DateOnly(2026, 5, 4),
+            1m,
+            1.015682m,
+            StockSplitPerShareEvidence.Unmoved
+        );
+        DateOnly yearEnd = new(2025, 12, 31),
+            filed = new(2026, 3, 5);
+        FactSplitRestatement Shown(decimal value, FactSplitKind kind) =>
+            FactSplitBasis.Restate(value, kind, yearEnd, filed, [split], ListingId);
+
+        Shown(3.34m, FactSplitKind.PerShare).Value.Should().Be(3.34m);
+        Shown(444_962_490m, FactSplitKind.ObservedShareCount)
+            .Value.Should()
+            .BeApproximately(438_092_326m, 1m);
     }
 }

@@ -446,16 +446,9 @@ public class FundTrustOwnListingReadTests(ParadeDbFixture fixture) : IAsyncLifet
         disclosure.AccessionNumber = $"13g-{holders[4].Cik}";
         context.AddRange(put, principal, disclosure);
         await context.SaveChangesAsync();
+        await fixture.SettleForIndexOnlyReadsAsync("InstitutionalHolding");
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();
-        // Testcontainers runs Postgres with synchronous_commit off; the checkpoint flushes the
-        // seed's commit record so VACUUM can mark the pages all-visible for an index-only scan.
-        await using (var checkpoint = new NpgsqlCommand("CHECKPOINT;", connection))
-            await checkpoint.ExecuteNonQueryAsync();
-        await using (
-            var vacuum = new NpgsqlCommand("VACUUM (ANALYZE) \"InstitutionalHolding\";", connection)
-        )
-            await vacuum.ExecuteNonQueryAsync();
         // The filers are counted too: left at an emptied table's statistics, the planner drives
         // the join from one expected filer and never weighs the listing read on its own.
         await using var analyze = new NpgsqlCommand("ANALYZE \"InstitutionalHolder\";", connection);

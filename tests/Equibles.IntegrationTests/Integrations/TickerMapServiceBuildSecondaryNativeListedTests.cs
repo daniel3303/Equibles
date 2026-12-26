@@ -5,6 +5,9 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Worker;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using NSubstitute;
 
 namespace Equibles.IntegrationTests.Integrations;
 
@@ -15,6 +18,9 @@ public class TickerMapServiceBuildSecondaryNativeListedTests : IDisposable
 {
     private readonly EquiblesFinancialDbContext _dbContext;
     private readonly EquityIssuerRepository _issuerRepository;
+    private readonly ILogger<TickerMapService> _logger = Substitute.For<
+        ILogger<TickerMapService>
+    >();
     private readonly TickerMapService _service;
 
     public TickerMapServiceBuildSecondaryNativeListedTests()
@@ -25,7 +31,7 @@ public class TickerMapServiceBuildSecondaryNativeListedTests : IDisposable
             (typeof(EquityIssuerRepository), _issuerRepository),
             (typeof(EquityListingRepository), new EquityListingRepository(_dbContext))
         );
-        _service = new TickerMapService(scopeFactory);
+        _service = new TickerMapService(scopeFactory, _logger);
     }
 
     public void Dispose() => _dbContext.Dispose();
@@ -138,6 +144,36 @@ public class TickerMapServiceBuildSecondaryNativeListedTests : IDisposable
 
         claimed["XREF"].Should().Be(new ListedSecurityKey(trust.Id, "XREF"));
         result.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task NeverTakesATickerThePrimaryMapLeftOutBecauseItsFilerIsListedTwiceUnderIt()
+    {
+        var twice = CreateIssuer("TWICE", "Listed Twice Corp");
+        twice.Presentation.Listing.Security.Listings.Add(
+            new EquityListing
+            {
+                Ticker = "TWICE",
+                MarketCountryCode = "US",
+                MarketIdentifierCode = "XNAS",
+                Active = true,
+                IsDirectoryListed = true,
+            }
+        );
+        await Seed(twice, CreateIssuer("ONCE", "Listed Once Corp"));
+
+        var (lines, secondary) = await _service.BuildUnfilteredNativeListed(CancellationToken.None);
+
+        lines.Keys.Should().Equal("ONCE");
+        secondary.Should().BeEmpty();
+        _logger
+            .ReceivedCalls()
+            .Should()
+            .ContainSingle()
+            .Which.GetArguments()[2]
+            .ToString()
+            .Should()
+            .Contain("TWICE");
     }
 
     [Fact]

@@ -31,9 +31,12 @@ namespace Equibles.Sec.BusinessLogic.Search;
 /// A search scoped to one ticker OR one document has a third leg the corpus-wide search cannot
 /// have: a bounded PostgreSQL full-text scan over that slice. When it answers, its proven matches
 /// are returned as they are — the arms that just failed under the same load are not re-tried.
+/// Where the host registered a <see cref="PassageWordCounts"/>, a search whose only filter is one
+/// document does not need the index at all: its passages are read and ranked here, unless the query
+/// holds syntax, the document is very long or the read fails.
 /// </summary>
 [Service(ServiceLifetime.Scoped)]
-public class HybridChunkSearcher
+public partial class HybridChunkSearcher
 {
     private readonly ChunkRepository _chunkRepository;
     private readonly EmbeddingRepository _embeddingRepository;
@@ -41,6 +44,7 @@ public class HybridChunkSearcher
     private readonly HybridSearchOptions _options;
     private readonly string _model;
     private readonly ILogger<HybridChunkSearcher> _logger;
+    private readonly Lazy<PassageWordCounts> _wordCounts;
 
     public HybridChunkSearcher(
         ChunkRepository chunkRepository,
@@ -48,7 +52,8 @@ public class HybridChunkSearcher
         IEmbeddingClient embeddingClient,
         IOptions<HybridSearchOptions> options,
         IOptions<EmbeddingConfig> embeddingConfig,
-        ILogger<HybridChunkSearcher> logger
+        ILogger<HybridChunkSearcher> logger,
+        Lazy<PassageWordCounts> wordCounts = null
     )
     {
         _chunkRepository = chunkRepository;
@@ -57,6 +62,7 @@ public class HybridChunkSearcher
         _options = options.Value;
         _model = embeddingConfig.Value.ModelName;
         _logger = logger;
+        _wordCounts = wordCounts;
     }
 
     // How much deeper the BM25 pool goes when a per-company cap is active: the cap
@@ -154,6 +160,27 @@ public class HybridChunkSearcher
             _options.Enabled
             && _options.VectorSource != VectorSource.Off
             && _embeddingClient.IsEnabled;
+
+        if (
+            _wordCounts != null
+            && documentId.HasValue
+            && ticker == null
+            && excludeTickers is not { Count: > 0 }
+            && documentTypes is not { Count: > 0 }
+            && maxResultsPerCompany <= 0
+            && !startDate.HasValue
+            && !endDate.HasValue
+            && await SearchOneDocument(
+                query,
+                documentId.Value,
+                maxResults,
+                disjunctiveFallback,
+                semanticActive,
+                cancellationToken
+            )
+                is { } answered
+        )
+            return answered;
 
         // The corpus vector arm ranks stored vectors directly, so it can surface chunks BM25
         // never retrieved — but corpus-WIDE it needs an ANN index to stay inside the query
@@ -427,12 +454,6 @@ public class HybridChunkSearcher
         if (!semanticActive || (bm25.Count == 0 && !corpusArmSafe))
             return await ThrowIfEmptyAfterTimeout(Select(bm25));
 
-        // Bound the whole semantic arm: the global search aggregator abandons a slow provider but
-        // doesn't cancel it, and the embedding server is shared with the backfill — so cap the
-        // wall-clock here, linked to the caller's token, and degrade to BM25 if it elapses.
-        using var semanticCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        semanticCts.CancelAfter(TimeSpan.FromSeconds(_options.SemanticTimeoutSeconds));
-
         // The corpus-wide vector arm scopes by a single document type; with several
         // requested it runs unscoped and the type filter is enforced post-fusion below.
         var vectorIds = await RankSemantically(
@@ -444,7 +465,7 @@ public class HybridChunkSearcher
             documentTypes is { Count: 1 } ? documentTypes.First() : null,
             startDate,
             endDate,
-            semanticCts.Token
+            cancellationToken
         );
         if (vectorIds.Count == 0)
             return await ThrowIfEmptyAfterTimeout(Select(bm25));
@@ -602,6 +623,12 @@ public class HybridChunkSearcher
         CancellationToken cancellationToken
     )
     {
+        // Bound the whole semantic arm: the global search aggregator abandons a slow provider but
+        // doesn't cancel it, and the embedding server is shared with the backfill — so cap the
+        // wall-clock here, linked to the caller's token, and degrade to BM25 if it elapses.
+        using var semanticCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        semanticCts.CancelAfter(TimeSpan.FromSeconds(_options.SemanticTimeoutSeconds));
+
         if (corpusArmSafe)
         {
             try
@@ -613,7 +640,7 @@ public class HybridChunkSearcher
                     documentType,
                     startDate,
                     endDate,
-                    cancellationToken
+                    semanticCts.Token
                 );
                 if (corpus.Count > 0)
                     return corpus;
@@ -629,7 +656,7 @@ public class HybridChunkSearcher
 
         try
         {
-            return await RankPool(query, bm25Pool, cancellationToken);
+            return await RankPool(query, bm25Pool, semanticCts.Token);
         }
         catch (Exception exception)
         {

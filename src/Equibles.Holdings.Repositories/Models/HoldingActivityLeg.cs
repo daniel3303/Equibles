@@ -12,6 +12,8 @@ public class HoldingActivityLeg
 
     public string ListedTicker { get; set; }
 
+    public string Cusip { get; set; }
+
     // Zero on a put, call or principal row.
     public long Shares { get; set; }
 

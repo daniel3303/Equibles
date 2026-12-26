@@ -35,6 +35,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using NSubstitute;
@@ -45,7 +46,7 @@ using File = Equibles.Media.Data.Models.File;
 namespace Equibles.IntegrationTests.Sec;
 
 [Collection(ParadeDbCollection.Name)]
-public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
+public partial class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
 {
     private const string ArchiveCik = "0001234567";
     private const string OtherCik = "0007654321";
@@ -1053,10 +1054,17 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             .Should()
             .Be(2);
 
-        var worker = new TestDocumentProcessorWorker(
-            provider.GetRequiredService<IServiceScopeFactory>()
+        // Start both queues at an established frontier so live batches use creation order.
+        DbContext.AddRange(
+            new BackfillState { Name = "chunk-embedding", Floor = now.AddHours(-1) },
+            new BackfillState { Name = "archive-chunk-embedding", Floor = now.AddHours(-1) }
         );
+        await DbContext.SaveChangesAsync();
+        var scopes = provider.GetRequiredService<IServiceScopeFactory>();
+        using var chunks = new TestDocumentChunkWorker(scopes);
+        using var worker = new TestDocumentProcessorWorker(scopes, chunks);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await chunks.RunOnce(timeout.Token);
         await worker.RunOnce(timeout.Token);
 
         work.Should()
@@ -1074,7 +1082,20 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             );
     }
 
-    private sealed class TestDocumentProcessorWorker(IServiceScopeFactory scopes)
+    private sealed class TestDocumentChunkWorker(IServiceScopeFactory scopes)
+        : DocumentChunkWorker(
+            NullLogger<DocumentChunkWorker>(),
+            scopes,
+            new ErrorReporter(scopes, NullLogger<ErrorReporter>())
+        )
+    {
+        public Task RunOnce(CancellationToken token) => DoWork(token);
+    }
+
+    private sealed class TestDocumentProcessorWorker(
+        IServiceScopeFactory scopes,
+        TestDocumentChunkWorker chunks
+    )
         : DocumentProcessorWorker(
             NullLogger<DocumentProcessorWorker>(),
             scopes,
@@ -1082,6 +1103,14 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         )
     {
         public Task RunOnce(CancellationToken token) => DoWork(token);
+
+        protected override async Task<bool> ProcessArchiveBatch(CancellationToken token)
+        {
+            var progressed = await base.ProcessArchiveBatch(token);
+            // Schedule a live poll just after an archive commit, before the next embedding turn.
+            await chunks.RunOnce(token);
+            return progressed;
+        }
     }
 
     private static void AddScraperServices(IServiceCollection services, ISecEdgarClient edgar)
@@ -1244,7 +1273,12 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         services.AddScoped<ISecEdgarClient>(provider => new SecEdgarClient(
             provider.GetRequiredService<HttpClient>(),
             NullLogger<SecEdgarClient>(),
-            new ConfigurationBuilder().Build()
+            new ConfigurationBuilder()
+                .AddInMemoryCollection(
+                    new Dictionary<string, string> { ["Sec:ArchiveRequestsPerSecond"] = "1000" }
+                )
+                .Build(),
+            hostLifetime: provider.GetService<IHostApplicationLifetime>()
         ));
         services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<DocumentRepository>();
@@ -1399,6 +1433,7 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         public List<string> Documents { get; } = [];
         public int ListingRequests { get; private set; }
         public List<string> OtherRequests { get; } = [];
+        public Action OnListing { get; set; }
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
@@ -1412,6 +1447,7 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             if (listingCik != null)
             {
                 ListingRequests++;
+                OnListing?.Invoke();
                 var listed = rows.Where(row => row.Cik == listingCik).ToArray();
                 return Task.FromResult(
                     new HttpResponseMessage(HttpStatusCode.OK)

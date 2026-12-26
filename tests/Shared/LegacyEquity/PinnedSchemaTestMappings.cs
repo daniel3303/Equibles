@@ -12,9 +12,11 @@ namespace Equibles.TestSupport;
 
 // A context that runs the current model on a schema pinned before a later migration must not map the
 // columns that migration adds, or every write to the table fails on the pinned database.
-internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
+internal class PinnedSchemaTestMappings : IModuleConfiguration
 {
     internal PinnedSchemaTestMappings() { }
+
+    protected virtual bool HasPreviousPresentation => false;
 
     public void ConfigureEntities(ModelBuilder builder)
     {
@@ -53,6 +55,10 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         // Added by 20261115153855_AddEquityListingWasReferenceListed.
         builder.Entity<EquityListing>().Ignore(listing => listing.WasReferenceListed);
 
+        // Added by 20261223071530_AddSecondLineMarker.
+        builder.Entity<EquityListing>().Ignore(listing => listing.IsSecondLine);
+        builder.Entity<EquityListing>().Ignore(listing => listing.SecondLineIsin);
+
         // Added by 20260928022742_AddDurableImportRecovery.
         builder.Entity<FinancialFactsSyncStatus>().Ignore(status => status.ImportAttemptId);
         builder.Entity<FinancialFactsSyncStatus>().Ignore(status => status.ImportAttempts);
@@ -79,6 +85,12 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidence);
         builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidenceAsOf);
         builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidenceTime);
+
+        // Added by 20261223171937_StockSplitPriceHistoryEvidence.
+        builder.Entity<StockSplit>().Ignore(split => split.PriceHistoryEvidence);
+        builder.Entity<StockSplit>().Ignore(split => split.PriceHistoryEvidenceFrom);
+        builder.Entity<StockSplit>().Ignore(split => split.PriceHistoryEvidenceTo);
+        builder.Entity<StockSplit>().Ignore(split => split.PriceHistoryEvidenceTime);
 
         // Added by 20261014214216_DocumentAcceptedAt.
         builder.Entity<Document>().Ignore(document => document.AcceptedAt);
@@ -123,13 +135,21 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Ignore<CongressLegislator>();
         builder.Entity<CongressMember>().Ignore(member => member.BioguideIdSource);
 
+        // Added by 20261223030000_AddSilentUsMovedOn.
+        builder
+            .Entity<EquityIssuerPresentation>()
+            .Ignore(presentation => presentation.SilentUsMovedOn);
+
         // Added by 20261209220213_AddEquityIssuerPreviousPresentation.
-        builder
-            .Entity<EquityIssuerPresentation>()
-            .Ignore(presentation => presentation.PreviousListing);
-        builder
-            .Entity<EquityIssuerPresentation>()
-            .Ignore(presentation => presentation.PreviousEquityListingId);
+        if (!HasPreviousPresentation)
+        {
+            builder
+                .Entity<EquityIssuerPresentation>()
+                .Ignore(presentation => presentation.PreviousListing);
+            builder
+                .Entity<EquityIssuerPresentation>()
+                .Ignore(presentation => presentation.PreviousEquityListingId);
+        }
 
         // Added by 20261222235339_AddCusipHandoverVerdict.
         builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.Security);
@@ -140,4 +160,14 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.ProofSource);
         builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.RuleVersion);
     }
+}
+
+// The historical fixtures add the previous-presentation column after their migrations, because every US ticker lookup
+// reads it. A type of its own, since the model cache tells configurations apart by their types.
+internal sealed class HistoricalSchemaTestMappings : PinnedSchemaTestMappings
+{
+    // Not public, so the module scan leaves it out of every other test's model.
+    internal HistoricalSchemaTestMappings() { }
+
+    protected override bool HasPreviousPresentation => true;
 }

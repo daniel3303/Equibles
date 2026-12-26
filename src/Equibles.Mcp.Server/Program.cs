@@ -108,6 +108,8 @@ public partial class Program
 
         builder.Services.AutoWireServicesFrom<Equibles.Errors.BusinessLogic.ErrorManager>();
         builder.Services.AutoWireServicesFrom<Equibles.Sec.BusinessLogic.Search.RagManager>();
+        // A search inside one filing ranks that filing's own passages instead of asking the index.
+        builder.Services.AddSingleton(Equibles.Sec.BusinessLogic.Search.PassageWordCounts.Shipped);
         // Media file access: DocumentTextTools resolves IFileManager to read document
         // content regardless of storage backend.
         builder.Services.AutoWireServicesFrom<Equibles.Media.BusinessLogic.FileManager>();
@@ -150,6 +152,8 @@ public partial class Program
             stdio
         );
 
+        // Both public hosts read proven revenue totals everywhere revenue is shown.
+        builder.Services.AddSingleton<Equibles.Sec.FinancialFacts.Repositories.RevenueTotalsOptIn>();
         builder.Services.AddSingleton<IApiKeyValidator, SimpleApiKeyValidator>();
         // The holder list tools' first read after a start would otherwise compile its code and queries.
         builder.Services.AddHolderListStartupRead();

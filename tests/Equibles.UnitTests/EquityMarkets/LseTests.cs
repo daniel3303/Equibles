@@ -17,6 +17,37 @@ public class LseTests
     private static Task<byte[]> InstrumentList() => Fixture("instrument-list.trimmed.xlsx");
 
     [Fact]
+    public async Task Directory_GivesSharesWhenTheReceiptSheetThrowsAnUnexpectedError()
+    {
+        var workbook = await Fixture("instrument-list.receipts.derived.xlsx");
+        using var document = XlsxWorkbook.Open(workbook, MaxPartBytes);
+        var list = LseInstrumentListParser.ReadDirectory(
+            document,
+            _ => throw new FormatException("Unexpected receipt cell format.")
+        );
+
+        var expected = LseInstrumentListParser.Read(workbook, MaxPartBytes);
+        list.AsAt.Should().Be(expected.AsAt);
+        list.StatedCount.Should().Be(expected.StatedCount);
+        list.Instruments.Should().BeEquivalentTo(expected.Instruments, o => o.WithStrictOrdering());
+        var observations = list.ReceiptObservations;
+        observations.Sheet.Should().Be("1.2 DRs");
+        observations.List.Should().BeNull();
+        observations.ReadError.Should().Be("Unexpected receipt cell format.");
+    }
+
+    [Fact]
+    public async Task Directory_PropagatesCancellationFromTheReceiptSheet()
+    {
+        var workbook = await Fixture("instrument-list.receipts.derived.xlsx");
+        using var document = XlsxWorkbook.Open(workbook, MaxPartBytes);
+        var cancelled = new OperationCanceledException();
+        var read = () => LseInstrumentListParser.ReadDirectory(document, _ => throw cancelled);
+
+        read.Should().Throw<OperationCanceledException>().Which.Should().BeSameAs(cancelled);
+    }
+
+    [Fact]
     public async Task InstrumentList_ReadsEveryShareLineUnderTheVenueItsMarketNames()
     {
         var list = LseInstrumentListParser.Read(await InstrumentList(), MaxPartBytes);

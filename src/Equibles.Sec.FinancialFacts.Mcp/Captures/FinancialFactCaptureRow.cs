@@ -7,6 +7,10 @@ namespace Equibles.Sec.FinancialFacts.Mcp.Captures;
 // Derived a quarter worked out from the year's cumulative figures, WithImpairment a figure that includes impairment,
 // StandInMarker the mark of a figure an anchored stand-in gives (AnchoredStandIn), null for a stated one. Filed is null
 // for a figure a host states that no one filing states (IAnnualFinancialFactsReader): no other date stands in for it.
+// YearChangeRefusal and FiveYearChangeRefusal say why no change of this row against the same period one and five years
+// earlier may be shown (ChangeRefusals), null where it may; only GetFinancialFact's rows carry them. AsFirstFiled marks
+// a worked-out fourth quarter that stands on its year's own report where a later one restates the year, so it need not
+// add up to the year shown; AsFiled is about splits and says nothing of it.
 public sealed record FinancialFactCaptureRow(
     int FiscalYear,
     SecFiscalPeriod Period,
@@ -21,5 +25,8 @@ public sealed record FinancialFactCaptureRow(
     bool Derived = false,
     bool WithImpairment = false,
     string StandInMarker = null,
-    Guid? DocumentId = null
+    Guid? DocumentId = null,
+    ChangeRefusal? YearChangeRefusal = null,
+    ChangeRefusal? FiveYearChangeRefusal = null,
+    bool AsFirstFiled = false
 );

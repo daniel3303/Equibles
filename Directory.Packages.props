@@ -22,6 +22,8 @@
     <PackageVersion Include="ReverseMarkdown" Version="6.2.1" />
     <!-- Spreadsheets (read-only xlsx for SEC's Form ADV roster archive) -->
     <PackageVersion Include="ExcelDataReader" Version="3.7.0" />
+    <!-- Word boundaries of the Unicode standard (Annex 29), where the keyword index splits text -->
+    <PackageVersion Include="UAX29" Version="3.0.0" />
     <!-- Validation -->
     <PackageVersion Include="FluentValidation" Version="12.1.1" />
     <PackageVersion Include="FluentValidation.AspNetCore" Version="11.3.1" />
