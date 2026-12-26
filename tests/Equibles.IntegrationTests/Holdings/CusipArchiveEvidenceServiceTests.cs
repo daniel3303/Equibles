@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using Equibles.CommonStocks.BusinessLogic.CusipHandover;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Holdings.Data.Models;
@@ -309,6 +310,7 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
         await using (var context = fixture.CreateDbContext())
         {
             var candidate = await context.Set<CusipHandoverCandidate>().SingleAsync();
+            candidate.RuleVersion = UnrecordedCusipRule.Version;
             candidate.ChainCusips = [Next, Later];
             candidate.ChainStartsOn = [new(2022, 12, 2), new(2024, 7, 1)];
             if (readWhole)
@@ -323,6 +325,29 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
             .Select(row => row.ReportDate)
             .Should()
             .Equal((DateOnly?)(readWhole ? null : SeventhEnd));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Read_VersionOneCandidate_ReadsWholeAndComparedNumbersOnly(bool staleChain)
+    {
+        await SeedLateReports();
+        await using (var context = fixture.CreateDbContext())
+        {
+            var candidate = await context.Set<CusipHandoverCandidate>().SingleAsync();
+            candidate.RuleVersion = 1;
+            candidate.ChainCusips = staleChain ? [Next, Later] : null;
+            candidate.ChainStartsOn = staleChain ? [new(2022, 12, 2), new(2024, 7, 1)] : null;
+            await context.SaveChangesAsync();
+        }
+
+        await ReadAll();
+
+        var reads = await Reads();
+        reads.Should().Contain(row => row.Cusip == Old && row.ReportDate == null);
+        reads.Should().Contain(row => row.Cusip == Next && row.ReportDate == SeventhEnd);
+        reads.Should().NotContain(row => row.Cusip == Later);
     }
 
     [Fact]

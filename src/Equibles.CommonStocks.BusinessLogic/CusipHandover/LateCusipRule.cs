@@ -3,10 +3,9 @@ using Equibles.CommonStocks.Data.Models;
 namespace Equibles.CommonStocks.BusinessLogic.CusipHandover;
 
 /// <summary>
-/// Tests whether the positions filers still report under a number after its change are the issuer's
-/// shares. Late rows that agree with each other on a price that is not the issuer's are another
-/// company's, as when a parent keeps the number after a spin-off. A count of late filers proves
-/// nothing, so it decides nothing.
+/// Flags positions still reported under a number after its change. A cluster of prices away from
+/// the issuer's price may indicate another company's shares, as when a parent keeps the number
+/// after a spin-off. The number of late filers alone does not trigger a flag. Flags do not affect holdings.
 /// </summary>
 public sealed class LateCusipRule
 {

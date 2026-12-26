@@ -56,7 +56,13 @@ public class LateCusipQuarterService(
             await candidates
                 .GetAll()
                 .AsNoTracking()
-                .Where(row => row.ClosedOn == null && !row.IsNotCommon && row.NextCusip != null)
+                // An older writer can downgrade the candidate without clearing its stored chain.
+                .Where(row =>
+                    row.ClosedOn == null
+                    && !row.IsNotCommon
+                    && row.NextCusip != null
+                    && row.RuleVersion == UnrecordedCusipRule.Version
+                )
                 .OrderBy(row => row.Id)
                 .Select(row => new
                 {
@@ -82,7 +88,7 @@ public class LateCusipQuarterService(
                     ChainedCusip.Read(row.ChainCusips, row.ChainStartsOn)
                 )
             ))
-            // Not described yet by the rule version that stores the chain.
+            // Without a dated chain the live number at each quarter-end is unknown.
             .Where(row => row.Candidate.Chain.Count > 0)
             .ToList();
         var coveredIds = covered.Select(row => row.Id).ToList();

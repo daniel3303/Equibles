@@ -130,6 +130,7 @@ public class CusipArchiveEvidenceService(
                 row.Id,
                 row.Cusip,
                 row.ComparedCusips,
+                row.RuleVersion,
                 row.ChainCusips,
                 row.ChainStartsOn,
                 row.QuarterBefore,
@@ -168,9 +169,12 @@ public class CusipArchiveEvidenceService(
                 var quarters = window
                     .Concat(late[row.Id].Where(quarter => quarter > window[^1]))
                     .ToList();
-                // The chain can go on after the numbers compared, and the late positions are priced
-                // against the one in use at their own quarter-end.
-                var chain = ChainedCusip.Read(row.ChainCusips, row.ChainStartsOn);
+                // Older writers update the ordinary comparisons but can leave a stale chain behind.
+                // Only a current chain can add a live number beyond those comparisons.
+                var chain =
+                    row.RuleVersion == UnrecordedCusipRule.Version
+                        ? ChainedCusip.Read(row.ChainCusips, row.ChainStartsOn)
+                        : [];
                 return row
                     .ComparedCusips.SelectMany(cusip =>
                         quarters.Select(quarter => (Cusip: cusip, Quarter: (DateOnly?)quarter))

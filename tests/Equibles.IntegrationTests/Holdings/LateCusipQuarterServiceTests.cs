@@ -200,15 +200,31 @@ public class LateCusipQuarterServiceTests(ParadeDbFixture fixture) : IAsyncLifet
         changed.ComputedAt.Should().Be(runs ? _clock.UtcNow : before);
     }
 
-    [Fact]
-    public async Task Refresh_CandidateDescribedBeforeTheChainWasStored_IsSkipped()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Refresh_VersionOneCandidate_SkipsEvaluationAndRemovesOpenRows(
+        bool staleChain,
+        bool downgrade
+    )
     {
         await Seed(100m);
+        if (downgrade)
+        {
+            await Refresh();
+            (await Rows()).Should().ContainSingle();
+            _memory = new();
+        }
         await Change(row =>
         {
             row.RuleVersion = 1;
-            row.ChainCusips = null;
-            row.ChainStartsOn = null;
+            if (!staleChain)
+            {
+                row.ChainCusips = null;
+                row.ChainStartsOn = null;
+            }
         });
 
         await Refresh();
