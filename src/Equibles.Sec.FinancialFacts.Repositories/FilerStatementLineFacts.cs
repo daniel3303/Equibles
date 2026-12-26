@@ -448,7 +448,13 @@ public static class FilerStatementLineFacts
                 )
         ).ToListAsync(cancellationToken);
         return FilerStatementLines.PickFacts(
-            isPoint ? candidates : StatementQuarterDerivation.AppendDerived(candidates),
+            isPoint
+                ? candidates
+                : StatementQuarterDerivation.AppendDerived(
+                    candidates,
+                    null,
+                    OperatingCashFlowQuarterEvidence.ConceptIds(conceptIdByKey)
+                ),
             statementFacts,
             fiscalPeriod
         );

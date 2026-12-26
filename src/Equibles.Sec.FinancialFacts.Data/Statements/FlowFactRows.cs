@@ -49,6 +49,10 @@ public static class FlowFactRows
     /// <param name="firstFiled">
     /// As <see cref="FourthQuarterProof.Read"/> takes it; given, a fourth quarter a release contradicts is left out too.
     /// </param>
+    /// <param name="operatingCashFlow">
+    /// Whether the alias is operating cash flow, whose second quarter is withheld, before a fourth is worked out,
+    /// where its filing repeats the half-year there (<see cref="OperatingCashFlowQuarterEvidence"/>).
+    /// </param>
     public static List<FinancialFact> PickWithDerivedQuarters(
         List<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
@@ -56,7 +60,8 @@ public static class FlowFactRows
         ComparableRevenueTotals revenueTotals,
         IReadOnlyCollection<FinancialFact> filedFacts,
         HashSet<FinancialFact> derived,
-        FirstFiledReleaseChecks firstFiled
+        FirstFiledReleaseChecks firstFiled,
+        bool operatingCashFlow = false
     )
     {
         var filed = new HashSet<FinancialFact>(facts, ReferenceEqualityComparer.Instance);
@@ -67,6 +72,14 @@ public static class FlowFactRows
                 StatementQuarterDerivation.AppendDerived(year.ToList(), rejectNegative)
             )
             .ToList();
+        if (operatingCashFlow)
+        {
+            var cashFlow = OperatingCashFlowQuarterEvidence.Read(
+                facts,
+                conceptPriority.Keys.ToHashSet()
+            );
+            withQuarters = [.. cashFlow.WithoutRefused(withQuarters), .. cashFlow.Replacements];
+        }
         derived.UnionWith(withQuarters.Where(f => !filed.Contains(f)));
         var picked = Pick(withQuarters, conceptPriority, false, null);
         var shown = new HashSet<FinancialFact>(picked, ReferenceEqualityComparer.Instance);

@@ -605,8 +605,21 @@ public class FinancialStatementTools
                 conceptIdByKey,
                 rejectNegativeConceptIds
             );
+            var cashFlowIds = OperatingCashFlowQuarterEvidence.ConceptIds(conceptIdByKey);
             facts = StatementQuarterDerivation
-                .AppendDerived(facts, rejectNegativeConceptIds)
+                .AppendDerived(
+                    facts,
+                    rejectNegativeConceptIds,
+                    cashFlowIds,
+                    await OperatingCashFlowQuarterFacts.NextYearWitnesses(
+                        knownFacts,
+                        stock.Id,
+                        cashFlowIds,
+                        selectedYear,
+                        selectedPeriod,
+                        facts
+                    )
+                )
                 .Concat(halfYearFacts)
                 .ToList();
             if (deriveFourthQuarter)
