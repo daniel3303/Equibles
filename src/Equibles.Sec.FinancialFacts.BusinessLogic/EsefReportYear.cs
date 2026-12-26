@@ -1,3 +1,4 @@
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic;
@@ -51,6 +52,23 @@ public sealed record EsefReportYear(DateOnly Start, DateOnly End)
 
     public static bool IsFullYear(DateOnly start, DateOnly end) =>
         end.DayNumber - start.DayNumber is >= 350 and <= 380;
+
+    /// <summary>
+    /// Last day a report may publish figures for, or null to defer. This excludes later figures,
+    /// including refusals and dimensions. It never establishes the report's period.
+    /// </summary>
+    public static DateOnly? FigureCutoff(DocumentType form, DateOnly periodEnd, DateOnly filingDay)
+    {
+        if (form?.IsEsef() != true)
+            return null;
+        var filed = Usable(filingDay) ? filingDay : (DateOnly?)null;
+        if (form != DocumentType.EsefAnnualReport || !Usable(periodEnd))
+            return filed;
+        return filed < periodEnd ? filed : periodEnd;
+    }
+
+    internal static bool Usable(DateOnly day) =>
+        day != DateOnly.MinValue && day != DateOnly.MaxValue;
 
     /// <summary>The figures that end by the last day, whatever their dimensions; the later ones are not published.</summary>
     public static List<ParsedXbrlFact> EndingBy(

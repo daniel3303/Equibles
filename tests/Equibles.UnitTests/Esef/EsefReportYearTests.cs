@@ -1,4 +1,5 @@
 using System.Globalization;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 
@@ -131,6 +132,63 @@ public class EsefReportYearTests
         EsefAnnualPeriod.Prove(facts, Lei, declared, Filed).Should().Be(End);
         EsefAnnualPeriod.Prove(facts, Lei, End, Filed).Should().Be(End);
         EsefAnnualPeriod.IsProven(facts, Lei, declared).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("EsefAnnualReport", "2022-12-31", "2023-04-04", "2022-12-31")]
+    [InlineData("EsefAnnualReport", "2032-12-31", "2023-04-04", "2023-04-04")]
+    [InlineData("EsefAnnualReport", "2023-04-04", "2023-04-04", "2023-04-04")]
+    [InlineData("EsefAnnualReport", null, "2023-04-04", "2023-04-04")]
+    [InlineData("EsefAnnualReport", "2022-12-31", null, "2022-12-31")]
+    [InlineData("EsefAnnualReport", null, null, null)]
+    [InlineData("EsefReport", "2022-12-31", "2023-04-04", "2023-04-04")]
+    [InlineData("EsefReport", "2022-12-31", null, null)]
+    [InlineData("EsefReport", "2022-12-31", "9999-12-31", null)]
+    public void FigureCutoff_UsesOnlyAvailableBounds(
+        string form,
+        string period,
+        string filing,
+        string expected
+    )
+    {
+        static DateOnly Day(string value) =>
+            value == null ? default : DateOnly.Parse(value, CultureInfo.InvariantCulture);
+        var cutoff = EsefReportYear.FigureCutoff(
+            DocumentType.FromValue(form),
+            Day(period),
+            Day(filing)
+        );
+
+        cutoff.Should().Be(expected == null ? null : Day(expected));
+    }
+
+    [Fact]
+    public void Prove_FutureCatalogueDate_CannotProveItselfOrSubstituteFilingDay()
+    {
+        var future = new DateOnly(2032, 12, 31);
+        var filed = new DateOnly(2023, 4, 4);
+        var end = new DateOnly(2022, 12, 31);
+        List<ParsedXbrlFact> facts =
+        [
+            Flow("Revenue", new(2032, 1, 1), future),
+            Balance("Equity", future),
+        ];
+        EsefAnnualPeriod.IsProven(facts, Lei, future).Should().BeTrue();
+        EsefAnnualPeriod.Prove(facts, Lei, future, filed).Should().BeNull();
+        EsefAnnualPeriod
+            .Prove(
+                [Flow("Revenue", filed.AddYears(-1).AddDays(1), filed), Balance("Equity", filed)],
+                Lei,
+                future,
+                filed
+            )
+            .Should()
+            .BeNull();
+
+        facts.AddRange([Flow("ProfitLoss", new(2022, 1, 1), end), Balance("Assets", end)]);
+        EsefAnnualPeriod.Prove(facts, Lei, future, filed).Should().Be(end);
+        EsefAnnualPeriod.Prove(facts, "other", future, filed).Should().BeNull();
+        EsefAnnualPeriod.Prove(Statement(), Lei, End, End).Should().Be(End);
     }
 
     [Fact]
