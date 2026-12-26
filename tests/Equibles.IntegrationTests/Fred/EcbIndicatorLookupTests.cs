@@ -122,12 +122,10 @@ public class EcbIndicatorLookupTests(ParadeDbFixture fixture) : ParadeDbMcpTestB
             {
                 "ESTR",
                 "€STR",
-                "$STR",
                 "€-STR",
                 "€ STR",
-                "$STR rate",
-                "ECB $STR",
-                "euro $STR",
+                "€STR rate",
+                "euro €STR",
                 "Euro short-term rate",
                 "ECB €STR",
                 "daily €STR",
@@ -136,6 +134,23 @@ public class EcbIndicatorLookupTests(ParadeDbFixture fixture) : ParadeDbMcpTestB
         {
             await Check(query, estr);
             await CheckHistory(query, estr);
+        }
+        foreach (
+            var query in new[]
+            {
+                "$STR",
+                "ECB $STR",
+                "euro $STR",
+                "$STR rate",
+                "£ STR",
+                "¥-STR",
+                "₹STR",
+                "€STR $STR",
+            }
+        )
+        {
+            await Check(query);
+            await CheckHistory(query);
         }
         var policy = EcbInterestRateSources.PolicyRates.Series;
         foreach (
@@ -155,9 +170,12 @@ public class EcbIndicatorLookupTests(ParadeDbFixture fixture) : ParadeDbMcpTestB
         }
 
         DbContext.Add(new FredSeries { SeriesId = "ESTR", Title = "Exact stored ID" });
+        DbContext.Add(new FredSeries { SeriesId = "$STR", Title = "Exact stored symbol ID" });
         await DbContext.SaveChangesAsync();
         await Check(" estr ", "ESTR");
         await CheckHistory(" estr ", "ESTR");
+        await Check("$str", "$STR");
+        await CheckHistory("$str", "$STR");
     }
 
     [Fact]
@@ -246,7 +264,7 @@ public class EcbIndicatorLookupTests(ParadeDbFixture fixture) : ParadeDbMcpTestB
         foreach (
             var query in new[]
             {
-                "$STR futures",
+                "€STR futures",
                 "€STR 3M",
                 "ECB refi rate monthly",
                 "ECB deposit rate spread",
@@ -466,13 +484,18 @@ public class EcbIndicatorLookupTests(ParadeDbFixture fixture) : ParadeDbMcpTestB
         await DbContext.SaveChangesAsync();
         var tools = Tools;
         var estr = EcbInterestRateSources.EuroShortTermRate.Series.Single().SeriesId;
-        foreach (var query in new[] { "ESTR", "€STR", "$STR" })
+        foreach (var query in new[] { "ESTR", "€STR", "€STR rate" })
             (await tools.SearchEconomicIndicators(query))
                 .Should()
                 .Contain(estr)
                 .And.Contain("| EZ |")
                 .And.NotContain("FEDFUNDS");
-        (await tools.GetEconomicIndicator("$STR")).Should().Contain(estr);
+        (await tools.GetEconomicIndicator("€STR")).Should().Contain(estr);
+        foreach (var query in new[] { "$STR", "£ STR", "¥-STR", "€STR futures" })
+        {
+            (await tools.SearchEconomicIndicators(query)).Should().Contain("No match");
+            (await tools.GetEconomicIndicator(query)).Should().Contain("No match");
+        }
         (await tools.SearchEconomicIndicators("Bund"))
             .Should()
             .Contain("ECB-IRS.M.DE")

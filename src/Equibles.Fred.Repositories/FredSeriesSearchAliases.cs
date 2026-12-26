@@ -43,14 +43,22 @@ internal static partial class FredSeriesSearchAliases
         .SpotYears.Select(y => (y, EcbInterestRates.SeriesId(EcbInterestRates.SpotKey(y))))
         .ToArray();
 
-    // Preserve the currency symbol before punctuation is discarded. Bare STR stays a text search.
-    [GeneratedRegex(@"[€$][\s-]*str\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // Only € denotes this benchmark. Reject other currency symbols before punctuation loss
+    // would turn them into bare STR, which intentionally stays an ordinary text search.
+    [GeneratedRegex(@"€[\s-]*str\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ShortRate();
+
+    [GeneratedRegex(
+        @"[\p{Sc}-[€]][\s-]*str\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+    )]
+    private static partial Regex OtherCurrencyRate();
 
     private static string Name(string query) =>
         SearchTerms.Normalize(ShortRate().Replace(query ?? "", " estr "));
 
-    public static string Single(string query) => SingleName(Name(query));
+    public static string Single(string query) =>
+        OtherCurrencyRate().IsMatch(query ?? "") ? null : SingleName(Name(query));
 
     private static string SingleName(string name)
     {
@@ -107,6 +115,8 @@ internal static partial class FredSeriesSearchAliases
     public static string[] Search(string query, out string[] excluded)
     {
         excluded = [];
+        if (OtherCurrencyRate().IsMatch(query))
+            return [];
         var name = Name(query);
         if (SingleName(name) is { } id)
             return [id];
