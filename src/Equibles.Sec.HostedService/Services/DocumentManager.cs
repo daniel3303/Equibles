@@ -198,13 +198,13 @@ public class DocumentManager
         if (cursor.Floor is { } floor)
         {
             var chunks = await ReadRecent(floor, archive, cancellationToken);
-            if (chunks.Count == 0 && cursor.TryStartBoundedRescan(UtcNow))
+            if (
+                chunks.Count == 0
+                && cursor.TryStartBoundedRescan(UtcNow)
+                && cursor.BoundedRescanFloor is { } boundedFloor
+            )
             {
-                chunks = await ReadRecent(
-                    cursor.BoundedRescanFloor.Value,
-                    archive,
-                    cancellationToken
-                );
+                chunks = await ReadRecent(boundedFloor, archive, cancellationToken);
                 cursor.CompleteBoundedRescan();
             }
 
@@ -221,12 +221,12 @@ public class DocumentManager
         }
 
         var needsFloor = cursor.Floor is null;
-        if (!cursor.TryStartFullRescan(UtcNow))
+        if (!cursor.TryStartFullRescan(UtcNow) || cursor.WalkStartedAt is not { } started)
             return false;
         if (needsFloor)
             await PersistCursor(cursor);
 
-        return await WalkRange(cursor, archive, cancellationToken);
+        return await WalkRange(cursor, started, archive, cancellationToken);
     }
 
     private DateTime UtcNow => _clock.GetUtcNow().UtcDateTime;
@@ -247,7 +247,12 @@ public class DocumentManager
         token.ThrowIfCancellationRequested();
     }
 
-    private async Task<bool> WalkRange(BackfillCursor cursor, bool archive, CancellationToken token)
+    private async Task<bool> WalkRange(
+        BackfillCursor cursor,
+        DateTime started,
+        bool archive,
+        CancellationToken token
+    )
     {
         Guid[] ids = null;
         Guid? next;
@@ -312,7 +317,7 @@ public class DocumentManager
         {
             var finished = UtcNow;
             await PersistCursor(cursor, finished);
-            var elapsed = finished - cursor.WalkStartedAt.Value;
+            var elapsed = finished - started;
             cursor.AdvanceRange(null, found);
             cursor.CompleteFullRescan(finished);
             _logger.LogInformation(
