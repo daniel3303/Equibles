@@ -293,4 +293,25 @@ public class PriceBarAggregationTests
             .Should()
             .BeEmpty();
     }
+
+    // A recorded week whose last close lies above every price traded in it: the extremes stay the traded ones and the
+    // close stays the published one.
+    [Fact]
+    public void Aggregate_PublishedCloseOutsideTheRange_KeepsTradedExtremesAndTheClose()
+    {
+        var week = PriceBarAggregation
+            .Aggregate(
+                [
+                    Bar(new DateOnly(2026, 12, 22), 13.70m, 13.75m, 13.68m, 13.74m),
+                    Bar(new DateOnly(2026, 12, 23), 13.782m, 13.782m, 13.782m, 13.802m),
+                ],
+                PriceBarInterval.Weekly,
+                new DateOnly(2026, 12, 21),
+                new DateOnly(2026, 12, 27),
+                Settled
+            )
+            .Single();
+
+        (week.Open, week.High, week.Low, week.Close).Should().Be((13.70m, 13.782m, 13.68m, 13.802m));
+    }
 }

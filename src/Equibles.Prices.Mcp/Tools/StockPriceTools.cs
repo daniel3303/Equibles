@@ -221,6 +221,10 @@ public class StockPriceTools
                 );
 
                 AppendNewestKeptTruncationNote(result, records.Count, total);
+                AppendCloseOutsideRangeNote(
+                    result,
+                    records.OrderBy(p => p.Date).Select(p => (p.Date, p.High, p.Low, p.Close))
+                );
 
                 result.AppendLine();
                 result.AppendLine(
@@ -2008,6 +2012,10 @@ public class StockPriceTools
         );
 
         AppendNewestKeptTruncationNote(result, shown.Count, bars.Count);
+        AppendCloseOutsideRangeNote(
+            result,
+            shown.Select(bar => (bar.Date, bar.High, bar.Low, bar.Close))
+        );
 
         result.AppendLine();
         if (shown.Any(bar => bar.Partial))
@@ -2029,6 +2037,29 @@ public class StockPriceTools
             )
         );
         return result.ToString();
+    }
+
+    // High and Low are the traded extremes and Close is the exchange's published close, so a reader who takes the close
+    // for a trade of the bar would call such a row an error.
+    private static void AppendCloseOutsideRangeNote(
+        StringBuilder result,
+        IEnumerable<(DateOnly Date, decimal High, decimal Low, decimal Close)> bars
+    )
+    {
+        const int maxDates = 5;
+        var dates = bars.Where(bar => bar.Close > bar.High || bar.Close < bar.Low)
+            .Select(bar => $"{bar.Date:yyyy-MM-dd}")
+            .ToList();
+        if (dates.Count == 0)
+            return;
+        var named =
+            dates.Count <= maxDates
+                ? string.Join(", ", dates)
+                : $"{string.Join(", ", dates.TakeLast(maxDates))} and {dates.Count - maxDates} earlier";
+        result.AppendLine();
+        result.AppendLine(
+            $"_Close lies outside High and Low on {named}: it is the exchange's official closing price, which a closing auction or closing quote can set just beyond the prices traded. High and Low are the traded prices._"
+        );
     }
 
     private static void AppendNewestKeptTruncationNote(StringBuilder result, int shown, int total)

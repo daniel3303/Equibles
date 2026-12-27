@@ -93,9 +93,12 @@ internal static class VolatilityFormulas
             var range =
                 SeriesMath.Highest(bars.Highs, i, period) - SeriesMath.Lowest(bars.Lows, i, period);
             if (range > 0 && travelled > 0)
-                result[i] = (decimal)(
-                    100 * Math.Log10((double)(travelled / range)) / Math.Log10(period)
-                );
+                // A close outside the window's traded range can stretch the true ranges past it, never the reading past 100.
+                result[i] = (decimal)
+                    Math.Min(
+                        100,
+                        100 * Math.Log10((double)(travelled / range)) / Math.Log10(period)
+                    );
         }
         return SeriesMath.Rounded(result);
     }
