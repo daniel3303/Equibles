@@ -664,7 +664,10 @@ public class PerShareScaleTests
                 Unit = line[0].Unit,
                 WeightedShares = 58_000_000,
             },
-            Undoubted(line[1].Value, line[1].PeriodEnd.Year) with { Unit = line[1].Unit },
+            Undoubted(line[1].Value, line[1].PeriodEnd.Year) with
+            {
+                Unit = line[1].Unit,
+            },
         ];
     }
 
