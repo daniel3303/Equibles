@@ -926,7 +926,12 @@ public class StatusControllerTests : IDisposable
             _flashMessage,
             BuildConfiguration(),
             _dbContext,
-            _dataCountService,
+            new StatusCountService(
+                _dbContext,
+                _dataCountService,
+                _errorRepository,
+                Substitute.For<ILogger<StatusCountService>>()
+            ),
             new ActivityFeedBroadcaster(),
             Microsoft.Extensions.Options.Options.Create(
                 new Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions
@@ -1027,6 +1032,23 @@ public class StatusControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task Index_DatabaseNotAnswering_StillRendersWithUnknownFigures()
+    {
+        _dbContext.Dispose();
+        var controller = CreateController();
+
+        var result = await controller.Index(null, null);
+
+        var model = result.As<ViewResult>().Model.As<SystemStatusViewModel>();
+        model.DatabaseConnected.Should().BeFalse();
+        model.StockCount.Should().BeNull();
+        model.TotalErrorCount.Should().BeNull();
+        model.UnseenErrorCount.Should().BeNull();
+        model.RecentErrorsUnavailable.Should().BeTrue();
+        model.Workers.Should().NotBeEmpty();
+    }
+
+    [Fact]
     public async Task Index_SetsSearchViewData()
     {
         var controller = CreateController();
@@ -1122,7 +1144,7 @@ public class StatusControllerTests : IDisposable
         var value = jsonResult.Value;
 
         var dataCounts =
-            value.GetType().GetProperty("DataCounts")?.GetValue(value) as Dictionary<string, int>;
+            value.GetType().GetProperty("DataCounts")?.GetValue(value) as Dictionary<string, long?>;
         dataCounts.Should().NotBeNull();
         dataCounts["StockCount"].Should().Be(0);
         dataCounts["DocumentCount"].Should().Be(0);
@@ -1150,7 +1172,7 @@ public class StatusControllerTests : IDisposable
         var result = await controller.Data();
 
         var value = result.As<JsonResult>().Value;
-        var totalErrorCount = (int)value.GetType().GetProperty("TotalErrorCount")?.GetValue(value);
+        var totalErrorCount = (long)value.GetType().GetProperty("TotalErrorCount")?.GetValue(value);
         var unseenErrorCount = (int)
             value.GetType().GetProperty("UnseenErrorCount")?.GetValue(value);
         totalErrorCount.Should().Be(1);

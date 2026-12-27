@@ -262,6 +262,7 @@ public class FinancialStatementTools
                 // (BankRevenueSeries). Both are the issuer's, so they are read once for every period tried.
                 var revenueTotals = RevenueTotals.None;
                 List<FinancialFact> bankRevenue = [];
+                BankTopLineFacts.Components bank = null;
                 FirstFiledReleaseChecks firstFiled = null;
                 if (statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts)))
                 {
@@ -271,33 +272,23 @@ public class FinancialStatementTools
                         _releaseFigureRepository,
                         stock.Id
                     );
-                    var bank = await BankTopLineFacts.Load(knownFacts, concepts, stock.Id);
-                    if (bank.StatesBothParts)
-                    {
-                        var comparable = await RevenueTotalFacts.LoadComparable(
-                            _revenueTotalsOptIn,
-                            knownFacts,
-                            _financialConceptRepository,
-                            [stock.Id]
-                        );
-                        revenueTotals = comparable;
-                        bankRevenue = await BankRevenueSeries.Load(
-                            knownFacts,
-                            bank,
-                            concepts,
-                            comparable,
-                            stock.Id,
-                            firstFiled,
-                            stock.FiscalYearsFromReports
-                        );
-                    }
-                    else
-                        revenueTotals = await RevenueTotalFacts.Load(
-                            _revenueTotalsOptIn,
-                            knownFacts,
-                            _financialConceptRepository,
-                            [stock.Id]
-                        );
+                    bank = await BankTopLineFacts.Load(knownFacts, concepts, stock.Id);
+                    var comparable = await RevenueTotalFacts.LoadAlias(
+                        _revenueTotalsOptIn,
+                        knownFacts,
+                        _financialConceptRepository,
+                        [stock.Id]
+                    );
+                    revenueTotals = comparable;
+                    bankRevenue = await BankRevenueSeries.Load(
+                        knownFacts,
+                        bank,
+                        concepts,
+                        comparable,
+                        stock.Id,
+                        firstFiled,
+                        yearsFromReports: stock.FiscalYearsFromReports
+                    );
                 }
 
                 // An exact year and period render as asked. Otherwise the newest period that renders
@@ -322,6 +313,7 @@ public class FinancialStatementTools
                         halfYears,
                         revenueTotals,
                         bankRevenue,
+                        bank,
                         firstFiled,
                         requestedPeriod == SecFiscalPeriod.Q4,
                         annual
@@ -406,6 +398,7 @@ public class FinancialStatementTools
         HalfYearReporting halfYears,
         RevenueTotals revenueTotals,
         IReadOnlyCollection<FinancialFact> bankRevenue,
+        BankTopLineFacts.Components bank,
         FirstFiledReleaseChecks firstFiled,
         bool explicitFourthQuarter = false,
         AnnualFactRows annual = null
@@ -789,8 +782,8 @@ public class FinancialStatementTools
             })
             .ToList();
         // The bank sum the series shows for the period, in the statement's own currency. The series can hold none, and
-        // one it works out as first filed gives way to a quarter the filings state through both parts; the period's
-        // own lines then stand.
+        // one it works out as first filed gives way to a quarter one filing states through both parts, or a tag of
+        // its own states; the period's own lines then stand. Parts from two filings never make a stated quarter.
         var statementEnd = LatestDurationEnd(latestByConcept);
         var currency = CurrencyOfFlows(latestByConcept);
         if (
@@ -804,10 +797,20 @@ public class FinancialStatementTools
             && !(
                 seriesRow.AsFirstFiled
                 && StatementLineFacts.StatedBankSum(conceptIdByKey, latestByConcept) != null
+                && selected.Exists(row =>
+                    BankTopLine.IsRevenue(row.Line.Concepts) && bank?.Confirm(row.Fact) != null
+                )
             )
         )
             selected = selected.ConvertAll(row =>
                 BankTopLine.IsRevenue(row.Line.Concepts) ? (row.Line, null, seriesRow) : row
+            );
+        // Independent line picks can also cite a later report that repeats only one part.
+        if (bank != null)
+            selected = selected.ConvertAll(row =>
+                BankTopLine.IsRevenue(row.Line.Concepts)
+                    ? (row.Line, row.Concept, bank.Confirm(row.Fact))
+                    : row
             );
         // Whichever way the line came to its fourth quarter, a release that states another figure takes it away.
         if (firstFiled != null && selectedPeriod == SecFiscalPeriod.Q4)
@@ -1035,6 +1038,7 @@ public class FinancialStatementTools
         var costNegated = false;
         var netIncomeWithheld = false;
         var offStatementShown = false;
+        var esefLinesShown = false;
         DateOnly? earliestFiled = null;
         DateOnly? latestFiled = null;
         foreach (var (line, reportedConcept, fact) in selected)
@@ -1135,9 +1139,11 @@ public class FinancialStatementTools
                     : $"{basis}, {OffStatementFigures.Basis.ToLowerInvariant()}";
             }
             var documentId = sources.IdFor(fact);
+            var label = EsefLineLabels.For(line, fact, conceptIdByKey);
+            esefLinesShown |= fact.Form?.IsEsef() == true && FilerStatementLines.IsFilerLine(line);
             lines.Add(
                 new FinancialStatementCaptureLine(
-                    line.Label,
+                    label,
                     // A filer line has no alias GetFinancialFact reads, so its card row has no drill.
                     FilerStatementLines.IsFilerLine(line)
                         ? null
@@ -1162,7 +1168,7 @@ public class FinancialStatementTools
                 )
             );
             result.AppendLine(
-                $"| {FactMarkdown.Cell(line.Label)} | "
+                $"| {FactMarkdown.Cell(label)} | "
                     + $"{FactMarkdown.Value(value, fact.Unit)}{(unresolved ? " (as filed)" : "")} | "
                     + $"{FactMarkdown.Cell(fact.Unit)} | "
                     + $"{basis} | "
@@ -1196,6 +1202,11 @@ public class FinancialStatementTools
                 "\n_Line items the filer did not report for this period are omitted._"
             );
 
+        if (esefLinesShown)
+            Note(
+                "Includes disclosed profit or loss lines in filing order, with signed XBRL amounts. The available lines may not form a complete statement.",
+                "Includes disclosed profit or loss lines. Coverage may be partial."
+            );
         if (splitAdjusted)
             Note(
                 FinancialFactSplitAdjustment.NoteOn(knownOn),

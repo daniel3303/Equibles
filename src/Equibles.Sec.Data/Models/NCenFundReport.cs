@@ -60,6 +60,15 @@ public class NCenFundReport
     /// <summary>Item C.19.b: daily average net assets (money market funds).</summary>
     public decimal? DailyAverageNetAssets { get; set; }
 
+    /// <summary>
+    /// Part D: net asset value per share at the end of the reporting period, as filed. Closed-end
+    /// funds state it; null when the report states none or a value that is not above zero.
+    /// </summary>
+    public decimal? NavPerShare { get; set; }
+
+    /// <summary>Part D: market price per share at the end of the reporting period, under the same rules.</summary>
+    public decimal? MarketPricePerShare { get; set; }
+
     /// <summary>True when a later filing restates this fund for the same registrant and period.</summary>
     public bool IsSuperseded { get; set; }
 

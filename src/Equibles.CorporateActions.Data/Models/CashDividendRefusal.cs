@@ -35,6 +35,8 @@ public class CashDividendRefusal
 
     public decimal? ReturnOfCapitalPerShare { get; set; }
 
+    public decimal? InKindPerShare { get; set; }
+
     public CashDividendRefusalReason Reason { get; set; }
 
     /// <summary>The close the amount was judged against, in major currency units, and its session.</summary>

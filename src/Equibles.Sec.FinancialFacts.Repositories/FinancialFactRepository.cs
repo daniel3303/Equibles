@@ -3,6 +3,7 @@ using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
+using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.FinancialFacts.Repositories;
 
@@ -61,6 +62,9 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
         var statements = DbContext.Set<ReportedFinancialStatement>().AsQueryable();
         return _knownOn is { } day ? statements.Where(s => s.FiledDate <= day) : statements;
     }
+
+    internal IQueryable<EsefTaxonomyRead> GetEsefTaxonomyReads() =>
+        DbContext.Set<EsefTaxonomyRead>();
 
     public IQueryable<FinancialFact> GetByIssuerId(Guid issuerId)
     {
@@ -274,6 +278,16 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
 
     protected virtual IQueryable<FinancialConcept> GetConcepts() =>
         DbContext.Set<FinancialConcept>();
+
+    /// <summary>The stored us-gaap concepts of the tags, to name the lines of a read.</summary>
+    internal Task<List<ConceptKey>> ResolveUsGaap(
+        IReadOnlyCollection<string> tags,
+        CancellationToken cancellationToken
+    ) =>
+        GetConcepts()
+            .Where(c => c.Taxonomy == FactTaxonomy.UsGaap && tags.Contains(c.Tag))
+            .Select(c => new ConceptKey(c.Id, c.Taxonomy, c.Tag))
+            .ToListAsync(cancellationToken);
 
     private const string IfrsCostOfSalesTag = "CostOfSales";
 

@@ -45,11 +45,16 @@ public static class BankRevenueSeries
                 : await financialFactRepository
                     .GetConsolidatedByIssuerId(issuerId, lines)
                     .ToListAsync(cancellationToken);
-        var (facts, priority) = bank.Fold(
+        var (facts, priority, withheld) = bank.Read(
             revenue,
             lines.ToDictionary(c => c.Id, c => rankByPair[(c.Taxonomy, c.Tag)]),
+            lines.ToDictionary(
+                c => c.Id,
+                c => new FinancialConceptAliases.ConceptRef(c.Taxonomy, c.Tag)
+            ),
             totals
         );
+        (facts, withheld) = bank.WithoutContradicted(facts, withheld);
         return FlowFactRows
             .PickWithDerivedQuarters(
                 facts,
@@ -59,7 +64,8 @@ public static class BankRevenueSeries
                 revenue,
                 new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
                 firstFiled,
-                yearsFromReports
+                yearsFromReports: yearsFromReports,
+                withheld: withheld
             )
             .Where(row => row.FinancialConceptId == BankTopLine.ConceptId)
             .ToList();

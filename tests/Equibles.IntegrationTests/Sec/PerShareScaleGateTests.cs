@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
@@ -19,7 +20,6 @@ using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
-using NSubstitute;
 using Xunit;
 using File = Equibles.Media.Data.Models.File;
 
@@ -30,7 +30,7 @@ namespace Equibles.IntegrationTests.Sec;
 /// ledger keeps, and that neither depends on which report arrives first.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class PerShareScaleGateTests : ParadeDbMcpTestBase
+public partial class PerShareScaleGateTests : ParadeDbMcpTestBase
 {
     private const string Lei = "549300JUGBT2EH17X827";
     private const string Eps = EsefPerShareReport.BasicEps;
@@ -390,6 +390,300 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
             .BeEquivalentTo(
                 expected == null ? Array.Empty<(int, decimal)>() : [(2024, decimal.Parse(expected))]
             );
+    }
+
+    // The other report states 2024 only, and the JSON report shows no scale for 2025.
+    [Theory]
+    // Nothing proves either year.
+    [InlineData("1470", "2290", null, null, null, null, null)]
+    // The count proves only 2024. Neither 2,290 nor a possibly correct 60 has proof.
+    [InlineData("1470", "2290", 58_000_000L, "58.000.000", null, "1.47", null)]
+    [InlineData("1470", "60", 58_000_000L, "58.000.000", null, "1.47", null)]
+    // The report's own profit and share count prove 2024.
+    [InlineData("1470", "2290", 58_000_000L, null, 85_260_000L, "1.47", null)]
+    // Only 2024 is a thousand times too large.
+    [InlineData("1470", "2.29", null, null, null, null, "2.29")]
+    public async Task Extract_JsonReportContradictedForOneYear_JudgesTheOtherYearToo(
+        string value,
+        string otherYear,
+        long? shares,
+        string otherShares,
+        long? profit,
+        string expected,
+        string expectedOtherYear
+    )
+    {
+        var report = Right();
+        if (otherShares != null)
+            report.Shares(EsefPerShareReport.WeightedShares, 2024, otherShares);
+        await Extract(await Seed(2024, report.Build(Lei)));
+        var json = await Seed(
+            2025,
+            Json(2024, value, shares, profit, secondYear: (2025, otherYear)),
+            XbrlType.JsonXbrl
+        );
+
+        await Extract(json);
+        await Extract(json);
+
+        (await Stored(json))
+            .Should()
+            .BeEquivalentTo(
+                new[] { (2024, expected), (2025, expectedOtherYear) }
+                    .Where(year => year.Item2 != null)
+                    .Select(year =>
+                        (year.Item1, decimal.Parse(year.Item2, CultureInfo.InvariantCulture))
+                    )
+            );
+    }
+
+    // A confirmation applies only to the period it states. Losing a sibling is no confirmation.
+    [Fact]
+    public async Task Extract_JsonYearWithheldWithItsSibling_OnlyTheConfirmedYearReturns()
+    {
+        await Extract(await Seed(2024, Right().Build(Lei)));
+        var json = await Seed(
+            2025,
+            Json(2024, "1470.5", secondYear: (2025, "2290")),
+            XbrlType.JsonXbrl
+        );
+        await Extract(json);
+        await Stamp(json);
+        (await Stored(json)).Should().BeEmpty();
+
+        await Extract(
+            await Seed(
+                2026,
+                new EsefPerShareReport().PerShare(Eps, 2024, "1.470,5", decimals: 1).Build(Lei)
+            )
+        );
+
+        (await Stored(json)).Should().Equal((2024, 1470.5m));
+        (await Ledger())
+            .Should()
+            .Equal((2025, 2290m, nameof(PerShareScaleRule.UnprovenPerShareScale)));
+    }
+
+    [Fact]
+    public async Task Extract_JsonCentsBlockedByItsPair_StaysWithheldAcrossSettlement()
+    {
+        await Extract(
+            await Seed(
+                2026,
+                new EsefPerShareReport()
+                    .PerShare(Eps, 2024, "61,08")
+                    .PerShare(Eps, 2025, "1,47")
+                    .Build(Lei)
+            )
+        );
+        var report = JsonNode.Parse(Json(2024, "6108", 100_000_000, 6_108_000_000, (2025, "1470")));
+        var diluted = report["facts"]["f1"].DeepClone();
+        diluted["dimensions"]["concept"] = $"ifrs-full:{EsefPerShareReport.DilutedEps}";
+        diluted["value"] = "6100";
+        report["facts"]["diluted"] = diluted;
+        var json = await Seed(2025, report.ToJsonString(), XbrlType.JsonXbrl);
+
+        await Extract(json);
+        await Stamp(json);
+        var other = await Seed(
+            2024,
+            new EsefPerShareReport().PerShare(Eps, 2023, "3,12").Build(Lei)
+        );
+        await Extract(other);
+        await Extract(other);
+
+        (await Stored(json)).Should().BeEmpty();
+        (await Stored(json, EsefPerShareReport.DilutedEps)).Should().Equal((2024, 6100m));
+        (await Ledger()).Should().HaveCount(2);
+        (await ReadVersion(json)).Should().Be(XbrlFactExtractionService.CurrentVersion);
+    }
+
+    [Fact]
+    public async Task Extract_JsonCorrectedYearRemainsContextForAWithheldYear()
+    {
+        await Extract(
+            await Seed(
+                2024,
+                Right().Shares(EsefPerShareReport.WeightedShares, 2024, "58.000.000").Build(Lei)
+            )
+        );
+        var json = await Seed(
+            2025,
+            Json(2024, "1470", 58_000_000, secondYear: (2025, "2290")),
+            XbrlType.JsonXbrl
+        );
+        await Extract(json);
+        await Stamp(json);
+        var other = await Seed(
+            2026,
+            new EsefPerShareReport().PerShare(Eps, 2026, "3,12").Build(Lei)
+        );
+        for (var cycle = 0; cycle < 2; cycle++)
+        {
+            await Extract(other);
+            (await Stored(json)).Should().Equal((2024, 1.47m));
+            (await Ledger())
+                .Should()
+                .BeEquivalentTo([
+                    (2024, 1470m, nameof(PerShareScaleRule.CorrectedPerShareScale)),
+                    (2025, 2290m, nameof(PerShareScaleRule.UnprovenPerShareScale)),
+                ]);
+        }
+
+        // The second period now has a contradiction of its own. No count proves a divisor.
+        await Extract(
+            await Seed(
+                2026,
+                new EsefPerShareReport().PerShare(Eps, 2025, "2,29").Build(Lei),
+                edition: 1
+            )
+        );
+        (await Stored(json)).Should().Equal((2024, 1.47m));
+        await Extract(
+            await Seed(
+                2026,
+                new EsefPerShareReport().PerShare(Eps, 2025, "2.290,0", decimals: 1).Build(Lei),
+                edition: 2
+            )
+        );
+        (await Stored(json)).Should().BeEquivalentTo([(2024, 1.47m), (2025, 2290m)]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Extract_JsonOldProduct_NeedsTheCorrectedYearsLiveComparison(bool lost)
+    {
+        var right = await Seed(2024, Right().Build(Lei));
+        await Extract(right);
+        var json = await Seed(
+            2025,
+            Json(2024, "1470000", secondYear: (2025, "2290000")),
+            XbrlType.JsonXbrl
+        );
+        await Extract(json);
+        await Stamp(json);
+        // An older judgment saved the product but had no rule to use it for this year.
+        var row = await DbContext
+            .Set<FinancialFactRefusal>()
+            .SingleAsync(r => r.DocumentId == json.Id && r.PeriodEnd.Year == 2025);
+        row.Evidence = """
+            {"fault":"UnscaledCopy","scale":6,"proof":"None","ownRatio":1000000}
+            """;
+        await DbContext.SaveChangesAsync();
+        if (lost)
+            await DbContext
+                .Set<FinancialFact>()
+                .Where(f => f.DocumentId == right.Id)
+                .ExecuteDeleteAsync();
+        var other = await Seed(
+            2026,
+            new EsefPerShareReport().PerShare(Eps, 2026, "3,12").Build(Lei)
+        );
+
+        await Extract(other);
+        await Extract(other);
+
+        (await Stored(json))
+            .Should()
+            .BeEquivalentTo(lost ? [(2024, 1.47m)] : new[] { (2024, 1.47m), (2025, 2.29m) });
+        var result = await DbContext
+            .Set<FinancialFactRefusal>()
+            .AsNoTracking()
+            .SingleAsync(r => r.DocumentId == json.Id && r.PeriodEnd.Year == 2025);
+        result.Value.Should().Be(2_290_000m);
+        using var evidence = JsonDocument.Parse(result.Evidence);
+        evidence
+            .RootElement.GetProperty("proof")
+            .GetString()
+            .Should()
+            .Be(lost ? "None" : "OwnProduct");
+        if (!lost)
+            evidence.RootElement.GetProperty("against").GetArrayLength().Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Extract_JsonConflictingEvidence_WaitsForOneProofInThePeriod()
+    {
+        await Extract(await Seed(2024, Right().Build(Lei)));
+        var json = await Seed(
+            2025,
+            Json(2025, "3120000", 58_000_000, secondYear: (2024, "1470")),
+            XbrlType.JsonXbrl
+        );
+        await Extract(json);
+        await Stamp(json);
+        var first = await Seed(2026, Right().Build(Lei));
+        var second = await Seed(2026, Right().Build(Lei), edition: 1);
+        await Store(first, 2025, 3120m, FinancialFactSource.FilingXbrl);
+        await Store(
+            first,
+            2025,
+            58_000_000m,
+            FinancialFactSource.FilingXbrl,
+            EsefPerShareReport.WeightedShares,
+            "shares"
+        );
+        await Store(second, 2025, 3.12m, FinancialFactSource.FilingXbrl);
+
+        await Extract(first);
+        (await Stored(json)).Should().BeEmpty();
+
+        await DbContext
+            .Set<FinancialFact>()
+            .Where(f => f.DocumentId == first.Id && f.PeriodEnd.Year == 2025)
+            .ExecuteDeleteAsync();
+        await Extract(second);
+        await Extract(second);
+
+        (await Stored(json)).Should().Equal((2025, 3.12m));
+        (await Ledger())
+            .Should()
+            .BeEquivalentTo([
+                (2024, 1470m, nameof(PerShareScaleRule.UnprovenPerShareScale)),
+                (2025, 3_120_000m, nameof(PerShareScaleRule.CorrectedPerShareScale)),
+            ]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Extract_JsonOldAmbiguousOrLostEvidence_CannotReleaseOrProveItself(bool lost)
+    {
+        var right = await Seed(2024, Right().Build(Lei));
+        await Extract(right);
+        var json = await Seed(
+            2025,
+            Json(2024, "1470", secondYear: (2025, "3120000")),
+            XbrlType.JsonXbrl
+        );
+        await Extract(json);
+        await Stamp(json);
+        var rows = await DbContext.Set<FinancialFactRefusal>().ToListAsync();
+        foreach (var row in rows)
+        {
+            row.Evidence = """
+                {"fault":"UnscaledCopy","proof":"None","product":"Silent"}
+                """;
+            row.EvaluatorVersion = 2;
+        }
+        await DbContext.SaveChangesAsync();
+        if (lost)
+            await DbContext
+                .Set<FinancialFact>()
+                .Where(f => f.DocumentId == right.Id)
+                .ExecuteDeleteAsync();
+        var other = await Seed(
+            2026,
+            new EsefPerShareReport().PerShare(Eps, 2026, "3,12").Build(Lei)
+        );
+
+        await Extract(other);
+        await Extract(other);
+        await Extract(json);
+
+        (await Stored(json)).Should().BeEmpty();
+        (await Ledger()).Should().HaveCount(2);
     }
 
     // Iberpapel's 3,841-style figure stays as filed when it comes alone. The report that contradicts it sends it back.
@@ -1320,13 +1614,11 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
             (typeof(FinancialConceptRepository), new FinancialConceptRepository(context)),
             (typeof(EquityListingRepository), new EquityListingRepository(context))
         );
-        var fileManager = Substitute.For<IFileManager>();
-        fileManager.GetContent(Arg.Any<File>()).Returns(ci => ((File)ci[0]).FileContent.Bytes);
         var service = new XbrlFactExtractionService(
             scopeFactory,
             new InlineXbrlParser(),
             new StandaloneXbrlParser(),
-            fileManager,
+            StoredFiles(),
             NullLogger<XbrlFactExtractionService>()
         );
         await service.Extract(document, CancellationToken.None);
@@ -1393,8 +1685,29 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
             .Select(d => d.XbrlFactsVersion)
             .SingleAsync();
 
-    private static string Json(int year, string value, long? shares = null, long? profit = null)
+    private static string Json(
+        int year,
+        string value,
+        long? shares = null,
+        long? profit = null,
+        (int Year, string Value)? secondYear = null
+    )
     {
+        var second = secondYear is { } other
+            ? $$"""
+                ,
+                "f4": {
+                  "value": "{{other.Value}}",
+                  "decimals": 0,
+                  "dimensions": {
+                    "concept": "ifrs-full:{{Eps}}",
+                    "entity": "scheme:{{Lei}}",
+                    "period": "{{other.Year}}-01-01T00:00:00/{{other.Year + 1}}-01-01T00:00:00",
+                    "unit": "iso4217:EUR/xbrli:shares"
+                  }
+                }
+                """
+            : "";
         var count =
             shares == null
                 ? ""
@@ -1450,7 +1763,7 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
                     "period": "{{year}}-01-01T00:00:00/{{year + 1}}-01-01T00:00:00",
                     "unit": "iso4217:EUR/xbrli:shares"
                   }
-                }{{count}}{{earned}}
+                }{{count}}{{earned}}{{second}}
               }
             }
             """;

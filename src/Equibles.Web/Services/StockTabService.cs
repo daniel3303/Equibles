@@ -1046,6 +1046,7 @@ public class StockTabService
                 var fact = StatementLineFacts.PickFact(line, conceptIdByKey, latestByConcept);
                 if (fact != null)
                 {
+                    row.Label = EsefLineLabels.For(line, fact, conceptIdByKey);
                     row.HasValue = true;
                     row.Value = fact.Value;
                     row.Unit = fact.Unit;

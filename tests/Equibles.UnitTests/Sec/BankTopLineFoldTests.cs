@@ -2,6 +2,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.Repositories;
 
 namespace Equibles.UnitTests.Sec;
 
@@ -23,6 +24,14 @@ public class BankTopLineFoldTests
     {
         [Revenues] = 0,
         [ContractRevenue] = 3,
+    };
+
+    private static readonly Dictionary<Guid, FinancialConceptAliases.ConceptRef> FeeConcepts = new()
+    {
+        [ContractRevenue] = new(
+            FactTaxonomy.UsGaap,
+            "RevenueFromContractWithCustomerIncludingAssessedTax"
+        ),
     };
 
     private const string Q1Filing = "0000109380-26-000083";
@@ -103,6 +112,337 @@ public class BankTopLineFoldTests
             .GroupBy(f => (f.FiscalYear, f.FiscalPeriod))
             .Select(g => FinancialFactSeriesShaper.PickBestFact(g, priority))
             .ToDictionary(f => f.FiscalPeriod, f => f.Value / 1_000_000m);
+    }
+
+    [Fact]
+    public void WithheldFee_DoesNotReturnAsADerivedQuarterOrAnOlderComparative()
+    {
+        var fee = Q1(ContractRevenue, 1.794m);
+        var earlier = Q1(ContractRevenue, 2.877m);
+        earlier.PeriodStart = earlier.PeriodStart.AddYears(-1);
+        earlier.PeriodEnd = earlier.PeriodEnd.AddYears(-1);
+        var derived = Q1(Revenues, 39.490m);
+        derived.Form = null;
+        derived.AccessionNumber = null;
+        var total = Q1(Revenues, 39.490m);
+        var fees = Q1(Noninterest, 8.135m);
+        WithheldBankRevenue Judge() =>
+            WithheldBankRevenue.Of(
+                [fee, earlier],
+                RevenuePriority,
+                FeeConcepts,
+                [Q1(NetInterest, 31.355m)],
+                [fees]
+            );
+
+        var withheld = Judge();
+        var rows = withheld.Without([fee, earlier]);
+        rows.Should().Equal(earlier);
+        withheld.Filter([earlier, derived, total], rows).Should().Equal(total);
+        fees.EquityIssuerId = Guid.NewGuid();
+        Judge().Without([fee]).Should().Equal(fee);
+    }
+
+    [Fact]
+    public void Confirm_OneComponentRepeatedLater_CitesTheFilingThatStatesBoth()
+    {
+        var interest = Q1(NetInterest, 31.355m);
+        var fees = Q1(Noninterest, 8.135m);
+        var later = Q1(NetInterest, 31.355m);
+        later.FiledDate = later.FiledDate.AddYears(1);
+        later.AccessionNumber = AnnualFiling;
+        var selected = BankTopLine.PickForPeriod(null, later, fees);
+        FinancialFact Confirm() =>
+            FiledBankRevenue.Confirm(selected, [later, interest, fees], NetInterest, Noninterest);
+
+        Confirm().AccessionNumber.Should().Be(Q1Filing);
+        Confirm().Value.Should().Be(39_490_000);
+        later.Value += 202_000m;
+        Confirm().Should().BeNull();
+        later.Value -= 202_000m;
+        fees.EquityIssuerId = Guid.NewGuid();
+        Confirm().Should().BeNull();
+    }
+
+    [Fact]
+    public void Confirm_OnlyAnEarningsReleaseStatesThePeriod_KeepsItsSum()
+    {
+        var interest = Q1(NetInterest, 31.355m);
+        var fees = Q1(Noninterest, 8.135m);
+        interest.Form = fees.Form = DocumentType.EightK;
+        var selected = BankTopLine.PickForPeriod(null, interest, fees);
+
+        var confirmed = FiledBankRevenue.Confirm(
+            selected,
+            [interest, fees],
+            NetInterest,
+            Noninterest
+        );
+
+        confirmed.Value.Should().Be(39_490_000);
+        confirmed.Form.Should().Be(DocumentType.EightK);
+    }
+
+    // Wilson Bank tags only card fees in 2021 and a total before interest expense for 2022 on.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Read_TheYearsOnlyLineIsAFee_TakesTheSumUnlessTheYearHasATotalOfItsOwn(
+        bool totalsItsYear
+    )
+    {
+        var fee = Q1(ContractRevenue, 1.794m);
+        var later = Q1(Revenues, 72.160m);
+        later.PeriodStart = later.PeriodStart.AddYears(1);
+        later.PeriodEnd = later.PeriodEnd.AddYears(1);
+        later.FiscalYear++;
+        List<FinancialFact> revenue = [fee, later];
+        if (totalsItsYear)
+        {
+            var year = Q1(Revenues, 184.821m);
+            year.PeriodEnd = year.PeriodStart.AddYears(1).AddDays(-1);
+            year.FiscalPeriod = SecFiscalPeriod.FullYear;
+            year.Form = DocumentType.TenK;
+            revenue.Add(year);
+        }
+        var bank = new BankTopLineFacts.Components(
+            [Q1(NetInterest, 31.355m)],
+            [Q1(Noninterest, 8.135m)],
+            []
+        );
+
+        var (facts, _, _) = bank.Read(revenue, RevenuePriority, FeeConcepts, RevenueTotals.None);
+
+        facts.Should().NotContain(fee).And.Contain(later);
+        var quarter = facts.Where(f => f.PeriodEnd == fee.PeriodEnd).Select(f => f.Value);
+        if (totalsItsYear)
+            quarter.Should().BeEmpty();
+        else
+            quarter.Should().Equal(39_490_000m);
+    }
+
+    [Fact]
+    public void WithoutContradicted_RestatedPeriod_KeepsTheFirstFiledSumUntilTheNewestIsContradicted()
+    {
+        var first = (Net: Q1(NetInterest, 31.355m), Fees: Q1(Noninterest, 9.218m));
+        var restated = (Net: Q1(NetInterest, 31.355m), Fees: Q1(Noninterest, 8.135m));
+        foreach (var fact in new[] { restated.Net, restated.Fees })
+        {
+            fact.AccessionNumber = Q2Filing;
+            fact.FiledDate = fact.FiledDate.AddMonths(3);
+        }
+        var line = Q1(ContractRevenue, 1.794m);
+        var facts = new List<FinancialFact>
+        {
+            line,
+            BankTopLine.PickForPeriod(null, first.Net, first.Fees),
+            BankTopLine.PickForPeriod(null, restated.Net, restated.Fees),
+        };
+        var bank = new BankTopLineFacts.Components(
+            [first.Net, restated.Net],
+            [first.Fees, restated.Fees],
+            []
+        );
+
+        List<FinancialFact> Kept() =>
+            bank.WithoutContradicted(facts, WithheldBankRevenue.None).Facts;
+        Kept().Should().Equal(facts);
+
+        var later = Q1(NetInterest, 32m);
+        later.AccessionNumber = AnnualFiling;
+        later.FiledDate = restated.Net.FiledDate.AddYears(1);
+        bank.NetInterestIncome.Add(later);
+        Kept().Should().Equal(line);
+    }
+
+    // One figure rounded more coarsely is the same figure, and so are two alike in rounding a unit apart.
+    [Theory]
+    [InlineData(172_752_000, 173_000_000, true)]
+    [InlineData(11_416_000, 11_415_000, true)]
+    [InlineData(31_355_000, 32_000_000, false)]
+    [InlineData(25_093_000, 24_891_000, false)]
+    [InlineData(14_806_000, 14_804_000, false)]
+    [InlineData(400_000, 0, false)]
+    public void Confirm_ALaterReportRepeatsOneComponent_AllowsRoundingAlone(
+        int stated,
+        int repeated,
+        bool confirms
+    )
+    {
+        var interest = Q1(NetInterest, stated / 1_000_000m);
+        var fees = Q1(Noninterest, 55.116m);
+        var later = Q1(NetInterest, repeated / 1_000_000m);
+        later.FiledDate = later.FiledDate.AddYears(1);
+        later.AccessionNumber = AnnualFiling;
+
+        var confirmed = FiledBankRevenue.Confirm(
+            BankTopLine.PickForPeriod(null, later, fees),
+            [later, interest, fees],
+            NetInterest,
+            Noninterest
+        );
+
+        (confirmed?.Value).Should().Be(confirms ? stated + 55_116_000m : null);
+    }
+
+    // Zions' second quarter of 2011: its own 10-Q starts it on March 31 and the next year's on April 1, both with
+    // 416.172 + 128.349, and a later 10-K restates the April figure of one part. The older dating is the same quarter,
+    // so it cannot bring the figure back. A span that starts a week off, or belongs to another year, is not.
+    [Theory]
+    [InlineData(-1, 0, false)]
+    [InlineData(1, 0, false)]
+    [InlineData(-7, 0, true)]
+    [InlineData(-1, -1, true)]
+    public void WithoutContradicted_TheSameQuarterDatedADayOff_SharesTheContradiction(
+        int days,
+        int years,
+        bool stays
+    )
+    {
+        FinancialFact Dated(FinancialFact fact)
+        {
+            fact.PeriodStart = fact.PeriodStart.AddDays(days).AddYears(years);
+            fact.PeriodEnd = fact.PeriodEnd.AddYears(years);
+            fact.FiscalYear += years;
+            fact.FiledDate = fact.FiledDate.AddYears(-1);
+            fact.AccessionNumber = Q1Filing;
+            return fact;
+        }
+        var restated = Q2(NetInterest, 411.940m);
+        restated.FiledDate = restated.FiledDate.AddYears(1);
+        restated.AccessionNumber = AnnualFiling;
+        var bank = new BankTopLineFacts.Components(
+            [Q2(NetInterest, 416.172m), Dated(Q2(NetInterest, 416.172m)), restated],
+            [Q2(Noninterest, 128.349m), Dated(Q2(Noninterest, 128.349m))],
+            []
+        );
+        var (sums, _) = bank.Fold([], RevenuePriority, RevenueTotals.None);
+        sums.Should().HaveCount(2);
+
+        bank.WithoutContradicted(sums, WithheldBankRevenue.None)
+            .Facts.Select(f => f.AccessionNumber)
+            .Should()
+            .Equal(stays ? [Q1Filing] : []);
+    }
+
+    // A worked-out figure for a quarter the filings contradict is the displaced one again.
+    [Fact]
+    public void Confirm_AWorkedOutSum_FallsOnlyWithTheFiguresFiledForItsPeriod()
+    {
+        var restated = Q2(NetInterest, 411.940m);
+        restated.FiledDate = restated.FiledDate.AddYears(1);
+        restated.AccessionNumber = AnnualFiling;
+        List<FinancialFact> facts = [Q2(NetInterest, 416.172m), Q2(Noninterest, 128.349m)];
+        var workedOut = Q2(BankTopLine.ConceptId, 544.521m);
+        workedOut.Form = null;
+        workedOut.AccessionNumber = null;
+        FinancialFact Confirm() =>
+            FiledBankRevenue.Confirm(workedOut, facts, NetInterest, Noninterest);
+
+        Confirm().Should().BeSameAs(workedOut);
+        facts.Add(restated);
+        Confirm().Should().BeNull();
+        facts.RemoveAt(1);
+        Confirm().Should().BeSameAs(workedOut);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void WithheldFee_ALaterReportRepeatsOnlyTheFee_StaysWithheld(int days)
+    {
+        var fee = Q1(ContractRevenue, 1.794m);
+        var repeated = Q1(ContractRevenue, 1.794m);
+        repeated.PeriodStart = repeated.PeriodStart.AddDays(days);
+        repeated.FiledDate = repeated.FiledDate.AddYears(1);
+        repeated.AccessionNumber = AnnualFiling;
+
+        WithheldBankRevenue
+            .Of(
+                [fee, repeated],
+                RevenuePriority,
+                FeeConcepts,
+                [Q1(NetInterest, 31.355m)],
+                [Q1(Noninterest, 8.135m)]
+            )
+            .Without([fee, repeated])
+            .Should()
+            .BeEmpty();
+    }
+
+    // The years shown as a fee change together: one the filings do not prove keeps the other as tagged.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Read_YearsShownAsAFee_ChangeOnlyWhereEveryOneIsProven(bool provesBoth)
+    {
+        FinancialFact Before(FinancialFact fact)
+        {
+            fact.PeriodStart = fact.PeriodStart.AddYears(-1);
+            fact.PeriodEnd = fact.PeriodEnd.AddYears(-1);
+            fact.FiscalYear--;
+            fact.FiledDate = fact.FiledDate.AddYears(-1);
+            fact.AccessionNumber = Q1Filing;
+            return fact;
+        }
+        var bank = new BankTopLineFacts.Components(
+            [Year(NetInterest, 906.681m), Before(Year(NetInterest, 796.287m))],
+            [Year(Noninterest, 282.568m), Before(Year(Noninterest, provesBoth ? 259.478m : 100m))],
+            []
+        );
+        // The newest total equals its sum, so the fold leaves the years before it as tagged.
+        bank.NetInterestIncome.Add(Q1(NetInterest, 394.248m));
+        bank.NoninterestIncome.Add(Q1(Noninterest, 104.035m));
+
+        var (facts, priority, _) = bank.Read(
+            [
+                Q1(Revenues, 498.283m),
+                Year(ContractRevenue, 200.673m),
+                Before(Year(ContractRevenue, 185.945m)),
+            ],
+            RevenuePriority,
+            FeeConcepts,
+            RevenueTotals.None
+        );
+
+        FlowFactRows
+            .Pick(facts, priority, false, null, yearsFromReports: false)
+            .Where(f => f.FiscalPeriod == SecFiscalPeriod.FullYear)
+            .OrderBy(f => f.FiscalYear)
+            .Select(f => f.Value)
+            .Should()
+            .Equal(provesBoth ? [1_055_765_000m, 1_189_249_000m] : [185_945_000m, 200_673_000m]);
+    }
+
+    [Fact]
+    public void Confirm_LaterNonPeriodicReport_UsesThePeriodicComponentsBeforeDate()
+    {
+        var interest = Q1(NetInterest, 31.355m);
+        var fees = Q1(Noninterest, 8.135m);
+        var selected = BankTopLine.PickForPeriod(null, interest, fees);
+        var other = new[] { Q1(NetInterest, 31.355m), Q1(Noninterest, 9.218m) };
+        foreach (var fact in other)
+        {
+            fact.AccessionNumber = Q2Filing;
+            fact.Form = DocumentType.EightK;
+            fact.FiledDate = fact.FiledDate.AddDays(1);
+        }
+        FinancialFact Confirm() =>
+            FiledBankRevenue.Confirm(
+                selected,
+                [.. other, interest, fees],
+                NetInterest,
+                Noninterest
+            );
+
+        Confirm().AccessionNumber.Should().Be(Q1Filing);
+        foreach (var fact in other)
+            fact.Form = DocumentType.TenQ;
+        Confirm().Value.Should().Be(40_573_000);
+        Confirm().AccessionNumber.Should().Be(Q2Filing);
+        other[0].Value -= other[1].Value - fees.Value;
+        other[0].AccessionNumber = AnnualFiling;
+        Confirm().Should().BeNull();
     }
 
     [Fact]

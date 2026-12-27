@@ -314,22 +314,32 @@ public class FinancialFactsTools
                 // The alias's rows as filed, before any reading below replaces one.
                 var filedFacts = facts;
                 var revenueTotals = ComparableRevenueTotals.None;
+                var withheld = WithheldBankRevenue.None;
+                BankTopLineFacts.Components bank = null;
                 if (BankTopLine.IsRevenue(conceptRefs))
                 {
-                    revenueTotals = await RevenueTotalFacts.LoadComparable(
+                    revenueTotals = await RevenueTotalFacts.LoadAlias(
                         _revenueTotalsOptIn,
                         _financialFactRepository,
                         _financialConceptRepository,
-                        [stock.Id]
+                        [stock.Id],
+                        held: filedFacts
                     );
                     if (asOriginallyReported)
                         revenueTotals = revenueTotals.AsOriginallyReported();
-                    var bank = await BankTopLineFacts.Load(
+                    bank = await BankTopLineFacts.Load(
                         _financialFactRepository,
                         _financialConceptRepository,
                         stock.Id
                     );
-                    (facts, conceptPriority) = bank.Fold(facts, conceptPriority, revenueTotals);
+                    (facts, conceptPriority, withheld) = bank.Read(
+                        facts,
+                        conceptPriority,
+                        conceptsById,
+                        revenueTotals
+                    );
+                    if (!asOriginallyReported && formFilter == null)
+                        (facts, withheld) = bank.WithoutContradicted(facts, withheld);
                 }
                 // The operating-expenses and total-costs lines continue through a filer's
                 // operating costs where its history proves them one line (OperatingCostsContinuation).
@@ -441,7 +451,8 @@ public class FinancialFactsTools
                     formFilter,
                     derived,
                     firstFiled,
-                    stock.FiscalYearsFromReports
+                    yearsFromReports: stock.FiscalYearsFromReports,
+                    withheld: withheld
                 );
                 // A year a later annual report restates under another tag shows that report's figure
                 // (LaterReportRevenue), read after the quarters are worked out so they keep the year as
@@ -534,6 +545,15 @@ public class FinancialFactsTools
                     .ToList();
 
                 var shown = perPeriod.Take(Math.Clamp(maxResults, 1, MaxResultsCap)).ToList();
+                var emptyQuarters = OtherBasisNote(
+                    stock,
+                    (bank?.OnAnotherBasis(withheld, facts, picked) ?? []).Where(f =>
+                        (fromBound == null || f.PeriodEnd >= fromBound.Value)
+                        && (toBound == null || f.PeriodEnd <= toBound.Value)
+                        && (periodFilter == null || f.FiscalPeriod == periodFilter.Value)
+                        && (shown.Count == perPeriod.Count || f.PeriodEnd >= shown[^1].PeriodEnd)
+                    )
+                );
                 // Counts how often half-years are asked for: the tool's own log line names no company.
                 var halfYearsShown = shown.Count(f =>
                     f.FiscalPeriod is SecFiscalPeriod.H1 or SecFiscalPeriod.H2
@@ -610,7 +630,8 @@ public class FinancialFactsTools
                             null,
                             new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
                             firstFiled,
-                            stock.FiscalYearsFromReports
+                            yearsFromReports: stock.FiscalYearsFromReports,
+                            withheld: withheld
                         );
                         onRecord = [.. onRecord, .. HalfYearRows(onRecord, false, null)];
                     }
@@ -623,6 +644,7 @@ public class FinancialFactsTools
                             formFilter != null,
                             companyLatestPeriodEnd
                         )
+                        + (emptyQuarters == null ? "" : $" {emptyQuarters}")
                         + releaseNote;
                 }
 
@@ -732,6 +754,11 @@ public class FinancialFactsTools
                     table += $"\n_{note}_\n";
                     notes.Add(note);
                 }
+                if (emptyQuarters != null)
+                {
+                    table += $"\n_{emptyQuarters}_\n";
+                    notes.Add(emptyQuarters);
+                }
                 // The rows keep the filer's tagged figure; a gross profit that is the period's
                 // operating income is named, and the statement shows the derived figure.
                 var tagWarning = GrossProfitMistag.IsGrossProfit(conceptRefs)
@@ -793,7 +820,8 @@ public class FinancialFactsTools
         DocumentType formFilter,
         HashSet<FinancialFact> derived,
         FirstFiledReleaseChecks firstFiled,
-        bool yearsFromReports
+        bool yearsFromReports,
+        WithheldBankRevenue withheld
     )
     {
         if (FinancialConceptAliases.IsInstant(concept))
@@ -827,14 +855,18 @@ public class FinancialFactsTools
                 filedFacts,
                 derived,
                 firstFiled,
-                yearsFromReports
+                yearsFromReports: yearsFromReports,
+                withheld: withheld
             );
-        return FlowFactRows.Pick(
-            facts,
-            conceptPriority,
-            asOriginallyReported,
-            formFilter,
-            yearsFromReports
+        return withheld.Filter(
+            FlowFactRows.Pick(
+                facts,
+                conceptPriority,
+                asOriginallyReported,
+                formFilter,
+                yearsFromReports
+            ),
+            facts
         );
     }
 
@@ -1252,6 +1284,25 @@ public class FinancialFactsTools
         standIn.Marker + " marks " + standIn.Describes + ".";
 
     // Its quarters stay on their own reports, so the rows shown need not add up.
+    // Null when no quarter is left empty beside its year.
+    private static string OtherBasisNote(EquityIssuer stock, IEnumerable<FinancialFact> quarters)
+    {
+        var labels = quarters
+            .OrderByDescending(f => f.PeriodEnd)
+            .Select(f =>
+                $"FY{FiscalYearLabel.For(f.FiscalYear, stock)} {f.FiscalPeriod.NameForHumans()}"
+            )
+            .ToList();
+        return labels.Count switch
+        {
+            0 => null,
+            1 =>
+                $"No revenue is shown for {labels[0]}: the year and this quarter are reported on different bases.",
+            _ =>
+                $"No revenue is shown for {string.Join(", ", labels)}: the year and these quarters are reported on different bases.",
+        };
+    }
+
     private static string RestatedYearNote(IReadOnlyCollection<FinancialFact> years)
     {
         var ends = string.Join(

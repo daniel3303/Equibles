@@ -42,6 +42,7 @@ Running and maintaining a self-hosted Equibles deployment. Configuration catalog
 |---|---|---|
 | `Worker__MinSyncDate` | `2020-01-01` | Earliest date scrapers will fetch from on a fresh install. Set as far back as `2000-01-01` for full history, or to a recent date for a faster first run. Ignored once the DB has data — subsequent runs resume from `max(date) + 1`. |
 | `Worker__TickersToSync__N` (array) | unset → all tickers | Restrict every scraper to a list of tickers. Each entry as a separate env var: `Worker__TickersToSync__0=AAPL`, `Worker__TickersToSync__1=MSFT`, etc. |
+| `ClassDistributionReview__Enabled` | `false` | Set `ClassDistributionReview__Enabled=true` in `.env` to check up to eight payments against SEC filings after a successful daily year-end refresh for departed filers. The worker can reclassify confirmed payments as shares. A missing or invalid value leaves the review off. Profile and year-end refreshes continue either way. |
 
 ## Per-scraper tuning
 

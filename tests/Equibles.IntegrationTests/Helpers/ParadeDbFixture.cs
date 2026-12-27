@@ -25,6 +25,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Npgsql;
+using NpgsqlTypes;
 using Respawn;
 using Testcontainers.PostgreSql;
 using Xunit;
@@ -273,15 +274,9 @@ public class ParadeDbFixture : IAsyncLifetime
         await using var connection = new NpgsqlConnection(ConnectionString);
         await connection.OpenAsync();
 
-        // Keep synchronous commits on this session and flush all earlier asynchronous commits across
-        // the cluster before VACUUM; run ANALYZE after VACUUM so pg_statistic updates never leave an
-        // unflushed XID between two vacuumed tables in the same call.
-        await using (var sync = new NpgsqlCommand("SET synchronous_commit = on;", connection))
-            await sync.ExecuteNonQueryAsync();
+        await FlushEarlierCommitsAsync(connection);
 
-        await using (var checkpoint = new NpgsqlCommand("CHECKPOINT;", connection))
-            await checkpoint.ExecuteNonQueryAsync();
-
+        // Analyze only after every table is vacuumed so pg_statistic writes can't intervene.
         var quoted = string.Join(", ", tables.Select(table => $"\"{table}\""));
         await using (
             var vacuum = new NpgsqlCommand(
@@ -373,5 +368,32 @@ public class ParadeDbFixture : IAsyncLifetime
             $"Visibility map incomplete after VACUUM ({string.Join("; ", failures)}). "
                 + $"WAL: {walStatus}. Other sessions: {(sessions.Count == 0 ? "none" : string.Join(" | ", sessions))}"
         );
+    }
+
+    internal static async Task<NpgsqlLogSequenceNumber> FlushEarlierCommitsAsync(
+        NpgsqlConnection connection
+    )
+    {
+        await using (var sync = new NpgsqlCommand("SET synchronous_commit = on;", connection))
+            await sync.ExecuteNonQueryAsync();
+
+        // An unflushed commit even in another database can hold back VACUUM's visibility horizon.
+        // Flushing one WAL message covers all earlier commits without checkpointing the cluster.
+        await using var emit = new NpgsqlCommand(
+            "SELECT pg_catalog.pg_logical_emit_message(false, 'test-settle', ''::text, true);",
+            connection
+        );
+        var emitted = await emit.ExecuteScalarAsync() as NpgsqlLogSequenceNumber?;
+        await using var flush = new NpgsqlCommand(
+            "SELECT pg_catalog.pg_current_wal_flush_lsn();",
+            connection
+        );
+        var flushed = await flush.ExecuteScalarAsync() as NpgsqlLogSequenceNumber?;
+        if (emitted is null || flushed is null || flushed < emitted)
+            throw new InvalidOperationException(
+                $"WAL flush did not reach the settle message: emitted_lsn={emitted?.ToString() ?? "null"}, "
+                    + $"flush_lsn={flushed?.ToString() ?? "null"}."
+            );
+        return flushed.Value;
     }
 }

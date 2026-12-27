@@ -15,8 +15,8 @@ public static class FirstFiledRevenueYears
 {
     /// <summary>
     /// The years' last days, each with the unit it is filed in (null for two of them). The series reads the line over
-    /// the whole history and the statement reads each tag by itself off one fiscal stamp, with proven totals or
-    /// without, so all of these are asked.
+    /// the whole history and the statement reads each tag by itself off one fiscal stamp, with the totals a filing
+    /// proves alone, with every proven total or with none, so all of these are asked.
     /// </summary>
     /// <param name="yearsFromReports">As <see cref="FlowFactRows.Pick"/> takes it.</param>
     public static async Task<List<(DateOnly PeriodEnd, string Currency)>> Load(
@@ -45,6 +45,14 @@ public static class FirstFiledRevenueYears
             issuerId,
             cancellationToken
         );
+        var filed = await RevenueTotalFacts.LoadAlias(
+            null,
+            financialFactRepository,
+            financialConceptRepository,
+            [issuerId],
+            cancellationToken,
+            revenue
+        );
         var totals = await RevenueTotalFacts.LoadComparable(
             new RevenueTotalsOptIn(),
             financialFactRepository,
@@ -54,9 +62,15 @@ public static class FirstFiledRevenueYears
         );
 
         var ends = new SortedSet<(DateOnly PeriodEnd, string Currency)>();
-        foreach (var reading in new[] { ComparableRevenueTotals.None, totals })
+        foreach (var reading in new[] { ComparableRevenueTotals.None, filed, totals }.Distinct())
         {
-            var (facts, priority) = bank.Fold(revenue, ownPriority, reading);
+            var (facts, priority, withheld) = bank.Read(
+                revenue,
+                ownPriority,
+                conceptsById,
+                reading
+            );
+            (facts, withheld) = bank.WithoutContradicted(facts, withheld);
             var series = FlowFactRows.PickWithDerivedQuarters(
                 facts,
                 priority,
@@ -65,7 +79,8 @@ public static class FirstFiledRevenueYears
                 revenue,
                 new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
                 FirstFiledReleaseChecks.ToLookUp,
-                yearsFromReports
+                yearsFromReports: yearsFromReports,
+                withheld: withheld
             );
             Add(series);
             // The series also labels the quarter of a year whose later report states it under another tag.

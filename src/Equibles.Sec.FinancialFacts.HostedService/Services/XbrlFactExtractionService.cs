@@ -128,7 +128,11 @@ public class XbrlFactExtractionService
     // of the issuer states (PerShareScaleReplay).
     // Version 24: Polish EPS rows can prove cents. Only inline reports still holding an
     // exact hundredfold discrepancy on the affected lines and units need another read.
-    public const int CurrentVersion = 24;
+    // Version 25: judge all periods of a disputed JSON per-share line from the retained report.
+    public const int CurrentVersion = 25;
+
+    /// <summary>The first read covering other periods of a disputed JSON line.</summary>
+    internal const int JsonPerShareReplayVersion = 25;
 
     /// <summary>Reports below this version still need the original replay, including JSON.</summary>
     internal const int FirstMinorUnitReplayVersion = 23;
