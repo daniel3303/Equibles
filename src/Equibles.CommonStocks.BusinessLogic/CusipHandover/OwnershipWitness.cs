@@ -106,21 +106,22 @@ public sealed record OwnershipWitness(
         IReadOnlySet<string> ownCiks
     )
     {
-        var named = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var from in new DateOnly?[] { null, last.AddDays(-RecentDays) })
-        {
-            var witnesses = Find(filings, last, from, last)
-                .Where(witness => !witness.Companies.Overlaps(ownCiks))
-                .ToList();
-            if (MostNamed(witnesses) is { } company)
-                return (company, false);
-            if (named.Count == 0)
-                named.UnionWith(witnesses.Select(witness => witness.Company).OfType<string>());
-        }
-        return named.Count == 1 ? (named.Single(), false) : (null, named.Count > 1);
+        var named = NamedPredecessor.Read(filings, last, ownCiks);
+        return (named.Company, named.Several);
     }
 
-    private static string MostNamed(IEnumerable<OwnershipWitness> witnesses)
+    /// <summary>What is counted for <see cref="Predecessor"/>, over a number's whole life or its last years.</summary>
+    internal static List<OwnershipWitness> BeforeTheIssuer(
+        IReadOnlyCollection<OwnershipFiling> filings,
+        DateOnly last,
+        IReadOnlySet<string> ownCiks,
+        bool isRecent
+    ) =>
+        Find(filings, last, isRecent ? last.AddDays(-RecentDays) : null, last)
+            .Where(witness => !witness.Companies.Overlaps(ownCiks))
+            .ToList();
+
+    internal static string MostNamed(IEnumerable<OwnershipWitness> witnesses)
     {
         var companies = witnesses
             .Where(witness => witness.Company != null)

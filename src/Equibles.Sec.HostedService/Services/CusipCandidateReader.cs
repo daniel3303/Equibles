@@ -18,54 +18,14 @@ public class CusipCandidateReader(
     InstitutionalHoldingRepository holdings
 )
 {
-    private const int SymbolsPerQuery = 900;
     private const int NumbersPerTitleQuery = 20;
     private const int TitlePositionsPerNumber = 2000;
 
     /// <summary>Who stated the given archive symbols on a cover page, and when.</summary>
-    // The archive spells every symbol without separators, so a statement that has one ("BRK-B")
-    // cannot be asked for by the archive's spelling and is matched here.
-    public async Task<ILookup<string, (Guid IssuerId, DateOnly FiledOn)>> LoadStatements(
+    public Task<ILookup<string, (Guid IssuerId, DateOnly FiledOn)>> LoadStatements(
         IReadOnlySet<string> symbols,
         CancellationToken cancellationToken
-    )
-    {
-        var rows = new List<(string Symbol, (Guid, DateOnly) Statement)>();
-        async Task Read(IQueryable<EquityIssuerTickerEvidence> query)
-        {
-            var read = await query
-                .Select(row => new
-                {
-                    row.EquityIssuerId,
-                    row.Ticker,
-                    row.FiledDate,
-                })
-                .Distinct()
-                .ToListAsync(cancellationToken);
-            rows.AddRange(
-                read.Select(row =>
-                    (
-                        TickerNormalizer.ArchiveSymbol(row.Ticker),
-                        (row.EquityIssuerId, row.FiledDate)
-                    )
-                )
-            );
-        }
-        foreach (var chunk in symbols.Chunk(SymbolsPerQuery))
-            await Read(statements.GetByTickers(chunk));
-        await Read(
-            statements
-                .GetAll()
-                .Where(row =>
-                    row.Ticker.Contains("-")
-                    || row.Ticker.Contains(".")
-                    || row.Ticker.Contains("/")
-                    || row.Ticker.Contains(" ")
-                )
-        );
-        return rows.Where(row => symbols.Contains(row.Symbol))
-            .ToLookup(row => row.Symbol, row => row.Statement, StringComparer.Ordinal);
-    }
+    ) => ArchiveSymbolStatements.Load(statements, symbols, cancellationToken);
 
     /// <summary>The class each unrecorded number reads as.</summary>
     public async Task<Dictionary<(Guid IssuerId, string Cusip), CusipClassReading>> ReadClasses(

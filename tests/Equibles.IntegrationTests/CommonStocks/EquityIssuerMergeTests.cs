@@ -789,6 +789,48 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             .Be(kept.Id);
     }
 
+    [Fact]
+    public async Task WhatAFilingStatesOfAnExchangeFollowsTheSurvivor()
+    {
+        var retired = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "OLD", Name: "Old");
+        var survivor = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "NEW", Name: "New");
+        CusipReorgExchangeEvidence Reading(EquityIssuer issuer, string accession) =>
+            new()
+            {
+                EquityIssuerId = issuer.Id,
+                Cusip = "000001100",
+                PredecessorCik = "1000002",
+                AccessionNumber = accession,
+                Form = "8-K",
+                FiledDate = new(2022, 10, 3),
+            };
+        var kept = Reading(survivor, "0001000001-22-000001");
+        var moved = Reading(retired, "0001000001-22-000002");
+        DbContext.AddRange(
+            retired,
+            survivor,
+            kept,
+            moved,
+            Reading(retired, "0001000001-22-000001")
+        );
+        await DbContext.SaveChangesAsync();
+        var evidence = await Evidence();
+
+        var report = await Manager().Merge(Request(retired.Id, survivor.Id, evidence.Id));
+
+        report.Refusals.Should().BeEmpty();
+        (
+            await DbContext
+                .Set<CusipReorgExchangeEvidence>()
+                .AsNoTracking()
+                .Where(row => row.EquityIssuerId == survivor.Id)
+                .Select(row => row.Id)
+                .ToListAsync()
+        )
+            .Should()
+            .BeEquivalentTo([kept.Id, moved.Id]);
+    }
+
     // Both issuers can have watched one number. The survivor's row stays, unless only the other is watched.
     [Theory]
     [InlineData(true, true, true)]

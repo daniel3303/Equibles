@@ -18,10 +18,10 @@ public sealed class UnrecordedVerdictRule
 
     // A confirmed plan is an Item 1.03 of its own and the shares go within weeks of it, so an earlier
     // one is no reason to refuse by itself.
-    private const int BankruptcyReachDays = 400;
+    internal const int BankruptcyReachDays = 400;
     private const int StatementReachDays = 400;
-    private const int ExitDaysBefore = 60;
-    private const int ExitDaysAfter = 120;
+    internal const int ExitDaysBefore = 60;
+    internal const int ExitDaysAfter = 120;
     private const int MaximumRounds = 12;
 
     private readonly UnrecordedVerdictEvidence _evidence;
@@ -923,8 +923,17 @@ public sealed class UnrecordedVerdictRule
     }
 
     private HashSet<string> Unread(IEnumerable<string> ciks, DateOnly from, DateOnly through) =>
+        Unread(_evidence, ciks, from, through);
+
+    /// <summary>The CIKs whose filing list does not cover the period.</summary>
+    internal static HashSet<string> Unread(
+        UnrecordedVerdictEvidence evidence,
+        IEnumerable<string> ciks,
+        DateOnly from,
+        DateOnly through
+    ) =>
         ciks.Where(cik =>
-                !_evidence.FilingLists.TryGetValue(cik, out var list)
+                !evidence.FilingLists.TryGetValue(cik, out var list)
                 || list.From > from
                 || list.Through < through
             )

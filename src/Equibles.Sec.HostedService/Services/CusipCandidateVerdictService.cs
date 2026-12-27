@@ -89,8 +89,20 @@ public class CusipCandidateVerdictService(
             ))
             .ToList();
 
-        var (verdicts, reads, isComplete) = await Judge(evidence, cases, cancellationToken);
+        var lists = await LoadLists(cancellationToken);
+        evidence = evidence with { FilingLists = lists.Read };
+        var (verdicts, isComplete) = await Judge(evidence, cases, lists, cancellationToken);
         var changed = await Store(services, candidates, verdicts, holders, cancellationToken);
+        isComplete &= await services
+            .GetRequiredService<CusipOneForOneShadowService>()
+            .Refresh(
+                evidence,
+                cases,
+                verdicts,
+                candidates,
+                ciks => ReadLists(ciks, lists, cancellationToken),
+                cancellationToken
+            );
         if (isComplete)
             await Stamp(services, started);
 
@@ -104,7 +116,7 @@ public class CusipCandidateVerdictService(
             ),
             verdicts.Count(verdict => verdict.Outcome == CusipHandoverOutcome.Refused),
             changed,
-            reads,
+            lists.Reads,
             isComplete
         );
     }
@@ -150,86 +162,86 @@ public class CusipCandidateVerdictService(
     }
 
     // Judges, reads the filing lists the verdicts ask for, and judges again.
-    private async Task<(
-        IReadOnlyList<UnrecordedVerdict> Verdicts,
-        int Reads,
-        bool IsComplete
-    )> Judge(
+    private async Task<(IReadOnlyList<UnrecordedVerdict> Verdicts, bool IsComplete)> Judge(
         UnrecordedVerdictEvidence evidence,
         IReadOnlyCollection<UnrecordedVerdictCase> cases,
+        FilingLists lists,
         CancellationToken cancellationToken
     )
     {
-        var lists = new Dictionary<string, RegistrantFilingList>(StringComparer.Ordinal);
-        var recent = new HashSet<string>(StringComparer.Ordinal);
-        await using (var scope = scopeFactory.CreateAsyncScope())
-        {
-            var repeatedBefore = timeProvider.GetUtcNow().UtcDateTime - ListRepeat;
-            var stored = await scope
-                .ServiceProvider.GetRequiredService<RegistrantFilingListReadRepository>()
-                .GetAll()
-                .AsNoTracking()
-                .ToListAsync(cancellationToken);
-            foreach (var row in stored)
-            {
-                if (row.AttemptedAt > repeatedBefore)
-                    recent.Add(row.Cik);
-                if (row.ReadThrough is { } through)
-                    lists[row.Cik] = new(
-                        row.Cik,
-                        DateOnly.MinValue,
-                        through,
-                        row.EightKs,
-                        row.Bankruptcies,
-                        row.SuccessionNotices,
-                        row.Exits,
-                        row.FirstPeriodicOn
-                    );
-            }
-        }
-        evidence = evidence with { FilingLists = lists };
-
-        var reads = 0;
-        var failedInARow = 0;
         for (var round = 1; ; round++)
         {
             var verdicts = UnrecordedVerdictRule.Judge(evidence, cases);
-            var needed = verdicts
-                .SelectMany(verdict => verdict.FilingListsNeeded)
-                .Where(cik => !recent.Contains(cik))
-                .Distinct()
-                .Order(StringComparer.Ordinal)
-                .ToList();
+            var needed = lists.Missing(verdicts.SelectMany(verdict => verdict.FilingListsNeeded));
             if (needed.Count == 0)
-                return (verdicts, reads, true);
-            if (
-                round > MaximumListRounds
-                || reads >= ListsPerPass
-                || failedInARow >= ConsecutiveFailedReadsBeforeStop
-            )
-                return (verdicts, reads, false);
-            foreach (var cik in needed.Take(ListsPerPass - reads))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                reads++;
-                var (list, answered) = await ReadList(cik);
-                if (answered)
-                {
-                    await StoreList(cik, list, cancellationToken);
-                    recent.Add(cik);
-                    failedInARow = 0;
-                }
-                else if (++failedInARow >= ConsecutiveFailedReadsBeforeStop)
-                {
-                    logger.LogWarning(
-                        "CUSIP candidate verdicts: EDGAR is not answering, no more lists in this pass"
-                    );
-                    break;
-                }
-                if (list != null)
-                    lists[cik] = list;
-            }
+                return (verdicts, true);
+            if (round > MaximumListRounds || lists.IsSpent)
+                return (verdicts, false);
+            await ReadLists(needed, lists, cancellationToken);
         }
+    }
+
+    private async Task<FilingLists> LoadLists(CancellationToken cancellationToken)
+    {
+        var lists = new FilingLists();
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var repeatedBefore = timeProvider.GetUtcNow().UtcDateTime - ListRepeat;
+        var stored = await scope
+            .ServiceProvider.GetRequiredService<RegistrantFilingListReadRepository>()
+            .GetAll()
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+        foreach (var row in stored)
+        {
+            if (row.AttemptedAt > repeatedBefore)
+                lists.Recent.Add(row.Cik);
+            if (row.ReadThrough is { } through)
+                lists.Read[row.Cik] = new(
+                    row.Cik,
+                    DateOnly.MinValue,
+                    through,
+                    row.EightKs,
+                    row.Bankruptcies,
+                    row.SuccessionNotices,
+                    row.Exits,
+                    row.FirstPeriodicOn
+                );
+        }
+        return lists;
+    }
+
+    /// <summary>Reads the lists no recent read answered for; whether each of them has an answer now.</summary>
+    private async Task<bool> ReadLists(
+        IEnumerable<string> ciks,
+        FilingLists lists,
+        CancellationToken cancellationToken
+    )
+    {
+        var missing = lists.Missing(ciks);
+        if (lists.IsSpent)
+            return missing.Count == 0;
+        foreach (var cik in missing.Take(ListsPerPass - lists.Reads))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lists.Reads++;
+            var (list, answered) = await ReadList(cik);
+            if (answered)
+            {
+                await StoreList(cik, list, cancellationToken);
+                lists.Recent.Add(cik);
+                lists.FailedInARow = 0;
+            }
+            else if (++lists.FailedInARow >= ConsecutiveFailedReadsBeforeStop)
+            {
+                logger.LogWarning(
+                    "CUSIP candidate verdicts: EDGAR is not answering, no more lists in this pass"
+                );
+                break;
+            }
+            if (list != null)
+                lists.Read[cik] = list;
+        }
+        return lists.Missing(missing).Count == 0;
     }
 
     // A CIK EDGAR does not know is an answer: it is asked again only when the list would be.
@@ -364,11 +376,15 @@ public class CusipCandidateVerdictService(
                 recorded[key] = row.HandoverPath;
         }
 
-        var (filings, searched) = await LoadOwnershipFilings(
-            services,
-            candidates,
-            cancellationToken
-        );
+        var (filings, searched) = await services
+            .GetRequiredService<CusipOwnershipFilingReader>()
+            .Load(
+                candidates
+                    .Where(row => !row.IsNotCommon)
+                    .GroupBy(row => row.Cusip)
+                    .ToDictionary(rows => rows.Key, rows => rows.Max(row => row.LastSettledOn)),
+                cancellationToken
+            );
         return new UnrecordedVerdictEvidence
         {
             Archive = directory.Archive,
@@ -390,106 +406,6 @@ public class CusipCandidateVerdictService(
                 .ToLookup(row => row.IssuerId, row => row.Cusip),
             Withdrawn = withdrawn.Select(row => (row.EquityIssuerId, row.Cusip)).ToHashSet(),
         };
-    }
-
-    // The stored filings and the search hits, each accession once: the stored copy says whom it is
-    // about, and the filers are those of both.
-    private static async Task<(
-        ILookup<string, OwnershipFiling> Filings,
-        IReadOnlySet<string> Searched
-    )> LoadOwnershipFilings(
-        IServiceProvider services,
-        IReadOnlyCollection<CusipHandoverCandidate> candidates,
-        CancellationToken cancellationToken
-    )
-    {
-        var numbers = candidates
-            .Where(row => !row.IsNotCommon)
-            .Select(row => row.Cusip)
-            .Distinct()
-            .ToList();
-        var stored = await services
-            .GetRequiredService<BeneficialOwnershipFilingDetailRepository>()
-            .GetAll()
-            .Where(row =>
-                row.IssuerCik != null
-                && row.FilerCik != null
-                && numbers.Contains(row.IssuerCusip.ToUpper())
-            )
-            .Select(row => new
-            {
-                Cusip = row.IssuerCusip.ToUpper(),
-                row.AccessionNumber,
-                row.IssuerCik,
-                row.FilerCik,
-                row.FilingDate,
-            })
-            .ToListAsync(cancellationToken);
-        var hits = await services
-            .GetRequiredService<CusipSubjectFilingRepository>()
-            .GetAll()
-            .AsNoTracking()
-            .Where(row => numbers.Contains(row.Cusip))
-            .ToListAsync(cancellationToken);
-        var lastDays = candidates
-            .GroupBy(row => row.Cusip)
-            .ToDictionary(rows => rows.Key, rows => rows.Max(row => row.LastSettledOn));
-        var reads = await services
-            .GetRequiredService<CusipSubjectReadRepository>()
-            .GetAll()
-            .AsNoTracking()
-            .Where(row => row.ReadThrough != null)
-            .Select(row => new { row.Cusip, row.ReadThrough })
-            .ToListAsync(cancellationToken);
-
-        var filings = new List<(string Cusip, OwnershipFiling Filing)>();
-        var byAccession = stored
-            .GroupBy(row => (row.Cusip, row.AccessionNumber))
-            .ToDictionary(rows => rows.Key, rows => rows.ToList());
-        foreach (var hit in hits)
-        {
-            if (hit.Ciks is not [var subject, .. var filers])
-                continue;
-            if (!byAccession.ContainsKey((hit.Cusip, hit.AccessionNumber)))
-                filings.Add(
-                    (
-                        hit.Cusip,
-                        new(
-                            hit.FilingDate,
-                            subject,
-                            filers.ToHashSet(StringComparer.Ordinal),
-                            IsStored: false
-                        )
-                    )
-                );
-        }
-        var named = hits.ToLookup(hit => (hit.Cusip, hit.AccessionNumber), hit => hit.Ciks);
-        foreach (var (key, rows) in byAccession)
-        foreach (var subject in rows.GroupBy(row => row.IssuerCik.TrimStart('0')))
-            filings.Add(
-                (
-                    key.Cusip,
-                    new(
-                        subject.Min(row => row.FilingDate),
-                        subject.Key,
-                        subject
-                            .Select(row => row.FilerCik.TrimStart('0'))
-                            .Concat(
-                                named[key].SelectMany(ciks => ciks).Where(cik => cik != subject.Key)
-                            )
-                            .ToHashSet(StringComparer.Ordinal),
-                        IsStored: true
-                    )
-                )
-            );
-        return (
-            filings.ToLookup(row => row.Cusip, row => row.Filing, StringComparer.Ordinal),
-            // A read made while the number still traded says nothing about how it ended.
-            reads
-                .Where(row => row.ReadThrough >= lastDays.GetValueOrDefault(row.Cusip))
-                .Select(row => row.Cusip)
-                .ToHashSet(StringComparer.Ordinal)
-        );
     }
 
     private static async Task<
@@ -696,5 +612,27 @@ public class CusipCandidateVerdictService(
         row.RatioExplainedBy = ratio;
         row.Unread = verdict.Unread;
         row.RuleVersion = UnrecordedVerdictRule.Version;
+    }
+
+    // The lists known so far in one pass, and what is left of its requests.
+    private sealed class FilingLists
+    {
+        public Dictionary<string, RegistrantFilingList> Read { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The CIKs that need no new request yet, those without a list included.</summary>
+        public HashSet<string> Recent { get; } = new(StringComparer.Ordinal);
+
+        public int Reads { get; set; }
+
+        public int FailedInARow { get; set; }
+
+        public bool IsSpent =>
+            Reads >= ListsPerPass || FailedInARow >= ConsecutiveFailedReadsBeforeStop;
+
+        public List<string> Missing(IEnumerable<string> ciks) =>
+            ciks.Where(cik => !Recent.Contains(cik))
+                .Distinct()
+                .Order(StringComparer.Ordinal)
+                .ToList();
     }
 }

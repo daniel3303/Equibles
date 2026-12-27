@@ -1,0 +1,617 @@
+using Equibles.CommonStocks.BusinessLogic.CusipHandover;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.Core.Exceptions;
+using Equibles.CorporateActions.Repositories;
+using Equibles.Holdings.BusinessLogic;
+using Equibles.Holdings.BusinessLogic.Models;
+using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.Repositories;
+using Equibles.Integrations.Sec.Contracts;
+using Equibles.Integrations.Sec.Models;
+using Equibles.IntegrationTests.Helpers;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.HostedService.Services;
+using Equibles.Sec.Repositories;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
+using NSubstitute.ExceptionExtensions;
+
+namespace Equibles.IntegrationTests.Sec;
+
+/// <summary>
+/// An issuer whose ticker belonged to another registrant until it left the market, with everything
+/// stored that a share-for-share exchange leaves behind, but for a filing that states it.
+/// </summary>
+[Collection(ParadeDbCollection.Name)]
+public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncLifetime
+{
+    private const string Main = "000009100";
+    private const string Old = "000001100";
+    private const string OwnCik = "0001000001";
+    private const string OldCik = "0001000002";
+    private static readonly DateOnly Last = new(2022, 10, 3);
+    private static readonly DateOnly OwnFirst = new(2022, 12, 31);
+
+    private readonly ISecEdgarClient _edgar = Substitute.For<ISecEdgarClient>();
+    private readonly Clock _clock = new();
+    private ServiceProvider _services;
+    private Guid _issuerId;
+    private Guid _candidateId;
+
+    public async Task InitializeAsync()
+    {
+        await fixture.ResetAsync();
+        Answer();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddScoped(_ => fixture.CreateDbContext());
+        services.AddScoped<EquityIssuerRepository>();
+        services.AddScoped<EquityIssuerTickerEvidenceRepository>();
+        services.AddScoped<FailToDeliverCusipSpanRepository>();
+        services.AddScoped<IssuerSecurityRegistrationRepository>();
+        services.AddScoped<BeneficialOwnershipFilingDetailRepository>();
+        services.AddScoped<InstitutionalHoldingRepository>();
+        services.AddScoped<DocumentRepository>();
+        services.AddScoped<StockSplitRepository>();
+        services.AddScoped<BackfillStateRepository>();
+        services.AddScoped<CusipHandoverVerdictRepository>();
+        services.AddScoped<CusipHandoverCandidateRepository>();
+        services.AddScoped<CusipCandidateVerdictRepository>();
+        services.AddScoped<CusipHolderContinuityRepository>();
+        services.AddScoped<CusipSubjectReadRepository>();
+        services.AddScoped<CusipSubjectFilingRepository>();
+        services.AddScoped<RegistrantFilingListReadRepository>();
+        services.AddScoped<LateCusipSeriesRepository>();
+        services.AddScoped<LateCusipQuarterRepository>();
+        services.AddScoped<CusipOneForOneShadowRepository>();
+        services.AddScoped<CusipReorgExchangeEvidenceRepository>();
+        services.AddScoped<CusipArchiveFilingRepository>();
+        services.AddScoped<CusipHandoverEvidenceLoader>();
+        services.AddScoped<CusipOwnershipFilingReader>();
+        services.AddScoped<CusipCandidateReader>();
+        services.AddScoped<CusipCandidateVerdictService>();
+        services.AddScoped<CusipOneForOneShadowService>();
+        services.AddScoped<CusipReorgExchangeEvidenceManager>();
+        services.AddScoped<RegistrantGapReader>();
+        services.AddSingleton<CusipHandoverFilingLists>();
+        services.AddSingleton<TimeProvider>(_clock);
+        services.AddSingleton(_edgar);
+        _services = services.BuildServiceProvider();
+        await Seed();
+    }
+
+    public async Task DisposeAsync() => await _services.DisposeAsync();
+
+    [Fact]
+    public async Task Refresh_NoFilingRead_RecordsEveryTestAndAsksForTheEvidence()
+    {
+        await Refresh();
+
+        var row = await Shadow();
+        Tests(row)
+            .Should()
+            .Equal(
+                OneForOneTestResult.Passed,
+                OneForOneTestResult.Passed,
+                OneForOneTestResult.Passed,
+                OneForOneTestResult.Passed,
+                OneForOneTestResult.Passed,
+                OneForOneTestResult.Passed,
+                OneForOneTestResult.Unread
+            );
+        row.Outcome.Should().Be(OneForOneOutcome.KeepGap);
+        (row.BaselineVerdict, row.BaselineReason)
+            .Should()
+            .Be((CusipHandoverOutcome.Refused, CusipHandoverReason.OwnershipFilersNameOther));
+        (row.PredecessorCik, row.PredecessorWitnesses, row.ExitOn)
+            .Should()
+            .Be(("1000002", 2, Last.AddDays(1)));
+        (row.CommonFilers, row.SameCount, row.ComparedCusip).Should().Be((20, 10, Main));
+        (row.LateSequence, row.LateQuarters).Should().Be((LateCusipSequenceState.Clean, 1));
+        (row.BaselineRuleVersion, row.RuleVersion)
+            .Should()
+            .Be((UnrecordedVerdictRule.Version, OneForOneContinuityRule.Version));
+        (await Wanted()).Should().Equal(_candidateId);
+        (await Verdict()).Verdict.Should().Be(CusipHandoverOutcome.Refused);
+    }
+
+    [Theory]
+    [InlineData(ReorgExchangeStatus.VerifiedOneForOne, OneForOneOutcome.Admit, false)]
+    [InlineData(ReorgExchangeStatus.Distribution, OneForOneOutcome.KeepGap, true)]
+    [InlineData(ReorgExchangeStatus.Proposed, OneForOneOutcome.KeepGap, true)]
+    public async Task Refresh_FilingWasRead_ChangesTheRecordAndNeverTheVerdict(
+        ReorgExchangeStatus status,
+        OneForOneOutcome outcome,
+        bool isWanted
+    )
+    {
+        await Refresh();
+        var before = await Verdict();
+        await Store(Reading(status));
+        _clock.Now += TimeSpan.FromDays(1);
+
+        await Refresh();
+
+        var row = await Shadow();
+        row.Outcome.Should().Be(outcome);
+        row.Exchange.Should()
+            .Be(
+                outcome == OneForOneOutcome.Admit
+                    ? OneForOneTestResult.Passed
+                    : OneForOneTestResult.Failed
+            );
+        row.JudgedAt.Should().Be(_clock.Now.UtcDateTime);
+        (await Wanted()).Any().Should().Be(isWanted);
+        (await Verdict()).Should().BeEquivalentTo(before);
+        await using var context = fixture.CreateDbContext();
+        (await context.Set<EquityIssuerCusipAlias>().AnyAsync()).Should().BeFalse();
+        (await context.Set<CusipHandoverVerdict>().AnyAsync()).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("held", LateCusipSequenceState.Held)]
+    [InlineData("undecided", LateCusipSequenceState.Undecided)]
+    [InlineData("missing", LateCusipSequenceState.Missing)]
+    public async Task Refresh_LateQuartersAreNotClean_IsNotWanted(
+        string change,
+        LateCusipSequenceState expected
+    )
+    {
+        await using (var context = fixture.CreateDbContext())
+        {
+            if (change == "held")
+                (await context.Set<LateCusipQuarter>().SingleAsync()).NearestIsHeld = true;
+            else if (change == "undecided")
+                (await context.Set<LateCusipSeries>().SingleAsync()).StopsBefore = new(2023, 3, 31);
+            else
+                context.Remove(await context.Set<LateCusipSeries>().SingleAsync());
+            await context.SaveChangesAsync();
+        }
+
+        await Refresh();
+
+        var row = await Shadow();
+        (row.LatePositions, row.LateSequence).Should().Be((OneForOneTestResult.Failed, expected));
+        Tests(row).Count(test => test == OneForOneTestResult.Failed).Should().Be(1);
+        (await Wanted()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Refresh_NothingChanged_WritesNothing()
+    {
+        await Refresh();
+        var first = await Version();
+        _clock.Now += TimeSpan.FromDays(1);
+
+        await Refresh();
+
+        (await Version()).Should().Be(first);
+        await using var context = fixture.CreateDbContext();
+        (
+            await context
+                .Set<BackfillState>()
+                .SingleAsync(row => row.Name == CusipCandidateVerdictService.StateName)
+        )
+            .Floor.Should()
+            .Be(_clock.Now.UtcDateTime, "the pass ran");
+    }
+
+    [Fact]
+    public async Task Refresh_ThePredecessorsListFails_IsUnreadUntilTheNextPassReadsIt()
+    {
+        _edgar
+            .GetCompanyFilings(default, default, default, default)
+            .ThrowsAsyncForAnyArgs(new HttpRequestException("down"));
+        await using (var context = fixture.CreateDbContext())
+        {
+            // The issuer's own list was read before, so the verdict stands and only the shadow waits.
+            context.Add(
+                new RegistrantFilingListRead
+                {
+                    Cik = "1000001",
+                    AttemptedAt = _clock.Now.UtcDateTime.AddDays(-1),
+                    ReadThrough = new(2026, 11, 29),
+                }
+            );
+            await context.SaveChangesAsync();
+        }
+
+        await Refresh();
+
+        var row = await Shadow();
+        (row.MarketExit, row.Solvency)
+            .Should()
+            .Be((OneForOneTestResult.Unread, OneForOneTestResult.Unread));
+        (await Wanted()).Should().BeEmpty();
+
+        Answer();
+        _clock.Now += TimeSpan.FromHours(1);
+        await Refresh();
+
+        (await Shadow()).MarketExit.Should().Be(OneForOneTestResult.Passed);
+        (await Wanted()).Should().Equal(_candidateId);
+    }
+
+    [Fact]
+    public async Task Refresh_NumberIsNoLongerRefusedSo_LeavesNoRecord()
+    {
+        await Refresh();
+        await using (var context = fixture.CreateDbContext())
+        {
+            context.RemoveRange(context.Set<CusipSubjectFiling>());
+            await context.SaveChangesAsync();
+        }
+        _clock.Now += TimeSpan.FromDays(1);
+
+        await Refresh();
+
+        (await Verdict()).Reason.Should().NotBe(CusipHandoverReason.OwnershipFilersNameOther);
+        await using var after = fixture.CreateDbContext();
+        (await after.Set<CusipOneForOneShadow>().AnyAsync()).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("excerpt")]
+    [InlineData("accession")]
+    [InlineData("effective date")]
+    [InlineData("validation")]
+    [InlineData("long excerpt")]
+    public async Task Store_VerifiedReadingIsIncomplete_IsRefused(string missing)
+    {
+        var reading = Reading(ReorgExchangeStatus.VerifiedOneForOne);
+        if (missing == "excerpt")
+            reading.Excerpt = " ";
+        else if (missing == "accession")
+            reading.AccessionNumber = null;
+        else if (missing == "effective date")
+            reading.EffectiveDate = null;
+        else if (missing == "validation")
+            reading.ValidatedAt = null;
+        else
+            reading.Excerpt = new string('a', CusipReorgExchangeEvidence.ExcerptLength + 1);
+
+        var act = () => Store(reading);
+
+        await act.Should().ThrowAsync<DomainValidationException>();
+        await using var context = fixture.CreateDbContext();
+        (await context.Set<CusipReorgExchangeEvidence>().AnyAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Store_FilingIsReadAgain_KeepsOneRow()
+    {
+        var proposed = Reading(ReorgExchangeStatus.Proposed);
+        proposed.Cusip = " 00000110a";
+        await Store(proposed);
+        var verified = Reading(ReorgExchangeStatus.VerifiedOneForOne);
+        verified.Cusip = "00000110A";
+        verified.PredecessorCik = "1000002";
+        await Store(verified);
+
+        await using var context = fixture.CreateDbContext();
+        var row = await context.Set<CusipReorgExchangeEvidence>().AsNoTracking().SingleAsync();
+        (row.Cusip, row.PredecessorCik, row.Status)
+            .Should()
+            .Be(("00000110A", "1000002", ReorgExchangeStatus.VerifiedOneForOne));
+    }
+
+    // The notice
+
+    [Fact]
+    public async Task GetNotice_EarlierQuartersAreTheOtherRegistrants_CountsThem()
+    {
+        await Refresh();
+
+        (await Notice()).Should().Be(new RegistrantGapNotice("CO", OwnFirst, 2, true));
+
+        await Store(Reading(ReorgExchangeStatus.Distribution));
+        (await Notice()).Should().Be(new RegistrantGapNotice("CO", OwnFirst, 2, false));
+    }
+
+    [Theory]
+    [InlineData("no earlier quarter")]
+    [InlineData("one witness alone")]
+    [InlineData("recorded verdict")]
+    [InlineData("alias")]
+    [InlineData("closed")]
+    [InlineData("earlier rule")]
+    [InlineData("another symbol")]
+    [InlineData("no holders of its own")]
+    public async Task GetNotice_NothingIsSureToBeAnothers_SaysNothing(string change)
+    {
+        await Refresh();
+        await using (var context = fixture.CreateDbContext())
+        {
+            if (change == "no earlier quarter")
+                context.RemoveRange(
+                    context.Set<CusipArchiveFiling>().Where(row => row.ReportDate < OwnFirst)
+                );
+            else if (change == "one witness alone")
+                context.Remove(await context.Set<CusipSubjectFiling>().FirstAsync());
+            else if (change == "recorded verdict")
+                context.Add(
+                    new CusipHandoverVerdict
+                    {
+                        EquityIssuerId = _issuerId,
+                        ListedTicker = "CO",
+                        Cusip = Old,
+                        Verdict = CusipHandoverOutcome.Proven,
+                    }
+                );
+            else if (change == "alias")
+                context.Add(new EquityIssuerCusipAlias { EquityIssuerId = _issuerId, Cusip = Old });
+            else if (change == "closed")
+                (await context.Set<CusipHandoverCandidate>().SingleAsync()).ClosedOn = new(
+                    2026,
+                    12,
+                    1
+                );
+            else if (change == "earlier rule")
+                (await context.Set<CusipCandidateVerdict>().SingleAsync()).RuleVersion--;
+            else if (change == "another symbol")
+                (await context.Set<CusipHandoverCandidate>().SingleAsync()).Symbol = "XX";
+            else
+                context.RemoveRange(context.Set<InstitutionalHolding>());
+            await context.SaveChangesAsync();
+        }
+
+        (await Notice()).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task GetNotice_ShadowWasNeverJudged_ReadsTheVerdictAlone()
+    {
+        await Refresh();
+        await using (var context = fixture.CreateDbContext())
+            await context.Set<CusipOneForOneShadow>().ExecuteDeleteAsync();
+
+        (await Notice()).AffectedQuarters.Should().Be(2);
+    }
+
+    private async Task Seed()
+    {
+        await using var context = fixture.CreateDbContext();
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "CO",
+            Name: "Company",
+            Cik: OwnCik,
+            Cusip: Main,
+            EntityType: "operating"
+        );
+        _issuerId = issuer.Id;
+        var candidate = new CusipHandoverCandidate
+        {
+            EquityIssuerId = issuer.Id,
+            Cusip = Old,
+            Symbol = "CO",
+            IsContinued = true,
+            FirstSettledOn = new(2018, 1, 2),
+            LastSettledOn = Last,
+            NextCusip = Main,
+            NextStartsOn = Last.AddDays(1),
+            NextCusipAtQuarterAfter = Main,
+            QuarterBefore = new(2022, 9, 30),
+            QuarterAfter = new(2022, 12, 31),
+            ComparedCusips = [Main],
+        };
+        _candidateId = candidate.Id;
+        var series = new LateCusipSeries
+        {
+            EquityIssuerId = issuer.Id,
+            Cusip = Old,
+            IsActive = true,
+            LastSettledOn = Last,
+            ChainCusips = [Main],
+            ChainStartsOn = [Last.AddDays(1)],
+            ChainStatus = LateCusipChainStatus.Complete,
+        };
+        var holder = new InstitutionalHolder { Cik = "71", Name = "Filer" };
+        context.AddRange(
+            issuer,
+            candidate,
+            series,
+            holder,
+            new LateCusipQuarter
+            {
+                SeriesId = series.Id,
+                ReportDate = new(2022, 12, 31),
+                RuleVersion = LateCusipRule.Version,
+            },
+            Span(Old, new(2018, 1, 2), Last),
+            Span(Main, Last.AddDays(1), new(2026, 11, 30)),
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = issuer.Id,
+                TradingSymbol = "CO",
+                Title = "Common Stock",
+                AccessionNumber = "0001000001-23-000001",
+                FiledDate = new(2023, 3, 1),
+            },
+            new CusipSubjectRead
+            {
+                Cusip = Old,
+                Status = CusipSubjectReadStatus.Read,
+                AttemptedAt = _clock.Now.UtcDateTime.AddDays(-2),
+                ReadAt = _clock.Now.UtcDateTime.AddDays(-2),
+                StatedTotal = 2,
+                ReadThrough = new(2026, 11, 1),
+            },
+            Hit("0000000071-22-000001", "71"),
+            Hit("0000000072-22-000001", "72"),
+            new CusipHolderContinuity
+            {
+                CandidateId = candidate.Id,
+                ComparedCusip = Main,
+                QuarterBefore = new(2022, 9, 30),
+                QuarterAfter = new(2022, 12, 31),
+                ComparedFrom = new(2022, 3, 31),
+                Before = 25,
+                After = 25,
+                Common = 20,
+                SameCount = 10,
+                RuleVersion = HolderContinuity.Version,
+                ComputedAt = _clock.Now.UtcDateTime.AddDays(-2),
+                ArchivesReadThrough = new(2026, 11, 30),
+            },
+            Filed("0000000071-22-000011", new(2022, 6, 30)),
+            Filed("0000000072-22-000011", new(2022, 6, 30)),
+            Filed("0000000071-22-000012", new(2022, 9, 30)),
+            // A filer that keeps the old number reports it beside the issuer's own holders.
+            Filed("0000000071-23-000011", OwnFirst),
+            new InstitutionalHolding
+            {
+                EquityIssuerId = issuer.Id,
+                InstitutionalHolderId = holder.Id,
+                AccessionNumber = "0000000071-23-000011",
+                Cusip = Main,
+                ReportDate = OwnFirst,
+                FilingDate = OwnFirst.AddDays(40),
+                FilingType = FilingType.Form13F,
+                Shares = 100,
+            },
+            new BackfillState
+            {
+                Name = FtdImportService.ListedCusipSettlementCursorName,
+                Floor = FtdImportService.FrontierOf(
+                    FtdImportService.GetFileNames(new DateOnly(2018, 1, 1))[^1]
+                ),
+            }
+        );
+        await context.SaveChangesAsync();
+    }
+
+    private static FailToDeliverCusipSpan Span(string cusip, DateOnly first, DateOnly last) =>
+        new()
+        {
+            Cusip = cusip,
+            Symbol = "CO",
+            FirstSettledOn = first,
+            LastSettledOn = last,
+        };
+
+    private static CusipArchiveFiling Filed(string accession, DateOnly quarter) =>
+        new()
+        {
+            Cusip = Old,
+            AccessionNumber = accession,
+            FilerCik = accession[8..10],
+            ReportDate = quarter,
+            FilingDate = quarter.AddDays(40),
+            PositionsRead = true,
+            Shares = 100,
+        };
+
+    private static CusipSubjectFiling Hit(string accession, string filer) =>
+        new()
+        {
+            Cusip = Old,
+            AccessionNumber = accession,
+            FilingDate = new(2022, 2, 1),
+            Form = "SC 13G",
+            Ciks = ["1000002", filer],
+        };
+
+    private CusipReorgExchangeEvidence Reading(ReorgExchangeStatus status) =>
+        new()
+        {
+            EquityIssuerId = _issuerId,
+            Cusip = Old,
+            PredecessorCik = OldCik,
+            AccessionNumber = "0001000001-22-000009",
+            Form = "8-K",
+            FiledDate = Last,
+            Excerpt = "Each share was exchanged for one share of the Company.",
+            Parties = "Old Company and Company",
+            ShareClasses = "Common stock",
+            EffectiveDate = Last,
+            Status = status,
+            ReaderVersion = 1,
+            ValidatedAt = new(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc),
+        };
+
+    // The earlier registrant's list ends with a Form 25; the issuer's own has nothing to say.
+    private void Answer() =>
+        _edgar
+            .GetCompanyFilings(default, default, default, default)
+            .ReturnsForAnyArgs(call =>
+                call.ArgAt<string>(0).TrimStart('0') == "1000002"
+                    ? [new FilingData { Form = "25-NSE", FilingDate = Last.AddDays(1) }]
+                    : new List<FilingData>()
+            );
+
+    private static OneForOneTestResult[] Tests(CusipOneForOneShadow row) =>
+        [
+            row.Predecessor,
+            row.MarketExit,
+            row.OwnNumbers,
+            row.Solvency,
+            row.Holders,
+            row.LatePositions,
+            row.Exchange,
+        ];
+
+    private Task Refresh() =>
+        Scoped<CusipCandidateVerdictService, bool>(async service =>
+        {
+            await service.Refresh(CancellationToken.None);
+            return true;
+        });
+
+    private Task<CusipReorgExchangeEvidence> Store(CusipReorgExchangeEvidence reading) =>
+        Scoped<CusipReorgExchangeEvidenceManager, CusipReorgExchangeEvidence>(manager =>
+            manager.Store(reading)
+        );
+
+    private Task<RegistrantGapNotice> Notice() =>
+        Scoped<RegistrantGapReader, RegistrantGapNotice>(reader => reader.GetNotice(_issuerId));
+
+    private Task<List<Guid>> Wanted() =>
+        Scoped<CusipOneForOneShadowRepository, List<Guid>>(repository =>
+            repository.GetEvidenceWanted().Select(row => row.CandidateId).ToListAsync()
+        );
+
+    private async Task<TResult> Scoped<T, TResult>(Func<T, Task<TResult>> run)
+    {
+        await using var scope = _services.CreateAsyncScope();
+        return await run(scope.ServiceProvider.GetRequiredService<T>());
+    }
+
+    private async Task<CusipOneForOneShadow> Shadow()
+    {
+        await using var context = fixture.CreateDbContext(options =>
+            options.UseLazyLoadingProxies(false)
+        );
+        return await context.Set<CusipOneForOneShadow>().AsNoTracking().SingleAsync();
+    }
+
+    private async Task<CusipCandidateVerdict> Verdict()
+    {
+        await using var context = fixture.CreateDbContext(options =>
+            options.UseLazyLoadingProxies(false)
+        );
+        return await context.Set<CusipCandidateVerdict>().AsNoTracking().SingleAsync();
+    }
+
+    // The transaction that last wrote the row: an update to the same values would move it too.
+    private async Task<string> Version()
+    {
+        await using var context = fixture.CreateDbContext();
+        return await context
+            .Database.SqlQuery<string>(
+                $"""SELECT xmin::text AS "Value" FROM "CusipOneForOneShadow" """
+            )
+            .SingleAsync();
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+}
