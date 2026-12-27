@@ -175,7 +175,9 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
         matches[(issuer.Id, primary.EquitySecurityId)]
             .Should()
             .Be(active ? BareCommonTitleMatch.Active : BareCommonTitleMatch.NoActiveMatch);
-        matches[(issuer.Id, sibling.EquitySecurityId)].Should().Be(BareCommonTitleMatch.SiblingVeto);
+        matches[(issuer.Id, sibling.EquitySecurityId)]
+            .Should()
+            .Be(BareCommonTitleMatch.SiblingVeto);
     }
 
     // A captured copy below the title threshold still blocks proof from the identified document.

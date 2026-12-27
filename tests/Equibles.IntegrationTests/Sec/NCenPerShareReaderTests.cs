@@ -306,9 +306,7 @@ public class NCenPerShareReaderTests : IAsyncLifetime
     [InlineData("bare")]
     [InlineData("explicit")]
     [InlineData("fund")]
-    public async Task Listing_SecondCommonClass_BlocksIndependentMatchesOnlyOnceProven(
-        string basis
-    )
+    public async Task Listing_SecondCommonClass_BlocksIndependentMatchesOnlyOnceProven(string basis)
     {
         AddListedFund();
         if (basis != "fund")

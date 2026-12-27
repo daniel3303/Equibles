@@ -160,7 +160,9 @@ public class NCenPerShareReader(
 
         // A security can have several aliases. Only the requested line's symbol can prove its
         // bare title, and even a retired sibling can make that symbol ambiguous.
-        var bySymbol = titles.ToLookup(row => TickerNormalizer.NormalizeIdentity(row.TradingSymbol));
+        var bySymbol = titles.ToLookup(row =>
+            TickerNormalizer.NormalizeIdentity(row.TradingSymbol)
+        );
         var symbols = lines.ToLookup(line => TickerNormalizer.NormalizeIdentity(line.Ticker));
         var common = new HashSet<Guid>();
         var unresolved = new HashSet<Guid>();
