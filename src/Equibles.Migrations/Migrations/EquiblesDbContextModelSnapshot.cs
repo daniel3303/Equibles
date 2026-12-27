@@ -10495,6 +10495,14 @@ namespace Equibles.Migrations.Migrations
                     b.Property<string>("PerShare")
                         .HasColumnType("jsonb");
 
+                    b.Property<int>("PerShareAttempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<Guid?>("PerShareContentId")
+                        .HasColumnType("uuid");
+
                     b.Property<int?>("PerShareVersion")
                         .HasColumnType("integer");
 

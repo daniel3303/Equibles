@@ -92,9 +92,8 @@ public class PrintedMoneyScaleCheckServiceTests : ParadeDbMcpTestBase
         check.Factor.Should().Be(factor);
         check.Figures.Should().Be(24);
         check.Attempts.Should().Be(0);
-        check.PerShare.Should().BeNull();
-        check.PerShareVersion.Should().BeNull();
-        (check.Examples != null).Should().Be(factor != 0);
+        AssertPerShare(check, null);
+        (check.Examples != null).Should().Be(check.Contradicting > 0);
     }
 
     [Fact]
@@ -121,6 +120,96 @@ public class PrintedMoneyScaleCheckServiceTests : ParadeDbMcpTestBase
         first.GetProperty("value").GetDecimal().Should().Be(4_529_000m);
     }
 
+    [Theory]
+    [InlineData(95, 5, PrintedMoneyScaleVerdict.Agrees, null)]
+    [InlineData(12, 12, PrintedMoneyScaleVerdict.Mixed, null)]
+    [InlineData(0, 24, PrintedMoneyScaleVerdict.Silent, PrintedMoneyScaleReason.OneStatement)]
+    [InlineData(0, 2, PrintedMoneyScaleVerdict.Silent, PrintedMoneyScaleReason.FewFigures)]
+    public async Task CheckBatch_Disagreement_KeepsEvidenceEvenWithoutAReportFactor(
+        int right,
+        int wrong,
+        PrintedMoneyScaleVerdict verdict,
+        PrintedMoneyScaleReason? reason
+    )
+    {
+        var report = new EsefPerShareReport();
+        if (right > 0)
+            Lines(report, right, 6);
+        Lines(report, wrong, 3);
+        await Seed(2025, report.Build(Lei, "DKK"));
+
+        await Run();
+
+        var check = await Checks().SingleAsync();
+        check.Verdict.Should().Be(verdict);
+        check.Reason.Should().Be(reason);
+        check.Factor.Should().Be(0);
+        check.Agreeing.Should().Be(right);
+        check.Contradicting.Should().Be(wrong);
+        using var examples = JsonDocument.Parse(check.Examples);
+        var evidence = examples.RootElement[0].GetProperty("evidence");
+        var totals = evidence.GetProperty("totals");
+        totals.GetProperty("agreeing").GetProperty("periods").GetInt32().Should().Be(right);
+        var factor = totals.GetProperty("factors").GetProperty("3");
+        factor.GetProperty("periods").GetInt32().Should().Be(wrong);
+        factor.GetProperty("firstFigure").GetInt32().Should().Be(right + 1);
+        factor.GetProperty("lastFigure").GetInt32().Should().Be(right + wrong);
+        var occurrences = evidence.GetProperty("occurrences");
+        occurrences.GetArrayLength().Should().Be(right == 0 ? 1 : 2);
+        evidence.GetProperty("truncated").GetBoolean().Should().BeFalse();
+        if (right > 0)
+        {
+            var agreeing = occurrences[0].GetProperty("totals").GetProperty("agreeing");
+            agreeing.GetProperty("periods").GetInt32().Should().Be(right);
+            occurrences[0].GetProperty("example").ValueKind.Should().Be(JsonValueKind.Null);
+        }
+        var conflict = occurrences[occurrences.GetArrayLength() - 1];
+        conflict.GetProperty("position").GetInt32().Should().Be(occurrences.GetArrayLength());
+        conflict.GetProperty("scale").GetInt32().Should().Be(6);
+        conflict.GetProperty("printedUnit").GetString().Should().Be("DKK million");
+        conflict.GetProperty("example").GetProperty("filedScale").GetInt32().Should().Be(3);
+    }
+
+    [Fact]
+    public async Task CheckBatch_RepeatedHeading_KeepsThreeExamplesAndTheLateMinority()
+    {
+        var report = new EsefPerShareReport();
+        for (var index = 0; index < 40; index++)
+            Lines(report, 2, 3);
+        Lines(report, 1, 0);
+        await Seed(2025, report.Build(Lei, "DKK"));
+
+        await Run();
+
+        var check = await Checks().SingleAsync();
+        check.Verdict.Should().Be(PrintedMoneyScaleVerdict.Contradicted);
+        check.Factor.Should().Be(3);
+        check.ContradictingStatements.Should().Be(40);
+        using var examples = JsonDocument.Parse(check.Examples);
+        examples.RootElement.GetArrayLength().Should().Be(3);
+        foreach (var example in examples.RootElement.EnumerateArray())
+            example.GetProperty("filedScale").GetInt32().Should().Be(3);
+        var evidence = examples.RootElement[0].GetProperty("evidence");
+        evidence.GetProperty("occurrenceCount").GetInt32().Should().Be(41);
+        evidence.GetProperty("conflictingOccurrenceCount").GetInt32().Should().Be(41);
+        evidence.GetProperty("truncated").GetBoolean().Should().BeTrue();
+        var occurrences = evidence.GetProperty("occurrences");
+        occurrences.GetArrayLength().Should().Be(12);
+        occurrences[10].GetProperty("position").GetInt32().Should().Be(11);
+        occurrences[11].GetProperty("position").GetInt32().Should().Be(41);
+        occurrences[11].GetProperty("example").GetProperty("filedScale").GetInt32().Should().Be(0);
+        var factors = evidence.GetProperty("totals").GetProperty("factors");
+        factors.GetProperty("3").GetProperty("periods").GetInt32().Should().Be(80);
+        factors.GetProperty("6").GetProperty("periods").GetInt32().Should().Be(1);
+    }
+
+    private static void Lines(EsefPerShareReport report, int count, int scale)
+    {
+        report.Text("DKK million");
+        for (var index = 0; index < count; index++)
+            report.Text("Line").Money("Revenue", 2025, "4.529", scale);
+    }
+
     [Fact]
     public async Task CheckBatch_NewerRuleOrContent_JudgesTheReportAgain()
     {
@@ -135,6 +224,7 @@ public class PrintedMoneyScaleCheckServiceTests : ParadeDbMcpTestBase
                     .SetProperty(check => check.RuleVersion, PrintedMoneyScale.Version - 1)
                     .SetProperty(check => check.Verdict, PrintedMoneyScaleVerdict.Agrees)
             );
+        await PopulatePerShare();
         var content = StoredFile("xbrl", Compress(Report("DKK’000")));
         DbContext.Add(content);
         await DbContext.SaveChangesAsync();
@@ -155,6 +245,105 @@ public class PrintedMoneyScaleCheckServiceTests : ParadeDbMcpTestBase
         checks[replaced.Id].XbrlContentId.Should().Be(content.Id);
         checks[replaced.Id].Verdict.Should().Be(PrintedMoneyScaleVerdict.Agrees);
         checks[replaced.Id].Examples.Should().BeNull();
+        AssertPerShare(checks[older.Id], older.XbrlContentId);
+        AssertPerShare(checks[replaced.Id], null);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task CheckBatch_PreviousFailure_NewContentOrRuleGetsAFreshTurn(
+        bool replace,
+        bool tooLarge
+    )
+    {
+        var changed = await Seed(2025, Report("DKK million"));
+        var retry = await Seed(2026, Report("DKK million"));
+        var files = Files(changed.XbrlContentId, retry.XbrlContentId);
+        (await Run(files)).NotJudged.Should().Be(2);
+        await PopulatePerShare();
+        var replacement = StoredFile("xbrl", Compress(Report("DKK’000")));
+        if (replace)
+        {
+            DbContext.Add(replacement);
+            await DbContext.SaveChangesAsync();
+            await DbContext
+                .Set<Document>()
+                .Where(row => row.Id == changed.Id)
+                .ExecuteUpdateAsync(setters =>
+                    setters
+                        .SetProperty(row => row.XbrlContentId, replacement.Id)
+                        .SetProperty(
+                            row => row.XbrlUncompressedSize,
+                            tooLarge
+                                ? XbrlFactExtractionService.MaxParseableEnvelopeBytes + 1
+                                : 1000
+                        )
+                );
+        }
+        else
+            await DbContext
+                .Set<PrintedMoneyScaleCheck>()
+                .Where(row => row.DocumentId == changed.Id)
+                .ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(row => row.RuleVersion, PrintedMoneyScale.Version - 1)
+                );
+        var contentId = replace ? replacement.Id : changed.XbrlContentId.Value;
+        files = Files(contentId, retry.XbrlContentId);
+        PrintedMoneyScaleCheck during = null;
+        files
+            .When(manager => manager.GetContent(Arg.Any<File>()))
+            .Do(_ =>
+            {
+                using var other = Fixture.CreateDbContext();
+                during = other
+                    .Set<PrintedMoneyScaleCheck>()
+                    .Single(row => row.DocumentId == changed.Id);
+            });
+
+        // A newer failed report and a fresh older one would both precede a stale attempt treated as a retry.
+        var fresh = await Seed(2024, Report("DKK million"));
+        (await Run(files, batchSize: 1)).NotJudged.Should().Be(1);
+        var recorded = await Checks().SingleAsync(row => row.DocumentId == changed.Id);
+        recorded.XbrlContentId.Should().Be(contentId);
+        recorded.RuleVersion.Should().Be(PrintedMoneyScale.Version);
+        recorded.Attempts.Should().Be(tooLarge ? 0 : 1);
+        recorded
+            .Reason.Should()
+            .Be(tooLarge ? PrintedMoneyScaleReason.TooLarge : PrintedMoneyScaleReason.Unreadable);
+        AssertPerShare(recorded, replace ? null : contentId);
+        if (!tooLarge)
+        {
+            during.XbrlContentId.Should().Be(contentId);
+            AssertPerShare(during, replace ? null : contentId);
+        }
+
+        (await Run(files, batchSize: 1)).Judged.Should().Be(1);
+        (await Checks().AnyAsync(row => row.DocumentId == fresh.Id)).Should().BeTrue();
+        (await Run(files, batchSize: 1)).NotJudged.Should().Be(1);
+        var retried = await Checks().SingleAsync(row => row.DocumentId == retry.Id);
+        retried.Attempts.Should().Be(2);
+        AssertPerShare(retried, retry.XbrlContentId);
+    }
+
+    private Task PopulatePerShare() =>
+        DbContext
+            .Set<PrintedMoneyScaleCheck>()
+            .ExecuteUpdateAsync(setters =>
+                setters
+                    .SetProperty(check => check.PerShare, "{}")
+                    .SetProperty(check => check.PerShareVersion, 7)
+                    .SetProperty(check => check.PerShareContentId, check => check.XbrlContentId)
+                    .SetProperty(check => check.PerShareAttempts, 2)
+            );
+
+    private static void AssertPerShare(PrintedMoneyScaleCheck check, Guid? contentId)
+    {
+        check.PerShareContentId.Should().Be(contentId);
+        check.PerShare.Should().Be(contentId.HasValue ? "{}" : null);
+        check.PerShareVersion.Should().Be(contentId.HasValue ? 7 : null);
+        check.PerShareAttempts.Should().Be(contentId.HasValue ? 2 : 0);
     }
 
     [Fact]
@@ -359,6 +548,28 @@ public class PrintedMoneyScaleCheckServiceTests : ParadeDbMcpTestBase
         (await RunWorker(new() { BatchSize = batchSize }, files)).Should().Be(continues);
 
         (await Checks().CountAsync()).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Worker_ReportDeletedAfterSelection_ContinuesWithTheBacklog()
+    {
+        await Seed(2025, Report("DKK million"));
+        var deleted = await Seed(2024, Report("DKK million"));
+        var next = await Seed(2023, Report("DKK million"));
+        var files = Files();
+        files
+            .When(manager => manager.GetContent(Arg.Any<File>()))
+            .Do(_ =>
+            {
+                using var other = Fixture.CreateDbContext();
+                other.Set<Document>().Where(row => row.Id == deleted.Id).ExecuteDelete();
+            });
+
+        (await RunWorker(new() { BatchSize = 2 }, files)).Should().BeTrue();
+        (await Checks().CountAsync()).Should().Be(1);
+
+        (await RunWorker(new() { BatchSize = 2 }, Files())).Should().BeFalse();
+        (await Checks().AnyAsync(row => row.DocumentId == next.Id)).Should().BeTrue();
     }
 
     [Fact]

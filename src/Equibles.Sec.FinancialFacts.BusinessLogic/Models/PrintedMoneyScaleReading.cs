@@ -37,6 +37,9 @@ public sealed record PrintedMoneyScaleReading
     /// <summary>The contradicting figures at a date; the others are over a period.</summary>
     public int ContradictingInstants { get; init; }
 
+    /// <summary>Recorded even for an agreeing or silent report if a supported disagreement exists.</summary>
+    public PrintedMoneyEvidence Evidence { get; init; }
+
     /// <summary>For contradicted tags, the first figure under each of the first few statements.</summary>
     public IReadOnlyList<PrintedMoneyFigure> Examples { get; init; } = [];
 }

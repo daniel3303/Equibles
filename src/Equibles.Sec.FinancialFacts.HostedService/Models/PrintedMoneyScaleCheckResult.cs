@@ -2,6 +2,9 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Models;
 
 public class PrintedMoneyScaleCheckResult
 {
+    /// <summary>Includes reports that disappeared before their turn.</summary>
+    public int Selected { get; set; }
+
     /// <summary>The reports that got a verdict.</summary>
     public int Judged { get; set; }
 

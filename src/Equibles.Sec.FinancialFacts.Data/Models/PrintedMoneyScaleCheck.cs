@@ -58,7 +58,7 @@ public class PrintedMoneyScaleCheck
     /// <summary>The contradicting figures over a period, as income and cash flows are stated.</summary>
     public int ContradictingPeriods { get; set; }
 
-    /// <summary>For contradicted tags, a printed figure under each of the first few unit statements.</summary>
+    /// <summary>Printed examples with the report and unit counts on the first, whenever a supported factor disagrees.</summary>
     [Column(TypeName = "jsonb")]
     public string Examples { get; set; }
 
@@ -76,4 +76,10 @@ public class PrintedMoneyScaleCheck
 
     /// <summary>The rule that wrote <see cref="PerShare"/>, or null.</summary>
     public int? PerShareVersion { get; set; }
+
+    /// <summary>The content the per-share observation or attempt belongs to.</summary>
+    public Guid? PerShareContentId { get; set; }
+
+    /// <summary>Money and per-share reads have independent retry budgets.</summary>
+    public int PerShareAttempts { get; set; }
 }

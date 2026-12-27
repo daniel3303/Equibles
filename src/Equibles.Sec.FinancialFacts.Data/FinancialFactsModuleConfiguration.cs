@@ -103,6 +103,7 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
         {
             b.Property(check => check.Verdict).HasConversion<string>().HasMaxLength(16);
             b.Property(check => check.Reason).HasConversion<string>().HasMaxLength(16);
+            b.Property(check => check.PerShareAttempts).HasDefaultValue(0);
             b.HasOne(check => check.Document)
                 .WithOne()
                 .HasForeignKey<PrintedMoneyScaleCheck>(check => check.DocumentId)

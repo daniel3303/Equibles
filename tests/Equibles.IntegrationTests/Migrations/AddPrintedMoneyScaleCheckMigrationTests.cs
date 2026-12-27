@@ -9,7 +9,7 @@ namespace Equibles.IntegrationTests.Migrations;
 public class AddPrintedMoneyScaleCheckMigrationTests(ParadeDbFixture fixture)
 {
     private const string BeforeMigration = "20261227022451_AddNCenPerShareValues";
-    private const string Migration = "20261227063756_AddPrintedMoneyScaleCheck";
+    private const string Migration = "20261227092929_AddPrintedMoneyScaleCheck";
 
     [Fact]
     public async Task UpThenDownThenUp_LeavesOnlyTheNewTable()

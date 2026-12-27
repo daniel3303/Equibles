@@ -2,7 +2,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Equibles.Core.AutoWiring;
-using Equibles.Core.Extensions;
 using Equibles.Data;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
@@ -28,8 +27,6 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 [Service]
 public class PrintedMoneyScaleCheckService
 {
-    private const int ExampleMaxLength = 60;
-
     // Two seconds on a warm cache; a cold one reads every total from disk.
     private static readonly TimeSpan ScanTimeout = TimeSpan.FromMinutes(5);
 
@@ -129,6 +126,7 @@ public class PrintedMoneyScaleCheckService
             .Take(_options.BatchSize)
             .Select(document => document.Id)
             .ToListAsync(cancellationToken);
+        result.Selected = documentIds.Count;
         foreach (var documentId in documentIds)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -188,6 +186,15 @@ public class PrintedMoneyScaleCheckService
         }
         if (check.RuleVersion != PrintedMoneyScale.Version || check.XbrlContentId != contentId)
             check.Attempts = 0;
+        // The unreadable placeholder can outlive the process. Retire the old observation in the same write as
+        // the replacement stamp, even when the new content is too large to read.
+        if (check.XbrlContentId != contentId)
+        {
+            check.PerShare = null;
+            check.PerShareVersion = null;
+            check.PerShareContentId = null;
+            check.PerShareAttempts = 0;
+        }
         check.RuleVersion = PrintedMoneyScale.Version;
         check.XbrlContentId = contentId;
 
@@ -283,22 +290,21 @@ public class PrintedMoneyScaleCheckService
         check.ContradictingStatements = reading.ContradictingStatements;
         check.ContradictingInstants = reading.ContradictingInstants;
         check.ContradictingPeriods = reading.Contradicting - reading.ContradictingInstants;
-        check.Examples =
-            reading.Examples.Count == 0
-                ? null
-                : JsonSerializer.Serialize(
-                    reading.Examples.Select(example => new
-                    {
-                        example.Fact.Tag,
-                        example.Fact.Unit,
-                        Date = example.Fact.PeriodEnd,
-                        Printed = example.Text.TruncateToFit(ExampleMaxLength),
-                        PrintedUnit = example.Unit.Text.TruncateToFit(ExampleMaxLength),
-                        example.Fact.FiledScale,
-                        example.Fact.Value,
-                    }),
-                    ExampleFormat
-                );
+        check.Examples = Examples(reading);
         check.JudgedAt = _timeProvider.GetUtcNow().UtcDateTime;
+    }
+
+    private static string Examples(PrintedMoneyScaleReading reading)
+    {
+        if (reading.Evidence == null)
+            return null;
+
+        // Keep the original array of examples and its length. Aggregates belong to the first example only.
+        var examples = reading.Examples.Select(PrintedMoneyExample.From).ToList();
+        if (examples.Count == 0)
+            examples.Add(reading.Evidence.Occurrences.First(unit => unit.Example != null).Example);
+        var array = JsonSerializer.SerializeToNode(examples, ExampleFormat);
+        array[0]["evidence"] = JsonSerializer.SerializeToNode(reading.Evidence, ExampleFormat);
+        return array.ToJsonString();
     }
 }

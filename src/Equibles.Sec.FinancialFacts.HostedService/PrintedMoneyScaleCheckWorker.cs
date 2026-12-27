@@ -74,9 +74,9 @@ public class PrintedMoneyScaleCheckWorker : BaseScraperWorker
         var service = scope.ServiceProvider.GetRequiredService<PrintedMoneyScaleCheckService>();
         var result = await service.CheckBatch(_conflicting ?? [], stoppingToken);
 
-        // A batch where nothing could be read is a file store that does not answer, so the next one waits the long
-        // interval instead of using up every report's tries.
-        if (result.Checked >= _options.BatchSize && result.Judged > 0)
+        // A deletion after selection says nothing about the backlog. A batch with no progress can mean the file
+        // store is down, so wait the long interval before spending more attempts.
+        if (result.Selected >= _options.BatchSize && result.Judged > 0)
             RequestImmediateContinuation();
 
         var totals = await service.Totals(stoppingToken);

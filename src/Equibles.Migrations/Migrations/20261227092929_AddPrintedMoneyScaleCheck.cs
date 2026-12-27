@@ -32,7 +32,9 @@ namespace Equibles.Migrations.Migrations
                     Attempts = table.Column<int>(type: "integer", nullable: false),
                     JudgedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
                     PerShare = table.Column<string>(type: "jsonb", nullable: true),
-                    PerShareVersion = table.Column<int>(type: "integer", nullable: true)
+                    PerShareVersion = table.Column<int>(type: "integer", nullable: true),
+                    PerShareContentId = table.Column<Guid>(type: "uuid", nullable: true),
+                    PerShareAttempts = table.Column<int>(type: "integer", nullable: false, defaultValue: 0)
                 },
                 constraints: table =>
                 {
