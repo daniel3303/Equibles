@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Net;
 using Equibles.CommonStocks.BusinessLogic.CusipHandover;
 using Equibles.CommonStocks.Data.Helpers;
@@ -5,6 +6,8 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
+using Equibles.Errors.BusinessLogic;
+using Equibles.Errors.Data.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
@@ -93,16 +96,14 @@ public class CusipCandidateVerdictService(
         evidence = evidence with { FilingLists = lists.Read };
         var (verdicts, isComplete) = await Judge(evidence, cases, lists, cancellationToken);
         var changed = await Store(services, candidates, verdicts, holders, cancellationToken);
-        isComplete &= await services
-            .GetRequiredService<CusipOneForOneShadowService>()
-            .Refresh(
-                evidence,
-                cases,
-                verdicts,
-                candidates,
-                ciks => ReadLists(ciks, lists, cancellationToken),
-                cancellationToken
-            );
+        isComplete &= await JudgeOneForOne(
+            evidence,
+            cases,
+            verdicts,
+            candidates,
+            lists,
+            cancellationToken
+        );
         if (isComplete)
             await Stamp(services, started);
 
@@ -119,6 +120,51 @@ public class CusipCandidateVerdictService(
             lists.Reads,
             isComplete
         );
+    }
+
+    // Nothing decides on the shadow, so a fault in it must not have the verdicts judged again every
+    // cycle. It has a context of its own: rows it failed to save would go into the stamp's save.
+    private async Task<bool> JudgeOneForOne(
+        UnrecordedVerdictEvidence evidence,
+        IReadOnlyCollection<UnrecordedVerdictCase> cases,
+        IReadOnlyCollection<UnrecordedVerdict> verdicts,
+        IReadOnlyCollection<CusipHandoverCandidate> candidates,
+        FilingLists lists,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        try
+        {
+            return await scope
+                .ServiceProvider.GetRequiredService<CusipOneForOneShadowService>()
+                .Refresh(
+                    evidence,
+                    cases,
+                    verdicts,
+                    candidates,
+                    ciks => ReadLists(ciks, lists, cancellationToken),
+                    cancellationToken
+                );
+        }
+        catch (Exception exception)
+            when (!cancellationToken.IsCancellationRequested
+                && exception
+                    is DbException
+                        or DbUpdateException
+                        or InvalidOperationException
+                        or TimeoutException
+            )
+        {
+            logger.LogError(
+                exception,
+                "CUSIP one-for-one shadow failed; keeping the recorded rows"
+            );
+            await scope
+                .ServiceProvider.GetRequiredService<ErrorReporter>()
+                .Report(ErrorSource.FtdScraper, "CusipEvidence.OneForOneShadow", exception);
+            return true;
+        }
     }
 
     private static async Task<bool> IsDue(

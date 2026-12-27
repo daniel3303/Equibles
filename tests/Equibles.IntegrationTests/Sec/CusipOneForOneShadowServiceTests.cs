@@ -3,6 +3,10 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Exceptions;
 using Equibles.CorporateActions.Repositories;
+using Equibles.Data;
+using Equibles.Errors.BusinessLogic;
+using Equibles.Errors.Data.Models;
+using Equibles.Errors.Repositories;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.BusinessLogic.Models;
 using Equibles.Holdings.Data.Models;
@@ -42,6 +46,7 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
     private ServiceProvider _services;
     private Guid _issuerId;
     private Guid _candidateId;
+    private bool _isShadowFailing;
 
     public async Task InitializeAsync()
     {
@@ -68,7 +73,13 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
         services.AddScoped<RegistrantFilingListReadRepository>();
         services.AddScoped<LateCusipSeriesRepository>();
         services.AddScoped<LateCusipQuarterRepository>();
-        services.AddScoped<CusipOneForOneShadowRepository>();
+        services.AddScoped<CusipOneForOneShadowRepository>(provider => new FailingShadows(
+            provider.GetRequiredService<EquiblesFinancialDbContext>(),
+            () => _isShadowFailing
+        ));
+        services.AddScoped<ErrorRepository>();
+        services.AddScoped<ErrorManager>();
+        services.AddSingleton<ErrorReporter>();
         services.AddScoped<CusipReorgExchangeEvidenceRepository>();
         services.AddScoped<CusipArchiveFilingRepository>();
         services.AddScoped<CusipHandoverEvidenceLoader>();
@@ -235,6 +246,36 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
 
         (await Shadow()).MarketExit.Should().Be(OneForOneTestResult.Passed);
         (await Wanted()).Should().Equal(_candidateId);
+    }
+
+    [Fact]
+    public async Task Refresh_TheShadowCannotBeStored_KeepsTheVerdictsAndStampsThePass()
+    {
+        _isShadowFailing = true;
+
+        await Refresh();
+
+        (await Verdict()).Reason.Should().Be(CusipHandoverReason.OwnershipFilersNameOther);
+        await using (var context = fixture.CreateDbContext())
+        {
+            (await context.Set<CusipOneForOneShadow>().AnyAsync()).Should().BeFalse();
+            (
+                await context
+                    .Set<BackfillState>()
+                    .SingleAsync(row => row.Name == CusipCandidateVerdictService.StateName)
+            )
+                .Floor.Should()
+                .Be(_clock.Now.UtcDateTime);
+            (await context.Set<Error>().SingleAsync())
+                .Context.Should()
+                .Be("CusipEvidence.OneForOneShadow");
+        }
+
+        _isShadowFailing = false;
+        _clock.Now += TimeSpan.FromDays(1);
+        await Refresh();
+
+        (await Shadow()).JudgedAt.Should().Be(_clock.Now.UtcDateTime);
     }
 
     [Fact]
@@ -667,6 +708,13 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
                 $"""SELECT xmin::text AS "Value" FROM "CusipOneForOneShadow" """
             )
             .SingleAsync();
+    }
+
+    private sealed class FailingShadows(EquiblesFinancialDbContext context, Func<bool> isFailing)
+        : CusipOneForOneShadowRepository(context)
+    {
+        public override Task SaveChanges() =>
+            isFailing() ? throw new DbUpdateException("down") : base.SaveChanges();
     }
 
     private sealed class Clock : TimeProvider
