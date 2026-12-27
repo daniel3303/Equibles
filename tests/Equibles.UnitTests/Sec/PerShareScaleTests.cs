@@ -822,11 +822,7 @@ public class PerShareScaleTests
     [Fact]
     public void Judge_JsonProductAndDirectProofDisagree_WithholdsTheFigure()
     {
-        var candidate = Copy(3_120_000m, 2024, Witness(3.12m)) with
-        {
-            Scale = 6,
-            OwnRatio = 1000m,
-        };
+        var candidate = Copy(3_120_000m, 2024, Witness(3.12m)) with { Scale = 6, OwnRatio = 1000m };
 
         PerShareScale.Judge([candidate], []).Single().Proof.Should().Be(PerShareScaleProof.None);
     }
