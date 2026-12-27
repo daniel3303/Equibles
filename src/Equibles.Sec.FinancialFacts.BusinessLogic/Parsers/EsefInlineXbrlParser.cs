@@ -41,8 +41,13 @@ public static class EsefInlineXbrlParser
             return html;
         }
         refusal = EsefInlineNamespaces.Check(html);
-        if (refusal?.MayBeCaseOnly != true || EsefCaseOnlyPrefixes.Separate(html) is not { } copy)
+        if (refusal?.MayBeCaseOnly != true)
             return html;
+        if (EsefCaseOnlyPrefixes.Separate(html, out var clash) is not { } copy)
+        {
+            refusal = clash ?? refusal;
+            return html;
+        }
         refusal = EsefInlineNamespaces.Check(copy);
         return copy;
     }

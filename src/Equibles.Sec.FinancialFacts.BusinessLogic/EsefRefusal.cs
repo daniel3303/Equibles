@@ -42,6 +42,19 @@ public sealed record EsefRefusal(string Rule, string Reason, string Prefix = nul
     public static EsefRefusal ReservedPrefix(string prefix) =>
         new(ReservedRule, "a reserved XBRL prefix is bound to another namespace", prefix);
 
+    public static EsefRefusal AmbiguousStandard(string prefix) =>
+        new(
+            "ambiguous-standard-prefix",
+            "it is spelled in more than one way and not exactly one of them is that vocabulary",
+            prefix
+        );
+
+    public static EsefRefusal TooManyPrefixes() =>
+        new(
+            "too-many-prefixes",
+            "telling its prefixes apart takes more work than a report can need"
+        );
+
     public static EsefRefusal UndeclaredPrefix(string prefix) =>
         new("undeclared-prefix", "a tagged name uses a prefix that is not declared", prefix);
 

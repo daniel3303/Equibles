@@ -127,6 +127,65 @@ public class EsefRefusalExtractionTests : ParadeDbMcpTestBase
             .Be(XbrlFactExtractionService.CurrentVersion);
     }
 
+    // The report as a release that raised the version leaves it: read by the one before, without tries.
+    [Fact]
+    public async Task Sweep_ReplayedReportWhoseReadingFailsOnce_IsReadAgain()
+    {
+        var document = await SeedForReplay();
+        var reads = 0;
+        var files = Substitute.For<IFileManager>();
+        files
+            .GetContent(Arg.Any<File>())
+            .Returns(call =>
+                ++reads == 1
+                    ? throw new IOException("The store did not answer.")
+                    : ((File)call[0]).FileContent.Bytes
+            );
+
+        await Sweep(files);
+        await Sweep(files);
+
+        reads.Should().Be(2);
+        (await Errors()).Should().ContainSingle();
+        var saved = await Stored(document);
+        saved.XbrlFactsVersion.Should().Be(XbrlFactExtractionService.CurrentVersion);
+        await using var reader = Fixture.CreateDbContext();
+        (await reader.Set<FinancialFact>().CountAsync(fact => fact.DocumentId == document.Id))
+            .Should()
+            .Be(3);
+    }
+
+    [Fact]
+    public async Task Sweep_ReplayedReportWhoseReadingKeepsFailing_StopsAtTheLimit()
+    {
+        var document = await SeedForReplay();
+        var reads = 0;
+        var files = Substitute.For<IFileManager>();
+        files
+            .GetContent(Arg.Any<File>())
+            .Returns<byte[]>(_ =>
+            {
+                reads++;
+                throw new IOException("The store did not answer.");
+            });
+
+        await Sweep(files);
+        await Sweep(files);
+
+        reads.Should().Be(Document.MaxXbrlFactsAttempts);
+        (await Stored(document)).XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
+    }
+
+    private async Task<Document> SeedForReplay()
+    {
+        var document = await Seed(CaseOnly);
+        document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion - 1;
+        document.XbrlFactsAttemptVersion = XbrlFactExtractionService.CurrentVersion - 1;
+        document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        await DbContext.SaveChangesAsync();
+        return document;
+    }
+
     private static IFileManager Files()
     {
         var files = Substitute.For<IFileManager>();

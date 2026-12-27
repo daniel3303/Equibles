@@ -112,9 +112,15 @@ public class EsefRefusalTests
     [Fact]
     public void Separate_WithoutACaseOnlyClash_ReturnsNothing()
     {
-        EsefCaseOnlyPrefixes.Separate(Plain()).Should().BeNull();
-        EsefCaseOnlyPrefixes.Separate(Encoding.UTF8.GetBytes(Plain())).Should().BeNull();
-        EsefCaseOnlyPrefixes.Separate(Broken("truncated")).Should().BeNull();
+        EsefCaseOnlyPrefixes.Separate(Plain(), out var refusal).Should().BeNull();
+        refusal.Should().BeNull();
+        EsefCaseOnlyPrefixes
+            .Separate(Encoding.UTF8.GetBytes(Plain()), out refusal)
+            .Should()
+            .BeNull();
+        refusal.Should().BeNull();
+        EsefCaseOnlyPrefixes.Separate(Broken("truncated"), out refusal).Should().BeNull();
+        refusal.Should().BeNull();
     }
 
     [Fact]
@@ -139,10 +145,10 @@ public class EsefRefusalTests
             );
 
         var copy = Encoding.UTF8.GetString(
-            EsefCaseOnlyPrefixes.Separate(Encoding.UTF8.GetBytes(clash))
+            EsefCaseOnlyPrefixes.Separate(Encoding.UTF8.GetBytes(clash), out _)
         );
 
-        copy.Should().Be(EsefCaseOnlyPrefixes.Separate(clash));
+        copy.Should().Be(EsefCaseOnlyPrefixes.Separate(clash, out _));
         copy.Should()
             .Contain("5 &lt; 6 &amp; “café”&#xD;</p><br /><p title=\"a &quot;b&quot;\" />");
         copy.Should().Contain("name=\"REF:NetRevenue\"").And.Contain("xmlns:ref2=");

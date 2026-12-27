@@ -49,6 +49,13 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         Due(report, picked).Should().BeFalse();
     }
 
+    // Above it, a refused report would be read at every sweep and never reach the version that settles it.
+    [Fact]
+    public void EsefRefusalReplayVersion_IsNeverAheadOfTheCurrentVersion() =>
+        XbrlFactExtractionService
+            .EsefRefusalReplayVersion.Should()
+            .BeLessThanOrEqualTo(XbrlFactExtractionService.CurrentVersion);
+
     // A report an earlier version gave up on is tried again, and leaves the queue at this version's own limit.
     [Theory]
     [InlineData(XbrlFactExtractionService.PerShareScaleReplayVersion - 1, true)]

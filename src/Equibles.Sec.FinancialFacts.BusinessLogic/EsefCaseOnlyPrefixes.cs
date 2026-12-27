@@ -7,7 +7,8 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 /// Gives each namespace of a report its own prefix where two prefixes differ only by letter case. XML tells
 /// <c>ref</c> from <c>REF</c>, but an HTML parser lowercases attribute names and keeps the first declaration, and the
 /// stored tag of a filer's own concept lowercases its prefix, so one of the two namespaces would take the other's facts.
-/// Only a report refused for such a clash is rewritten; every other one is read as it was filed.
+/// Only a report refused for such a clash is rewritten; every other one is read as it was filed. A new prefix is one the
+/// report names nowhere, so a name that resolved to nothing still does.
 /// </summary>
 public static class EsefCaseOnlyPrefixes
 {
@@ -17,29 +18,69 @@ public static class EsefCaseOnlyPrefixes
     private const string XmlnsPrefix = "xmlns";
     private const long MaximumCharacters = 300L * 1024 * 1024;
 
-    /// <summary>The report with the clashing prefixes renamed, or null when no two prefixes differ only by case.</summary>
-    public static string Separate(string html)
+    /// <summary>
+    /// The report with the clashing prefixes renamed. Null when no two prefixes differ only by case, or when they cannot be
+    /// told apart, which <paramref name="refusal"/> then says.
+    /// </summary>
+    public static string Separate(string html, out EsefRefusal refusal) =>
+        Separate(html, new EsefRewriteBudget(html.Length), out refusal);
+
+    internal static string Separate(string html, EsefRewriteBudget budget, out EsefRefusal refusal)
     {
-        XmlReader Open() => XmlReader.Create(new StringReader(html), Settings());
-        if (Renames(Open) is not { } renames)
-            return null;
         using var output = new StringWriter();
-        return Write(Open, output, renames) ? output.ToString() : null;
+        return TryWrite(
+            () => XmlReader.Create(new StringReader(html), Settings()),
+            output,
+            budget,
+            out refusal
+        )
+            ? output.ToString()
+            : null;
     }
 
-    /// <inheritdoc cref="Separate(string)" />
-    public static byte[] Separate(byte[] source)
+    /// <inheritdoc cref="Separate(string, out EsefRefusal)" />
+    public static byte[] Separate(byte[] source, out EsefRefusal refusal)
     {
-        XmlReader Open() => XmlReader.Create(new MemoryStream(source, writable: false), Settings());
-        if (Renames(Open) is not { } renames)
-            return null;
         using var output = new MemoryStream();
         using (var text = new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true))
         {
-            if (!Write(Open, text, renames))
+            if (
+                !TryWrite(
+                    () => XmlReader.Create(new MemoryStream(source, writable: false), Settings()),
+                    text,
+                    new EsefRewriteBudget(source.Length),
+                    out refusal
+                )
+            )
                 return null;
         }
         return output.ToArray();
+    }
+
+    private static bool TryWrite(
+        Func<XmlReader> open,
+        TextWriter output,
+        EsefRewriteBudget budget,
+        out EsefRefusal refusal
+    )
+    {
+        try
+        {
+            if (Names.Read(open, budget) is not { } names)
+            {
+                refusal = null;
+                return false;
+            }
+            if (Renames(names, budget, out refusal) is not { } renames)
+                return false;
+            using var bounded = new EsefBudgetedWriter(output, budget);
+            return Write(open, bounded, renames);
+        }
+        catch (InvalidDataException) when (budget.Refusal != null)
+        {
+            refusal = budget.Refusal;
+            return false;
+        }
     }
 
     private static XmlReaderSettings Settings() =>
@@ -51,103 +92,198 @@ public static class EsefCaseOnlyPrefixes
             IgnoreComments = true,
         };
 
-    // Null when nothing clashes or the report cannot be read: the refusal the caller holds then stands.
-    private static Dictionary<string, string> Renames(Func<XmlReader> open)
+    /// <summary>Every prefix a report declares or uses in a name.</summary>
+    private sealed class Names
     {
-        // In order of declaration. A prefix bound twice in one spelling keeps both namespaces here,
-        // is renamed as one, and is still refused afterwards.
-        var bindings = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        var tags = new Dictionary<string, int>(StringComparer.Ordinal);
-        try
+        // In order of declaration, each spelling with the namespaces it is bound to.
+        public Dictionary<string, HashSet<string>> Bindings { get; } = new(StringComparer.Ordinal);
+
+        // How many inline elements are tagged under each prefix.
+        public Dictionary<string, int> Tags { get; } = new(StringComparer.Ordinal);
+
+        // Every prefix some name uses, declared or not.
+        public HashSet<string> Used { get; } = new(StringComparer.Ordinal);
+
+        // Null when the report is not XML or markup interrupts a name: the refusal the caller holds then stands.
+        public static Names Read(Func<XmlReader> open, EsefRewriteBudget budget)
         {
-            using var reader = open();
-            while (reader.Read())
+            var names = new Names();
+            try
             {
-                if (reader.NodeType == XmlNodeType.Element)
-                    Record(reader, bindings, tags);
+                using var reader = open();
+                while (reader.Read())
+                {
+                    if (reader.NodeType == XmlNodeType.Element && !names.Add(reader, budget))
+                        return null;
+                }
             }
-        }
-        catch (XmlException)
-        {
-            return null;
+            catch (XmlException)
+            {
+                return null;
+            }
+            return names;
         }
 
-        var clashes = bindings
-            .GroupBy(binding => binding.Key, StringComparer.OrdinalIgnoreCase)
-            .Where(group => group.SelectMany(binding => binding.Value).Distinct().Count() > 1)
+        private bool Add(XmlReader reader, EsefRewriteBudget budget)
+        {
+            var element = new NamedElement(reader);
+            while (reader.MoveToNextAttribute())
+            {
+                if (reader.Prefix == XmlnsPrefix)
+                    Declare(reader.LocalName, reader.Value, budget);
+                else if (element.NamesAttribute(reader))
+                    Use(PrefixOf(reader.Value), budget);
+                if (element.TagsAttribute(reader))
+                {
+                    var prefix = PrefixOf(reader.Value);
+                    Tags[prefix] = Tags.GetValueOrDefault(prefix) + 1;
+                }
+            }
+            reader.MoveToElement();
+            if (!element.NamesText || reader.IsEmptyElement)
+                return true;
+            Use(PrefixOf(reader.ReadString()), budget);
+            return reader.NodeType == XmlNodeType.EndElement;
+        }
+
+        private void Declare(string prefix, string ns, EsefRewriteBudget budget)
+        {
+            budget.Declare();
+            if (!Bindings.TryGetValue(prefix, out var namespaces))
+                Bindings[prefix] = namespaces = new(StringComparer.Ordinal);
+            if (namespaces.Add(ns))
+                budget.Keep();
+        }
+
+        private void Use(string prefix, EsefRewriteBudget budget)
+        {
+            if (Used.Add(prefix))
+                budget.Keep();
+        }
+    }
+
+    /// <summary>Where an element holds qualified names. The HTML parser ignores the case of what it looks for.</summary>
+    private readonly struct NamedElement
+    {
+        private readonly bool _inline;
+        private readonly bool _dimension;
+
+        public NamedElement(XmlReader reader)
+        {
+            _inline =
+                reader.NamespaceURI
+                    is "http://www.xbrl.org/2013/inlineXBRL"
+                        or "http://www.xbrl.org/2008/inlineXBRL";
+            var member = reader.NamespaceURI == Dimensions;
+            _dimension = member && (Is(reader, "explicitMember") || Is(reader, "typedMember"));
+            NamesText =
+                (member && Is(reader, "explicitMember"))
+                || (reader.NamespaceURI == Instance && Is(reader, "measure"));
+        }
+
+        /// <summary>Whether the text of the element is a qualified name.</summary>
+        public bool NamesText { get; }
+
+        /// <summary>Whether the attribute the reader stands on names the concept of a fact.</summary>
+        public bool TagsAttribute(XmlReader reader) =>
+            _inline && reader.Prefix.Length == 0 && Is(reader, "name");
+
+        /// <summary>Whether the value of the attribute the reader stands on is a qualified name.</summary>
+        public bool NamesAttribute(XmlReader reader) =>
+            TagsAttribute(reader)
+            || (_inline && reader.Prefix.Length == 0 && Is(reader, "format"))
+            || (_dimension && reader.Prefix.Length == 0 && Is(reader, "dimension"))
+            || (reader.NamespaceURI == SchemaInstance && Is(reader, "type"));
+
+        private static bool Is(XmlReader reader, string name) =>
+            reader.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // One new name for each spelling, so what a spelling did not resolve to it still does not.
+    private static Dictionary<string, string> Renames(
+        Names names,
+        EsefRewriteBudget budget,
+        out EsefRefusal refusal
+    )
+    {
+        refusal = null;
+        var clashes = names
+            .Bindings.GroupBy(binding => binding.Key, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() > 1)
+            .Where(group => group.SelectMany(binding => binding.Value).Distinct().Skip(1).Any())
+            .Select(group => group.ToList())
             .ToList();
         if (clashes.Count == 0)
             return null;
 
-        var taken = bindings.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var _ in clashes.SelectMany(clash => clash))
+        {
+            budget.Clash();
+        }
+
+        var taken = names
+            .Bindings.Keys.Concat(names.Used)
+            .Concat(StandardXbrlPrefixes.Names)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var renames = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var clash in clashes)
         {
-            // A name the parser knows stays with its own namespace. Otherwise the spelling the
-            // figures use stays, because it becomes the stored tag of the filer's own concepts.
-            var kept = clash
-                .OrderByDescending(binding => binding.Value.All(ns => Owns(binding.Key, ns)))
-                .ThenByDescending(binding => tags.GetValueOrDefault(binding.Key))
-                .First()
-                .Key;
-            foreach (var prefix in clash.Select(binding => binding.Key).Where(p => p != kept))
+            if (Keeper(clash, names, out refusal) is not { } kept)
+                return null;
+            // The parser compares a standard prefix in its own spelling.
+            if (
+                StandardXbrlPrefixes.Names.FirstOrDefault(name => IsSpelling(name, kept)) is { } own
+            )
+                renames[kept] = own;
+
+            var number = 2;
+            foreach (var prefix in clash.Select(binding => binding.Key).Where(key => key != kept))
             {
-                var number = 2;
-                while (!taken.Add(prefix + number))
+                string candidate;
+                do
                 {
-                    number++;
-                }
-                renames[prefix] = prefix + number;
+                    budget.Try();
+                    candidate = prefix + number++;
+                } while (!taken.Add(candidate));
+                renames[prefix] = candidate;
             }
         }
         return renames;
     }
 
-    private static void Record(
-        XmlReader reader,
-        Dictionary<string, HashSet<string>> bindings,
-        Dictionary<string, int> tags
+    // The spelling that keeps its name, or null with the reason none can.
+    private static string Keeper(
+        List<KeyValuePair<string, HashSet<string>>> clash,
+        Names names,
+        out EsefRefusal refusal
     )
     {
-        var inline = IsInline(reader.NamespaceURI);
-        while (reader.MoveToNextAttribute())
+        refusal = null;
+        var rebound = clash.Find(binding => binding.Value.Count > 1).Key;
+        if (rebound != null)
         {
-            if (reader.Prefix == XmlnsPrefix)
-            {
-                if (!bindings.TryGetValue(reader.LocalName, out var namespaces))
-                    bindings[reader.LocalName] = namespaces = new(StringComparer.Ordinal);
-                namespaces.Add(reader.Value);
-            }
-            else if (inline && reader.Prefix.Length == 0 && reader.LocalName == "name")
-            {
-                var prefix = PrefixOf(reader.Value);
-                tags[prefix] = tags.GetValueOrDefault(prefix) + 1;
-            }
+            refusal = EsefRefusal.ReboundPrefix(rebound);
+            return null;
         }
-        reader.MoveToElement();
+        // The spelling the figures use stays, because it becomes the stored tag of the filer's own concepts.
+        if (!StandardXbrlPrefixes.IsStandard(clash[0].Key))
+            return clash.MaxBy(binding => names.Tags.GetValueOrDefault(binding.Key)).Key;
+
+        var owners = clash
+            .Where(binding => StandardXbrlPrefixes.Owns(binding.Key, binding.Value.Single()))
+            .Select(binding => binding.Key)
+            .ToList();
+        var own = StandardXbrlPrefixes.Names.First(name => IsSpelling(name, clash[0].Key));
+        if (owners.Count != 1)
+            refusal = EsefRefusal.AmbiguousStandard(own);
+        // The owner takes the parser's spelling, which must not give a name that resolved to nothing a namespace.
+        else if (names.Used.Contains(own) && !names.Bindings.ContainsKey(own))
+            refusal = EsefRefusal.UndeclaredPrefix(own);
+        return refusal == null ? owners[0] : null;
     }
 
-    private static bool Owns(string prefix, string ns) =>
-        prefix.ToLowerInvariant() switch
-        {
-            "ix" => IsInline(ns),
-            "xbrli" => ns == Instance,
-            "xbrldi" => ns == Dimensions,
-            "iso4217" => ns == "http://www.xbrl.org/2003/iso4217",
-            "xsi" => ns == SchemaInstance,
-            "ifrs-full" => IsHostedBy(ns, "xbrl.ifrs.org"),
-            "us-gaap" or "srt" => IsHostedBy(ns, "fasb.org"),
-            "dei" or "invest" => IsHostedBy(ns, "xbrl.sec.gov"),
-            _ => false,
-        };
-
-    private static bool IsHostedBy(string ns, string host) =>
-        Uri.TryCreate(ns, UriKind.Absolute, out var address)
-        && address.Host.Equals(host, StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsInline(string ns) =>
-        ns is "http://www.xbrl.org/2013/inlineXBRL" or "http://www.xbrl.org/2008/inlineXBRL";
+    private static bool IsSpelling(string name, string prefix) =>
+        name.Equals(prefix, StringComparison.OrdinalIgnoreCase);
 
     // False when a tagged name is interrupted by markup, which no reader of these reports accepts.
     private static bool Write(
@@ -203,12 +339,7 @@ public static class EsefCaseOnlyPrefixes
         Dictionary<string, string> renames
     )
     {
-        var inline = IsInline(reader.NamespaceURI);
-        var dimension =
-            reader.NamespaceURI == Dimensions && Is(reader, "explicitMember", "typedMember");
-        var namedText =
-            (reader.NamespaceURI == Instance && Is(reader, "measure"))
-            || (reader.NamespaceURI == Dimensions && Is(reader, "explicitMember"));
+        var element = new NamedElement(reader);
         var empty = reader.IsEmptyElement;
         writer.WriteStartElement(
             Renamed(reader.Prefix, renames),
@@ -228,18 +359,13 @@ public static class EsefCaseOnlyPrefixes
             }
             else
             {
-                var named =
-                    reader.Prefix.Length == 0
-                    && (
-                        (inline && reader.LocalName is "name" or "format")
-                        || (dimension && reader.LocalName == "dimension")
-                    );
-                var typed = reader.NamespaceURI == SchemaInstance && reader.LocalName == "type";
                 writer.WriteAttributeString(
                     Renamed(reader.Prefix, renames),
                     reader.LocalName,
                     reader.NamespaceURI,
-                    named || typed ? RenamedName(reader.Value, renames) : reader.Value
+                    element.NamesAttribute(reader)
+                        ? RenamedName(reader.Value, renames)
+                        : reader.Value
                 );
             }
         }
@@ -248,7 +374,7 @@ public static class EsefCaseOnlyPrefixes
         {
             writer.WriteEndElement();
         }
-        else if (namedText)
+        else if (element.NamesText)
         {
             var name = reader.ReadString();
             if (reader.NodeType != XmlNodeType.EndElement)
@@ -257,17 +383,6 @@ public static class EsefCaseOnlyPrefixes
             writer.WriteFullEndElement();
         }
         return true;
-    }
-
-    // The HTML parser finds these elements whatever the case of their name.
-    private static bool Is(XmlReader reader, params ReadOnlySpan<string> names)
-    {
-        foreach (var name in names)
-        {
-            if (reader.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        return false;
     }
 
     private static string PrefixOf(string name)

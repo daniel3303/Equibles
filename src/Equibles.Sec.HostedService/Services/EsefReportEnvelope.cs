@@ -74,8 +74,12 @@ public static class EsefReportEnvelope
         catch (InvalidDataException exception) when (EsefRefusal.IsRefusal(exception))
         {
             // Two prefixes that differ only by letter case are two prefixes in XML; any other refusal stands.
-            if (EsefCaseOnlyPrefixes.Separate(source) is not { } separated)
+            if (EsefCaseOnlyPrefixes.Separate(source, out var clash) is not { } separated)
+            {
+                if (clash != null)
+                    throw clash.ToException();
                 throw;
+            }
             return FiguresCopyAsFiled(separated, requireEsef);
         }
     }

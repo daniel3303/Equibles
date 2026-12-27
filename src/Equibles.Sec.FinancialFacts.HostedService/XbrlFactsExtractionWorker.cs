@@ -499,11 +499,18 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 )
             )
             // A European inline report an earlier version of the refusal rules left without tries, once: a refusal
-            // spends them all at the first reading.
+            // spends them all at the first reading. One whose reading only failed since stays due for its other tries.
             || (
                 d.XbrlFactsVersion < XbrlFactExtractionService.EsefRefusalReplayVersion
-                && d.XbrlFactsAttempts >= Document.MaxXbrlFactsAttempts
-                && d.XbrlFactsAttemptVersion < XbrlFactExtractionService.EsefRefusalReplayVersion
+                && (
+                    d.XbrlFactsAttempts >= Document.MaxXbrlFactsAttempts
+                        && d.XbrlFactsAttemptVersion
+                            < XbrlFactExtractionService.EsefRefusalReplayVersion
+                    || d.XbrlFactsAttempts > 0
+                        && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                        && d.XbrlFactsAttemptVersion
+                            >= XbrlFactExtractionService.EsefRefusalReplayVersion
+                )
                 && (d.XbrlType == null || d.XbrlType == XbrlType.InlineIxbrl)
                 && (
                     d.DocumentType == DocumentType.EsefAnnualReport

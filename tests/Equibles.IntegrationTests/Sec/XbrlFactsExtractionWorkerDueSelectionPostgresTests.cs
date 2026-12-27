@@ -131,7 +131,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
     }
 
     // A European inline report without tries left is due once this version's refusal rules replace the ones that parked
-    // it. Any other parked document, and one these rules parked, stay out.
+    // it, and stays due while this version's own tries last. Any other parked document, and one these rules parked, stay
+    // out.
     [Fact]
     public async Task SelectDueDocuments_ReportAnEarlierRefusalRuleParked_IsDueOnce()
     {
@@ -140,17 +141,20 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         var current = await SeedCapturedFiling("CURRENT", "0000000005-26-000001");
         var json = await SeedCapturedFiling("JSON", "0000000006-26-000001");
         var domestic = await SeedCapturedFiling("DOMESTIC", "0000000007-26-000001");
-        foreach (var document in new[] { annual, interim, current, json, domestic })
+        var retried = await SeedCapturedFiling("RETRIED", "0000000008-26-000001");
+        foreach (var document in new[] { annual, interim, current, json, domestic, retried })
         {
             document.DocumentType = DocumentType.EsefAnnualReport;
             document.XbrlType = XbrlType.InlineIxbrl;
-            document.XbrlFactsVersion = 8;
+            document.XbrlFactsVersion = XbrlFactExtractionService.EsefRefusalReplayVersion - 1;
             document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
             document.XbrlFactsAttemptVersion =
                 XbrlFactExtractionService.EsefRefusalReplayVersion - 1;
         }
         interim.DocumentType = DocumentType.EsefReport;
         current.XbrlFactsAttemptVersion = XbrlFactExtractionService.EsefRefusalReplayVersion;
+        retried.XbrlFactsAttempts = 1;
+        retried.XbrlFactsAttemptVersion = XbrlFactExtractionService.EsefRefusalReplayVersion;
         json.XbrlType = XbrlType.JsonXbrl;
         domestic.DocumentType = DocumentType.TwentyF;
         await DbContext.SaveChangesAsync();
@@ -164,7 +168,7 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
 
         (await due.Select(d => d.Id).ToListAsync())
             .Should()
-            .BeEquivalentTo([annual.Id, interim.Id]);
+            .BeEquivalentTo([annual.Id, interim.Id, retried.Id]);
     }
 
     // Every European inline report is due once more after the precision replay, a JSON one only from the list.
