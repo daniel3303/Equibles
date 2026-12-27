@@ -70,7 +70,12 @@ public class NCenPerShareReader(
     )
     {
         var requested = await UsLines(ticker)
-            .Select(line => new { line.Id, line.Security.EquityIssuerId, line.Ticker })
+            .Select(line => new
+            {
+                line.Id,
+                line.Security.EquityIssuerId,
+                line.Ticker,
+            })
             .Take(2)
             .ToListAsync(cancellationToken);
         if (

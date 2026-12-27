@@ -111,9 +111,10 @@ public class NCenTools
                     return $"No Form N-CEN annual reports found for {MarkdownText(series?.SeriesName ?? issuerName)} ({MarkdownText(displayTicker)}). Form N-CEN is registrant-level and this dataset currently ingests it through tracked issuer feeds. This is a coverage result, not evidence that the fund has no N-CEN filing.";
 
                 var accessions = filings.Select(f => f.AccessionNumber).ToList();
-                var perShare = series == null
-                    ? await _perShareReader.GetForListing(issuerId, fund, accessions)
-                    : await _perShareReader.GetForFund(issuerId, fund, accessions);
+                var perShare =
+                    series == null
+                        ? await _perShareReader.GetForListing(issuerId, fund, accessions)
+                        : await _perShareReader.GetForFund(issuerId, fund, accessions);
 
                 var result = MarkdownTable.Start(
                     $"Form N-CEN annual reports for {MarkdownText(issuerName)} ({safeFund}) — showing {filings.Count} most recent:",

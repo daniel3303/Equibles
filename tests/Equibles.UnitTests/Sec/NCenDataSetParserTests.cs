@@ -188,10 +188,7 @@ public class NCenDataSetParserTests
     [InlineData("twelve", 1)]
     [InlineData("N/A", 0)]
     [InlineData("", 0)]
-    public void Parse_InvalidPerShareValue_OnlyCountsAFiledAmount(
-        string price,
-        int refused
-    )
+    public void Parse_InvalidPerShareValue_OnlyCountsAFiledAmount(string price, int refused)
     {
         var fund = ClosedEndFund(nav: "12.34", price: price);
 
