@@ -174,42 +174,44 @@ public class DocumentRepository : BaseRepository<Document>
             );
 
     /// <summary>
-    /// Locks one bounded FIFO batch of legacy rows that already have chunks but predate the
-    /// completion marker. The pending partial index bounds candidate discovery; the chunk probe
-    /// uses the DocumentId index and disappears once compatibility draining finishes.
+    /// Marks those of the given pending documents that already have chunks but predate the
+    /// completion marker, and returns their ids. The chunk probe runs once per given document on
+    /// every call, so callers pass one batch and never the whole queue. A document another
+    /// transaction holds is skipped and stays pending.
     /// </summary>
-    public Task<int> BackfillLegacyChunked(
-        int batchSize,
+    public Task<List<Guid>> BackfillLegacyChunked(
+        List<Guid> documentIds,
         DateTime chunkedAt,
         CancellationToken cancellationToken = default
     ) =>
-        DbContext.Database.ExecuteSqlInterpolatedAsync(
-            $"""
-            WITH candidates AS MATERIALIZED (
-                SELECT d."Id"
-                FROM "Document" AS d
-                WHERE d."ChunkedAt" IS NULL
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM "SecArchiveDocument" AS a
-                      WHERE a."DocumentId" = d."Id"
-                  )
-                  AND EXISTS (
-                      SELECT 1
-                      FROM "Chunk" AS c
-                      WHERE c."DocumentId" = d."Id"
-                  )
-                ORDER BY d."CreationTime", d."Id"
-                LIMIT {batchSize}
-                FOR UPDATE OF d SKIP LOCKED
+        DbContext
+            .Database.SqlQuery<Guid>(
+                $"""
+                WITH candidates AS MATERIALIZED (
+                    SELECT d."Id"
+                    FROM "Document" AS d
+                    WHERE d."Id" = ANY({documentIds})
+                      AND d."ChunkedAt" IS NULL
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM "SecArchiveDocument" AS a
+                          WHERE a."DocumentId" = d."Id"
+                      )
+                      AND EXISTS (
+                          SELECT 1
+                          FROM "Chunk" AS c
+                          WHERE c."DocumentId" = d."Id"
+                      )
+                    FOR UPDATE OF d SKIP LOCKED
+                )
+                UPDATE "Document" AS d
+                SET "ChunkedAt" = {chunkedAt}
+                FROM candidates AS c
+                WHERE d."Id" = c."Id"
+                RETURNING d."Id" AS "Value"
+                """
             )
-            UPDATE "Document" AS d
-            SET "ChunkedAt" = {chunkedAt}
-            FROM candidates AS c
-            WHERE d."Id" = c."Id";
-            """,
-            cancellationToken
-        );
+            .ToListAsync(cancellationToken);
 
     /// <summary>
     /// Claims one pending document for the current transaction. SKIP LOCKED keeps a concurrent

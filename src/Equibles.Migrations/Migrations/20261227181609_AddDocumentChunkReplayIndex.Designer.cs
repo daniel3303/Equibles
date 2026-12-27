@@ -14,8 +14,8 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261227162758_AddDocumentChunkReplay")]
-    partial class AddDocumentChunkReplay
+    [Migration("20261227181609_AddDocumentChunkReplayIndex")]
+    partial class AddDocumentChunkReplayIndex
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -7706,6 +7706,11 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
 
+                    b.Property<DateOnly?>("StatedReportingForDate")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("date")
+                        .HasComputedColumnSql("NULLIF(\"ReportingForDate\", '-infinity'::date)", true);
+
                     b.Property<int>("TradingPlansAttempts")
                         .HasColumnType("integer");
 
@@ -7781,6 +7786,12 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasIndex("DocumentType", "TradingPlansVersion", "ReportingDate")
                         .HasDatabaseName("IX_Document_TradingPlansRead")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                    b.HasIndex("DocumentType", "ChunkerVersion", "ReportingDate", "Id")
+                        .IsDescending(false, false, true, false)
+                        .HasDatabaseName("IX_Document_ChunkReplay")
+                        .HasFilter("\"ChunkedAt\" IS NOT NULL")
                         .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
                     b.HasIndex(new[] { "DocumentType", "NormalizedContentVersion", "NormalizedContentAttempts", "ReportingDate", "Id" }, "IX_Document_NormalizationBackfill")

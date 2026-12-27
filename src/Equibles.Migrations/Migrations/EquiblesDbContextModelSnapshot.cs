@@ -7703,6 +7703,11 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
 
+                    b.Property<DateOnly?>("StatedReportingForDate")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("date")
+                        .HasComputedColumnSql("NULLIF(\"ReportingForDate\", '-infinity'::date)", true);
+
                     b.Property<int>("TradingPlansAttempts")
                         .HasColumnType("integer");
 
