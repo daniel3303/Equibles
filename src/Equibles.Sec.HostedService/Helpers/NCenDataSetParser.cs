@@ -316,6 +316,10 @@ public static partial class NCenDataSetParser
             );
     }
 
+    // NumberStyles.Number alone reads a misplaced separator (12,34) as a different amount (1234).
+    [GeneratedRegex(@"\A\+?(?:(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?|\.[0-9]+)\z")]
+    private static partial Regex PerSharePattern();
+
     // Filers write 0 where the item does not apply to them, so only a value above zero is a statement.
     private static decimal? PerShare(
         NCenTsvTable table,
@@ -328,7 +332,8 @@ public static partial class NCenDataSetParser
         if (value == null)
             return null;
         if (
-            decimal.TryParse(
+            PerSharePattern().IsMatch(value)
+            && decimal.TryParse(
                 value,
                 NumberStyles.Number,
                 CultureInfo.InvariantCulture,

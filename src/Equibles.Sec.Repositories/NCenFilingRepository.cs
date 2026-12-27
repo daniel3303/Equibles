@@ -11,36 +11,53 @@ public class NCenFilingRepository : SecFilingRepositoryBase<NCenFiling>
         : base(dbContext) { }
 
     /// <summary>
-    /// The per-share values of these reports, by accession number. A report is filed for a whole
-    /// registrant, so its values count only for the fund with <paramref name="seriesId"/>, or for the
-    /// only fund it covers. A report is missing from the result when SEC's quarterly data set has not
-    /// published it yet or when it covers several funds and none is the one asked for.
+    /// Exact SEC series only. A missing series id never identifies a standalone fund. For a
+    /// profile or a listing, use NCenPerShareReader to verify its owner and share class.
     /// </summary>
-    public async Task<Dictionary<string, NCenPerShareValues>> GetPerShareValues(
+    public Task<Dictionary<string, NCenPerShareValues>> GetPerShareValues(
         IReadOnlyCollection<string> accessionNumbers,
         string seriesId,
         CancellationToken cancellationToken = default
     )
     {
-        if (string.IsNullOrEmpty(seriesId))
-            seriesId = null;
-        var rows = await DbContext
-            .Set<NCenRegistrantReport>()
-            .Where(report => accessionNumbers.Contains(report.AccessionNumber))
-            .SelectMany(
-                report =>
-                    report.Funds.Where(fund =>
-                        seriesId != null && fund.SeriesId == seriesId
-                        || (seriesId == null || fund.SeriesId == null) && report.Funds.Count == 1
-                    ),
-                (report, fund) =>
-                    new
-                    {
-                        report.AccessionNumber,
-                        fund.NavPerShare,
-                        fund.MarketPricePerShare,
-                    }
-            )
+        if (string.IsNullOrWhiteSpace(seriesId))
+            return Task.FromResult(new Dictionary<string, NCenPerShareValues>());
+
+        return ReadValues(
+            DbContext
+                .Set<NCenFundReport>()
+                .Where(fund =>
+                    accessionNumbers.Contains(fund.RegistrantReport.AccessionNumber)
+                    && fund.SeriesId == seriesId
+                ),
+            cancellationToken
+        );
+    }
+
+    // Match the primary filing, including superseded originals. An amendment can state a different pair.
+    internal IQueryable<NCenFundReport> ReportedFunds(IQueryable<NCenFiling> filings) =>
+        from filing in filings
+        join report in DbContext.Set<NCenRegistrantReport>()
+            on filing.AccessionNumber equals report.AccessionNumber
+        where filing.ReportEndingPeriod == report.ReportEndingPeriod
+        from fund in report.Funds
+        where
+            fund.AccessionNumber == report.AccessionNumber
+            && fund.ReportEndingPeriod == report.ReportEndingPeriod
+        select fund;
+
+    internal static async Task<Dictionary<string, NCenPerShareValues>> ReadValues(
+        IQueryable<NCenFundReport> funds,
+        CancellationToken cancellationToken
+    )
+    {
+        var rows = await funds
+            .Select(fund => new
+            {
+                fund.RegistrantReport.AccessionNumber,
+                fund.NavPerShare,
+                fund.MarketPricePerShare,
+            })
             .ToListAsync(cancellationToken);
         return rows.GroupBy(row => row.AccessionNumber, StringComparer.Ordinal)
             .Where(group => group.Count() == 1)

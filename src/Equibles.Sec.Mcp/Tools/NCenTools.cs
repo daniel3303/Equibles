@@ -9,6 +9,7 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Mcp;
 using Equibles.Mcp.Helpers;
+using Equibles.Sec.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
 using Equibles.Sec.Repositories.Models;
@@ -24,12 +25,14 @@ public class NCenTools
     private readonly NCenFilingRepository _nCenRepository;
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly FundSeriesRepository _fundSeriesRepository;
+    private readonly NCenPerShareReader _perShareReader;
     private readonly McpToolRunner _runner;
 
     public NCenTools(
         NCenFilingRepository nCenRepository,
         EquityIssuerRepository commonStockRepository,
         FundSeriesRepository fundSeriesRepository,
+        NCenPerShareReader perShareReader,
         ErrorManager errorManager,
         ILogger<NCenTools> logger
     )
@@ -37,6 +40,7 @@ public class NCenTools
         _nCenRepository = nCenRepository;
         _commonStockRepository = commonStockRepository;
         _fundSeriesRepository = fundSeriesRepository;
+        _perShareReader = perShareReader;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -106,10 +110,10 @@ public class NCenTools
                 if (filings.Count == 0)
                     return $"No Form N-CEN annual reports found for {MarkdownText(series?.SeriesName ?? issuerName)} ({MarkdownText(displayTicker)}). Form N-CEN is registrant-level and this dataset currently ingests it through tracked issuer feeds. This is a coverage result, not evidence that the fund has no N-CEN filing.";
 
-                var perShare = await _nCenRepository.GetPerShareValues(
-                    filings.Select(f => f.AccessionNumber).ToList(),
-                    series?.SeriesId
-                );
+                var accessions = filings.Select(f => f.AccessionNumber).ToList();
+                var perShare = series == null
+                    ? await _perShareReader.GetForListing(issuerId, fund, accessions)
+                    : await _perShareReader.GetForFund(issuerId, fund, accessions);
 
                 var result = MarkdownTable.Start(
                     $"Form N-CEN annual reports for {MarkdownText(issuerName)} ({safeFund}) — showing {filings.Count} most recent:",
@@ -157,7 +161,7 @@ public class NCenTools
             "NAV and market price per share are as stated at the fund's fiscal year end in its annual SEC report (Form N-CEN); closed-end funds state them. Premium or discount = (market price - NAV) / NAV of the same report; negative is a discount."
                 + (
                     anyUnavailable
-                        ? " Not available: the report covers several funds or has no fund section, or its fund figures are not published in SEC's quarterly data yet."
+                        ? " Figures are not available when the fund or common shares cannot be matched uniquely or SEC has not published the fund figures yet."
                         : ""
                 )
         );
