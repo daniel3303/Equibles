@@ -18,13 +18,18 @@ public class CusipOwnershipFilingReader(
     /// The stored filings and the search hits, each accession once: the stored copy says whom it is
     /// about, and the filers are those of both. With them, the numbers whose search was read whole.
     /// </summary>
-    /// <param name="lastDays">The numbers, each with its last day.</param>
+    /// <param name="numbers">The numbers whose filings are read.</param>
+    /// <param name="lastDays">The last day of each number, which its search has to reach.</param>
     public async Task<(
         ILookup<string, OwnershipFiling> Filings,
         IReadOnlySet<string> Searched
-    )> Load(IReadOnlyDictionary<string, DateOnly> lastDays, CancellationToken cancellationToken)
+    )> Load(
+        IReadOnlyCollection<string> numbers,
+        IReadOnlyDictionary<string, DateOnly> lastDays,
+        CancellationToken cancellationToken
+    )
     {
-        var numbers = lastDays.Keys.ToList();
+        var ended = lastDays.Keys.ToList();
         var stored = await ownershipFilings
             .GetAll()
             .Where(row =>
@@ -49,7 +54,7 @@ public class CusipOwnershipFilingReader(
         var reads = await subjectReads
             .GetAll()
             .AsNoTracking()
-            .Where(row => row.ReadThrough != null && numbers.Contains(row.Cusip))
+            .Where(row => row.ReadThrough != null && ended.Contains(row.Cusip))
             .Select(row => new { row.Cusip, row.ReadThrough })
             .ToListAsync(cancellationToken);
 

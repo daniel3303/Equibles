@@ -70,15 +70,16 @@ public partial class CusipHandoverEvidenceLoader
         _documents = documents;
     }
 
+    /// <summary>The issuers the rules know: those with a main US line that are no investment company.</summary>
+    public static IQueryable<EquityIssuer> InDirectory(IQueryable<EquityIssuer> issuers) =>
+        issuers.Where(issuer =>
+            UsEquityDirectory.MainLine(issuer).MarketCountryCode == UnitedStates
+            && (issuer.EntityType == null || issuer.EntityType.ToLower() != InvestmentCompany)
+        );
+
     public async Task<CusipHandoverDirectory> LoadDirectory(CancellationToken cancellationToken)
     {
-        var presentations = await _issuers
-            .GetIssuerRows()
-            .AsNoTracking()
-            .Where(issuer =>
-                UsEquityDirectory.MainLine(issuer).MarketCountryCode == UnitedStates
-                && (issuer.EntityType == null || issuer.EntityType.ToLower() != InvestmentCompany)
-            )
+        var presentations = await InDirectory(_issuers.GetIssuerRows().AsNoTracking())
             .Select(issuer => new
             {
                 issuer.Id,

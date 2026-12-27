@@ -381,6 +381,10 @@ public class CusipCandidateVerdictService(
             .Load(
                 candidates
                     .Where(row => !row.IsNotCommon)
+                    .Select(row => row.Cusip)
+                    .Distinct()
+                    .ToList(),
+                candidates
                     .GroupBy(row => row.Cusip)
                     .ToDictionary(rows => rows.Key, rows => rows.Max(row => row.LastSettledOn)),
                 cancellationToken

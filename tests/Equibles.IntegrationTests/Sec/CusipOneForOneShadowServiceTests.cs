@@ -238,6 +238,67 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
     }
 
     [Fact]
+    public async Task Refresh_StopsInTheMiddle_LeavesTheEarlierRecordUntilAPassEnds()
+    {
+        await Refresh();
+        var first = await Version();
+        await using (var context = fixture.CreateDbContext())
+        {
+            (await context.Set<LateCusipQuarter>().SingleAsync()).NearestIsHeld = true;
+            await context
+                .Set<RegistrantFilingListRead>()
+                .Where(row => row.Cik == "1000002")
+                .ExecuteDeleteAsync();
+            await context.SaveChangesAsync();
+        }
+        _clock.Now += TimeSpan.FromDays(1);
+        using var stop = new CancellationTokenSource();
+        _edgar
+            .GetCompanyFilings(default, default, default, default)
+            .ReturnsForAnyArgs(_ =>
+            {
+                // The verdicts are stored by now, and only the shadow asks for this list.
+                stop.Cancel();
+                return new List<FilingData>();
+            });
+
+        var act = () => Refresh(stop.Token);
+        await act.Should().ThrowAsync<OperationCanceledException>();
+
+        (await Version()).Should().Be(first);
+        (await Shadow()).LatePositions.Should().Be(OneForOneTestResult.Passed);
+
+        Answer();
+        _clock.Now += TimeSpan.FromHours(1);
+        await Refresh();
+
+        (await Shadow()).LateSequence.Should().Be(LateCusipSequenceState.Held);
+    }
+
+    [Theory]
+    [InlineData(nameof(CusipOneForOneShadow.Predecessor))]
+    [InlineData(nameof(CusipOneForOneShadow.MarketExit))]
+    [InlineData(nameof(CusipOneForOneShadow.OwnNumbers))]
+    [InlineData(nameof(CusipOneForOneShadow.Solvency))]
+    [InlineData(nameof(CusipOneForOneShadow.Holders))]
+    [InlineData(nameof(CusipOneForOneShadow.LatePositions))]
+    public async Task GetEvidenceWanted_OneTestDoesNotPass_LeavesThePairOut(string test)
+    {
+        await Refresh();
+        foreach (var result in new[] { OneForOneTestResult.Failed, OneForOneTestResult.Unread })
+        {
+            await using (var context = fixture.CreateDbContext())
+            {
+                var row = await context.Set<CusipOneForOneShadow>().SingleAsync();
+                context.Entry(row).Property(test).CurrentValue = result;
+                await context.SaveChangesAsync();
+            }
+
+            (await Wanted()).Should().BeEmpty();
+        }
+    }
+
+    [Fact]
     public async Task Refresh_NumberIsNoLongerRefusedSo_LeavesNoRecord()
     {
         await Refresh();
@@ -539,7 +600,7 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
         _edgar
             .GetCompanyFilings(default, default, default, default)
             .ReturnsForAnyArgs(call =>
-                call.ArgAt<string>(0).TrimStart('0') == "1000002"
+                call.ArgAt<string>(0)?.TrimStart('0') == "1000002"
                     ? [new FilingData { Form = "25-NSE", FilingDate = Last.AddDays(1) }]
                     : new List<FilingData>()
             );
@@ -555,10 +616,10 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
             row.Exchange,
         ];
 
-    private Task Refresh() =>
+    private Task Refresh(CancellationToken cancellationToken = default) =>
         Scoped<CusipCandidateVerdictService, bool>(async service =>
         {
-            await service.Refresh(CancellationToken.None);
+            await service.Refresh(cancellationToken);
             return true;
         });
 

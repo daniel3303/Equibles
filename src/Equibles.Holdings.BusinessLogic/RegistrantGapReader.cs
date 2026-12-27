@@ -134,6 +134,7 @@ public class RegistrantGapReader(
     {
         var numbers = refused.Select(row => row.Cusip).ToList();
         var (filings, searched) = await ownershipFilings.Load(
+            numbers,
             refused.ToDictionary(row => row.Cusip, row => row.LastSettledOn),
             cancellationToken
         );
@@ -165,8 +166,8 @@ public class RegistrantGapReader(
             row => OtherRegistrant.StatedBy(stated, archive, issuer.Id, row.Cusip, symbol)
         );
         var others = statedBy.Values.SelectMany(ids => ids).Distinct().ToList();
-        var ciksOf = await issuers
-            .GetIssuerRows()
+        var ciksOf = await CusipHandoverEvidenceLoader
+            .InDirectory(issuers.GetIssuerRows())
             .Where(row => others.Contains(row.Id))
             .Select(row => new
             {
