@@ -218,24 +218,61 @@ public class BalanceSheetEvaluatorTests
             );
     }
 
-    // An amendment repeats its report's tagging, so it vouches for nothing.
-    [Fact]
-    public void Evaluate_LineFarAboveTotalsOnlyTheReportsAmendmentRestates_OnlySuspectsTheLine()
+    [Theory]
+    [InlineData("10-KT")]
+    [InlineData("10-QT")]
+    public void Evaluate_TransitionAmendment_KeepsTheVerdictFromBeforeFormRecognition(string form)
     {
-        var judgement = BalanceSheetEvaluator.Evaluate([
-            .. Sheet("report", YearEnd, debt: 3_684_000_000m),
+        var previous = RestatedTotals(DocumentType.Other, DocumentType.Other);
+        var current = RestatedTotals(
+            DocumentType.FromDisplayName(form),
+            DocumentType.FromDisplayName(form + "/A")
+        );
+
+        var refused = previous.Refused.Should().ContainSingle().Which;
+        refused.Rule.Should().Be(BalanceSheetRule.LineAboveOwnTotal);
+        refused.Figure.Tag.Should().Be("LongTermDebt");
+        current.Suspected.Should().BeEmpty();
+        var actual = current.Refused.Should().ContainSingle().Which;
+        actual.Rule.Should().Be(refused.Rule);
+        actual.Figure.Tag.Should().Be(refused.Figure.Tag);
+        actual.Figure.Value.Should().Be(refused.Figure.Value);
+        actual.Figure.Form.DisplayName.Should().Be(form);
+    }
+
+    // An amendment repeats its report's tagging, so it vouches for nothing.
+    [Theory]
+    [InlineData("10-Q")]
+    [InlineData("10-K")]
+    [InlineData("20-F")]
+    public void Evaluate_LineFarAboveTotalsOnlyTheReportsAmendmentRestates_OnlySuspectsTheLine(
+        string form
+    )
+    {
+        var judgement = RestatedTotals(
+            DocumentType.FromDisplayName(form),
+            DocumentType.FromDisplayName(form + "/A")
+        );
+
+        judgement.Refused.Should().BeEmpty();
+        judgement.Suspected.Should().ContainSingle().Which.Figure.Tag.Should().Be("LongTermDebt");
+    }
+
+    private static BalanceSheetJudgement RestatedTotals(
+        DocumentType form,
+        DocumentType amendment
+    ) =>
+        BalanceSheetEvaluator.Evaluate([
+            .. Sheet("report", YearEnd, debt: 3_684_000_000m, form: form),
             .. Sheet(
                     "amendment",
                     YearEnd,
                     debt: 0,
-                    form: DocumentType.TenQa,
+                    form: amendment,
                     filed: YearEnd.AddDays(90)
                 )
                 .Skip(1),
         ]);
-
-        judgement.Refused.Should().BeEmpty();
-    }
 
     // The filing's totals for one date are vouched for, but those of another date are a thousand-fold off another
     // filing's: which of its dates is on scale is open, so its lines stay.
