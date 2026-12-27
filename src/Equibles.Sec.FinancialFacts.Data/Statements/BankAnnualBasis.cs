@@ -47,12 +47,14 @@ internal sealed class BankAnnualBasis(
         && FiledBankRevenue.SameWithinRounding(sum, fact.Value)
         && !BeforeInterest(fact, sum);
 
-    public bool IsAnnualTotal(FinancialFact fact) =>
+    private static bool IsAnnualReport(FinancialFact fact) =>
         FiledBankRevenue.IsFiled(fact)
         && FinancialFactSourcePriority.IsAnnualPeriodicForm(fact.Form)
-        && CurrencyUnits.IsCurrency(fact.Unit)
-        && Sum(fact) is { } sum
-        && (BeforeInterest(fact, sum) || FiledBankRevenue.SameWithinRounding(sum, fact.Value));
+        && CurrencyUnits.IsCurrency(fact.Unit);
+
+    /// <summary>Whether the annual report itself states this total before interest expense.</summary>
+    public bool IsBeforeInterest(FinancialFact fact) =>
+        IsAnnualReport(fact) && Sum(fact) is { } sum && BeforeInterest(fact, sum);
 
     public bool Supports(
         FinancialFact annual,
@@ -60,7 +62,7 @@ internal sealed class BankAnnualBasis(
         IEnumerable<FinancialFact> sums
     )
     {
-        if (!IsAnnualTotal(annual) || !Matches(annual))
+        if (!IsAnnualReport(annual) || !Matches(annual))
             return false;
 
         var year = RevenuePeriod.Of(annual);

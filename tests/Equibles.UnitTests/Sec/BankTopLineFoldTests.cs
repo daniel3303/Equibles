@@ -141,12 +141,49 @@ public class BankTopLineFoldTests
             RevenueTotals.None
         );
         var shown = FlowFactRows.Pick(facts, priority, false, null);
-        shown.Should().Contain(annual);
+        var total = shown.Single(f =>
+            f.FiscalYear == 2025 && f.FiscalPeriod == SecFiscalPeriod.FullYear
+        );
+        total.Value.Should().Be(supported ? 4_331_201_000m : annual.Value);
         shown.Single(f => f.FiscalYear == 2026).Value.Should().Be(849_000_000m);
         var prior = shown.SingleOrDefault(f =>
             f.FiscalYear == 2025 && f.FiscalPeriod == SecFiscalPeriod.Q1
         );
         (prior?.Value).Should().Be(supported ? 1_040_500_000m : null);
+    }
+
+    [Fact]
+    public void Read_AnnualTotalIsTheSum_ANewerSliceLeavesTheYearsQuartersAlone()
+    {
+        // M&T Bank's first 10-K for 2011 starts the year on December 31, and only a later one tags revenue.
+        var annual = Year(Revenues, 3_972.668m);
+        var bank = new BankTopLineFacts.Components(
+            [Year(NetInterest, 2_389.756m), PriorFirst(NetInterest, 568.804m)],
+            [Year(Noninterest, 1_582.912m), PriorFirst(Noninterest, 314.42m)],
+            []
+        );
+        foreach (var part in new[] { bank.NetInterestIncome, bank.NoninterestIncome })
+        {
+            var first = Year(part[0].FinancialConceptId, part[0].Value / 1_000_000m);
+            first.AccessionNumber = Q2Filing;
+            first.PeriodStart = first.PeriodStart.AddDays(-1);
+            part.Add(first);
+        }
+        bank.NetInterestIncome.Add(Q1(NetInterest, 662m));
+        bank.NoninterestIncome.Add(Q1(Noninterest, 187m));
+
+        var (facts, priority, _) = bank.Read(
+            [annual, Q1(Revenues, 172m)],
+            RevenuePriority,
+            FeeConcepts,
+            RevenueTotals.None
+        );
+
+        FlowFactRows
+            .Pick(facts, priority, false, null)
+            .Single(f => f.FiscalYear == 2025 && f.FiscalPeriod == SecFiscalPeriod.Q1)
+            .Value.Should()
+            .Be(883_224_000m);
     }
 
     private static FinancialFact PriorFirst(Guid concept, decimal millions)

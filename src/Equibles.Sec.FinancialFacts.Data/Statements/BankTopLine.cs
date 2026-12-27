@@ -57,8 +57,8 @@ public static class BankTopLine
     /// them. A sum pairs the two components one filing states for one exact period. When the newest
     /// revenue period differs from the sum without being a broader line, revenue is a slice of the
     /// top line or states it on another basis, and the sums replace it in every fiscal year they
-    /// reach except those with a confirmed annual total. Otherwise they only fill fiscal years
-    /// with no revenue. A line above the sum is another
+    /// reach except those an annual report totals before interest expense. Otherwise they only
+    /// fill fiscal years with no revenue. A line above the sum is another
     /// basis only while none of its periods sits further above than that margin, so one filer keeps
     /// one basis through low and high rates; a caller holding a slice of the filer's history passes
     /// <paramref name="interestExpense"/>, which proves revenue before interest expense in the
@@ -89,8 +89,8 @@ public static class BankTopLine
         if (SumIsTopLineAtNewest(revenue, sums, revenuePriority, interestExpense ?? []))
         {
             var sumYears = sums.Select(f => f.FiscalYear).ToHashSet();
-            // A newer slice cannot erase a different year's own confirmed total. In
-            // particular, a before-interest year must never acquire net-interest quarters.
+            // A year its own annual report totals before interest expense must never acquire
+            // net-interest quarters. A year whose total is the sum loses nothing to the sums.
             var basis = new BankAnnualBasis(
                 netInterestIncome,
                 noninterestIncome,
@@ -99,7 +99,7 @@ public static class BankTopLine
             foreach (var year in revenue.GroupBy(f => f.FiscalYear))
                 if (
                     FinancialFactSeriesShaper.SelectAnnual(year, priority).Winner is { } annual
-                    && basis.IsAnnualTotal(annual)
+                    && basis.IsBeforeInterest(annual)
                 )
                     sumYears.Remove(year.Key);
             return (
