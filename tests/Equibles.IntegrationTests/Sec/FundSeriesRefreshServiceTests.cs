@@ -539,19 +539,22 @@ public class FundSeriesRefreshServiceTests : IAsyncLifetime
     public async Task RebuildAll_NewestReportPeriodWins_EvenWhenAnOlderPeriodIsFiledLater()
     {
         await using var seed = FreshContext();
+        // The older period has both the later filing date and the higher accession number.
         seed.AddRange(
             TrustFiling("0000036405", "S000002839", new DateOnly(2026, 3, 31)),
             RegistrantReport(
                 "36405",
                 "N-2",
                 new DateOnly(2024, 12, 31),
-                filed: new DateOnly(2026, 6, 1)
+                filed: new DateOnly(2026, 6, 1),
+                accession: "0000036405-26-000020"
             ),
             RegistrantReport(
                 "36405",
                 "N-1A",
                 new DateOnly(2025, 12, 31),
-                filed: new DateOnly(2026, 3, 1)
+                filed: new DateOnly(2026, 3, 1),
+                accession: "0000036405-26-000010"
             )
         );
         await seed.SaveChangesAsync();
@@ -562,9 +565,14 @@ public class FundSeriesRefreshServiceTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData(20)]
-    [InlineData(0)]
-    public async Task RebuildAll_AmendedReport_ReplacesTheReportItAmends(int daysAfterOriginal)
+    // Filed later under a lower accession number, so only the filing date can make it win.
+    [InlineData(20, "0000036405-26-000005")]
+    // Filed the same day, so the accession number decides.
+    [InlineData(0, "0000036405-26-000020")]
+    public async Task RebuildAll_AmendedReport_ReplacesTheReportItAmends(
+        int daysAfterOriginal,
+        string amendmentAccession
+    )
     {
         await using var seed = FreshContext();
         var period = new DateOnly(2025, 12, 31);
@@ -576,7 +584,7 @@ public class FundSeriesRefreshServiceTests : IAsyncLifetime
                 "N-1A",
                 period,
                 filed: filed.AddDays(daysAfterOriginal),
-                accession: "0000036405-26-000020",
+                accession: amendmentAccession,
                 isAmendment: true
             )
         );
