@@ -26,14 +26,6 @@ public static class EsefInlineXbrlParser
         return result != null;
     }
 
-    private static InlineXbrlParseResult Read(string html, out EsefRefusal refusal)
-    {
-        html = Readable(html, out refusal);
-        if (refusal != null)
-            return null;
-        return new InlineXbrlParser().ParseEnvelope(html);
-    }
-
     /// <summary>
     /// The markup the shared parser reads faithfully: the report itself, or a copy with its prefixes told apart when two
     /// of them differ only by letter case.
@@ -53,5 +45,13 @@ public static class EsefInlineXbrlParser
             return html;
         refusal = EsefInlineNamespaces.Check(copy);
         return copy;
+    }
+
+    private static InlineXbrlParseResult Read(string html, out EsefRefusal refusal)
+    {
+        html = Readable(html, out refusal);
+        if (refusal != null)
+            return null;
+        return new InlineXbrlParser().ParseEnvelope(html);
     }
 }
