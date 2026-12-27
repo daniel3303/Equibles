@@ -119,7 +119,9 @@ public partial class LateCusipQuarterServiceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Merge_VerdictGoesWithRetiredIssuer_WithdrawsDecisionsInTheMerge(bool collision)
+    public async Task Merge_VerdictGoesWithRetiredIssuer_WithdrawsDecisionsInTheMerge(
+        bool collision
+    )
     {
         await SeedAlias(50m);
         await Refresh();
