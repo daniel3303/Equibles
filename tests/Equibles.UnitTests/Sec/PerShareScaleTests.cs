@@ -562,7 +562,7 @@ public class PerShareScaleTests
     // Case of a report whose earlier year is right: 1.757 is no thousandth of a line that stands at 1,986.5.
     [InlineData("1.757", PerShareScaleFault.MinorUnit)]
     [InlineData("-2290", PerShareScaleFault.UnscaledCopy)]
-    public void DoubtSiblingCopies_OneYearContradicted_DoubtsTheYearsOnItsScale(
+    public void Judge_JsonOneYearContradicted_DoubtsTheYearsOnItsScale(
         string sibling,
         PerShareScaleFault expected
     )
@@ -570,12 +570,11 @@ public class PerShareScaleTests
         var contradicted = Copy(1470m, 2024, Witness(1.47m));
         var other = Undoubted(decimal.Parse(sibling, CultureInfo.InvariantCulture), 2025);
 
-        var candidates = PerShareScale.DoubtSiblingCopies([contradicted, other], []);
+        var verdicts = PerShareScale.Judge([contradicted, other], []);
 
-        candidates[0].Should().Be(contradicted);
-        candidates[1].Fault.Should().Be(expected);
-        PerShareScale
-            .Judge(candidates, [])
+        verdicts[0].Candidate.Should().Be(contradicted);
+        verdicts[1].Candidate.Fault.Should().Be(expected);
+        verdicts
             .Select(verdict => verdict.Proof)
             .Should()
             .Equal(
@@ -587,30 +586,30 @@ public class PerShareScaleTests
     }
 
     [Fact]
-    public void DoubtSiblingCopies_AnotherLineOrAnExplainedDifference_LeavesTheYearAlone()
+    public void Judge_JsonAnotherLineOrAnExplainedDifference_LeavesTheYearAlone()
     {
         var contradicted = Copy(1470m, 2024, Witness(1.47m));
         var other = Undoubted(2290m, 2025);
 
         PerShareScale
-            .DoubtSiblingCopies(
+            .Judge(
                 [contradicted, other with { Tag = EsefPerShareReport.DilutedEps }],
                 []
             )[1]
-            .Fault.Should()
+            .Candidate.Fault.Should()
             .Be(PerShareScaleFault.MinorUnit);
         // A consolidation between the two filings.
         PerShareScale
-            .DoubtSiblingCopies([contradicted, other], [new DateOnly(2025, 2, 5)])[1]
-            .Fault.Should()
+            .Judge([contradicted, other], [new DateOnly(2025, 2, 5)])[1]
+            .Candidate.Fault.Should()
             .Be(PerShareScaleFault.MinorUnit);
         // The own profit and share count agree with the contradicted figure.
         PerShareScale
-            .DoubtSiblingCopies(
+            .Judge(
                 [contradicted with { Product = PerShareScaleProduct.ConfirmsFigure }, other],
                 []
             )[1]
-            .Fault.Should()
+            .Candidate.Fault.Should()
             .Be(PerShareScaleFault.MinorUnit);
     }
 
@@ -623,7 +622,7 @@ public class PerShareScaleTests
         PerShareScaleProof expected
     )
     {
-        var candidates = PerShareScale.DoubtSiblingCopies(
+        var verdicts = PerShareScale.Judge(
             [
                 Copy(1470m, 2024, Witness(1.47m)),
                 Undoubted(2290m, 2025) with
@@ -634,13 +633,269 @@ public class PerShareScaleTests
             []
         );
 
-        PerShareScale.Judge(candidates, [])[1].Proof.Should().Be(expected);
+        verdicts[1].Proof.Should().Be(expected);
+    }
+
+    // Keep the two filed periods and currency of a recorded JSON line. Change its digits in memory
+    // to exercise a second filing on a different share basis or in a different unit.
+    private static PerShareScaleCandidate[] JsonLine(string earlier)
+    {
+        var json = File.ReadAllText(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "TestAssets",
+                "Esef",
+                "maurel-prom-2024-per-share-excerpt.json"
+            )
+        );
+        var line = new JsonXbrlParser()
+            .Parse(json.Replace("1.17000", "1470").Replace("1.06000", earlier))
+            .Where(fact => fact.Tag == EsefPerShareReport.BasicEps)
+            .OrderByDescending(fact => fact.PeriodEnd)
+            .ToArray();
+        return [
+            Copy(
+                line[0].Value,
+                line[0].PeriodEnd.Year,
+                Witness(1.47m) with
+                {
+                    WeightedShares = 58_000_000,
+                }
+            ) with
+            {
+                Unit = line[0].Unit,
+                WeightedShares = 58_000_000,
+            },
+            Undoubted(line[1].Value, line[1].PeriodEnd.Year) with { Unit = line[1].Unit },
+        ];
+    }
+
+    [Theory]
+    [InlineData(true, PerShareScaleProof.LeftAsFiled)]
+    [InlineData(false, PerShareScaleProof.None)]
+    public void Judge_JsonSiblingOnAnotherShareBasis_NeverDividesIt(
+        bool split,
+        PerShareScaleProof expected
+    )
+    {
+        var line = JsonLine("6560");
+        line[1] = line[1] with
+        {
+            Fault = PerShareScaleFault.UnscaledCopy,
+            Scale = 3,
+            WeightedShares = split ? null : 200_000,
+            Witnesses = [Witness(6.56m, 2023) with { WeightedShares = 200_000_000 }],
+        };
+        DateOnly[] splits = split ? [new DateOnly(2024, 2, 5)] : [];
+
+        var verdicts = PerShareScale.Judge(line, splits);
+
+        verdicts[0].Corrected.Should().Be(1.47m);
+        verdicts[1].Proof.Should().Be(expected);
+        verdicts[1].Corrected.Should().Be(6560m);
     }
 
     [Fact]
-    public void Judge_JsonYearItsOwnProductProves_ProvesItsLine()
+    public void Judge_JsonSiblingInCents_KeepsItsOwnUnitProof()
     {
-        var candidates = PerShareScale.DoubtSiblingCopies(
+        var line = JsonLine("6108");
+        line[1] = line[1] with
+        {
+            WeightedShares = 100_000_000,
+            OwnRatio = 6108m * 100_000_000 / 6_108_000_000,
+            Witnesses = [Witness(61.08m, 2023)],
+        };
+
+        var verdicts = PerShareScale.Judge(line, []);
+
+        verdicts[1].Corrected.Should().Be(61.08m);
+        verdicts[1].Unit.Should().Be(PerShareUnitProof.OtherFilingAndOwnProduct);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Judge_JsonSiblingBetweenTwoScales_RequiresItsOwnProof(bool reverse)
+    {
+        var line = JsonLine("3120000");
+        var million = Copy(2_290_000m, 2025, Witness(2.29m, 2025)) with
+        {
+            Scale = 6,
+            Unit = line[0].Unit,
+        };
+        PerShareScaleCandidate[] report = reverse
+            ? [million, line[0], line[1]]
+            : [line[0], million, line[1]];
+
+        var verdicts = PerShareScale.Judge(report, []);
+
+        verdicts[2].Proof.Should().Be(PerShareScaleProof.None);
+        verdicts[2].Witness.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(false, PerShareScaleProof.None)]
+    [InlineData(true, PerShareScaleProof.LeftAsFiled)]
+    public void Judge_JsonSiblingOfSixty_RequiresProofEvenBesideAProvenScale(
+        bool confirmed,
+        PerShareScaleProof expected
+    )
+    {
+        var line = JsonLine("60");
+        line[1] = line[1] with { OwnRatio = confirmed ? 1m : null };
+
+        var verdicts = PerShareScale.Judge(line, []);
+
+        verdicts[0].Corrected.Should().Be(1.47m);
+        verdicts[1].Proof.Should().Be(expected);
+        verdicts[1].Corrected.Should().Be(60m);
+        verdicts[1].Witness.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(6)]
+    public void Judge_JsonSharesOnDifferentBases_CannotStartOrSettleDoubt(int scale)
+    {
+        var difference = scale == 3 ? 1000 : 1_000_000;
+        var other = Witness(6.56m) with { WeightedShares = 200_000_000 };
+        var source = Copy(6.56m * difference, 2024, other) with
+        {
+            Scale = scale,
+            WeightedShares = 200_000_000m / difference,
+            OwnRatio = difference,
+        };
+
+        var verdicts = PerShareScale.Judge([source, Undoubted(3_120_000m, 2025)], []);
+
+        verdicts
+            .Select(v => v.Proof)
+            .Should()
+            .Equal(PerShareScaleProof.None, PerShareScaleProof.LeftAsFiled);
+    }
+
+    [Theory]
+    [InlineData(false, 1000, "3120")]
+    [InlineData(true, 1000, "3120")]
+    [InlineData(false, 1000000, "3.12")]
+    [InlineData(true, 1000000, "3.12")]
+    public void Judge_JsonCompetingScales_OnlyTheSiblingsOwnRatioChoosesOne(
+        bool reverse,
+        int ratio,
+        string expected
+    )
+    {
+        var thousand = Copy(1470m, 2024, Witness(1.47m));
+        var million = Copy(2_290_000m, 2025, Witness(2.29m, 2025)) with { Scale = 6 };
+        var other = Undoubted(3_120_000m, 2023) with { OwnRatio = ratio };
+
+        var verdict = PerShareScale.Judge(
+            reverse ? [million, thousand, other] : [thousand, million, other],
+            []
+        )[2];
+
+        verdict.Proof.Should().Be(PerShareScaleProof.OwnProduct);
+        verdict.Corrected.Should().Be(decimal.Parse(expected, CultureInfo.InvariantCulture));
+        verdict.Witness.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Judge_TwoDirectJsonProofs_DisagreeInEitherOrder(bool reverse)
+    {
+        var thousand = Witness(3120m) with { WeightedShares = 1_000_000 };
+        var million = Witness(3.12m);
+        var candidate = Copy(3_120_000m, 2024) with
+        {
+            WeightedShares = 1_000_000,
+            Witnesses = reverse ? [thousand, million] : [million, thousand],
+        };
+
+        var verdict = PerShareScale.Judge([candidate], []).Single();
+
+        verdict.Proof.Should().Be(PerShareScaleProof.None);
+        verdict.Witness.Should().BeNull();
+    }
+
+    [Fact]
+    public void Judge_JsonProductAndDirectProofDisagree_WithholdsTheFigure()
+    {
+        var candidate = Copy(3_120_000m, 2024, Witness(3.12m)) with
+        {
+            Scale = 6,
+            OwnRatio = 1000m,
+        };
+
+        PerShareScale.Judge([candidate], []).Single().Proof.Should().Be(PerShareScaleProof.None);
+    }
+
+    [Theory]
+    [InlineData(true, false, 1, true)]
+    [InlineData(false, false, 1, false)]
+    [InlineData(true, true, 1, false)]
+    [InlineData(true, false, 100, false)]
+    [InlineData(true, false, 1000, false)]
+    [InlineData(true, false, 100000, false)]
+    public void Judge_JsonScaleAndCents_RequiresIndependentMainUnitOnTheSameBasis(
+        bool corroborated,
+        bool split,
+        int countRatio,
+        bool corrected
+    )
+    {
+        var source = Copy(1470m, 2025, Witness(1.47m, 2025));
+        var main = Witness(1.146m) with { WeightedShares = 100_000_000m / countRatio };
+        var candidate = Undoubted(114_600m, 2024) with
+        {
+            OwnRatio = 100_000,
+            WeightedShares = 100_000_000m,
+            Witnesses = corroborated ? [main] : [],
+        };
+
+        var verdict = PerShareScale.Judge(
+            [source, candidate],
+            split ? [new DateOnly(2025, 2, 5)] : []
+        )[1];
+
+        verdict.Proof.Should().Be(
+            corrected ? PerShareScaleProof.OwnProduct : PerShareScaleProof.None
+        );
+        verdict.Corrected.Should().Be(corrected ? 1.146m : 114_600m);
+        verdict.UnitWitness.Should().Be(corrected ? main : null);
+        verdict.Witness.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Judge_JsonCentsWithDilutedLine_StillRequiresAPair(bool agrees)
+    {
+        var line = JsonLine("6108");
+        line[1] = line[1] with { OwnRatio = 100, Witnesses = [Witness(61.08m, 2023)] };
+        var diluted = line[1] with
+        {
+            Tag = EsefPerShareReport.DilutedEps,
+            Value = 6100m,
+            OwnRatio = agrees ? 100m : 1m,
+            Witnesses = [],
+        };
+
+        var verdicts = PerShareScale.Judge([.. line, diluted], []);
+
+        verdicts[1].Unit.Should().Be(
+            agrees ? PerShareUnitProof.OtherFilingAndOwnProduct : PerShareUnitProof.None
+        );
+        verdicts[2].Unit.Should().Be(
+            agrees ? PerShareUnitProof.PairedLine : PerShareUnitProof.None
+        );
+        verdicts[2].Corrected.Should().Be(agrees ? 61m : 6100m);
+    }
+
+    [Fact]
+    public void Judge_JsonYearItsOwnProductProves_LeavesItsSiblingWithheld()
+    {
+        var verdicts = PerShareScale.Judge(
             [
                 Copy(1470m, 2024, Witness(1.47m)) with
                 {
@@ -651,11 +906,11 @@ public class PerShareScaleTests
             []
         );
 
-        PerShareScale
-            .Judge(candidates, [])
+        verdicts
             .Select(verdict => (verdict.Proof, verdict.Corrected))
             .Should()
-            .Equal((PerShareScaleProof.OwnProduct, 1.47m), (PerShareScaleProof.SameLine, 2.29m));
+            .Equal((PerShareScaleProof.OwnProduct, 1.47m), (PerShareScaleProof.None, 2290m));
+        verdicts[1].Witness.Should().BeNull();
     }
 
     // A JSON report whose money is a thousand times too small has the same product beside a right figure.
@@ -664,10 +919,8 @@ public class PerShareScaleTests
     {
         var candidate = Undoubted(49.75m, 2025) with { OwnRatio = 1000m };
 
-        var candidates = PerShareScale.DoubtSiblingCopies([candidate], []);
-
         PerShareScale
-            .Judge(candidates, [])
+            .Judge([candidate], [])
             .Single()
             .Proof.Should()
             .Be(PerShareScaleProof.LeftAsFiled);
@@ -998,6 +1251,6 @@ public class PerShareScaleTests
             Fault = PerShareScaleFault.MinorUnit,
         };
 
-    private static PerShareScaleWitness Witness(decimal value) =>
-        new("other", OtherFiled, new DateOnly(2024, 12, 31), value, null);
+    private static PerShareScaleWitness Witness(decimal value, int year = 2024) =>
+        new("other", OtherFiled, new DateOnly(year, 12, 31), value, null);
 }

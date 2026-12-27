@@ -1,4 +1,4 @@
 ### Fixed
 
-- Withhold or correct every year of a European per-share line that stands on a wrong scale once another report shows that
-  one of its years does. A report available only as xBRL-JSON kept the other years a thousand times too large.
+- I fixed how European xBRL-JSON reports handle per-share figures across years. A disputed year now needs its own
+  evidence for a correction. Unresolved figures stay blank. Affected stored reports get another read.
