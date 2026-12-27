@@ -200,11 +200,7 @@ public class ConfirmedFourthQuarterTests
     )
     {
         var facts = Revised();
-        var figures = facts.ConvertAll(f =>
-        {
-            RevenueFiling.TryOf(f, out var filing).Should().BeTrue();
-            return new RevenueFigure(filing, _concept);
-        });
+        var figures = facts.ConvertAll(FigureOf);
         var part = Guid.NewGuid();
         var claim = new RevenueTotalClaim(
             figures[4].Filing,
@@ -447,6 +443,84 @@ public class ConfirmedFourthQuarterTests
         fourth.WorkedOutFrom.Should().Equal(facts[^1], facts[^2]);
         fourth.FiledDate.Should().Be(new DateOnly(2013, 9, 18));
         Fourth(facts, [], 2012).Value.Should().Be(14_447_000m);
+    }
+
+    // A later report refiled the first quarter with its costs below zero, so nothing in it proves its
+    // revenue beside the year's proven total. The result is made of the year and the nine months alone.
+    [Theory]
+    [InlineData("nine months proven", 14_535_000)]
+    [InlineData("nine months unproven", null)]
+    [InlineData("claims without comparison evidence", 14_447_000)]
+    public void Statement_AQuarterIsUnproven_StillSubtractsAComparableNineMonths(
+        string evidence,
+        int? fourth
+    )
+    {
+        var facts = Sales();
+        var first = facts[0].Restamped(2012, SecFiscalPeriod.Q1);
+        first.FiledDate = new DateOnly(2012, 11, 9);
+        first.AccessionNumber = "0001144204-12-060878";
+        facts.Insert(5, first);
+        var year = FigureOf(facts[^1]);
+        var part = Guid.NewGuid();
+        var claim = new RevenueTotalClaim(
+            year.Filing,
+            part,
+            new HashSet<Guid> { part },
+            _concept,
+            56_000_000m,
+            56_999_000m,
+            RevenueIdentities.CostsAndExpenses,
+            false
+        );
+        RevenueTotals totals = evidence switch
+        {
+            "nine months proven" => new ComparableRevenueTotals(
+                [claim],
+                new HashSet<RevenueFigure> { FigureOf(facts[^2]) }
+            ),
+            "nine months unproven" => new ComparableRevenueTotals(
+                [claim],
+                new HashSet<RevenueFigure>()
+            ),
+            _ => new RevenueTotals([claim]),
+        };
+
+        var result = Statement(facts, "SalesRevenueNet", [], totals);
+
+        (result?.Value).Should().Be(fourth);
+        if (evidence == "nine months proven")
+            result.WorkedOutFrom.Should().Equal(facts[^1], facts[^2]);
+    }
+
+    private RevenueFigure FigureOf(FinancialFact fact)
+    {
+        RevenueFiling.TryOf(fact, out var filing).Should().BeTrue();
+        return new RevenueFigure(filing, _concept);
+    }
+
+    // A corrected total is read twice: its own row and a copy in the place of the tag it corrects.
+    [Fact]
+    public void HistoryAndStatement_CorrectedTotalIsReadTwice_CountsItOnce()
+    {
+        var part = Guid.NewGuid();
+        var revised = Revised();
+        revised.AddRange([
+            revised[4].InPlaceOf(part, 2024, SecFiscalPeriod.FullYear),
+            revised[8].InPlaceOf(part, 2024, SecFiscalPeriod.Q3),
+        ]);
+        var sales = Sales();
+        sales.AddRange([
+            sales[8].InPlaceOf(part, 2012, SecFiscalPeriod.FullYear),
+            sales[7].InPlaceOf(part, 2012, SecFiscalPeriod.Q3),
+        ]);
+
+        Fourth(revised, []).Value.Should().Be(30_000_000m);
+        Statement(sales).Value.Should().Be(14_535_000m);
+
+        // The same filing at another figure still contradicts itself.
+        revised[^1].Value++;
+        Fourth(revised, []).Should().BeNull();
     }
 
     // OperatingIncomeLoss, year ending January 2016. The next annual reports put the year at

@@ -68,16 +68,17 @@ internal static class StatementNineMonths
             || nine.Value >= year.Value
             || totalsToDate.Any(f => f.Value != nine.Value)
             || cumulative.Any(f => f.PeriodEnd == year.PeriodEnd && f.Value != year.Value)
-            || (totals as ComparableRevenueTotals)?.Comparable([.. sources, .. halves, nine])
-                == false
+            // The result is made of these two. The half and the quarters only have to add up.
+            || (totals as ComparableRevenueTotals)?.Comparable([year, nine]) == false
         )
             return fourth;
 
         // A figure taken out of the series may still show a change of basis.
-        var versions = line.Concat(vintages.Where(OnLine))
-            .Concat(removed.Where(OnLine))
-            .Select(f => new FiledFactVersion(f))
-            .ToList();
+        var versions = FiledFactVersion.OnePerFigure([
+            .. line,
+            .. vintages.Where(OnLine),
+            .. removed.Where(OnLine),
+        ]);
         if (
             sources
                 .Append(nine)

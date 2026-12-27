@@ -111,17 +111,15 @@ public static class StatementFourthQuarter
         var isUnweighed = comparable == null && revenueTotals is { Claims.Count: > 0 };
         FinancialFact Work(Guid conceptId, FirstFiledReleaseChecks checks)
         {
-            var fourth = Derive(
-                conceptId,
-                years[conceptId],
-                own,
-                vintages,
-                rejectNegativeConceptIds?.Contains(conceptId) == true,
-                checks,
-                reports,
-                removed,
-                comparable
-            );
+            var fourth = Remainder(comparable);
+            // The nine-month rule weighs its own two figures, so quarters that do not compare with the
+            // year refuse the plain remainder, never the rule.
+            if (fourth == null && comparable is { Claims.Count: > 0 })
+            {
+                var unweighed = Remainder(null);
+                var proven = unweighed == null ? null : Corrected(unweighed);
+                return ReferenceEquals(proven, unweighed) ? null : proven;
+            }
             // Nine months a later filing confirmed need every version of them to stand, and proven
             // revenue totals to say which figures compare.
             if (
@@ -130,16 +128,34 @@ public static class StatementFourthQuarter
                 && (!StandsLater(fourth) || isUnweighed && revenueIds.Contains(conceptId))
             )
                 return null;
-            if (fourth == null || !revenueIds.Contains(conceptId))
-                return fourth;
-            var corrected = StatementNineMonths.Correct(
-                fourth,
-                own,
-                vintages,
-                removed,
-                revenueTotals
-            );
-            return StandsLater(corrected) ? corrected : fourth;
+            return fourth == null ? null : Corrected(fourth);
+
+            FinancialFact Remainder(ComparableRevenueTotals totals) =>
+                Derive(
+                    conceptId,
+                    years[conceptId],
+                    own,
+                    vintages,
+                    rejectNegativeConceptIds?.Contains(conceptId) == true,
+                    checks,
+                    reports,
+                    removed,
+                    totals
+                );
+
+            FinancialFact Corrected(FinancialFact plain)
+            {
+                if (!revenueIds.Contains(conceptId))
+                    return plain;
+                var corrected = StatementNineMonths.Correct(
+                    plain,
+                    own,
+                    vintages,
+                    removed,
+                    revenueTotals
+                );
+                return StandsLater(corrected) ? corrected : plain;
+            }
         }
         // The year's own stamp cannot show that a later annual report changed the year or its nine months.
         bool StandsLater(FinancialFact fourth) =>

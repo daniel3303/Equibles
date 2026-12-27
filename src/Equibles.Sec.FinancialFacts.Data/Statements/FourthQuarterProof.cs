@@ -143,7 +143,9 @@ public static class FourthQuarterProof
         var confirmed = FilingVintage.ConfirmedNineMonths(
             new FiledFactVersion(year),
             quarters.Select(q => new FiledFactVersion(q)).ToList(),
-            Under(year.FinancialConceptId, filed),
+            FiledFactVersion.OnePerFigure(
+                filed.Where(f => f.FinancialConceptId == year.FinancialConceptId)
+            ),
             inputs =>
                 inputs.All(v => v.Fact.WorkedOutFrom == null)
                 && totals?.Comparable(inputs.Select(v => v.Fact)) != false,
