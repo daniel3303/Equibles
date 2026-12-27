@@ -274,7 +274,8 @@ public class FinancialFactsImportTransitionTests(ParadeDbFixture fixture) : IAsy
         FinancialFactSeriesShaper.PickBestFact(rows, priority).Value.Should().Be(amended.Val);
         FinancialFactSeriesShaper
             .PickBestFact(rows, priority, asOriginallyReported: true)
-            .Value.Should().Be(original.Val);
+            .Value.Should()
+            .Be(original.Val);
     }
 
     private static List<CompanyFactValue> Observations(CompanyFactsResponse response) =>
@@ -295,7 +296,8 @@ public class FinancialFactsImportTransitionTests(ParadeDbFixture fixture) : IAsy
     private async Task<List<string>> Versions()
     {
         await using var db = fixture.CreateDbContext();
-        return await db.Database.SqlQueryRaw<string>(
+        return await db
+            .Database.SqlQueryRaw<string>(
                 """
                 SELECT "Id"::text || xmin AS "Value" FROM "FinancialFact"
                 UNION ALL SELECT "Id"::text || xmin FROM "FinancialConcept"
@@ -310,11 +312,14 @@ public class FinancialFactsImportTransitionTests(ParadeDbFixture fixture) : IAsy
     public void StoredForms_ReaderPreservesUnregisteredValues()
     {
         using var db = fixture.CreateDbContext();
-        var fact = db.Model.FindEntityType(typeof(FinancialFact))
+        var fact = db
+            .Model.FindEntityType(typeof(FinancialFact))
             .FindProperty(nameof(FinancialFact.Form));
-        var refusal = db.Model.FindEntityType(typeof(FinancialFactRefusal))
+        var refusal = db
+            .Model.FindEntityType(typeof(FinancialFactRefusal))
             .FindProperty(nameof(FinancialFactRefusal.Form));
-        var document = db.Model.FindEntityType(typeof(Document))
+        var document = db
+            .Model.FindEntityType(typeof(Document))
             .FindProperty(nameof(Document.DocumentType));
         string[] values = ["TenKT", "TenKTa", "TenQT", "TenQTa", "UnknownFutureForm"];
         foreach (var column in new[] { fact, refusal, document })

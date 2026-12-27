@@ -209,12 +209,15 @@ public class FilingDiscoveryServiceDiscoveryTests
         string[] forms = ["10-KT", "10-KT/A", "10-QT", "10-QT/A"];
         var client = ClientWithFeed(
             forms
-                .Select((form, i) => new EdgarRecentFilingEntry
-                {
-                    Cik = issuer.Cik,
-                    FormType = form,
-                    AccessionNumber = $"0000929351-26-{i + 11:D6}",
-                })
+                .Select(
+                    (form, i) =>
+                        new EdgarRecentFilingEntry
+                        {
+                            Cik = issuer.Cik,
+                            FormType = form,
+                            AccessionNumber = $"0000929351-26-{i + 11:D6}",
+                        }
+                )
                 .ToArray()
         );
         var service = CreateService(client, context);
