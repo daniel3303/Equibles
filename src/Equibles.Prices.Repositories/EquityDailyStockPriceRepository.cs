@@ -218,6 +218,30 @@ public class EquityDailyStockPriceRepository : BaseRepository<EquityDailyStockPr
             );
     }
 
+    /// <summary>
+    /// Every bar strictly between the two supplied sessions of each listing. One pair per
+    /// listing, so a mixed batch never reads across another listing's dates.
+    /// </summary>
+    public IQueryable<EquityDailyStockPrice> GetBetweenSessions(
+        IReadOnlyCollection<(Guid ListingId, DateOnly Previous, DateOnly Latest)> pairs
+    )
+    {
+        var ids = pairs.Select(pair => pair.ListingId).ToList();
+        var starts = pairs.Select(pair => pair.Previous).ToList();
+        var ends = pairs.Select(pair => pair.Latest).ToList();
+        var series = GetAllSeries();
+        return DbContext
+            .Set<EquityListing>()
+            .Where(listing => ids.Contains(listing.Id))
+            .SelectMany(listing =>
+                series.Where(price =>
+                    price.EquityListingId == listing.Id
+                    && price.Date > starts[ids.IndexOf(listing.Id)]
+                    && price.Date < ends[ids.IndexOf(listing.Id)]
+                )
+            );
+    }
+
     public IQueryable<EquityDailyStockPrice> GetTradedByStock(EquityIssuer stock)
     {
         return GetByStock(stock).Where(p => p.Volume > 0);

@@ -39,9 +39,6 @@ public class StockPriceTools
     // holidays and weekends, but a window starting weeks late is a young listing.
     private const int BaselineSlackDays = 14;
 
-    // The longest exchange closure a venue day change may span (Lunar New Year, Golden Week).
-    private const int VenueMaxSessionGapDays = 12;
-
     // The widest window a weekend plus a holiday leaves without a session; an empty window wider than
     // this inside a listing's stored history is a gap in the data.
     private const int MaxSessionlessDays = 4;
@@ -69,6 +66,7 @@ public class StockPriceTools
     private readonly INewerCloseSource _newerCloses;
 
     private readonly ICloseSessionGapSource _closeGaps;
+    private readonly IVenueSessionCalendarSource _venueCalendars;
 
     public StockPriceTools(
         EquityDailyStockPriceRepository priceRepository,
@@ -81,13 +79,15 @@ public class StockPriceTools
         IRetiredTickerSource retiredTickers = null,
         IEnumerable<IDailyRawCloseSource> rawCloses = null,
         IEnumerable<INewerCloseSource> newerCloses = null,
-        IEnumerable<ICloseSessionGapSource> closeGaps = null
+        IEnumerable<ICloseSessionGapSource> closeGaps = null,
+        IEnumerable<IVenueSessionCalendarSource> venueCalendars = null
     )
     {
         _retiredTickers = retiredTickers;
         _rawCloses = rawCloses?.FirstOrDefault();
         _newerCloses = newerCloses?.FirstOrDefault();
         _closeGaps = closeGaps?.FirstOrDefault();
+        _venueCalendars = venueCalendars?.FirstOrDefault();
         _priceRepository = priceRepository;
         _commonStockRepository = commonStockRepository;
         _stockSplitRepository = stockSplitRepository;
@@ -261,7 +261,7 @@ public class StockPriceTools
         ReadOnly = true
     )]
     [Description(
-        "Get each ticker's newest settled daily close (USD for US listings; MIC:TICKER in its own trading currency, named in a note), with one-session change, volume, and trailing 52-week closing range. Settled history, not an intraday quote. Rows can have different dates while a session settles; use the Date column. A former ticker answers under the company's current one, named in a note. Change is omitted when the prior trading session is absent; for a MIC:TICKER row it compares with the previous traded close, omitted when that close is more than 12 days older or a session in between shows no trades. Split-limited or partial 52-week ranges are marked. 52W High Date and 52W Low Date give the latest session closing at each extreme. A MIC:TICKER listing whose newest session has only its close so far also gets a row under Newer closes: that is its latest close, without open, high, low or volume."
+        "Get each ticker's newest settled daily close (USD for US listings; MIC:TICKER in its own trading currency, named in a note), with one-session change, volume, and trailing 52-week closing range. Settled history, not an intraday quote. Rows can have different dates while a session settles; use the Date column. A former ticker answers under the company's current one, named in a note. Change requires the immediately preceding trading session's close on that exchange. It is omitted if a session is missing, a gap is unverified or a split separates the closes. Split-limited or partial 52-week ranges are marked. 52W High Date and 52W Low Date give the latest session closing at each extreme. A MIC:TICKER listing whose newest session has only its close so far also gets a row under Newer closes: that is its latest close, without open, high, low or volume."
     )]
     public Task<string> GetLatestClosingPrices(
         [Description(
@@ -497,7 +497,38 @@ public class StockPriceTools
                         .ToListAsync();
                 }
 
-                var missingSessions = await MissingSessions(latestByTicker, hold);
+                var venuePairs = latestByTicker
+                    .Values.Where(selection => selection.Listing.Venue != null)
+                    .Select(selection => new LatestCloseSessions(
+                        selection.Listing.Venue.Id,
+                        selection.Listing.Venue.MarketIdentifierCode,
+                        selection.Price.Date,
+                        selection.Previous?.Date
+                    ))
+                    .DistinctBy(listing => listing.ListingId)
+                    .ToList();
+                var active = latestByTicker
+                    .Values.Where(selection => selection.Listing.Venue is { Active: true })
+                    .Select(selection => selection.Listing.Venue.Id)
+                    .ToHashSet();
+                var missingSessions = await MissingSessions(
+                    venuePairs.Where(pair => active.Contains(pair.ListingId)).ToList(),
+                    hold
+                );
+                var venueCalendars = await VenueCalendars(venuePairs);
+                var windows = venuePairs
+                    .Where(pair =>
+                        pair.Previous is { } previous
+                        && pair.Latest.DayNumber - previous.DayNumber > 1
+                        && venueCalendars.GetValueOrDefault(pair.ListingId)?.Next(previous, pair.Latest)
+                            == pair.Latest
+                    )
+                    .Select(pair => (pair.ListingId, pair.Previous.Value, pair.Latest))
+                    .ToList();
+                var intervening = windows.Count == 0
+                    ? []
+                    : await _priceRepository.GetBetweenSessions(windows).AsNoTracking().ToListAsync();
+                var between = intervening.ToLookup(row => row.EquityListingId);
                 var reportedGaps = new List<string>();
                 var splitsByIssuer = new IssuerSplitIndex(batchSplits);
                 var yearByTicker = latestByTicker.ToDictionary(
@@ -536,15 +567,6 @@ public class StockPriceTools
                         listing.Venue == null && listing.Retired == null ? ticker : listing.Symbol;
                     if (listing.Venue != null)
                         venueUnits[rowSymbol] = QuoteUnit(listing.Venue);
-                    var venueSessionSkipped =
-                        listing.Venue != null
-                        && previous != null
-                        && (
-                            price.Date.DayNumber - previous.Date.DayNumber > VenueMaxSessionGapDays
-                            || await _priceRepository
-                                .GetByListing(listing.Venue.Id)
-                                .AnyAsync(p => p.Date > previous.Date && p.Date < price.Date)
-                        );
                     var missing =
                         listing.Venue != null
                         && missingSessions.TryGetValue(listing.Venue.Id, out var gap)
@@ -556,14 +578,19 @@ public class StockPriceTools
                             $"{rowSymbol} on {McpFormat.Invariant(missingDate, "yyyy-MM-dd")}"
                         );
                     var previousClose =
-                        venueSessionSkipped || missing != null
+                        missing != null || previous == null
                             ? null
-                            : DayChangeBasis(
-                                price,
-                                previous,
-                                comparableWindow.SplitBoundaryDate,
-                                listing.Venue != null
-                            );
+                            : listing.Venue == null
+                                ? DayChangeBasis(price, previous, comparableWindow.SplitBoundaryDate)
+                                : venueCalendars
+                                    .GetValueOrDefault(listing.Venue.Id)
+                                    ?.Basis(
+                                        previous.Date,
+                                        previous.Close,
+                                        price.Date,
+                                        between[listing.Venue.Id],
+                                        comparableWindow.Start
+                                    );
                     changeAcrossSplit |=
                         previousClose == null
                         && previous != null
@@ -642,10 +669,8 @@ public class StockPriceTools
                                 "; ",
                                 venueUnits.Select(unit => $"{unit.Key} in {unit.Value}")
                             )
-                            + ". Their Change compares with the previous traded close, since each "
-                            + "exchange keeps its own holidays, and is omitted when that close is more "
-                            + "than 12 days older or a stored session in between shows no trades. Every "
-                            + "other row is in USD."
+                            + ". Their Change requires the previous session's close on that exchange. "
+                            + "A missing session or unverified gap leaves it blank. Every other row is in USD."
                     );
                 }
 
@@ -928,26 +953,36 @@ public class StockPriceTools
     }
 
     private async Task<IReadOnlyDictionary<Guid, DateOnly>> MissingSessions(
-        Dictionary<string, LatestPriceSelection> latest,
+        IReadOnlyCollection<LatestCloseSessions> venues,
         DailyBarHold hold
-    )
-    {
-        if (_closeGaps == null)
-            return new Dictionary<Guid, DateOnly>();
-
-        var venues = latest
-            .Values.Where(selection => selection.Listing.Venue is { Active: true })
-            .Select(selection => new LatestCloseSessions(
-                selection.Listing.Venue.Id,
-                selection.Listing.Venue.MarketIdentifierCode,
-                selection.Price.Date,
-                selection.Previous?.Date
-            ))
-            .DistinctBy(listing => listing.ListingId)
-            .ToList();
-        return venues.Count == 0
+    ) =>
+        _closeGaps == null || venues.Count == 0
             ? new Dictionary<Guid, DateOnly>()
             : await _closeGaps.GetMissingSessions(venues, hold);
+
+    private async Task<Dictionary<Guid, VenueSessionCalendar>> VenueCalendars(
+        List<LatestCloseSessions> venues
+    )
+    {
+        // The split read covers the trailing year of each released bar. Nothing before that
+        // window can establish a comparable basis, even with a complete calendar.
+        var pairs = venues.Where(pair => pair.Previous >= pair.Latest.AddDays(-365)).ToList();
+        var calendars =
+            pairs.Count == 0 || _venueCalendars == null
+                ? new Dictionary<LatestCloseSessions, VenueSessionCalendar>()
+                : await _venueCalendars.GetCalendars(pairs);
+        var result = new Dictionary<Guid, VenueSessionCalendar>();
+        foreach (var pair in pairs)
+        {
+            if (calendars.TryGetValue(pair, out var calendar))
+                result[pair.ListingId] = calendar;
+            else if (
+                EquityMarketCatalog.ByMarketIdentifierCode(pair.MarketIdentifierCode)
+                is { } market
+            )
+                result[pair.ListingId] = new VenueSessionCalendar(market.IsRegularTradingDay);
+        }
+        return result;
     }
 
     public Task<string> GetLatestClosingPrices(string tickers) =>
@@ -2178,14 +2213,12 @@ public class StockPriceTools
     // So the basis is chosen by DATE, never by position: only the row dated the trading day
     // immediately before the latest one qualifies. Otherwise there is no day change to state,
     // and an absent percentage is honest where a wrong one is not.
-    // A venue keeps its own holiday calendar, which the US one cannot judge, so its basis is the previous stored close.
     private static decimal? DayChangeBasis(
         EquityDailyStockPrice latest,
         EquityDailyStockPrice previous,
-        DateOnly? splitBoundaryDate,
-        bool venue
+        DateOnly? splitBoundaryDate
     ) =>
-        (venue ? previous != null && previous.Date < latest.Date : IsPriorSession(latest, previous))
+        IsPriorSession(latest, previous)
         && previous.Close > 0
         && (splitBoundaryDate == null || previous.Date >= splitBoundaryDate)
             ? previous.Close
