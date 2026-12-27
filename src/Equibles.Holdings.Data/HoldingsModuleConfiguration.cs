@@ -61,6 +61,22 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
             .HasForeignKey(row => row.EquityIssuerId)
             .OnDelete(DeleteBehavior.Restrict);
 
+        builder.Entity<LateCusipPosition>(position =>
+        {
+            position.HasOne<EquityIssuer>().WithMany().HasForeignKey(row => row.EquityIssuerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            position.HasIndex(row => new
+            {
+                row.AccessionNumber,
+                row.Cusip,
+                row.ShareType,
+                row.OptionType,
+            }).IsUnique().AreNullsDistinct(false);
+        });
+        builder.Entity<HoldingsLateRecoveryFiling>()
+            .HasOne<EquityIssuer>().WithMany().HasForeignKey(row => row.EquityIssuerId)
+            .OnDelete(DeleteBehavior.Restrict);
+
         // Holdings unique index: include OptionType and FilingType with NULLS NOT DISTINCT (cannot be expressed via attributes)
         builder
             .Entity<InstitutionalHolding>()

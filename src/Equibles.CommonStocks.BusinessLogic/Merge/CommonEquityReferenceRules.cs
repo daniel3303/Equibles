@@ -156,6 +156,7 @@ public static class CommonEquityReferenceRules
         },
         // When the sweep last looked at an issuer; the survivor is looked at again within a day.
         new("RestatedRevenueCheck") { DropRetired = true },
+        new("HoldingsLateRecoveryFiling") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("HoldingsCusipRescan"),
         // The company a replaced line's claim was proved for, held without a foreign key: the claim answers only while its
         // successor listing belongs to that company, so it follows both.

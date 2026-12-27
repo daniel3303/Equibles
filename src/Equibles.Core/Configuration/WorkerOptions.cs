@@ -12,6 +12,9 @@ public class WorkerOptions
     /// </summary>
     public int HoldingsBulkBatchPauseMilliseconds { get; set; }
 
+    /// <summary>Apply late-number decisions at 13F import and recover changed filings.</summary>
+    public bool EnforceLateCusipPositions { get; set; }
+
     /// <summary>
     /// How many 13F quarter books one refresh round rebuilds. Each round checks every book first, so larger rounds
     /// clear a mass change in fewer checks; the default keeps a round of the largest books under two seconds.

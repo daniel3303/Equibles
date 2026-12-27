@@ -88,6 +88,9 @@ public class HoldingsImportFailureRepository(EquiblesFinancialDbContext dbContex
                 cancellationToken
             );
 
+    public IQueryable<HoldingsLateRecoveryFiling> GetLateRecoveries() =>
+        DbContext.Set<HoldingsLateRecoveryFiling>();
+
     public IQueryable<HoldingsImportFailure> GetWithheld() =>
         GetAll()
             .Where(row =>
@@ -103,9 +106,12 @@ public class HoldingsImportFailureRepository(EquiblesFinancialDbContext dbContex
         GetWithheld()
             .Where(row =>
                 row.Reason != HoldingsImportFailureReason.PendingRecovery
-                || !DbContext
-                    .Set<HoldingsRescanFiling>()
-                    .Any(link => link.AccessionNumber == row.AccessionNumber)
+                || (
+                    !DbContext.Set<HoldingsRescanFiling>()
+                        .Any(link => link.AccessionNumber == row.AccessionNumber)
+                    && !DbContext.Set<HoldingsLateRecoveryFiling>()
+                        .Any(link => link.AccessionNumber == row.AccessionNumber)
+                )
             );
 
     // Discovery is not an import attempt and must not postpone an existing retry. A reopened row
@@ -155,6 +161,9 @@ public class HoldingsImportFailureRepository(EquiblesFinancialDbContext dbContex
                 WHERE "AccessionNumber" = {accession} AND "ResolvedAt" IS NULL
                   AND ({attemptedBefore}::timestamptz IS NULL OR "LastAttemptAt" <= {attemptedBefore})
                 RETURNING "AccessionNumber"
+            ), cleared AS (
+                DELETE FROM "HoldingsLateRecoveryFiling" AS link USING resolved
+                WHERE link."AccessionNumber" = resolved."AccessionNumber"
             )
             DELETE FROM "HoldingsRescanFiling" AS link
             USING resolved
