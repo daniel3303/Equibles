@@ -84,7 +84,7 @@ public class PrintedMoneyScaleCheckService
                 .GetTotalAssets(concepts)
                 .Select(fact => new
                 {
-                    DocumentId = fact.DocumentId.Value,
+                    fact.DocumentId,
                     fact.EquityIssuerId,
                     fact.Unit,
                     fact.PeriodEnd,
@@ -97,6 +97,7 @@ public class PrintedMoneyScaleCheckService
                     same.Where(total => same.Any(other => IsOffByAScale(total.Value, other.Value)))
                 )
                 .Select(total => total.DocumentId)
+                .OfType<Guid>()
                 .Distinct()
                 .ToList();
         }

@@ -16,19 +16,19 @@ public class AddPrintedMoneyScaleCheckMigrationTests(ParadeDbFixture fixture)
     {
         await using var database = await IsolatedMigrationDatabase.Create(fixture, BeforeMigration);
         var migrator = database.Context.GetService<IMigrator>();
-        (await HasTable(database)).Should().BeFalse();
+        (await TableExists(database)).Should().BeFalse();
 
         await migrator.MigrateAsync(Migration);
-        (await HasTable(database)).Should().BeTrue();
+        (await TableExists(database)).Should().BeTrue();
 
         await migrator.MigrateAsync(BeforeMigration);
-        (await HasTable(database)).Should().BeFalse();
+        (await TableExists(database)).Should().BeFalse();
 
         await migrator.MigrateAsync(Migration);
-        (await HasTable(database)).Should().BeTrue();
+        (await TableExists(database)).Should().BeTrue();
     }
 
-    private static Task<bool> HasTable(IsolatedMigrationDatabase database) =>
+    private static Task<bool> TableExists(IsolatedMigrationDatabase database) =>
         database
             .Context.Database.SqlQuery<bool>(
                 $"""SELECT to_regclass('public."PrintedMoneyScaleCheck"') IS NOT NULL AS "Value" """
