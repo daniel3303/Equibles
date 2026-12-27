@@ -223,6 +223,32 @@ public class ConfirmedFourthQuarterTests
             (Fourth(facts, [], totals: comparable)?.Value).Should().Be(fourth);
     }
 
+    // A later annual report can take the place of the year the quarter came from.
+    [Theory]
+    [InlineData(100_000_000, 5)]
+    [InlineData(90_000_000, 4)]
+    [InlineData(null, 3)]
+    public void WithoutReplacedYears_ConfirmedQuarter_StaysOnlyBesideItsOwnYear(
+        int? shown,
+        int rows
+    )
+    {
+        var facts = Revised();
+        var fourth = Fourth(facts, []);
+        List<FinancialFact> history = [.. facts[5..8], fourth];
+        if (shown is { } value)
+        {
+            var year = facts[4].Restamped(2024, SecFiscalPeriod.FullYear);
+            year.Value = value;
+            history.Add(year);
+        }
+
+        var kept = DerivedFourthQuarter.WithoutReplacedYears(history);
+
+        kept.Should().HaveCount(rows);
+        kept.Contains(fourth).Should().Be(rows == 5);
+    }
+
     [Theory]
     [InlineData("changed year")]
     [InlineData("conflicting total")]

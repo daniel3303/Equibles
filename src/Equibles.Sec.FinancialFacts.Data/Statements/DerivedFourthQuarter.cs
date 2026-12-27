@@ -98,6 +98,27 @@ public static class DerivedFourthQuarter
         && nineMonths.PeriodStart == year.PeriodStart
         && nineMonths.PeriodEnd < row.PeriodStart;
 
+    /// <summary>
+    /// <paramref name="rows"/> without each confirmed quarter whose year is no longer shown at the figure
+    /// it came from, for a reader that replaces years after the quarters are worked out
+    /// (<see cref="LaterReportRevenue"/>, a host's annual reading). Its quarters were restated after that
+    /// year's report, so unlike an ordinary fourth quarter it belongs to no report of its own.
+    /// </summary>
+    public static List<FinancialFact> WithoutReplacedYears(
+        IReadOnlyCollection<FinancialFact> rows
+    ) =>
+        [
+            .. rows.Where(row =>
+                !IsConfirmed(row)
+                || rows.Any(year =>
+                    IsYear(year)
+                    && year.PeriodEnd == row.PeriodEnd
+                    && year.Unit == row.Unit
+                    && year.Value == row.WorkedOutFrom[0].Value
+                )
+            ),
+        ];
+
     internal static FinancialFact Remainder(
         FinancialFact year,
         DateOnly start,
