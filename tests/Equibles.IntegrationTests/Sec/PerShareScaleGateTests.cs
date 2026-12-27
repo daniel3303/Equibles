@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Globalization;
+using System.Text.Json;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
@@ -778,6 +779,186 @@ public class PerShareScaleGateTests : ParadeDbMcpTestBase
 
         (await Stored(english)).Should().BeEquivalentTo([(2022, 0.818m), (2021, 0.652m)]);
         (await Stored(finnish)).Should().BeEquivalentTo([(2022, 0.818m), (2021, 0.652m)]);
+    }
+
+    // The English edition tags only basic EPS, already scaled into dollars. The Polish
+    // edition prints cents on each line and tags both years without that scale.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Extract_PolishCents_StoresBothLinesOnceInEitherOrder(bool polishFirst)
+    {
+        const string lei = "213800EHCGNYSCN9T108";
+        var polish = await Seed(
+            2026,
+            await Excerpt("greenx-2026-pl-per-share-excerpt.xhtml"),
+            lei: lei
+        );
+        var english = await Seed(
+            2026,
+            await Excerpt("greenx-2026-en-per-share-excerpt.xhtml"),
+            lei: lei,
+            edition: 1
+        );
+        foreach (var report in polishFirst ? [polish, english] : new[] { english, polish })
+        {
+            await Extract(report);
+            await Stamp(report);
+        }
+
+        if (polishFirst)
+        {
+            (await ReadVersion(polish)).Should().Be(0);
+            (await Due()).Should().Equal(polish.Id);
+            await Extract(polish);
+            await Stamp(polish);
+        }
+
+        (await Stored(english)).Should().BeEquivalentTo([(2026, -0.041m), (2025, -0.0214m)]);
+        (await Stored(polish)).Should().BeEquivalentTo([(2026, -0.041m), (2025, -0.0214m)]);
+        (await Stored(polish, EsefPerShareReport.DilutedEps))
+            .Should()
+            .BeEquivalentTo([(2026, -0.041m), (2025, -0.0214m)]);
+        var rows = await DbContext.Set<FinancialFactRefusal>().AsNoTracking().ToListAsync();
+        rows.Should().HaveCount(4);
+        foreach (var row in rows)
+        {
+            row.DocumentId.Should().Be(polish.Id);
+            row.Value.Should().Be(row.PeriodEnd.Year == 2026 ? -4.10m : -2.14m);
+            row.EvaluatorVersion.Should().Be(PerShareScale.Version);
+            using var json = JsonDocument.Parse(row.Evidence);
+            var proof = json.RootElement;
+            proof.GetProperty("printedUnit").GetString().Should().Be("Minor");
+            var against = proof.GetProperty("against").EnumerateArray().ToList();
+            var unit = proof.GetProperty("unitProof").GetString();
+            if (proof.GetProperty("tag").GetString() == Eps)
+            {
+                unit.Should().Be(nameof(PerShareUnitProof.OtherFilingAndPrintedUnit));
+                var witness = against.Single();
+                witness.GetProperty("accession").GetString().Should().Be(english.AccessionNumber);
+                witness.GetProperty("value").GetDecimal().Should().Be(row.Value / 100);
+            }
+            else
+            {
+                unit.Should().Be(nameof(PerShareUnitProof.PairedLine));
+                against.Should().BeEmpty();
+            }
+        }
+
+        // Even a fresh scan with the old stamp finds nothing left to rewrite.
+        polish.XbrlFactsVersion = XbrlFactExtractionService.FirstMinorUnitReplayVersion;
+        await DbContext.SaveChangesAsync();
+        (await Due()).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("Podstawowa", false)]
+    [InlineData("Rozwodniona", false)]
+    [InlineData(null, true)]
+    public async Task Extract_OneUnprovenRowOrAnInterveningSplit_LeavesBothAsFiled(
+        string unproven,
+        bool split
+    )
+    {
+        const string lei = "213800EHCGNYSCN9T108";
+        var page = await Excerpt("greenx-2026-pl-per-share-excerpt.xhtml");
+        if (unproven != null)
+            page = page.Replace(unproven, "Skorygowana " + unproven);
+        var polish = await Seed(2026, page, lei: lei);
+        var english = await Seed(
+            2026,
+            await Excerpt("greenx-2026-en-per-share-excerpt.xhtml"),
+            lei: lei,
+            edition: 1
+        );
+        if (split)
+        {
+            DbContext.Add(
+                new StockSplit
+                {
+                    EquityIssuerId = _issuer.Id,
+                    EffectiveDate = new DateOnly(2026, 8, 1),
+                    Numerator = 1,
+                    Denominator = 100,
+                }
+            );
+            await DbContext.SaveChangesAsync();
+        }
+
+        await Extract(english);
+        await Extract(polish);
+
+        (await Stored(polish)).Should().BeEquivalentTo([(2026, -4.10m), (2025, -2.14m)]);
+        (await Stored(polish, EsefPerShareReport.DilutedEps))
+            .Should()
+            .BeEquivalentTo([(2026, -4.10m), (2025, -2.14m)]);
+        (await Ledger()).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(22, XbrlType.JsonXbrl, "GBP/shares", EsefPerShareReport.Dividend, true)]
+    [InlineData(23, XbrlType.JsonXbrl, "EUR/shares", Eps, false)]
+    [InlineData(23, XbrlType.InlineIxbrl, "EUR/shares", EsefPerShareReport.Dividend, false)]
+    [InlineData(23, XbrlType.InlineIxbrl, "PLN/shares", Eps, false)]
+    [InlineData(23, XbrlType.InlineIxbrl, "AUD/shares", Eps, true)]
+    [InlineData(23, XbrlType.InlineIxbrl, "EUR/shares", EsefPerShareReport.DilutedEps, true)]
+    [InlineData(23, XbrlType.InlineIxbrl, "USD/shares", Eps, true)]
+    [InlineData(24, XbrlType.InlineIxbrl, "AUD/shares", Eps, false)]
+    public async Task Replay_HundredfoldDifference_OnlyReopensAffectedReports(
+        int version,
+        XbrlType type,
+        string unit,
+        string tag,
+        bool due
+    )
+    {
+        var right = await Seed(2024, Right().Build(Lei));
+        var larger = await Seed(2025, Scaled().Build(Lei), type);
+        larger.XbrlFactsVersion = version;
+        larger.XbrlFactsAttemptVersion = 23;
+        larger.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        await StoreConcept(tag);
+        await Store(right, 2024, -0.0214m, FinancialFactSource.FilingXbrl, tag, unit);
+        await Store(larger, 2024, -2.14m, FinancialFactSource.FilingXbrl, tag, unit);
+
+        (await Due()).Should().Equal(due ? [larger.Id] : []);
+
+        if (!due)
+            return;
+        XbrlFactExtractionService.BeginAttempt(larger, larger.XbrlCalendarEvidenceFingerprint);
+        larger.XbrlFactsAttempts.Should().Be(0);
+        larger.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        await DbContext.SaveChangesAsync();
+        (await Due()).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("-0.0215", "AUD/shares", false)]
+    [InlineData("0.0214", "AUD/shares", false)]
+    [InlineData("-0.0214", "USD/shares", false)]
+    [InlineData("-0.0214", "AUD/shares", true)]
+    public async Task Replay_NoExactUnqualifiedWitness_SkipsTheReport(
+        string other,
+        string unit,
+        bool qualified
+    )
+    {
+        var right = await Seed(2024, Right().Build(Lei));
+        var larger = await Seed(2025, Scaled().Build(Lei));
+        larger.XbrlFactsVersion = XbrlFactExtractionService.FirstMinorUnitReplayVersion;
+        await StoreConcept();
+        await Store(right, 2024, decimal.Parse(other), FinancialFactSource.FilingXbrl, unit: unit);
+        await Store(larger, 2024, -2.14m, FinancialFactSource.FilingXbrl, unit: "AUD/shares");
+        if (qualified)
+        {
+            var witness = await DbContext
+                .Set<FinancialFact>()
+                .SingleAsync(fact => fact.DocumentId == right.Id);
+            witness.DimensionsKey = "segment";
+            await DbContext.SaveChangesAsync();
+        }
+
+        (await Due()).Should().BeEmpty();
     }
 
     // Zotefoams' FY2020 report files 14.87 pence under a unit of pounds, and its FY2021 report the same figure as 0.1487.

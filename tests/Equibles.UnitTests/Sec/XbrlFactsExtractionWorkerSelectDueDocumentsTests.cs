@@ -70,6 +70,26 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         Due(report, picked: false).Should().Be(due);
     }
 
+    [Theory]
+    [InlineData(XbrlType.InlineIxbrl, 23, true, true)]
+    [InlineData(XbrlType.InlineIxbrl, 23, false, false)]
+    [InlineData(XbrlType.JsonXbrl, 23, true, false)]
+    [InlineData(XbrlType.InlineIxbrl, 24, true, false)]
+    public void SelectDueDocuments_MinorUnitReplay_OnlyTheListedInlineReportGetsFreshAttempts(
+        XbrlType type,
+        int attemptVersion,
+        bool picked,
+        bool due
+    )
+    {
+        var report = Filing(23, "EsefAnnualReport", "2026-09-30");
+        report.XbrlType = type;
+        report.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        report.XbrlFactsAttemptVersion = attemptVersion;
+
+        Due(report, picked).Should().Be(due);
+    }
+
     private static bool Due(Document report, bool picked) =>
         XbrlFactsExtractionWorker
             .SelectDueDocuments(
@@ -313,6 +333,33 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             )
             .Should()
             .HaveCount(due ? 1 : 0);
+    }
+
+    [Fact]
+    public void SelectDueDocuments_AfterPolishReplay_ReopensOnlyTheSharedFilingOnce()
+    {
+        var copy = Filing(24, "TenK", "2021-03-01");
+        copy.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        copy.XbrlFactsAttemptVersion = 24;
+        var other = Filing(XbrlFactExtractionService.CurrentVersion, "TenK", "2021-03-01");
+        other.EquityIssuerId = Guid.NewGuid();
+        var european = Filing(24, "EsefAnnualReport", "2026-09-30");
+        european.XbrlType = XbrlType.InlineIxbrl;
+        european.AccessionNumber = "european";
+
+        var due = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new[] { copy, other, european }.AsQueryable(),
+            Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+            Array.Empty<IssuerSecurityRegistration>().AsQueryable(),
+            NoCoverCounts,
+            [european.Id]
+        );
+
+        due.Should().Equal(copy);
+        XbrlFactExtractionService.BeginAttempt(copy, copy.XbrlCalendarEvidenceFingerprint);
+        copy.XbrlFactsAttempts.Should().Be(0);
+        copy.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        due.Should().BeEmpty();
     }
 
     // Recent inline Form 8-K / 8-K/A filings replay once for cover-page rename extraction; older

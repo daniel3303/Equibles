@@ -163,6 +163,13 @@ closed after it stand around it without their attributes. SHA-256 is of the repo
 | `dunelm-2022-per-share-excerpt.xhtml` | [Dunelm FY2022](https://filings.xbrl.org/213800WCOWEI3T5DUV19/2022-07-02/ESEF/GB/0/213800WCOWEI3T5DUV19-2022-07-02/reports/213800WCOWEI3T5DUV19-2022-07-02-T01.xhtml) | `54e953a02c2106be30a4b41ef616c47fa5cea0d83709e4815a0676a8f6344236` | 84.5 and 63.7, each followed by "p" |
 | `akzo-2021-per-share-excerpt.xhtml` | [Akzo Nobel FY2021](https://filings.xbrl.org/724500XYIJUGXAA5QD70/2021-12-31/ESEF/NL/0/724500XYIJUGXAA5QD70-2021-12-31-en/reports/724500XYIJUGXAA5QD70-2021-12-31-en.xhtml) | `548b954f28daef475af0f8830ba89da5fce96ffc0736cd9e6898a7b743aef204` | 4.48 and 3.29 under "Earnings per share, in €" |
 
+## Polish and English earnings per share
+
+The two `greenx-2026-*-per-share-excerpt.xhtml` files retain the earnings-per-share rows, referenced contexts and unit
+from GreenX Metals Limited’s annual reports for the year ended 30 June 2026, with a minimal XHTML wrapper. The Polish
+edition prints cents on separate basic and diluted lines. The English edition prints one combined line and tags only
+basic earnings, with a scale of −2. Both show the current and comparative years.
+
 ## Years of reports with later figures
 
 Read from the stored originals on 2026-12-25. `figures-after-the-year.tsv` lists, per report, the figures without a
