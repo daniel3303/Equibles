@@ -316,15 +316,21 @@ public class ReusedFundSymbolService
 
     // The directory lock keeps the earlier company's listings still, the CUSIP identity lock its
     // numbers, and the issuer rows the writers that hold only those; taken in the order every writer
-    // of several takes them. Everything the move rests on is read again under them.
+    // of several takes them. The first plan only says which issuers to lock: everything is read again
+    // under the locks, and a listing whose earlier company changed meanwhile waits for the next pass.
     private async Task<List<EarlySymbolRowCounts>> Act(
         EquityListingFundSymbolStart start,
         CancellationToken cancellationToken
     )
     {
-        _dbContext.ChangeTracker.Clear();
+        if (await Plan(start, cancellationToken) is not { } expected)
+            return [];
         await using var transaction = await _issuers.BeginDirectoryIdentityHold(cancellationToken);
         await _issuers.BeginCusipIdentityWrite(cancellationToken);
+        List<Guid> issuerIds = [expected.FundIssuerId];
+        if (expected.EarlierIssuerId is { } earlierIssuerId)
+            issuerIds.Add(earlierIssuerId);
+        await _issuers.LockIssuersForNoKeyUpdate(issuerIds, cancellationToken);
         var current = await _dbContext
             .Set<EquityListingFundSymbolStart>()
             .SingleOrDefaultAsync(
@@ -338,12 +344,10 @@ public class ReusedFundSymbolService
             current == null
             || !await FailsArchive.IsSettlementSweepComplete(_dbContext, cancellationToken)
             || await Plan(current, cancellationToken) is not { } plan
+            || plan.FundIssuerId != expected.FundIssuerId
+            || plan.EarlierIssuerId != expected.EarlierIssuerId
         )
             return [];
-        List<Guid> issuerIds = [plan.FundIssuerId];
-        if (plan.EarlierIssuerId is { } earlierIssuerId)
-            issuerIds.Add(earlierIssuerId);
-        await _issuers.LockIssuersForNoKeyUpdate(issuerIds, cancellationToken);
 
         var datasets = await Reconcile(plan, write: true, cancellationToken);
         var total = datasets.Aggregate(new EarlySymbolRowCounts(), Sum);
@@ -358,6 +362,7 @@ public class ReusedFundSymbolService
             await _dbContext.SaveChangesAsync(cancellationToken);
         }
         await transaction.CommitAsync(cancellationToken);
+        _dbContext.ChangeTracker.Clear();
         return datasets;
     }
 

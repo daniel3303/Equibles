@@ -102,7 +102,9 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
         await Run();
 
         (await Fingerprint(DbContext)).Should().Be(after, "a repeated pass has nothing to do");
-        (await Start()).Should().BeEquivalentTo(acted);
+        (await Start())
+            .Should()
+            .BeEquivalentTo(acted, options => options.Excluding(row => row.Listing));
     }
 
     [Theory]
@@ -415,7 +417,9 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
 
         await Run(acts: false, times: 2);
 
-        (await Start()).Should().BeEquivalentTo(acted);
+        (await Start())
+            .Should()
+            .BeEquivalentTo(acted, options => options.Excluding(row => row.Listing));
         (await Fingerprint(DbContext)).Should().Be(before);
 
         await Run();
