@@ -97,6 +97,25 @@ public class SecFormsTests
     }
 
     [Theory]
+    [InlineData("10-KT", "TenKT", null)]
+    [InlineData("10-KT/A", "TenKTa", "TenKT")]
+    [InlineData("10-QT", "TenQT", null)]
+    [InlineData("10-QT/A", "TenQTa", "TenQT")]
+    public void ForEdgarForm_TransitionReport_RoundTripsWithItsOwnOriginal(
+        string form,
+        string stored,
+        string original
+    )
+    {
+        var entry = SecForms.ForEdgarForm(form);
+        entry.Family.Should().Be(SecFormFamily.Transition);
+        entry.Type.Value.Should().Be(stored);
+        entry.Type.Should().BeSameAs(DocumentType.FromValue(stored));
+        (entry.AmendmentOf?.Value).Should().Be(original);
+        SecForms.ForEdgarForm(form + "X").Should().BeNull();
+    }
+
+    [Theory]
     [InlineData("10-K")]
     [InlineData("SC TO-T/A")]
     [InlineData("DEFA14A")]

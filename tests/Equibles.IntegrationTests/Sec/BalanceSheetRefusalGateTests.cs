@@ -167,6 +167,69 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
             );
     }
 
+    [Theory]
+    [InlineData("10-KT", false)]
+    [InlineData("10-KT", true)]
+    [InlineData("10-QT", false)]
+    [InlineData("10-QT", true)]
+    public async Task Import_TransitionFormsRepaired_DebtStaysRefusedWhenJudgedAgain(
+        string form,
+        bool fullImport
+    )
+    {
+        var issuer = await SeedIssuer("STUB", "0001000001");
+        const decimal debt = 3_684_000_000m;
+        var filed = YearEnd.AddDays(60);
+        var amended = YearEnd.AddDays(90);
+        Stated[] figures =
+        [
+            new(Debt, YearEnd, "report", debt, form, filed),
+            new("Assets", YearEnd, "report", 25_940_000m, form, filed),
+            new("Liabilities", YearEnd, "report", 6_137_000m, form, filed),
+            new("StockholdersEquity", YearEnd, "report", 19_803_000m, form, filed),
+            new("Assets", YearEnd, "amendment", 25_940_000m, form + "/A", amended),
+            new("Liabilities", YearEnd, "amendment", 6_137_000m, form + "/A", amended),
+            new("StockholdersEquity", YearEnd, "amendment", 19_803_000m, form + "/A", amended),
+        ];
+
+        await Import(issuer, CompanyFacts(figures.Select(f => f with { Form = "Other" })));
+        var original = (await Ledger(issuer)).Single();
+        original.Rule.Should().Be(AboveOwnTotal);
+        original.Value.Should().Be(debt);
+        var response = CompanyFacts(figures);
+        await Import(issuer, response);
+
+        // The repair updates the six surviving totals, leaving the refused line in the ledger.
+        await using var db = _fixture.CreateDbContext();
+        var rows = await db.Set<FinancialFact>()
+            .AsNoTracking()
+            .Where(f => f.EquityIssuerId == issuer.Id)
+            .ToListAsync();
+        rows.Should().HaveCount(6);
+        rows.Select(f => (f.AccessionNumber, f.Form.DisplayName))
+            .Should()
+            .BeEquivalentTo(figures.Where(f => f.Tag != Debt).Select(f => (f.Accession, f.Form)));
+        (await Ledger(issuer)).Single().Form.Should().Be(DocumentType.Other);
+
+        if (fullImport)
+        {
+            await ForceReplay(issuer);
+            await Import(issuer, response);
+        }
+        else
+        {
+            var gate = Gate();
+            await using (await gate.Hold(issuer.Id, CancellationToken.None))
+                await gate.JudgeFills(issuer.Id, [], CancellationToken.None);
+        }
+
+        (await Stored(issuer)).Should().NotContain(f => f.Tag == Debt);
+        var replayed = (await Ledger(issuer)).Single();
+        replayed.Id.Should().Be(original.Id);
+        replayed.Rule.Should().Be(AboveOwnTotal);
+        replayed.Form.DisplayName.Should().Be(fullImport ? form : "Other");
+    }
+
     [Fact]
     public async Task Import_RefusedFacts_RecordTheirRuleEvidenceAndVersion()
     {

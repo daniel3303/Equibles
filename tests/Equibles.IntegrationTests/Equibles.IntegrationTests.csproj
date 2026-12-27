@@ -58,6 +58,11 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
+      Include="../Equibles.UnitTests/Sec/Fixtures/companyfacts-transition-net-income.json"
+      Link="Sec/Fixtures/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/Sec/Fixtures/*-bitgo-*.json"
       Link="Sec/Fixtures/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"

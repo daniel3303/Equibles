@@ -5,6 +5,8 @@ using Equibles.CorporateActions.Data.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Mcp;
 using Equibles.Prices.Data.Models;
+using Equibles.Prices.Data.Prices;
+using Equibles.Prices.Mcp.Contracts;
 using Equibles.Prices.Mcp.Tools;
 using Equibles.Prices.Repositories;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,13 +20,14 @@ namespace Equibles.IntegrationTests.Mcp;
 [Collection(ParadeDbCollection.Name)]
 public class StockPriceToolsTests : ParadeDbMcpTestBase
 {
-    private StockPriceTools Sut() =>
+    private StockPriceTools Sut(IVenueSessionCalendarSource calendar = null) =>
         new(
             new EquityDailyStockPriceRepository(DbContext),
             new EquityIssuerRepository(DbContext),
             new Equibles.CorporateActions.Repositories.StockSplitRepository(DbContext),
             ErrorManager,
-            NullLogger<StockPriceTools>()
+            NullLogger<StockPriceTools>(),
+            venueCalendars: calendar == null ? [] : [calendar]
         );
 
     public StockPriceToolsTests(ParadeDbFixture fixture)
@@ -343,7 +346,7 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
     }
 
     [Fact]
-    public async Task VenueSymbol_ChangeNeverSpansMoreThanTwelveDays()
+    public async Task VenueSymbol_LongGapWithoutClosureEvidence_OmitsTheMove()
     {
         await SeedLondon(
             (new DateOnly(2026, 3, 2), 400m, 1_000),
@@ -356,16 +359,72 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
     }
 
     [Fact]
-    public async Task VenueSymbol_AdjacentTradedSessions_StateTheChange()
+    public async Task VenueSymbol_MissingWednesday_KeepsTheDatedCloseWithoutAChange()
     {
-        await SeedLondon(
-            (new DateOnly(2026, 4, 2), 440m, 1_000),
-            (new DateOnly(2026, 4, 7), 452.35m, 1_000)
+        SeedVenue(
+            "RGS",
+            "XASX",
+            "AU",
+            "Australian company",
+            "AUD",
+            (new DateOnly(2026, 12, 22), 3.78m),
+            (new DateOnly(2026, 12, 24), 4.00m)
+        );
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetLatestClosingPrices(["XASX:RGS"]))
+            .Should()
+            .Contain("| XASX:RGS | 2026-12-24 | 4.00 | — | — |");
+    }
+
+    [Theory]
+    [InlineData(440, "+12.35")]
+    [InlineData(441, "—")]
+    public async Task VenueSymbol_OnlyAnUnchangedFillerCanSpanAConfirmedHoliday(
+        decimal filler,
+        string expected
+    )
+    {
+        var thursday = new DateOnly(2026, 4, 2);
+        var tuesday = new DateOnly(2026, 4, 7);
+        var stock = await SeedLondon(
+            (thursday, 440m, 1_000),
+            (thursday.AddDays(1), filler, 0),
+            (tuesday, 452.35m, 1_000)
+        );
+        var pair = new LatestCloseSessions(
+            stock.Presentation.Listing.Id,
+            "XLON",
+            tuesday,
+            thursday
         );
 
         (await Sut().GetLatestClosingPrices(["XLON:BP"]))
             .Should()
-            .Contain("| XLON:BP | 2026-04-07 | 452.35 | +12.35 |");
+            .Contain("| XLON:BP | 2026-04-07 | 452.35 | — | — |");
+        (await Sut(new Easter(pair)).GetLatestClosingPrices(["XLON:BP"]))
+            .Should()
+            .Contain($"| XLON:BP | 2026-04-07 | 452.35 | {expected} |");
+    }
+
+    private sealed class Easter(LatestCloseSessions pair) : IVenueSessionCalendarSource
+    {
+        public Task<IReadOnlyDictionary<LatestCloseSessions, VenueSessionCalendar>> GetCalendars(
+            IReadOnlyCollection<LatestCloseSessions> pairs,
+            CancellationToken cancellationToken = default
+        )
+        {
+            pairs.Should().Equal(pair);
+            return Task.FromResult<IReadOnlyDictionary<LatestCloseSessions, VenueSessionCalendar>>(
+                new Dictionary<LatestCloseSessions, VenueSessionCalendar>
+                {
+                    [pair] = new(
+                        day => day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday),
+                        day => day.Day is 3 or 6 ? false : null
+                    ),
+                }
+            );
+        }
     }
 
     [Fact]

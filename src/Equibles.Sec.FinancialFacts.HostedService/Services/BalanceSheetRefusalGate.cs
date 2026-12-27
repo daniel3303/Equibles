@@ -139,7 +139,8 @@ public class BalanceSheetRefusalGate
         Guid issuerId,
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIds,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool recordDecisions = true
     )
     {
         using var scope = _scopeFactory.CreateScope();
@@ -171,6 +172,11 @@ public class BalanceSheetRefusalGate
                 )
             )
         );
+
+        // Repairing a form needs the same verdict without deleting or restoring
+        // any figures or advancing the judgement checkpoint.
+        if (!recordDecisions)
+            return quality;
 
         // A period ending after its filing is never stored, so its refusal could restore nothing.
         var refusals = refused
