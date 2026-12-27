@@ -52,6 +52,8 @@ public class HoldingsCusipArchiveScannerTests
                         [new("320866106", ShareType.Shares, null)] = 0,
                     },
                     UnreadCusips = new HashSet<string> { "320866106" },
+                    // The archive states no kind, quantity or value columns at all.
+                    IncompleteSource = true,
                 },
             ]);
     }
