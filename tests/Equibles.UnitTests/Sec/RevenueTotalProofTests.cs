@@ -2,6 +2,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.Repositories;
 
 namespace Equibles.UnitTests.Sec;
 
@@ -41,6 +42,148 @@ public class RevenueTotalProofTests
     private static readonly Dictionary<Guid, int> RevenuePriority = RevenueTotalProof
         .RevenueConcepts.Select((c, rank) => (Id: Id(c.Tag, c.Taxonomy), Rank: rank))
         .ToDictionary(c => c.Id, c => c.Rank);
+
+    [Theory]
+    [InlineData("ProductOrServiceAxis=ServiceMember", 23_161, true)]
+    [InlineData("ProductOrServiceAxis=ProductMember", 23_161, false)]
+    [InlineData("RegionAxis=ServiceMember", 23_161, false)]
+    [InlineData("RegionAxis=West=ServiceMember", 23_161, false)]
+    [InlineData("ProductOrServiceAxis=ServiceMember", 23_160, false)]
+    public void ShowsBreakdown_OnlyDistinctMembersOfOneCompleteAxisProveThePart(
+        string context,
+        int services,
+        bool proven
+    )
+    {
+        var claim = ClaimFor(
+            "0001007587-20-000011",
+            new(2019, 1, 1),
+            new(2019, 3, 31),
+            13_215_000,
+            36_376_000
+        );
+        var statement = Statement(
+            claim.Filing.End,
+            "3 Months Ended",
+            1_000,
+            (Contract, 36_376, false),
+            (Contract, 13_215, false),
+            (Contract, services, false)
+        );
+        statement.Rows[1].PresentationContext = "ProductOrServiceAxis=ProductMember";
+        statement.Rows[2].PresentationContext = context;
+        bool Shows() =>
+            RevenueTotalProof.ShowsBreakdown(statement, claim, ConceptsById[claim.TotalConceptId]);
+
+        Shows().Should().Be(proven);
+        statement.Columns[0].Scale = 1;
+        Shows().Should().BeFalse();
+        statement.Columns[0].Scale = 1_000;
+        statement.Columns[0].Currency = "CAD";
+        Shows().Should().BeFalse();
+    }
+
+    [Fact]
+    public void ForSelection_PromotedQuarter_MatchesItsSourceAndPreservesTheNewStamp()
+    {
+        var (claim, facts) = Claimed(
+            "0001007587-20-000011",
+            new(2019, 10, 1),
+            new(2019, 12, 31),
+            30,
+            100
+        );
+        var totals = new FiledRevenueTotals(new([claim], new HashSet<RevenueFigure>()), facts);
+        var selected = facts[0].Restamped(2019, SecFiscalPeriod.Q4);
+        var result = totals.ForSelection(selected);
+
+        result.FiscalPeriod.Should().Be(SecFiscalPeriod.Q4);
+        result.FinancialConceptId.Should().Be(claim.TotalConceptId);
+        result.Value.Should().Be(100);
+        result.AccessionNumber.Should().Be(selected.AccessionNumber);
+        selected.Value++;
+        totals.ForSelection(selected).Should().BeSameAs(selected);
+        selected.Value--;
+        selected.EquityIssuerId = Guid.NewGuid();
+        totals.ForSelection(selected).Should().BeSameAs(selected);
+    }
+
+    private const string AmendedQuarter = "0001493152-23-040518";
+    private const string UnchangedAmendment = "0001493152-24-014651";
+
+    [Theory]
+    [InlineData(7_988, 7_988, true)]
+    [InlineData(7_987, 7_987, false)]
+    [InlineData(7_988, 7_841, false)]
+    // Filed for several registrants, neither the repeated amount nor the sums of the prior report count
+    // without the issuer's own statement.
+    [InlineData(7_988, 7_988, false, UnchangedAmendment)]
+    [InlineData(7_988, 7_988, true, UnchangedAmendment, true)]
+    [InlineData(7_988, 7_988, false, AmendedQuarter)]
+    [InlineData(7_988, 7_988, true, AmendedQuarter, true)]
+    public void Weigh_AmendmentWithoutCosts_OnlyAnUnchangedCorroboratedQuarterCompares(
+        int amount,
+        int other,
+        bool comparable,
+        string sharedFiling = null,
+        bool ownStatement = false
+    )
+    {
+        var (claim, annual) = Claimed(
+            "0001493152-24-014652",
+            new(2022, 1, 1),
+            new(2022, 12, 31),
+            34_741,
+            36_025
+        );
+        var original = Filing(
+            AmendedQuarter,
+            new(2022, 7, 1),
+            new(2022, 9, 30),
+            (Revenues, 7_988),
+            (GrossProfit, 7_005),
+            (CostOfRevenue, 983)
+        );
+        var amendment = Filing(
+            UnchangedAmendment,
+            new(2022, 7, 1),
+            new(2022, 9, 30),
+            (Revenues, amount),
+            (Contract, other)
+        );
+        foreach (var fact in amendment)
+            fact.Form = DocumentType.TenQa;
+        var totals = new RevenueTotals([claim]);
+        var revenue = RevenueOf([.. annual, .. original, .. amendment]);
+        var verdict = RevenueTotalProof
+            .Weigh(
+                totals,
+                RevenueTotalProof.Readings(totals, revenue, forComparison: true),
+                revenue,
+                EvidenceOf(original),
+                ConceptsById,
+                ownStatement
+                    ? StatementsOf(
+                        (
+                            sharedFiling,
+                            Statement(
+                                new(2022, 9, 30),
+                                "3 Months Ended",
+                                1,
+                                (Revenues, 7_988, false)
+                            )
+                        )
+                    )
+                    : StatementsOf(),
+                sharedFiling == null
+                    ? null
+                    : new HashSet<(Guid, string)> { (Issuer, sharedFiling) },
+                confirmUnchangedAmendments: true
+            )
+            .AsOriginallyReported();
+
+        verdict.Comparable(annual[1], amendment[0]).Should().Be(comparable);
+    }
 
     // Andersons 2015: "Revenues" holds a side line, and gross profit plus cost is the sales figure.
     [Fact]

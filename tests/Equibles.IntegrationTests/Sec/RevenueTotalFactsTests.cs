@@ -56,6 +56,456 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         OptedInWithAnnualReader,
     }
 
+    [Theory]
+    [InlineData(false, "36,376,000")]
+    [InlineData(true, "13,215,000")]
+    public async Task Tools_ProductTaggedAsRevenue_OnlyAConsolidatedBreakdownProvesTheTotal(
+        bool limitedScope,
+        string expected
+    )
+    {
+        const string accession = "0001007587-20-000011";
+        const string tag = "RevenueFromContractWithCustomerIncludingAssessedTax";
+        var issuer = AddIssuer("KVHI");
+        var filed = new DateOnly(2020, 5, 1);
+        var second = AddIssuer("OTHER");
+        foreach (var company in new[] { issuer, second })
+            Figures(
+                company,
+                (accession, filed, SecFiscalPeriod.Q1),
+                new(2019, 1, 1),
+                new(2019, 3, 31),
+                ("RevenueFromContractWithCustomerExcludingAssessedTax", 13_215),
+                (tag, 36_376),
+                ("CostsAndExpenses", 42_610),
+                ("OperatingIncomeLoss", -6_234)
+            );
+        AddStatement(
+            issuer,
+            accession,
+            filed,
+            new(2020, 3, 31),
+            tag,
+            36_568,
+            36_376,
+            quarter: true,
+            members:
+            [
+                Member(tag, "ProductOrService", "Product", 13_094, 13_215),
+                Member(tag, "ProductOrService", "Service", 23_474, 23_161),
+            ]
+        );
+        DbContext.Set<ReportedFinancialStatement>().Local.Single().IsLimitedScope = limitedScope;
+        await DbContext.SaveChangesAsync();
+
+        var fact = await Sut(Host.Bare).GetFinancialFact("KVHI", "revenue");
+        var statement = await Statements(Host.Bare)
+            .GetFinancialStatement("KVHI", year: 2019, period: "Q1");
+
+        var compared = await Sut(Host.Bare)
+            .CompareFinancialFact(["KVHI", "OTHER"], "revenue", 2019, "Q1");
+        compared
+            .Should()
+            .Contain($"| KVHI | Test issuer | ${expected} |")
+            .And.Contain("| OTHER | Test issuer | $13,215,000 |");
+        fact.Should().Contain($"| 2019 | Q1 | ${expected} |");
+        statement.Should().Contain($"| Revenue | ${expected} |");
+    }
+
+    // The filer tags its years before interest expense (Revenues 184,821 = 141,407 + 27,281 + 16,133) and tags no
+    // total for the quarter. Net interest plus noninterest income, 39,490, is after interest expense, so beside those
+    // years the series leaves the quarter empty. Without them the series is on the sum's basis and both tools agree.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Tools_InterchangeBesideBankIncome_SeriesTakesTheQuarterOnlyOnItsOwnBasis(
+        bool yearBeforeInterestExpense
+    )
+    {
+        var issuer = AddIssuer("WBHC");
+        const string interest = "InterestIncomeExpenseNet";
+        const string fees = "NoninterestIncome";
+        const string line = "RevenueFromContractWithCustomerIncludingAssessedTax";
+        Figures(
+            issuer,
+            ("0001437749-22-011419", new(2022, 5, 9), SecFiscalPeriod.Q1),
+            new(2022, 1, 1),
+            new(2022, 3, 31),
+            (interest, 31_355),
+            (fees, 9_218),
+            (line, 2_877)
+        );
+        Figures(
+            issuer,
+            ("0001437749-23-013153", new(2023, 5, 9), SecFiscalPeriod.Q1),
+            new(2022, 1, 1),
+            new(2022, 3, 31),
+            (interest, 31_355),
+            (fees, 8_135),
+            (line, 1_794)
+        );
+        Figures(
+            issuer,
+            ("0000950170-25-029576", new(2025, 2, 28), SecFiscalPeriod.FullYear),
+            new(2022, 1, 1),
+            new(2022, 12, 31),
+            (interest, 141_407),
+            (fees, 27_281),
+            ("InterestExpenseOperating", 16_133)
+        );
+        if (yearBeforeInterestExpense)
+            Figures(
+                issuer,
+                ("0000950170-25-029576", new(2025, 2, 28), SecFiscalPeriod.FullYear),
+                new(2022, 1, 1),
+                new(2022, 12, 31),
+                ("Revenues", 184_821)
+            );
+        Figures(
+            issuer,
+            ("0000950170-25-029576", new(2025, 2, 28), SecFiscalPeriod.Q1),
+            new(2022, 1, 1),
+            new(2022, 3, 31),
+            (interest, 31_355)
+        );
+        DbContext
+            .Set<FinancialFact>()
+            .Local.Single(f =>
+                f.FiscalPeriod == SecFiscalPeriod.Q1 && f.AccessionNumber == "0000950170-25-029576"
+            )
+            .Form = DocumentType.TenK;
+        await DbContext.SaveChangesAsync();
+
+        var report = FactDocumentSeed.Filing(
+            issuer,
+            DocumentType.TenQ,
+            "Net interest and noninterest income"
+        );
+        report.AccessionNumber = "0001437749-23-013153";
+        report.ReportingDate = new(2023, 5, 9);
+        DbContext.Add(report);
+        foreach (
+            var factRow in DbContext
+                .Set<FinancialFact>()
+                .Local.Where(f =>
+                    f.AccessionNumber == report.AccessionNumber && f.FinancialConcept.Tag != line
+                )
+        )
+            factRow.Document = report;
+        await DbContext.SaveChangesAsync();
+
+        var fact = await Sut(Host.Bare).GetFinancialFact("WBHC", "revenue");
+        var statement = await Statements(Host.Bare)
+            .GetFinancialStatement("WBHC", year: 2022, period: "Q1");
+
+        if (yearBeforeInterestExpense)
+        {
+            const string reason =
+                "No revenue is shown for FY2022 Q1: the year and this quarter are reported on different bases.";
+            fact.Should()
+                .Contain("| FY | $184,821,000 |")
+                .And.NotContain("| 2022 | Q1 |")
+                .And.Contain(reason);
+            (await Sut(Host.Bare).GetFinancialFact("WBHC", "revenue", fiscalPeriod: "Q1"))
+                .Should()
+                .Contain("No 'revenue' data found")
+                .And.Contain(reason);
+        }
+        else
+            fact.Should()
+                .Contain("| FY | $168,688,000 |")
+                .And.Contain(
+                    $"| 2022 | Q1 | $39,490,000 | USD | 10-Q | 2023-05-09 | {report.AccessionNumber} | {report.Id} |"
+                );
+        statement
+            .Should()
+            .Contain(
+                $"| Revenue | $39,490,000 | USD | Reported | 2022-01-01 | 2022-03-31 | 10-Q | 2023-05-09 | {report.Id} |"
+            );
+    }
+
+    // The later report reverses the two tags. Its total includes related-party sales,
+    // and matches the original annual report and the three quarters' own revenue basis.
+    [Fact]
+    public async Task Tools_RelatedPartySalesInTheTotal_KeepTheFullYearAndItsFourthQuarter()
+    {
+        await SeedRelatedPartySales();
+
+        var series = await Sut(Host.Bare).GetFinancialFact("ORGS", "revenue");
+        var fourth = await Statements(Host.Bare)
+            .GetFinancialStatement("ORGS", year: 2022, period: "Q4");
+
+        series
+            .Should()
+            .Contain("| 2022 | FY | $36,025,000 |")
+            .And.Contain("| 2022 | Q4 | $13,624,000");
+        fourth.Should().Contain("| Revenue | $13,624,000 |");
+    }
+
+    // The same filer with the sharing invented: another company's proven statement sits in the filing and
+    // says nothing for this one, whose sums or unchanged amendment count only with its own statement.
+    [Theory]
+    [InlineData(null, OwnStatement.Unproven, false, "36,025", true)]
+    [InlineData(null, OwnStatement.Unproven, true, "36,025", true)]
+    [InlineData(RelatedAnnual, OwnStatement.Proven, false, "36,025", true)]
+    [InlineData(RelatedAnnual, OwnStatement.Unproven, false, "34,741", false)]
+    [InlineData(RelatedAnnual, OwnStatement.LeftOut, false, "34,741", false)]
+    [InlineData(RelatedAmendment, OwnStatement.Proven, false, "36,025", true)]
+    [InlineData(RelatedAmendment, OwnStatement.Unproven, false, "36,025", false)]
+    [InlineData(RelatedAmendment, OwnStatement.LeftOut, false, "36,025", false)]
+    [InlineData(RelatedAmendment, OwnStatement.Proven, true, "36,025", false)]
+    public async Task LoadAlias_ASharedFiling_ProvesNothingWithoutTheIssuersOwnStatement(
+        string sharedFiling,
+        OwnStatement own,
+        bool conflictingFilingDates,
+        string year,
+        bool thirdQuarterCompares
+    )
+    {
+        var issuer = await SeedRelatedPartySales();
+        if (sharedFiling != null)
+            await Share(issuer, sharedFiling, own);
+        if (conflictingFilingDates)
+            foreach (
+                var fact in DbContext
+                    .Set<FinancialFact>()
+                    .Local.Where(f =>
+                        f.AccessionNumber == RelatedAmendment
+                        && f.PeriodStart == new DateOnly(2022, 1, 1)
+                    )
+            )
+                fact.FiledDate = RelatedFiled.AddDays(1);
+        await DbContext.SaveChangesAsync();
+
+        var totals = await RevenueTotalFacts.LoadAlias(
+            null,
+            new FinancialFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            [issuer.Id]
+        );
+
+        var series = await Sut(Host.Bare).GetFinancialFact("ORGS", "revenue");
+        series.Should().Contain($"| 2022 | FY | ${year},000 |");
+        var proven = year == "36,025";
+        totals.Claims.Should().HaveCount(proven ? 1 : 0);
+        if (!proven)
+            return;
+        var facts = await DbContext.Set<FinancialFact>().ToListAsync();
+        // The other tag held 7,841 before, so only this one repeats an unchanged amount.
+        var repeated = facts.Single(f =>
+            f.AccessionNumber == RelatedAmendment
+            && f.Value == 7_988_000
+            && f.FinancialConcept.Tag == "Revenues"
+        );
+        totals
+            .Comparable(
+                facts.Single(f => f.AccessionNumber == RelatedAnnual && f.Value == 36_025_000),
+                repeated
+            )
+            .Should()
+            .Be(thirdQuarterCompares);
+    }
+
+    // The gross profit and its cost add up to the total, which is all an opted-in host needs of a filing
+    // that is not shared. A day reads the ownership of the filings known by then.
+    [Theory]
+    [InlineData(false, OwnStatement.Proven, 0, 1)]
+    [InlineData(false, OwnStatement.Unproven, 0, 0)]
+    [InlineData(false, OwnStatement.Proven, -1, 0)]
+    [InlineData(true, OwnStatement.Proven, 0, 1)]
+    [InlineData(true, OwnStatement.Unproven, 0, 0)]
+    [InlineData(true, OwnStatement.LeftOut, 0, 0)]
+    [InlineData(true, OwnStatement.Proven, -1, 0)]
+    public async Task LoadAlias_ASharedFilingAsOfADay_NeedsTheStatementKnownThen(
+        bool optedIn,
+        OwnStatement own,
+        int days,
+        int claims
+    )
+    {
+        var issuer = await SeedRelatedPartySales();
+        await Share(issuer, RelatedAnnual, own);
+
+        var totals = await RevenueTotalFacts.LoadAlias(
+            optedIn ? OptIn : null,
+            new FinancialFactRepository(DbContext).KnownOn(RelatedFiled.AddDays(days)),
+            new FinancialConceptRepository(DbContext),
+            [issuer.Id]
+        );
+
+        totals.Claims.Should().HaveCount(claims);
+    }
+
+    /// <summary>What a shared filing holds of the issuer's own statement.</summary>
+    public enum OwnStatement
+    {
+        Unproven,
+        Proven,
+
+        // Proven to be the issuer's own, but a parenthetical one, which states no total.
+        LeftOut,
+    }
+
+    // Files the report for a second company too, whose statement is proven to be its own.
+    private async Task Share(EquityIssuer issuer, string accession, OwnStatement own)
+    {
+        var other = AddIssuer("OTHR");
+        var quarter = accession == RelatedAmendment;
+        ReportedFinancialStatement[] StoredFor(EquityIssuer company) =>
+            [
+                .. DbContext
+                    .Set<ReportedFinancialStatement>()
+                    .Local.Where(s =>
+                        s.EquityIssuerId == company.Id && s.AccessionNumber == accession
+                    ),
+            ];
+        void AddOwn(EquityIssuer company) =>
+            AddStatement(
+                company,
+                accession,
+                RelatedFiled,
+                quarter ? new(2023, 9, 30) : new(2023, 12, 31),
+                RelatedTotalTag,
+                530,
+                quarter ? 7_988 : 36_025,
+                quarter
+            );
+        if (StoredFor(issuer) is [])
+            AddOwn(issuer);
+        AddOwn(other);
+        foreach (var company in new[] { issuer, other })
+        {
+            var statement = StoredFor(company).Single();
+            var document = statement.Document;
+            if (quarter)
+                document.DocumentType = statement.Form = DocumentType.TenQa;
+            document.XbrlContent = document.Content;
+            DbContext.Add(
+                new IssuerCoverStatement
+                {
+                    Document = document,
+                    EquityIssuerId = company.Id,
+                    AccessionNumber = accession,
+                    Form = statement.Form,
+                    RegistrantRole = FilingRegistrantRole.CoRegistrant,
+                    RegistrantMember = $"filer:{company.Id:N}Member",
+                }
+            );
+            await DbContext.SaveChangesAsync();
+            if (company == issuer && own == OwnStatement.Unproven)
+                continue;
+            var ownership = await new ReportedFinancialStatementRepository(DbContext)
+                .GetOwnership(document)
+                .SingleAsync();
+            document.ReportedStatementsParseVersion = Document.ReportedStatementsParserVersion;
+            document.ReportedStatementsOwnershipKey = ownership.Key;
+            statement.OwnershipKey = ownership.Key;
+            statement.IsParenthetical = company == issuer && own == OwnStatement.LeftOut;
+        }
+        await DbContext.SaveChangesAsync();
+    }
+
+    private const string RelatedAnnual = "0001493152-24-014652";
+    private const string RelatedAmendment = "0001493152-24-014651";
+    private const string RelatedTotalTag = "RevenueFromContractWithCustomerExcludingAssessedTax";
+    private static readonly DateOnly RelatedFiled = new(2024, 4, 15);
+
+    private async Task<EquityIssuer> SeedRelatedPartySales()
+    {
+        const string axis = "RelatedPartyTransactionsByRelatedParty";
+        var issuer = AddIssuer("ORGS");
+        Figures(
+            issuer,
+            ("0001493152-23-008574", new(2023, 3, 22), SecFiscalPeriod.FullYear),
+            new(2022, 1, 1),
+            new(2022, 12, 31),
+            ("Revenues", 36_025),
+            (RelatedTotalTag, 34_741)
+        );
+        Figures(
+            issuer,
+            (RelatedAnnual, RelatedFiled, SecFiscalPeriod.FullYear),
+            new(2022, 1, 1),
+            new(2022, 12, 31),
+            ("Revenues", 34_741),
+            (RelatedTotalTag, 36_025),
+            ("GrossProfit", 30_892),
+            ("CostOfRevenue", 5_133)
+        );
+        AddStatement(
+            issuer,
+            RelatedAnnual,
+            RelatedFiled,
+            new(2023, 12, 31),
+            RelatedTotalTag,
+            530,
+            36_025,
+            members:
+            [
+                Member(RelatedTotalTag, axis, "NonrelatedParty", 530, 34_741),
+                Member(RelatedTotalTag, axis, "RelatedParty", null, 1_284),
+            ]
+        );
+        DbContext.Set<ReportedFinancialStatement>().Local.Single().Kind =
+            ReportedStatementKind.ComprehensiveIncome;
+        Figures(
+            issuer,
+            ("0001493152-24-014649", RelatedFiled, SecFiscalPeriod.Q1),
+            new(2022, 1, 1),
+            new(2022, 3, 31),
+            ("Revenues", 7_212),
+            (RelatedTotalTag, 6_577),
+            ("GrossProfit", 6_498),
+            ("CostOfRevenue", 714)
+        );
+        Figures(
+            issuer,
+            ("0001493152-24-014650", RelatedFiled, SecFiscalPeriod.Q2),
+            new(2022, 4, 1),
+            new(2022, 6, 30),
+            ("Revenues", 7_201),
+            (RelatedTotalTag, 6_699),
+            ("GrossProfit", 6_138),
+            ("CostOfRevenue", 1_063)
+        );
+        Figures(
+            issuer,
+            ("0001493152-23-040518", new(2023, 11, 13), SecFiscalPeriod.Q3),
+            new(2022, 7, 1),
+            new(2022, 9, 30),
+            ("Revenues", 7_988),
+            (RelatedTotalTag, 7_841),
+            ("GrossProfit", 7_005),
+            ("CostOfRevenue", 983)
+        );
+        Figures(
+            issuer,
+            (RelatedAmendment, RelatedFiled, SecFiscalPeriod.Q3),
+            new(2022, 7, 1),
+            new(2022, 9, 30),
+            ("Revenues", 7_988),
+            (RelatedTotalTag, 7_988)
+        );
+        Figures(
+            issuer,
+            (RelatedAmendment, RelatedFiled, SecFiscalPeriod.Q3),
+            new(2022, 1, 1),
+            new(2022, 9, 30),
+            ("Revenues", 22_401),
+            (RelatedTotalTag, 22_401)
+        );
+        foreach (
+            var row in DbContext
+                .Set<FinancialFact>()
+                .Local.Where(f =>
+                    f.FiledDate == RelatedFiled && f.FiscalPeriod != SecFiscalPeriod.FullYear
+                )
+        )
+            row.Form = DocumentType.TenQa;
+        await DbContext.SaveChangesAsync();
+        return issuer;
+    }
+
     [Fact]
     public async Task Load_EveryPeriodOfTheYearIsProven_ProvesEachFiling()
     {
@@ -536,8 +986,9 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                 (2023, 70_000_000m, ChangeRefusal.YearRestatedByLaterReport),
                 (2022, 110_000_000m, null)
             );
-        // As many as the same answer took before it named the reason.
-        queries.Count.Should().Be(10);
+        // As many as the same answer took before it named the reason. One of them, the concepts, is the check for a
+        // filing's own total that every read of the revenue alias makes on the rows it already holds.
+        queries.Count.Should().Be(11);
     }
 
     // Lichen's 2024 report adds up to the same tag that names a part a year later.
@@ -1033,6 +1484,7 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             new StockSplitRepository(DbContext),
             ErrorManager,
             NullLogger<FinancialStatementTools>(),
+            new DocumentRepository(DbContext),
             annualFactsReader: AnnualReader(host),
             revenueTotalsOptIn: OptInOf(host)
         );
@@ -1193,7 +1645,7 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             );
     }
 
-    // The annual report's only revenue line, with the year before beside it where it states one.
+    // The report's headline, prior-year comparative and any breakdown in the same columns.
     private void AddStatement(
         EquityIssuer issuer,
         string accession,
@@ -1201,11 +1653,14 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         DateOnly yearEnd,
         string tag,
         decimal thousands,
-        decimal? yearBefore = null
+        decimal? yearBefore = null,
+        bool quarter = false,
+        ReportedStatementRow[] members = null
     )
     {
+        var form = quarter ? DocumentType.TenQ : DocumentType.TenK;
         var years = yearBefore == null ? new[] { yearEnd } : [yearEnd, yearEnd.AddYears(-1)];
-        var content = new FileContent { Bytes = Encoding.UTF8.GetBytes("10-K") };
+        var content = new FileContent { Bytes = Encoding.UTF8.GetBytes(form.DisplayName) };
         DbContext.Add(
             new ReportedFinancialStatement
             {
@@ -1221,7 +1676,7 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                         Size = content.Bytes.Length,
                         FileContent = content,
                     },
-                    DocumentType = DocumentType.TenK,
+                    DocumentType = form,
                     AccessionNumber = accession,
                     ReportingDate = filed,
                     ReportingForDate = yearEnd,
@@ -1231,9 +1686,9 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                 Kind = ReportedStatementKind.Income,
                 RoleUri = "http://www.example.com/role/income",
                 FiscalYear = yearEnd.AddDays(-60).Year,
-                FiscalPeriod = SecFiscalPeriod.FullYear,
+                FiscalPeriod = quarter ? SecFiscalPeriod.Q1 : SecFiscalPeriod.FullYear,
                 PrimaryPeriodEnd = yearEnd,
-                Form = DocumentType.TenK,
+                Form = form,
                 FiledDate = filed,
                 Scale = 1_000,
                 Payload = JsonSerializer.Serialize(
@@ -1245,7 +1700,7 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                             {
                                 Label = "Year",
                                 PeriodEnd = end,
-                                Duration = "12 Months Ended",
+                                Duration = quarter ? "3 Months Ended" : "12 Months Ended",
                                 Currency = "USD",
                                 Scale = 1_000,
                             }),
@@ -1259,12 +1714,29 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                                 Concept = tag,
                                 Values = yearBefore == null ? [thousands] : [thousands, yearBefore],
                             },
+                            .. members ?? [],
                         ],
                     }
                 ),
             }
         );
     }
+
+    private static ReportedStatementRow Member(
+        string tag,
+        string axis,
+        string member,
+        decimal? current,
+        decimal previous
+    ) =>
+        new()
+        {
+            Label = "Revenue",
+            Taxonomy = "us-gaap",
+            Concept = tag,
+            PresentationContext = $"defref_srt_{axis}Axis=us-gaap_{member}Member",
+            Values = [current, previous],
+        };
 
     private sealed class QueryCounter : DbCommandInterceptor
     {

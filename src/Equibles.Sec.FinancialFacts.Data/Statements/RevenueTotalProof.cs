@@ -1,3 +1,4 @@
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using ConceptRef = Equibles.Sec.FinancialFacts.Data.Statements.FinancialConceptAliases.ConceptRef;
@@ -359,6 +360,48 @@ public static class RevenueTotalProof
     }
 
     /// <summary>
+    /// Two revenue figures can be totals on different tax bases. Require the smaller amount
+    /// inside a complete breakdown of the larger one on the same column and scale.
+    /// </summary>
+    public static bool ShowsBreakdown(
+        ReportedStatementPayload statement,
+        RevenueTotalClaim claim,
+        (FactTaxonomy Taxonomy, string Tag) total
+    )
+    {
+        var filing = claim.Filing;
+        if (
+            OffStatementFigures.ColumnFor(statement, filing.Start, filing.End) is not { } index
+            || statement.Columns[index] is not { IsInstant: false, Scale: > 0 } column
+            || column.Currency != filing.Unit
+            || HeadlineRevenue.Find(statement) is not { } line
+            || FilerStatementLines.ConceptOf(line) is not { } concept
+            || (concept.Taxonomy, concept.Tag) != total
+            || index >= line.Values.Count
+            || line.Values[index] * column.Scale != claim.Total
+        )
+            return false;
+
+        var members = statement
+            .Rows.Where(row =>
+                !row.IsAbstract
+                && row.Taxonomy == line.Taxonomy
+                && row.Concept == line.Concept
+                && row.PresentationContext != null
+            )
+            .Select(row => (Row: row, Parts: row.PresentationContext.Split('=')))
+            .Where(m => m.Parts is [not "", not ""])
+            .GroupBy(m => m.Parts[0]);
+        return members.Any(axis =>
+            axis.Count() > 1
+            && axis.DistinctBy(m => m.Parts[1]).Count() == axis.Count()
+            && axis.All(m => index < m.Row.Values.Count && m.Row.Values[index] != null)
+            && axis.Any(m => m.Row.Values[index] * column.Scale == claim.Part)
+            && axis.Sum(m => m.Row.Values[index]) * column.Scale == claim.Total
+        );
+    }
+
+    /// <summary>
     /// The claims their filings' own income statements leave standing. A filing that states one figure
     /// counts only where a filing of the period states a part beside the total. <paramref name="statements"/>
     /// are the income statements of the claims' filings.
@@ -481,7 +524,8 @@ public static class RevenueTotalProof
         IReadOnlyCollection<FinancialFact> evidence,
         IReadOnlyDictionary<Guid, (FactTaxonomy Taxonomy, string Tag)> conceptsById,
         ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload> statements,
-        IReadOnlySet<(Guid IssuerId, string AccessionNumber)> sharedFilings = null
+        IReadOnlySet<(Guid IssuerId, string AccessionNumber)> sharedFilings = null,
+        bool confirmUnchangedAmendments = false
     )
     {
         var evidenceByFiling = Filings(evidence).ToLookup(g => g.Key);
@@ -497,6 +541,7 @@ public static class RevenueTotalProof
             .Select(FigureOf)
             .ToHashSet();
         var contradicted = new HashSet<RevenueFigure>();
+        var repeated = new List<FinancialFact>();
         foreach (var filing in readings)
         {
             var operands = Operands(evidenceByFiling[filing.Key].SelectMany(g => g), conceptsById);
@@ -514,7 +559,38 @@ public static class RevenueTotalProof
                     standing.Add(figure);
                 else if (Contradicts(implied, operands, value))
                     contradicted.Add(figure);
+                else if (
+                    confirmUnchangedAmendments
+                    && answer == StatementAnswer.Silent
+                    && implied.Count == 0
+                    && filing.All(f => f.Form == DocumentType.TenQa && f.Value == value)
+                    && filing.Any(f => f.FinancialConceptId != tag)
+                )
+                    repeated.Add(filing.First(f => f.FinancialConceptId == tag));
             }
+        }
+
+        // An amendment can repeat the quarter under both tags without repeating the costs.
+        // It may support subtraction only if that exact tag has never changed and a prior
+        // periodic filing independently proves the same amount. No filed row is replaced.
+        if (repeated.Count > 0)
+        {
+            var versions = filings
+                .SelectMany(g => g)
+                .Where(f => FinancialFactSourcePriority.IsInterimPeriodicForm(f.Form))
+                .ToLookup(f => (FigureOf(f).Filing.Period, f.FinancialConceptId));
+            var confirmed = repeated
+                .Where(f =>
+                {
+                    var history = versions[(FigureOf(f).Filing.Period, f.FinancialConceptId)];
+                    return history.All(v => v.Value == f.Value)
+                        && history.Any(v =>
+                            v.FiledDate < f.FiledDate && standing.Contains(FigureOf(v))
+                        );
+                })
+                .Select(FigureOf)
+                .ToList();
+            standing.UnionWith(confirmed);
         }
 
         var proven = LatestProven(totals, revenue);

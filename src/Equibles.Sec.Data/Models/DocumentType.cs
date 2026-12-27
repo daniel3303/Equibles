@@ -46,6 +46,10 @@ public sealed class DocumentType
     public static readonly DocumentType EightK = new("EightK", "8-K");
     public static readonly DocumentType TenKa = new("TenKa", "10-K/A");
     public static readonly DocumentType TenQa = new("TenQa", "10-Q/A");
+    public static readonly DocumentType TenKT = new("TenKT", "10-KT");
+    public static readonly DocumentType TenKTa = new("TenKTa", "10-KT/A");
+    public static readonly DocumentType TenQT = new("TenQT", "10-QT");
+    public static readonly DocumentType TenQTa = new("TenQTa", "10-QT/A");
     public static readonly DocumentType EightKa = new("EightKa", "8-K/A");
     public static readonly DocumentType TwentyF = new("TwentyF", "20-F");
     public static readonly DocumentType SixK = new("SixK", "6-K");
@@ -165,6 +169,10 @@ public sealed class DocumentType
         EightK,
         TenKa,
         TenQa,
+        TenKT,
+        TenKTa,
+        TenQT,
+        TenQTa,
         EightKa,
         TwentyF,
         SixK,

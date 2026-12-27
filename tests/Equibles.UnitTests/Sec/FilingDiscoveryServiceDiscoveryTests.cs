@@ -202,6 +202,41 @@ public class FilingDiscoveryServiceDiscoveryTests
     }
 
     [Fact]
+    public async Task Feed_TransitionReports_DoNotQueueTheIssuerOrPendingRetriesByDefault()
+    {
+        await using var context = CreateContext();
+        var issuer = Tracked("STRZ", "929351");
+        string[] forms = ["10-KT", "10-KT/A", "10-QT", "10-QT/A"];
+        var client = ClientWithFeed(
+            forms
+                .Select(
+                    (form, i) =>
+                        new EdgarRecentFilingEntry
+                        {
+                            Cik = issuer.Cik,
+                            FormType = form,
+                            AccessionNumber = $"0000929351-26-{i + 11:D6}",
+                        }
+                )
+                .ToArray()
+        );
+        var service = CreateService(client, context);
+
+        (await service.DiscoverCompaniesFromRecentFeed([issuer])).Should().BeEmpty();
+        service.HasPendingFeedAccessions.Should().BeFalse();
+
+        FilingDiscoveryService.ResetCrossCycleStateForTests();
+        var optedIn = CreateService(
+            client,
+            context,
+            new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.TenKT] }
+        );
+        (await optedIn.DiscoverCompaniesFromRecentFeed([issuer])).Should().Equal(issuer);
+        optedIn.MarkAccessionsEnumerated([("0000929351-26-000011", issuer.Cik)]);
+        optedIn.HasPendingFeedAccessions.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Feed_UntrackedCikOrUnsyncedForm_IsIgnored()
     {
         await using var context = CreateContext();
@@ -705,6 +740,7 @@ public class FilingDiscoveryServiceDiscoveryTests
     {
         await using var context = CreateContext();
         EquityIssuer apple = Tracked("AAPL", "320193");
+        var transition = Tracked("STRZ", "929351");
         var pendingDay = LatestFinalDay;
         context
             .Set<BackfillState>()
@@ -741,9 +777,17 @@ public class FilingDiscoveryServiceDiscoveryTests
                     AccessionNumber = "0000320193-26-000010",
                     DateFiled = pendingDay,
                 },
+                new EdgarDailyIndexEntry
+                {
+                    Cik = transition.Cik,
+                    FormType = "10-KT",
+                    AccessionNumber = "0000929351-26-000011",
+                    DateFiled = pendingDay,
+                },
             ]);
 
-        var dirty = await CreateService(client, context).DiscoverCompaniesWithNewFilings([apple]);
+        var dirty = await CreateService(client, context)
+            .DiscoverCompaniesWithNewFilings([apple, transition]);
 
         dirty.Should().ContainSingle().Which.Should().BeSameAs(apple);
         var state = await context.Set<BackfillState>().SingleAsync();
