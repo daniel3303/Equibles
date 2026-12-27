@@ -9,6 +9,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Calculations;
+using Equibles.Sec.FinancialFacts.BusinessLogic.NotedFigures;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
@@ -19,6 +20,7 @@ using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Equibles.UnitTests.Sec;
@@ -51,7 +53,9 @@ public abstract class FactCalculationTestBase : IDisposable
     protected FinancialFactsTools Facts(
         IAnnualFinancialFactsReader annual = null,
         INetIncomeFactsReader netIncome = null,
-        IFactCalculationReader calculations = null
+        IFactCalculationReader calculations = null,
+        INotedFigureSource noted = null,
+        ILogger<FinancialFactsTools> logger = null
     ) =>
         new(
             new StatementFactRepository(Db),
@@ -59,17 +63,20 @@ public abstract class FactCalculationTestBase : IDisposable
             new EquityIssuerRepository(Db),
             new StockSplitRepository(Db),
             null,
-            NullLogger<FinancialFactsTools>.Instance,
+            logger ?? NullLogger<FinancialFactsTools>.Instance,
             new DocumentRepository(Db),
             netIncomeFactsReader: netIncome,
             annualFactsReader: annual,
-            factCalculationReader: calculations
+            factCalculationReader: calculations,
+            notedFigureSource: noted
         );
 
     protected FinancialStatementTools Statements(
         IAnnualFinancialFactsReader annual = null,
         IFactCalculationReader calculations = null,
-        bool readsAnchors = false
+        bool readsAnchors = false,
+        INotedFigureSource noted = null,
+        ILogger<FinancialStatementTools> logger = null
     ) =>
         new(
             new StatementFactRepository(Db),
@@ -77,13 +84,14 @@ public abstract class FactCalculationTestBase : IDisposable
             new EquityIssuerRepository(Db),
             new StockSplitRepository(Db),
             null,
-            NullLogger<FinancialStatementTools>.Instance,
+            logger ?? NullLogger<FinancialStatementTools>.Instance,
             new DocumentRepository(Db),
             financialConceptAnchorRepository: readsAnchors
                 ? new FinancialConceptAnchorRepository(Db)
                 : null,
             annualFactsReader: annual,
-            factCalculationReader: calculations
+            factCalculationReader: calculations,
+            notedFigureSource: noted
         );
 
     protected EquityIssuer Issuer(string ticker)
