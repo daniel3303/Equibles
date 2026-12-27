@@ -5,6 +5,9 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
+using Equibles.Core.Configuration;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.Options;
 using Equibles.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Models;
@@ -745,6 +748,7 @@ public class HoldingLabelConvergenceService
                         fingerprints[issuerMoves.Key],
                         [.. issuerMoves],
                         ended,
+                        scope.ServiceProvider.GetService<IOptions<WorkerOptions>>()?.Value.EnforceLateCusipPositions == true,
                         cancellationToken
                     );
                     if (applied == null)
@@ -829,6 +833,7 @@ public class HoldingLabelConvergenceService
         string plannedFingerprint,
         List<Relabel> moves,
         EndedSeriesCarriers ended,
+        bool enforce,
         CancellationToken cancellationToken
     )
     {
@@ -848,6 +853,7 @@ public class HoldingLabelConvergenceService
                 issuerId,
                 moves,
                 identity.Mapping,
+                enforce,
                 cancellationToken
             );
             await transaction.CommitAsync(cancellationToken);
@@ -877,12 +883,33 @@ public class HoldingLabelConvergenceService
         Guid issuerId,
         List<Relabel> moves,
         IReadOnlyDictionary<string, CusipTarget> mapping,
+        bool enforce,
         CancellationToken cancellationToken
     )
     {
+        var watches = enforce ? await LateWatch.Load(dbContext, [issuerId], cancellationToken) : null;
         var dates = new List<DateOnly>();
         foreach (var move in moves)
         {
+            // A relabel cannot decide a late count. Only source replay can separate the two
+            // legs and check the manager's carry, even when the primary slot is vacant.
+            var watch = move.ToTicker == null && move.Cusip != null
+                ? watches?.GetValueOrDefault(move.Cusip) : null;
+            var through = watch == null ? DateOnly.MaxValue : watch.Last ?? DateOnly.MinValue;
+            if (watch != null)
+            {
+                var late = await dbContext.Set<InstitutionalHolding>()
+                    .Where(h => h.EquityIssuerId == issuerId && h.ListedTicker == move.FromTicker
+                        && h.Cusip == move.Cusip && h.FilingType == FilingType.Form13F
+                        && h.ShareType == ShareType.Shares && h.OptionType == null
+                        && h.ReportDate > through)
+                    .Select(h => new { h.AccessionNumber, h.InstitutionalHolder.Cik, h.FilingDate })
+                    .Distinct().ToListAsync(cancellationToken);
+                var failures = new HoldingsImportFailureRepository(dbContext);
+                foreach (var filing in late)
+                    await failures.EnqueueLate(issuerId, filing.AccessionNumber, filing.Cik,
+                        filing.FilingDate, cancellationToken);
+            }
             // The source label is written as IS NULL or '=' so the unique index serves it; a
             // null-safe comparison would heap-read every row the issuer holds.
             var update =
@@ -893,6 +920,9 @@ public class HoldingLabelConvergenceService
                         WHERE h."EquityIssuerId" = {issuerId}
                           AND h."ListedTicker" IS NULL
                           AND h."Cusip" IS NOT DISTINCT FROM {move.Cusip}
+                          AND (h."ReportDate" <= {through}
+                            OR h."FilingType" <> {(int)FilingType.Form13F}
+                            OR h."ShareType" <> {(int)ShareType.Shares} OR h."OptionType" IS NOT NULL)
                           AND NOT EXISTS (
                               SELECT 1 FROM "InstitutionalHolding" AS o
                               WHERE o."EquityIssuerId" = h."EquityIssuerId"
@@ -911,6 +941,9 @@ public class HoldingLabelConvergenceService
                         WHERE h."EquityIssuerId" = {issuerId}
                           AND h."ListedTicker" = {move.FromTicker}
                           AND h."Cusip" IS NOT DISTINCT FROM {move.Cusip}
+                          AND (h."ReportDate" <= {through}
+                            OR h."FilingType" <> {(int)FilingType.Form13F}
+                            OR h."ShareType" <> {(int)ShareType.Shares} OR h."OptionType" IS NOT NULL)
                           AND NOT EXISTS (
                               SELECT 1 FROM "InstitutionalHolding" AS o
                               WHERE o."EquityIssuerId" = h."EquityIssuerId"
@@ -1136,7 +1169,8 @@ public class HoldingLabelConvergenceService
         EquityIssuerRepository stockRepo,
         IReadOnlyCollection<Guid> issuerIds,
         ILogger logger,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool? enforceLatePositions = null
     )
     {
         if (issuerIds.Count == 0)
@@ -1147,6 +1181,9 @@ public class HoldingLabelConvergenceService
             );
         // Every issuer lock up front in Id order, the order the import flush takes them, so a
         // flush spanning two of these issuers waits behind this transaction instead of deadlocking.
+        var enforce = enforceLatePositions ?? dbContext.GetService<IDbContextOptions>()
+            .FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider
+            ?.GetService<IOptions<WorkerOptions>>()?.Value.EnforceLateCusipPositions ?? false;
         var ordered = issuerIds.Distinct().Order().ToArray();
         await dbContext.Database.ExecuteSqlInterpolatedAsync(
             $"""
@@ -1195,6 +1232,7 @@ public class HoldingLabelConvergenceService
                         issuerId,
                         moves,
                         identity.Mapping,
+                        enforce,
                         cancellationToken
                     )
                 ).Moved;

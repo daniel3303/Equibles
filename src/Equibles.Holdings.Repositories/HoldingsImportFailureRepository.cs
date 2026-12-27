@@ -143,6 +143,23 @@ public class HoldingsImportFailureRepository(EquiblesFinancialDbContext dbContex
             cancellationToken
         );
 
+    // The caller holds the issuer lock and owns the transaction. An existing real failure
+    // keeps its reason and therefore its ordinary coverage warning.
+    public async Task EnqueueLate(
+        Guid issuerId, string accession, string cik, DateOnly filed, CancellationToken token
+    )
+    {
+        if (!HasActiveTransaction())
+            throw new InvalidOperationException("Late recovery requires the issuer transaction.");
+        await EnqueueRecovery(accession, cik, filed, token,
+            supersedesActiveAttempt: true, reason: HoldingsImportFailureReason.StoredReplay);
+        await DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            INSERT INTO "HoldingsLateRecoveryFiling" ("EquityIssuerId", "AccessionNumber")
+            VALUES ({issuerId}, {accession}) ON CONFLICT DO NOTHING
+            """, token);
+    }
+
     // A reason restates why the row closed without an import (a withdrawn filing); null keeps it.
     // The filing's rescan rows go in the same statement: one left behind would count again for its
     // old request when another cause reopens the filing.
