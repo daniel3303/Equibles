@@ -7,6 +7,117 @@ public class SecDocumentHiddenTableCellTests
 {
     private readonly SecDocumentHtmlNormalizer _sut = new();
 
+    [Theory]
+    [InlineData("", "&nbsp;")]
+    [InlineData("&nbsp;", "")]
+    public void NormalizeFragment_MixedHiddenBlanks_KeepsBothYearsAligned(
+        string header,
+        string data
+    )
+    {
+        var html = $"""
+            <table><tr><th>Metric</th><td style="display:none">{header}</td><th>2025</th><th>2026</th></tr>
+            <tr><td>Sales</td><td style="display:none">{data}</td><td>50</td><td>60</td></tr></table>
+            """;
+
+        TableLines(_sut.NormalizeFragment(html))
+            .Should()
+            .Equal("| Metric | 2025 | 2026 |", "| --- | --- | --- |", "| Sales | 50 | 60 |");
+    }
+
+    [Theory]
+    [InlineData("<td id='note' style='display:none'></td>")]
+    [InlineData("<td style='display:none'><a name='note'></a></td>")]
+    [InlineData("<td style='display:none'><!-- note --></td>")]
+    [InlineData("<td style='display:none'><span /></td>")]
+    [InlineData("<td style='display:none'><ix:header>Metadata</ix:header></td>")]
+    [InlineData("<td style='color:red; DISPLAY : None !important'></td>")]
+    [InlineData("<td style='display:none;display:table-cell'></td>")]
+    [InlineData("<td style='display:table-cell;display:none'></td>")]
+    [InlineData("<td style='display:none' STYLE='display:table-cell'></td>")]
+    [InlineData("<td style='display:table-cell' STYLE='display:none'></td>")]
+    [InlineData("<td style='' data-note='>' STYLE='display&#58;none'></td>")]
+    [InlineData("<td style='display:/**/none'></td>")]
+    [InlineData("<td style='display:none'>0</td>", "0")]
+    public void Normalize_MixedHiddenCells_PreservesTheSharedColumn(string cell, string value = "")
+    {
+        var submission = $"""
+            <DOCUMENT>
+            <TYPE>10-Q
+            <FILENAME>report.htm
+            <TEXT>
+            <table>
+              <tr><th>Metric</th><td style="display:none"></td><th>2025</th><th>2026</th></tr>
+              <tr><td>Sales</td>{cell}<td>50</td><td>60</td></tr>
+            </table>
+            </TEXT>
+            </DOCUMENT>
+            """;
+
+        var lines = TableLines(_sut.Normalize(submission)).ToArray();
+
+        lines[0]
+            .Should()
+            .Be(value == "" ? "| Metric | 2025 | 2026 |" : "| Metric |  | 2025 | 2026 |");
+        lines[2]
+            .Should()
+            .Be(value == "" ? "| Sales | 50 | 60 |" : $"| Sales | {value} | 50 | 60 |");
+    }
+
+    [Theory]
+    [InlineData("style='display:none'")]
+    [InlineData("style='width:1px;display:none'")]
+    [InlineData("style='display:table-row' STYLE='display:none'")]
+    public void NormalizeFragment_HiddenRow_LeavesTheTableToExistingCleanup(string style)
+    {
+        var html = $"""
+            <table>
+              <tr><th>Metric</th><td style="display:none"></td><th>2025</th><th>2026</th></tr>
+              <tr {style}><td>Sales</td><td></td><td>50</td><td>60</td></tr>
+            </table>
+            """;
+
+        TableLines(_sut.NormalizeFragment(html))
+            .Should()
+            .Equal("| Metric | 2025 | 2026 |", "| --- | --- | --- |", "| Sales | 50 | 60 |");
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void NormalizeFragment_MixedAndSimpleTables_HandleTheirOwnCells(
+        bool nested,
+        bool mixedOutside
+    )
+    {
+        const string simple = """
+            <tr id="simple"><td>North</td><td style="display:none" colspan="2"/><td>10</td></tr>
+            <tr><td>South</td><td>20</td></tr>
+            """;
+        const string mixed = """
+            <tr id="mixed"><td>East</td><td style="display:none"></td><td>30</td></tr>
+            <tr><td>West</td><td style="display:none">7</td><td>40</td></tr>
+            """;
+        var (outer, inner) = mixedOutside ? (mixed, simple) : (simple, mixed);
+        var html = nested
+            ? $"<table>{outer}<tr><td><table>{inner}</table></td></tr></table>"
+            : $"<table>{outer}</table><table>{inner}</table>";
+
+        var result = new HtmlParser().ParseDocument(_sut.NormalizeFragment(html));
+
+        result
+            .QuerySelector("#simple")
+            .Children.Select(c => c.TextContent)
+            .Should()
+            .Equal("North", "10");
+        result
+            .QuerySelector("#mixed")
+            .Children.Select(c => c.TextContent)
+            .Should()
+            .Equal("East", "", "30");
+    }
+
     [Fact]
     public void NormalizeAndConvert_UnevenHiddenSpans_KeepEachRangeUnderItsOwnYear()
     {

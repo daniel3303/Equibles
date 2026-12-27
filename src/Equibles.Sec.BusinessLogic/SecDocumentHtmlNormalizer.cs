@@ -56,10 +56,11 @@ public class SecDocumentHtmlNormalizer : ISecDocumentHtmlNormalizer
             {
                 IsAcceptingCustomElementsEverywhere = true,
                 OnCreated = hiddenCells.RecordPosition,
+                ShouldEmitAttribute = hiddenCells.ObserveAttribute,
             }
         );
         var tempDoc = parser.ParseDocument(html);
-        hiddenCells.KeepOriginalCandidates();
+        hiddenCells.KeepOriginalCandidates(tempDoc);
         SecAsciiDocument.LiftBlocks(tempDoc);
 
         StylesheetProseConversionStep.Execute(tempDoc, html);
@@ -68,7 +69,7 @@ public class SecDocumentHtmlNormalizer : ISecDocumentHtmlNormalizer
         {
             // A hidden span would add columns and put figures under the wrong period in Markdown.
             if (step is TableNormalizationStep)
-                hiddenCells.Remove();
+                hiddenCells.Remove(tempDoc);
             step.Execute(tempDoc);
         }
 
