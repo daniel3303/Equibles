@@ -297,6 +297,8 @@ public partial class LateCusipQuarterServiceTests
 
         await DeleteRead(Old, null);
         await Add(Read(Old, null, Newest));
+        // Neither the number of reads nor their newest day tells this read apart, so the daily pass finds it.
+        _memory = new();
         await Refresh();
         series = await OnlySeries();
         (series.StopsBefore, series.DecisionVersion).Should().Be((null, 2L));
