@@ -6,16 +6,27 @@ namespace Equibles.Sec.Repositories.Models;
 /// </summary>
 public sealed record NCenPerShareValues(decimal? NavPerShare, decimal? MarketPricePerShare)
 {
-    /// <summary>
-    /// (market price - net asset value) / net asset value, in percent to two decimals: negative at a
-    /// discount, null unless the report states both values.
-    /// </summary>
-    public decimal? PremiumOrDiscountPercent =>
-        NavPerShare is > 0 && MarketPricePerShare != null
-            ? Math.Round(
-                (MarketPricePerShare.Value - NavPerShare.Value) / NavPerShare.Value * 100m,
-                2,
-                MidpointRounding.AwayFromZero
-            )
-            : null;
+    public decimal? NavPerShare { get; } = NavPerShare is > 0 ? NavPerShare : null;
+    public decimal? MarketPricePerShare { get; } =
+        MarketPricePerShare is > 0 ? MarketPricePerShare : null;
+
+    /// <summary>Negative at a discount, null unless both amounts and their ratio are usable.</summary>
+    public decimal? PremiumOrDiscountPercent
+    {
+        get
+        {
+            if (NavPerShare is not { } nav || MarketPricePerShare is not { } price)
+                return null;
+
+            // Both inputs can fit in a decimal even when the ratio or its percentage cannot.
+            try
+            {
+                return Math.Round((price - nav) / nav * 100m, 2, MidpointRounding.AwayFromZero);
+            }
+            catch (OverflowException)
+            {
+                return null;
+            }
+        }
+    }
 }
