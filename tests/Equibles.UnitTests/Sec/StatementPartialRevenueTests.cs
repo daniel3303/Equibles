@@ -60,6 +60,10 @@ public sealed class StatementPartialRevenueTests : IDisposable
         RevenueFromContractWithCustomerExcludingAssessedTax 2022-01-01 2022-12-31 29364 2023-03-14
         """;
 
+    // A report of the next year moves the net interest income of one quarter and states nothing else of it.
+    private const string MovedSecondQuarter =
+        "\nInterestIncomeExpenseNet 2022-04-01 2022-06-30 27519 2023-05-05";
+
     // The other tag's year is near the total's first version and far from the shown one, and equals neither.
     private const string TotalOfTwoVersions = """
         Revenues 2023-01-01 2023-03-31 986000 2023-05-04
@@ -300,6 +304,98 @@ public sealed class StatementPartialRevenueTests : IDisposable
         await SeedRecorded(RecordedBankQuarters.SantanderHoldings);
 
         (await RevenueLine()).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RevenueLine_AZeroTagBesideContradictedQuartersOptedIn_IsEmpty(
+        bool withoutRelease
+    )
+    {
+        await SeedRecorded(RecordedBankQuarters.SantanderHoldings);
+
+        (await RevenueLine(new AsFirstFiledRevenueQuarterOptIn(withoutRelease))).Should().BeNull();
+    }
+
+    // The bank's own fourth quarter shows until a later report moves one part of the second, and the fees within it do
+    // not take its place.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RevenueLine_OnlyAContradictedQuarterTakesTheBanksFourth_IsEmpty(
+        bool contradicted
+    )
+    {
+        var filed = Without(BankAndItsFees, "2025-03-11");
+        await Seed(contradicted ? filed + MovedSecondQuarter : filed);
+
+        var line = await RevenueLine();
+        (line?.Value).Should().Be(contradicted ? null : 41_182_000m);
+    }
+
+    // The contradicted sum has to be the year's own quarter, by its dates and unit and not by its stamp alone.
+    [Theory]
+    [InlineData("own", true)]
+    [InlineData("dates", false)]
+    [InlineData("currency", false)]
+    [InlineData("stub", false)]
+    public async Task RevenueLine_AContradictedSumCountsOnlyAsAQuarterOfItsYear(
+        string difference,
+        bool hidden
+    )
+    {
+        await Seed(BankAndItsFees + MovedSecondQuarter);
+        foreach (
+            var part in _db.Set<FinancialFact>()
+                .Local.Where(f =>
+                    f.FiscalPeriod == SecFiscalPeriod.Q2 && f.FinancialConcept.Tag != Contract
+                )
+        )
+            switch (difference)
+            {
+                case "dates":
+                    part.PeriodStart = part.PeriodStart.AddYears(-1);
+                    part.PeriodEnd = part.PeriodEnd.AddYears(-1);
+                    break;
+                case "currency":
+                    part.Unit = "CAD";
+                    break;
+                case "stub":
+                    part.PeriodEnd = part.PeriodStart.AddDays(45);
+                    break;
+            }
+        await _db.SaveChangesAsync();
+
+        var line = await RevenueLine();
+        (line?.Value).Should().Be(hidden ? null : 7_125_000m);
+    }
+
+    // The report tags interest before interest expense as net and states no noninterest income, so no filing states a
+    // sum for the quarter: the year lacks it, as where nothing was tagged.
+    [Fact]
+    public async Task RevenueLine_AQuartersNetInterestIsRefusedAsGross_KeepsTheTagsQuarter()
+    {
+        await Seed(
+            Without(BankAndItsFees, "NoninterestIncome 2022-04-01")
+                + """
+
+                InterestExpense 2022-04-01 2022-06-30 2519 2022-08-03
+                ProvisionForLoanAndLeaseLosses 2022-04-01 2022-06-30 1000 2022-08-03
+                InterestIncomeExpenseAfterProvisionForLoanLoss 2022-04-01 2022-06-30 23000 2022-08-03
+                """
+        );
+
+        (await RevenueLine()).Value.Should().Be(7_125_000m);
+    }
+
+    // The report that moves income between the two parts proves each quarter's sum, and the fourth with them.
+    [Fact]
+    public async Task RevenueLine_ALaterReportProvesTheSumsItMoves_ShowsTheBanksQuarter()
+    {
+        await SeedRecorded(RecordedBankQuarters.Zions);
+
+        (await RevenueLine()).Value.Should().Be(560_212_000m);
     }
 
     // The tag is a part of revenue and the whole of the line that is named after it.
@@ -670,6 +766,9 @@ public sealed class StatementPartialRevenueTests : IDisposable
         var line = await RevenueLine();
         (line?.Value).Should().Be(keep ? 54_000m : null);
     }
+
+    private static string Without(string filed, string text) =>
+        string.Join('\n', filed.Split('\n').Where(row => !row.Contains(text)));
 
     // The contract tag's rows under a later tag of the line.
     private static string SalesOf(string filed) =>

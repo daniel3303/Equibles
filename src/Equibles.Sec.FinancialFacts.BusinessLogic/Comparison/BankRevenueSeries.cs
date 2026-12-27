@@ -17,7 +17,7 @@ public static class BankRevenueSeries
     /// <summary>The issuer's bank-sum rows, one a fiscal period, as the fact series shows them.</summary>
     /// <param name="Today">Without the quarters as first filed.</param>
     /// <param name="WithFirstFiled">With them.</param>
-    /// <param name="WithheldYears">The filed versions of each year whose sum shows with its three quarters and no fourth.</param>
+    /// <param name="WithheldYears">The filed versions of each year whose sum shows with no fourth quarter, each of the other three shown or contradicted by a later filing.</param>
     public sealed record Rows(
         List<FinancialFact> Today,
         List<FinancialFact> WithFirstFiled,
@@ -67,18 +67,19 @@ public static class BankRevenueSeries
         );
         (facts, withheld) = bank.WithoutContradicted(facts, withheld);
         var today = Read(null);
-        SecFiscalPeriod[] withoutFourth =
-        [
-            SecFiscalPeriod.FullYear,
-            SecFiscalPeriod.Q1,
-            SecFiscalPeriod.Q2,
-            SecFiscalPeriod.Q3,
-        ];
+        SecFiscalPeriod[] quarters = [SecFiscalPeriod.Q1, SecFiscalPeriod.Q2, SecFiscalPeriod.Q3];
+        // A contradicted quarter counts: the bank filed it, so its year still measures revenue though no fourth can be
+        // worked out. A refused marker does not: no filing states that sum.
         var withheldYears = today
             .GroupBy(row => row.FiscalYear)
             .Where(year =>
                 year.All(row => row.FiscalPeriod != SecFiscalPeriod.Q4)
-                && withoutFourth.All(period => year.Any(row => row.FiscalPeriod == period))
+                && year.FirstOrDefault(row => row.FiscalPeriod == SecFiscalPeriod.FullYear)
+                    is { } annual
+                && quarters.All(period =>
+                    year.Any(row => row.FiscalPeriod == period)
+                    || withheld.HasContradictedQuarter(annual, period, facts)
+                )
             )
             .Select(year => year.First(row => row.FiscalPeriod == SecFiscalPeriod.FullYear))
             .ToList();
