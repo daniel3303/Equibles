@@ -37,8 +37,9 @@ public static class PerShareCurrency
         currency != null && facts.Any(f => ForeignCurrency(f, currency) != null);
 
     /// <summary>
-    /// The facts with each mismatched per-share figure restated in <paramref name="currency"/>, and the
-    /// restated figures as filed, so the caller can remove the rows a previous read stored under their units.
+    /// The facts with each mismatched per-share figure restated in <paramref name="currency"/>, and what a
+    /// previous read may have stored that this one does not, so the caller can remove those rows: the restated
+    /// figures as filed, and the figures left in another currency as an earlier rule restated them.
     /// A figure the report also states in <paramref name="currency"/> is a translation (BEWI's FY2025 EPS in
     /// euros and kroner) and stays as filed, so two values never compete for one slot.
     /// <paramref name="listingCurrencies"/> holds the trading currencies of the issuer's listings.
@@ -54,15 +55,18 @@ public static class PerShareCurrency
             .Where(f => string.Equals(f.Unit, target, StringComparison.Ordinal))
             .Select(Slot)
             .ToHashSet();
-        var superseded = facts
+        var foreign = facts
+            .Where(f => ForeignCurrency(f, currency) != null && !statedInCurrency.Contains(Slot(f)))
+            .ToList();
+        var restated = foreign
             .Where(f =>
-                ForeignCurrency(f, currency) is { } foreign
-                && (IsEarningsPerShare(f) || !listingCurrencies.Contains(foreign))
-                && !statedInCurrency.Contains(Slot(f))
+                IsEarningsPerShare(f) || !listingCurrencies.Contains(ForeignCurrency(f, currency))
             )
-            .ToHashSet(ReferenceEqualityComparer.Instance);
-        var result = facts.Select(f => superseded.Contains(f) ? WithUnit(f, target) : f).ToList();
-        return (result, superseded.Cast<ParsedXbrlFact>().ToList());
+            .ToHashSet<ParsedXbrlFact>(ReferenceEqualityComparer.Instance);
+        return (
+            facts.Select(f => restated.Contains(f) ? WithUnit(f, target) : f).ToList(),
+            foreign.Select(f => restated.Contains(f) ? f : WithUnit(f, target)).ToList()
+        );
     }
 
     /// <summary>The figure a fact states, whatever its unit: concept, period and dimensions.</summary>

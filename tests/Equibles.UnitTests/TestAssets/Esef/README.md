@@ -131,6 +131,16 @@
 
 - `schneider-2025-calculation/` holds the unchanged `969500A1YF1XUYYXS284-2025-12-31_cal.xml` and `969500A1YF1XUYYXS284-2025-12-31.xsd` of Schneider Electric's FY2025 ESEF package (`969500A1YF1XUYYXS284-2025-12-31-fr`, filings.xbrl.org), at their package paths. The linkbase states its summation-item arcs with the Calculations 1.1 arcrole and mixes filer and IFRS concepts, so it exercises the calculation read of the package taxonomy parser.
 
+## Per-share figures in another currency than the report's money
+
+Excerpts of reports from the stored copies, read on 2026-12-27. Each keeps, as filed, the printed lines around its
+per-share figures and one or two of its profit figures, with the contexts and units they reference; the continuation
+elements around them and everything else are left out. SHA-256 is of the stored gzip copy.
+
+| Fixture | Report | Stored SHA-256 | What it states |
+|---|---|---|---|
+| `ence-2023-per-share-excerpt.xhtml` | [Ence FY2023](https://filings.xbrl.org/95980020140005309084/2023-12-31/ESEF/ES/0/95980020140005309084-2023-12-31-es/reports/95980020140005309084-2023-12-31-es.xhtml) | `409757c2f1565e6bbb8c7cad9ae69af47a4e9a9eb08ec189eb2b568a9d8a9428` | Two dividends of one year, both printed in euros: 0,274 tagged in euros and 0,29 in dirhams |
+
 ## Per-share figures filed a hundred to a hundred thousand times too large
 
 Excerpts of annual reports read from the filings.xbrl.org index on 2026-12-24. Each keeps, unchanged, the first tagged

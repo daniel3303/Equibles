@@ -601,7 +601,7 @@ public class XbrlFactExtractionService
             await _perShareScaleGate.LiftProven(document, storedPerShare, cancellationToken);
 
         // The unit is part of the natural key, so the corrected rows land beside the ones an earlier read
-        // stored under the filed currency; those go only once their replacement is stored.
+        // stored in the other currency; those go only once their replacement is stored.
         await RemoveSupersededPerShare(
             document,
             supersededPerShare,
@@ -768,21 +768,30 @@ public class XbrlFactExtractionService
                 .ToListAsync(cancellationToken)
         ).ToHashSet(StringComparer.Ordinal);
         var (facts, superseded) = PerShareCurrency.Correct(parsed, currency, listingCurrencies);
-        if (superseded.Count > 0)
+        var restated = facts.Count(f => f.HasRestatedUnit);
+        if (restated > 0)
             _logger.LogWarning(
                 "Restated {Count} per-share fact(s) of document {DocumentId} ({Accession}) from {Filed} to {Currency}, the report's only money currency.",
-                superseded.Count,
+                restated,
                 document.Id,
                 document.AccessionNumber,
-                string.Join(",", superseded.Select(f => f.Unit).Distinct(StringComparer.Ordinal)),
+                string.Join(
+                    ",",
+                    superseded
+                        .Where(f => !f.HasRestatedUnit)
+                        .Select(f => f.Unit)
+                        .Distinct(StringComparer.Ordinal)
+                ),
                 currency
             );
         return (facts, superseded);
     }
 
-    // The unit is part of the natural key, so a restated figure lands beside the row an earlier read stored
-    // under the filed currency. That row goes only when this read stored the figure in the report's currency,
-    // whichever instance won the collapse, so a deferred or dropped figure keeps its old row.
+    // The unit is part of the natural key, so a figure lands beside the row an earlier read stored in the currency
+    // this one decided against. That row goes only when this read built the figure, whichever instance won the
+    // collapse, so a deferred or dropped figure keeps its old row, and never when this read states that unit too.
+    // It is found by document and European form, never by source: rows stored before facts carried one are labelled
+    // Company Facts.
     private async Task RemoveSupersededPerShare(
         Document document,
         List<ParsedXbrlFact> superseded,
@@ -795,6 +804,11 @@ public class XbrlFactExtractionService
             return;
         var storedSlots = stored
             .Select(f => (f.FinancialConceptId, f.PeriodStart, f.PeriodEnd, f.DimensionsKey))
+            .ToHashSet();
+        var statedKeys = stored
+            .Select(f =>
+                (f.FinancialConceptId, f.Unit, f.PeriodStart, f.PeriodEnd, f.DimensionsKey)
+            )
             .ToHashSet();
         var keys = superseded
             .Select(original =>
@@ -814,6 +828,7 @@ public class XbrlFactExtractionService
                 && storedSlots.Contains(
                     (key.ConceptId, key.PeriodStart, key.PeriodEnd, key.DimensionsKey)
                 )
+                && !statedKeys.Contains(key)
             )
             .Distinct()
             .ToList();
@@ -823,6 +838,21 @@ public class XbrlFactExtractionService
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         foreach (var key in keys)
         {
+            // The ledger first: a refusal left behind could store the row again.
+            await dbContext
+                .Set<FinancialFactRefusal>()
+                .Where(r =>
+                    r.EquityIssuerId == document.EquityIssuerId
+                    && r.FinancialConceptId == key.ConceptId
+                    && r.Unit == key.Unit
+                    && r.PeriodStart == key.PeriodStart
+                    && r.PeriodEnd == key.PeriodEnd
+                    && r.AccessionNumber == document.AccessionNumber
+                    && r.DocumentId == document.Id
+                    && r.DimensionsKey == key.DimensionsKey
+                    && DocumentType.Esef.Contains(r.Form)
+                )
+                .ExecuteDeleteAsync(cancellationToken);
             await dbContext
                 .Set<FinancialFact>()
                 .Where(f =>
@@ -832,8 +862,9 @@ public class XbrlFactExtractionService
                     && f.PeriodStart == key.PeriodStart
                     && f.PeriodEnd == key.PeriodEnd
                     && f.AccessionNumber == document.AccessionNumber
+                    && f.DocumentId == document.Id
                     && f.DimensionsKey == key.DimensionsKey
-                    && f.Source == FinancialFactSource.FilingXbrl
+                    && DocumentType.Esef.Contains(f.Form)
                 )
                 .ExecuteDeleteAsync(cancellationToken);
         }

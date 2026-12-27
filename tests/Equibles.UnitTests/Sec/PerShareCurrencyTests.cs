@@ -83,7 +83,12 @@ public class PerShareCurrencyTests
         );
 
         corrected[1].Unit.Should().Be(stored);
-        superseded.Should().HaveCount(stored == "GBP/shares" ? 0 : 1);
+        // An earlier read may have stored the unit this one does not take, whichever that is.
+        superseded
+            .Should()
+            .ContainSingle()
+            .Which.Unit.Should()
+            .Be(stored == "GBP/shares" ? "EUR/shares" : "GBP/shares");
     }
 
     [Fact]
