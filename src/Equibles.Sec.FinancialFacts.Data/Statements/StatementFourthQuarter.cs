@@ -243,6 +243,7 @@ public static class StatementFourthQuarter
         // is stronger evidence, but only when it belongs to this very sum.
         bool LargerBankPart(FinancialFact sum, FinancialFact year, RevenueFiling filing) =>
             sum.BankParts is { } parts
+            && parts.Interest.Value + parts.Other.Value == sum.Value
             && Comparable(parts.Interest, year)
             && Comparable(parts.Other, year)
             && parts.Interest.AccessionNumber == filing.AccessionNumber

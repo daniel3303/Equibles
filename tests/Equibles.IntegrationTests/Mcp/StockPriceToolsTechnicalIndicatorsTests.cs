@@ -240,10 +240,11 @@ public class StockPriceToolsTechnicalIndicatorsTests : ParadeDbMcpTestBase
         result.Should().Contain($"Values that reach back across the {Date(10)} split are left out");
     }
 
+    // The judgment covers the closes: nothing says that the volumes before the split count the shares after it.
     [Theory]
     [InlineData("AAPL")]
     [InlineData("XTKS:6758")]
-    public async Task GetTechnicalIndicators_ClosesJudgedToRunThroughTheSplit_KeepsValuesAcrossIt(
+    public async Task GetTechnicalIndicators_ClosesJudgedToRunThroughTheSplit_KeepsPricesAcrossItAndCutsVolumes(
         string symbol
     )
     {
@@ -269,10 +270,19 @@ public class StockPriceToolsTechnicalIndicatorsTests : ParadeDbMcpTestBase
         await DbContext.SaveChangesAsync();
 
         var result = await Sut()
-            .GetTechnicalIndicators(symbol, "sma(3)", startDate: Date(0), endDate: Date(20));
+            .GetTechnicalIndicators(
+                symbol,
+                "sma(3), rvol(3)",
+                startDate: Date(0),
+                endDate: Date(20)
+            );
 
-        result.Should().Contain($"| {Date(11)} | 100.00 | 100.00 |");
-        result.Should().NotContain("are left out");
+        // The relative volume of day 13 is the first whose three sessions before it all follow the split.
+        result.Should().Contain($"| {Date(11)} | 100.00 | 100.00 | — |");
+        result.Should().Contain($"| {Date(12)} | 100.00 | 100.00 | — |");
+        result.Should().NotContain($"| {Date(13)} | 100.00 | 100.00 | — |");
+        result.Should().Contain($"Values that read volume and reach back across the {Date(10)}");
+        result.Should().NotContain("Values that reach back across the");
     }
 
     [Fact]

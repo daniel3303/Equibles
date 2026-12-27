@@ -201,6 +201,39 @@ public sealed class StatementPartialRevenueTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RevenueLine_RestampedSumOnlyBlocksWhileThePartsStillAddUp(bool changed)
+    {
+        await Seed(BankAndItsFees);
+        var facts = _db.Set<FinancialFact>().Local.ToList();
+        var year = facts
+            .Where(f => f.FiscalPeriod == SecFiscalPeriod.FullYear && f.FiledDate.Year == 2023)
+            .ToDictionary(f => f.FinancialConcept.Tag);
+        var sum = BankTopLine
+            .PickForPeriod(null, year["InterestIncomeExpenseNet"], year["NoninterestIncome"])
+            .Restamped(2022, SecFiscalPeriod.FullYear);
+        if (changed)
+            sum.Value += 1_000m;
+        var fees = facts.FindAll(f => f.FinancialConcept.Tag == Contract);
+        var partial = new Dictionary<Guid, (string Annual, string Interim)?>();
+        var id = year[Contract].FinancialConceptId;
+        StatementFourthQuarter.Append(
+            fees,
+            fees,
+            [],
+            FinancialStatementConcepts.For(FinancialStatementType.IncomeStatement),
+            new Dictionary<(FactTaxonomy, string), Guid> { [(FactTaxonomy.UsGaap, Contract)] = id },
+            null,
+            2022,
+            withheldBankYears: [sum],
+            partialRevenue: partial
+        );
+
+        partial.ContainsKey(id).Should().Be(!changed);
+    }
+
+    [Theory]
     [InlineData(113681, false)]
     [InlineData(120000, false)]
     [InlineData(113680, true)]
@@ -456,6 +489,9 @@ public sealed class StatementPartialRevenueTests : IDisposable
 
     [Theory]
     [InlineData("higher", false)]
+    [InlineData("different filing day", true)]
+    [InlineData("amendment", true)]
+    [InlineData("gross as net", true)]
     [InlineData("sum only", false)]
     [InlineData("equal", true)]
     [InlineData("missing", true)]
@@ -492,6 +528,13 @@ public sealed class StatementPartialRevenueTests : IDisposable
                 + $"\n{Contract} {period} {fees} 2023-03-14"
                 + $"\nInterestIncomeExpenseNet {period} {interest} 2023-03-14"
                 + $"\nNoninterestIncome {period} {other} 2023-03-14"
+                + (
+                    evidence == "gross as net"
+                        ? $"\nInterestExpense {period} 2000 2023-03-14"
+                            + $"\nProvisionForLoanAndLeaseLosses {period} 1000 2023-03-14"
+                            + $"\nInterestIncomeExpenseAfterProvisionForLoanLoss {period} 29954 2023-03-14"
+                        : ""
+                )
         );
         var fourth = _db.Set<FinancialFact>()
             .Local.Where(f => f.FiscalPeriod == SecFiscalPeriod.Q4);
@@ -509,6 +552,12 @@ public sealed class StatementPartialRevenueTests : IDisposable
             {
                 case "missing":
                     _db.Remove(fact);
+                    break;
+                case "different filing day":
+                    fact.FiledDate = fact.FiledDate.AddDays(1);
+                    break;
+                case "amendment":
+                    fact.Form = DocumentType.TenKa;
                     break;
                 case "different filing":
                     fact.AccessionNumber = "another";

@@ -929,6 +929,25 @@ public class StockTabService
                         .ToHashSet()
                 )
             ).Facts;
+        // A cost of revenue tagged below zero reads the sign its own filing proves (CostSign).
+        if (
+            statementLines.FirstOrDefault(line => CostSign.IsCostOfRevenue(line.Concepts)) is
+            { } costLine
+        )
+            facts = (
+                await CostSignFacts.Read(
+                    _financialFactRepository,
+                    _financialConceptRepository,
+                    stock.Id,
+                    facts,
+                    costLine
+                        .Concepts.Where(concept =>
+                            conceptIdByKey.ContainsKey((concept.Taxonomy, concept.Tag))
+                        )
+                        .Select(concept => conceptIdByKey[(concept.Taxonomy, concept.Tag)])
+                        .ToHashSet()
+                )
+            ).Facts;
 
         if (statementType != FinancialStatementType.BalanceSheet)
         {
@@ -1027,6 +1046,7 @@ public class StockTabService
                 var fact = StatementLineFacts.PickFact(line, conceptIdByKey, latestByConcept);
                 if (fact != null)
                 {
+                    row.Label = EsefLineLabels.For(line, fact, conceptIdByKey);
                     row.HasValue = true;
                     row.Value = fact.Value;
                     row.Unit = fact.Unit;

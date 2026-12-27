@@ -12,6 +12,7 @@ using Equibles.Holdings.HostedService;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.IntegrationTests.Worker;
 using Equibles.Prices.Data.Models;
 using Equibles.Sec.Data.Models;
 using Microsoft.EntityFrameworkCore;
@@ -485,6 +486,56 @@ public class MovedSymbolTransferTests : IAsyncLifetime
                 (moved.AccessionNumber, StoredReplay),
                 (staying.AccessionNumber, StoredReplay),
             ]);
+    }
+
+    [Fact]
+    public async Task Transfer_StoppedBeforeItsStepWasRecorded_QueuesEachFilingOnce()
+    {
+        var edgar = await SeedIssuer("Quality EDGAR Solutions, LLC", "1387131", gone: "GRNY");
+        await SeedIssuer("Tidal Trust III", "1722388", lists: "GRNY");
+        await using (var seed = FreshContext())
+            await seed.Set<EquitySecurity>()
+                .Where(security =>
+                    security.EquityIssuerId == edgar
+                    && security.Listings.Any(listing => listing.Ticker != "GRNY")
+                )
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(security => security.Cusip, "74736A103")
+                );
+        await Save(new EquityIssuerCusipAlias { EquityIssuerId = edgar, Cusip = "886364231" });
+        await SeedSpan("886364231", "GRNY", new(2024, 11, 8), new(2026, 11, 23));
+        await SeedReport(
+            "GRNY",
+            "S000088227",
+            "1722388",
+            "2549006IMQU1DGTKW325",
+            new(2025, 10, 31)
+        );
+        var quarter = new DateOnly(2026, 3, 31);
+        await SeedHolding(edgar, null, "886364231", quarter, lines: 2);
+        await SeedHolding(edgar, null, "74736A103", quarter, _otherHolder, lines: 2);
+        await SeedHolding(edgar, null, "74736A103", quarter.AddMonths(-3));
+        var passes = new List<Result>();
+        List<HoldingsImportFailure> queued = null;
+
+        await StoppedStep.RunTwice(
+            _fixture,
+            async _ => passes.Add(await Transfer()),
+            async () => queued = await QueueRows()
+        );
+
+        passes[0].Queued.Should().Be(2);
+        passes[1].Should().Be(new Result(0, 0, 0, 0));
+        // Queuing a filing again restarts its attempt, which moves the row's times.
+        (await QueueRows())
+            .Should()
+            .BeEquivalentTo(queued);
+    }
+
+    private async Task<List<HoldingsImportFailure>> QueueRows()
+    {
+        await using var read = FreshContext();
+        return await read.Set<HoldingsImportFailure>().AsNoTracking().ToListAsync();
     }
 
     [Fact]

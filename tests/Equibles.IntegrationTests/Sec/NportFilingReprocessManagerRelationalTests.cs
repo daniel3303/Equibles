@@ -96,6 +96,108 @@ public class NportFilingReprocessManagerRelationalTests : ParadeDbMcpTestBase
         reprocessed.ReportedHoldingCount.Should().Be(2);
     }
 
+    // The recorded ProShares UltraPro QQQ report read twice over a schedule stored without its
+    // contracts: the set-based delete must take the first pass's contract rows with it, or the
+    // second would leave orphans or collide with them.
+    [Fact]
+    public async Task Run_DerivativeSchedule_ReplacesContractRowsWithTheirHoldings()
+    {
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "TQQQ",
+            Name: "ProShares Trust",
+            Cik: "0001174610"
+        );
+        var filing = new NportFiling
+        {
+            Id = Guid.NewGuid(),
+            EquityIssuerId = stock.Id,
+            AccessionNumber = "0002071691-26-025355",
+            FilingDate = new DateOnly(2026, 10, 29),
+            ReportPeriodDate = new DateOnly(2026, 8, 31),
+            ReportPeriodEnd = new DateOnly(2027, 5, 31),
+            ParserVersion = 1,
+        };
+        DbContext.Add(stock);
+        DbContext.Add(filing);
+        DbContext.Add(new NportHolding { NportFilingId = filing.Id, ValueUsd = 827542074.16m });
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var submission = await File.ReadAllTextAsync(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "TestAssets",
+                "Sec",
+                "Nport",
+                "nport-p-0002071691-26-025355-excerpt.txt"
+            )
+        );
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            await DbContext
+                .Set<NportFiling>()
+                .ExecuteUpdateAsync(s => s.SetProperty(f => f.ParserVersion, 1));
+            await using var runCtx = Fixture.CreateDbContext();
+            var result = await CreateManager(runCtx, filing.AccessionNumber, submission).Run();
+
+            result.Processed.Should().Be(1);
+            result.Failed.Should().Be(0);
+        }
+
+        var holdings = await DbContext
+            .Set<NportHolding>()
+            .AsNoTracking()
+            .Include(h => h.Derivatives)
+            .ToListAsync();
+        holdings.Should().HaveCount(12);
+        var contracts = await DbContext.Set<NportDerivative>().AsNoTracking().ToListAsync();
+        contracts.Should().HaveCount(11);
+        contracts.Sum(c => c.NotionalAmount).Should().BeApproximately(94_525_517_362.96m, 0.01m);
+        contracts
+            .Where(c => c.Category == "SWP")
+            .Should()
+            .HaveCount(10)
+            .And.OnlyContain(c =>
+                c.ReceiveAmount == 0m
+                && c.ReceiveCurrency == "USD"
+                && c.PayAmount == 0m
+                && c.PayCurrency == "USD"
+                && c.UpfrontPaymentAmount == 0m
+                && c.UpfrontPaymentCurrency == "USD"
+                && c.UpfrontReceiptAmount == 0m
+                && c.UpfrontReceiptCurrency == "USD"
+            );
+        holdings
+            .Where(h => h.Derivatives.Count > 0)
+            .Should()
+            .HaveCount(11)
+            .And.OnlyContain(h => h.Cusip == null && h.Isin == null);
+    }
+
+    private static NportFilingReprocessManager CreateManager(
+        Equibles.Data.EquiblesFinancialDbContext context,
+        string accessionNumber,
+        string submission
+    )
+    {
+        var secClient = Substitute.For<ISecEdgarClient>();
+        secClient.GetDocumentContent(accessionNumber, Arg.Any<string>()).Returns(submission);
+        return new NportFilingReprocessManager(
+            new NportFilingRepository(context),
+            new EquityIssuerRepository(context),
+            secClient,
+            context,
+            new ErrorReporter(
+                ServiceScopeSubstitute.Create(
+                    (typeof(ErrorManager), new ErrorManager(new ErrorRepository(context)))
+                ),
+                NullLogger<ErrorReporter>()
+            ),
+            NullLogger<NportFilingReprocessManager>()
+        );
+    }
+
     // A trimmed NPORT-P submission with two holdings, laid out as real EDGAR filings are.
     private const string ValidNportSubmission = """
         <SEC-DOCUMENT>0001104659-26-000099.txt : 20260330

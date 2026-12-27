@@ -513,12 +513,14 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
     }
 
     // The report states the fourth quarter's interest income and its amendment the other income, so no one filing
-    // gives the series their sum: it works the quarter out as first filed, and the stated one stays. So does a
-    // Revenues tag that states the same sum, which the bank's later fee slice keeps out of the series.
+    // gives their sum: the statement reads the quarter the series works out as first filed. A Revenues tag that
+    // states the sum itself stays, though the bank's later fee slice keeps it out of the series.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Statement_TwoFilingsStateTheParts_KeepsTheStatedQuarter(bool tagsTheSum)
+    public async Task Statement_TwoFilingsStateTheParts_OnlyATaggedTotalIsAStatedQuarter(
+        bool tagsTheSum
+    )
     {
         var issuer = Issuer("TWICE");
         _db.Add(_revenue);
@@ -553,9 +555,11 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
         await _db.SaveChangesAsync();
 
         (await Facts(optedIn: true).GetFinancialFact("TWICE", "revenue")).Should().Contain(Marked);
-        (await RevenueLine("TWICE", optedIn: true))
-            .Should()
-            .Match<FinancialFactCaptureRow>(row => row.Value == 28_000_000m && !row.AsFirstFiled);
+        var baseline = await RevenueLine("TWICE", optedIn: false);
+        (baseline?.Value).Should().Be(tagsTheSum ? 28_000_000m : null);
+        var line = await RevenueLine("TWICE", optedIn: true);
+        line.Value.Should().Be(tagsTheSum ? 28_000_000m : 30_000_000m);
+        line.AsFirstFiled.Should().Be(!tagsTheSum);
     }
 
     // Without the option the line is the sum of the two parts' worked-out quarters. The revenue tag's quarter as

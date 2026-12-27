@@ -24,8 +24,6 @@ public static class BankRevenueSeries
         List<FinancialFact> WithheldYears
     )
     {
-        public BankTopLineFacts.Components Parts { get; init; }
-
         public static Rows None { get; } = new([], [], []);
     }
 
@@ -58,11 +56,16 @@ public static class BankRevenueSeries
                 : await financialFactRepository
                     .GetConsolidatedByIssuerId(issuerId, lines)
                     .ToListAsync(cancellationToken);
-        var (facts, priority) = bank.Fold(
+        var (facts, priority, withheld) = bank.Read(
             revenue,
             lines.ToDictionary(c => c.Id, c => rankByPair[(c.Taxonomy, c.Tag)]),
+            lines.ToDictionary(
+                c => c.Id,
+                c => new FinancialConceptAliases.ConceptRef(c.Taxonomy, c.Tag)
+            ),
             totals
         );
+        (facts, withheld) = bank.WithoutContradicted(facts, withheld);
         var today = Read(null);
         SecFiscalPeriod[] withoutFourth =
         [
@@ -71,7 +74,7 @@ public static class BankRevenueSeries
             SecFiscalPeriod.Q2,
             SecFiscalPeriod.Q3,
         ];
-        var withheld = today
+        var withheldYears = today
             .GroupBy(row => row.FiscalYear)
             .Where(year =>
                 year.All(row => row.FiscalPeriod != SecFiscalPeriod.Q4)
@@ -85,17 +88,14 @@ public static class BankRevenueSeries
             facts
                 .Where(f =>
                     f.FinancialConceptId == BankTopLine.ConceptId
-                    && withheld.Exists(year =>
+                    && withheldYears.Exists(year =>
                         year.PeriodStart == f.PeriodStart
                         && year.PeriodEnd == f.PeriodEnd
                         && year.Unit == f.Unit
                     )
                 )
                 .ToList()
-        )
-        {
-            Parts = bank,
-        };
+        );
 
         List<FinancialFact> Read(FirstFiledReleaseChecks checks) =>
             FlowFactRows
@@ -106,7 +106,8 @@ public static class BankRevenueSeries
                     totals,
                     revenue,
                     new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
-                    checks
+                    checks,
+                    withheld
                 )
                 .Where(row => row.FinancialConceptId == BankTopLine.ConceptId)
                 .ToList();

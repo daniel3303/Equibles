@@ -37,7 +37,8 @@ public class FinancialFactsImportServiceBuildFactMissingDocumentIdTests
         {
             [(FactTaxonomy.UsGaap, "Revenues")] = Guid.NewGuid(),
         };
-        var documents = new Dictionary<string, FinancialFactsImportService.FilingDocumentContext>();
+        var documents =
+            new Dictionary<string, FinancialFactsImportService.FilingDocumentContext[]>();
 
         var method = serviceType.GetMethod(
             "BuildFact",

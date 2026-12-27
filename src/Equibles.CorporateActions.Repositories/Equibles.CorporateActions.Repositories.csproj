@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <ProjectReference Include="..\Equibles.CorporateActions.Data\Equibles.CorporateActions.Data.csproj" />
+    <ProjectReference Include="..\Equibles.Prices.Data\Equibles.Prices.Data.csproj" />
   </ItemGroup>
 </Project>

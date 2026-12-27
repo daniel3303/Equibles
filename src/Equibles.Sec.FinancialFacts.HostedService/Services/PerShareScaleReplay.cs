@@ -2,6 +2,7 @@ using Equibles.Data;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.FinancialFacts.HostedService.Services;
@@ -83,6 +84,19 @@ internal static class PerShareScaleReplay
                         && Math.Abs(pair.Larger.Value) <= Math.Abs(pair.Smaller.Value) * 1_100_000
                 )
             select document.Id;
+        // An older read can still need the original comparison for any per-share concept.
+        // Once it has run, only an inline EPS row can supply the new evidence.
+        var earnings = await dbContext
+            .Set<FinancialConcept>()
+            .Where(concept =>
+                concept.Taxonomy == FactTaxonomy.IfrsFull
+                && (
+                    concept.Tag == "BasicEarningsLossPerShare"
+                    || concept.Tag == "DilutedEarningsLossPerShare"
+                )
+            )
+            .Select(concept => concept.Id)
+            .ToListAsync(cancellationToken);
         var minorUnits =
             from document in Unread(documents, XbrlFactExtractionService.MinorUnitReplayVersion)
             join pair in pairs
@@ -91,7 +105,20 @@ internal static class PerShareScaleReplay
                     pair.Larger.EquityIssuerId,
                     pair.Larger.AccessionNumber,
                 }
-            where pair.Larger.Value == pair.Smaller.Value * 100
+            where
+                pair.Larger.Value == pair.Smaller.Value * 100
+                && (
+                    document.XbrlFactsVersion
+                        < XbrlFactExtractionService.FirstMinorUnitReplayVersion
+                    || document.XbrlType == XbrlType.InlineIxbrl
+                        && pair.Larger.AccessionNumber != pair.Smaller.AccessionNumber
+                        && earnings.Contains(pair.Larger.FinancialConceptId)
+                        && (
+                            pair.Larger.Unit == "AUD/shares"
+                            || pair.Larger.Unit == "EUR/shares"
+                            || pair.Larger.Unit == "USD/shares"
+                        )
+                )
             select document.Id;
         var timeout = dbContext.Database.GetCommandTimeout();
         dbContext.Database.SetCommandTimeout(ScanTimeout);
@@ -107,6 +134,48 @@ internal static class PerShareScaleReplay
             dbContext.Database.SetCommandTimeout(timeout);
         }
     }
+
+    // A refused value may have disappeared from the fact store or already been corrected.
+    // Probe the issuer's ledger by document and accession. A new evaluator stamp can come
+    // from settling a different report and says nothing about which document was read.
+    internal static IQueryable<Document> JsonLineEvidence(
+        EquiblesFinancialDbContext dbContext,
+        IQueryable<Document> documents
+    ) =>
+        documents.Where(d =>
+            d.XbrlType == XbrlType.JsonXbrl
+            && d.XbrlFactsVersion < XbrlFactExtractionService.JsonPerShareReplayVersion
+            && d.XbrlStatus == XbrlCaptureStatus.Captured
+            && (
+                d.DocumentType == DocumentType.EsefAnnualReport
+                || d.DocumentType == DocumentType.EsefReport
+            )
+            && dbContext
+                .Set<FinancialFactRefusal>()
+                .Any(row =>
+                    row.EquityIssuerId == d.EquityIssuerId
+                    && row.DocumentId == d.Id
+                    && row.AccessionNumber == d.AccessionNumber
+                    && row.Form == d.DocumentType
+                    && row.DimensionsKey == ""
+                    && (
+                        row.Rule == nameof(PerShareScaleRule.UnprovenPerShareScale)
+                        || row.Rule == nameof(PerShareScaleRule.CorrectedPerShareScale)
+                    )
+                    && EF.Functions.JsonContains(row.Evidence, """{"fault":"UnscaledCopy"}""")
+                    && !EF.Functions.JsonContains(row.Evidence, """{"proof":"InlineCopy"}""")
+                )
+        );
+
+    internal static IQueryable<Document> JsonLines(
+        EquiblesFinancialDbContext dbContext,
+        IQueryable<Document> documents
+    ) =>
+        JsonLineEvidence(dbContext, documents)
+            .Where(d =>
+                d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                || d.XbrlFactsAttemptVersion < XbrlFactExtractionService.JsonPerShareReplayVersion
+            );
 
     // The selection the worker applies to this list (XbrlFactsExtractionWorker.SelectDueDocuments): a report it would
     // pass over must not keep the list from ever emptying.

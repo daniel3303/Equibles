@@ -52,12 +52,24 @@ public static class CommonEquityReferenceRules
             RecordRemaps = false,
         },
         new("EquityIssuerPresentation") { OnCollision = EquityReferenceCollision.KeepSurvivor },
+        // A ranking row is derived from holdings; the next rebuild of its quarter sums both listings.
+        new("StockQuarterlyRankingActivity")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+            RecordRemaps = false,
+        },
         // The owner trigger forbids re-pointing a recorded corporate action, so one follows by re-insertion
         // under the survivor listing; an action already recorded there for the same date stands.
         new("CashDividend")
         {
             OnCollision = EquityReferenceCollision.KeepSurvivor,
             Reinsert = true,
+            RecordRemaps = false,
+        },
+        // One source's refused statement of one day is the same refusal; the survivor's stands.
+        new("CashDividendRefusal")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
             RecordRemaps = false,
         },
         new("StockSplit")
@@ -100,6 +112,7 @@ public static class CommonEquityReferenceRules
         // Listing-bound actions are re-inserted once their security belongs to the survivor; issuer-level
         // actions would join the survivor's share-count restatement, so they refuse.
         new("CashDividend") { Reinsert = true, RefuseRowsWithout = "EquityListingId" },
+        new("CashDividendRefusal"),
         // The filing verdicts were judged against the retired issuer's filings and the price-history verdict
         // against the listing as it was held then, so all three are judged again.
         new("StockSplit")
@@ -140,6 +153,10 @@ public static class CommonEquityReferenceRules
         new("HolderPositionCostBasis") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("StockQuarterlyHolderSignals") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("StockQuarterlyHolderOverlap") { OnCollision = EquityReferenceCollision.KeepSurvivor },
+        new("StockQuarterlyRankingActivity")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+        },
         // A book carries the revision of its own issuer's positions, a count per issuer: moved, it could match the
         // survivor's count and be served, or exceed it, which the builder never overwrites.
         new("Stock13FQuarterSummary") { DropRetired = true },

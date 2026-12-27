@@ -3,6 +3,7 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Errors.Repositories;
 using Equibles.Messaging.Contracts.Activity;
+using Equibles.Worker.Steps;
 using MassTransit;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,6 +20,7 @@ public abstract class BaseScraperWorker : BackgroundService
 
     private bool _retrySoonRequested;
     private bool _continuationRequested;
+    private bool _stepsUnfinished;
     private int _consecutiveFailures;
     private bool _errorReportedForStreak;
 
@@ -158,6 +160,33 @@ public abstract class BaseScraperWorker : BackgroundService
         await importer.Import(stoppingToken);
     }
 
+    /// <summary>The clock the pauses between a step's attempts run on.</summary>
+    protected virtual TimeProvider StepClock => TimeProvider.System;
+
+    /// <summary>
+    /// Runs the cycle as named steps in a stored round, so a restart continues where the last
+    /// process stopped (see <see cref="WorkerStepLedger"/>). A round that ends without some of its
+    /// steps is not recorded as a completed cycle.
+    /// </summary>
+    protected async Task<WorkerStepRound> RunSteps(
+        IReadOnlyList<WorkerStep> steps,
+        CancellationToken stoppingToken
+    )
+    {
+        var ledger = new WorkerStepLedger(
+            WorkerName,
+            steps,
+            ScopeFactory,
+            Logger,
+            (step, exception) =>
+                ErrorReporter.Report(ErrorSource, $"{WorkerName}.{step}", exception),
+            StepClock
+        );
+        var round = await ledger.Run(stoppingToken);
+        _stepsUnfinished = round.End != WorkerStepRoundEnd.Complete;
+        return round;
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!ValidateConfiguration())
@@ -220,6 +249,7 @@ public abstract class BaseScraperWorker : BackgroundService
                 );
                 _retrySoonRequested = false;
                 _continuationRequested = false;
+                _stepsUnfinished = false;
                 var faulted = false;
 
                 await PublishActivity(ScraperActivitySeverity.Info, "cycle started", stoppingToken);
@@ -339,6 +369,20 @@ public abstract class BaseScraperWorker : BackgroundService
                         await PublishActivity(
                             ScraperActivitySeverity.Info,
                             $"more work queued, continuing in {FormatInterval(interval)}",
+                            stoppingToken
+                        );
+                    }
+                    else if (_stepsUnfinished)
+                    {
+                        interval = SleepInterval;
+                        Logger.LogWarning(
+                            "{Worker} cycle ended with unfinished steps. Sleeping for {Interval}",
+                            WorkerName,
+                            interval
+                        );
+                        await PublishActivity(
+                            ScraperActivitySeverity.Warn,
+                            $"cycle ended with unfinished steps, sleeping {FormatInterval(interval)}",
                             stoppingToken
                         );
                     }
