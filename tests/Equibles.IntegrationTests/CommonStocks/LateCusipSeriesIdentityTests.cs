@@ -5,6 +5,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Sec.Data.Models;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -83,6 +84,56 @@ public class LateCusipSeriesIdentityTests(ParadeDbFixture fixture) : IAsyncLifet
         (series.IsActive, series.IsConverted, series.DecisionVersion).Should().Be((true, true, 2L));
         series.ChainStatus.Should().Be(LateCusipChainStatus.Complete);
         series.StopsBefore.Should().Be(new DateOnly(2026, 9, 30), "what was read still counts");
+    }
+
+    [Theory]
+    [InlineData("old last day")]
+    [InlineData("later start day")]
+    public async Task Convert_StoredDatesDisagree_RetainsTheChainAsDisputed(string difference)
+    {
+        var watched = Watched(Old);
+        watched.IsConverted = false;
+        watched.ChainCusips = [Middle, Main];
+        watched.ChainStartsOn = [MainFirst, new(2024, 6, 30)];
+        await Add(
+            watched,
+            new LateCusipQuarter { SeriesId = watched.Id, ReportDate = new(2024, 6, 30) }
+        );
+        var proven = Proven(Old) with
+        {
+            LastSettledOn = difference == "old last day" ? OldLast.AddDays(-1) : OldLast,
+            NextCusip = Middle,
+            Chain =
+            [
+                new(Middle, MainFirst),
+                new(Main, difference == "later start day" ? new(2024, 7, 1) : new(2024, 6, 30)),
+            ],
+        };
+
+        await Convert(proven);
+
+        var series = await Series(Old);
+        (series.ChainStatus, series.DecisionVersion)
+            .Should()
+            .Be((LateCusipChainStatus.Disputed, 2L));
+        series.ChainStartsOn.Should().Equal(watched.ChainStartsOn);
+        series.LastSettledOn.Should().Be(OldLast);
+        await using var context = fixture.CreateDbContext();
+        (await context.Set<LateCusipQuarter>().CountAsync()).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Convert_UndatedNumber_StagesAGapInTheTransaction()
+    {
+        await Convert(Proven(Old) with { LastSettledOn = null, Chain = [new(Main, MainFirst)] });
+
+        var series = await Series(Old);
+        series.Should().NotBeNull();
+        (series.IsActive, series.ChainStatus).Should().Be((true, LateCusipChainStatus.Gap));
+        series.LastSettledOn.Should().BeNull();
+        series.QuarterBefore.Should().BeNull();
+        series.QuarterAfter.Should().BeNull();
+        series.StopsBefore.Should().BeNull();
     }
 
     [Theory]

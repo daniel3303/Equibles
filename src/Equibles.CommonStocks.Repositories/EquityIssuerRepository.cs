@@ -1263,6 +1263,28 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     public void AddLateCusipSeries(LateCusipSeries series) =>
         DbContext.Set<LateCusipSeries>().Add(series);
 
+    // The merge must check proof after rekeying. The SEC module owns both tables and stores
+    // verdicts and proof kinds by name.
+    public IQueryable<string> GetDocumentedHandovers(Guid issuerId) =>
+        DbContext.Database.SqlQuery<string>(
+            $"""
+            SELECT "Cusip" AS "Value" FROM "CusipHandoverVerdict"
+            WHERE "EquityIssuerId" = {issuerId}
+              AND "Verdict" = {nameof(CusipHandoverOutcome.Proven)}
+              AND "WithdrawalProof" IS NULL AND "ProofKind" <> {nameof(CusipHandoverProof.SameNumber)}
+            """
+        );
+
+    /// <summary>Discards decisions inside the identity transaction that invalidated their proof.</summary>
+    public Task<int> DiscardLateCusipQuarters(
+        Guid[] seriesIds,
+        CancellationToken cancellationToken = default
+    ) =>
+        DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"DELETE FROM \"LateCusipQuarter\" WHERE \"SeriesId\" = ANY({seriesIds})",
+            cancellationToken
+        );
+
     /// <summary>
     /// The first and last settlement days on which the SEC fails archive states each CUSIP, under any
     /// symbol. A CUSIP it never states has no entry.

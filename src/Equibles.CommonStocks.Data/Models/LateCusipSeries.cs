@@ -30,14 +30,14 @@ public class LateCusipSeries
     /// <summary>An alias stands behind it. One issuer alone can have such an active row for a number.</summary>
     public bool IsConverted { get; set; }
 
-    /// <summary>Last settlement day of the number.</summary>
-    public DateOnly LastSettledOn { get; set; }
+    /// <summary>Last settlement day of the number. Without it the quarter window stays unknown.</summary>
+    public DateOnly? LastSettledOn { get; set; }
 
     /// <summary>The last quarter-end before the next number's first day, or before the day after the last one.</summary>
-    public DateOnly QuarterBefore { get; set; }
+    public DateOnly? QuarterBefore { get; set; }
 
     /// <summary>The quarter-end that follows <see cref="QuarterBefore"/>.</summary>
-    public DateOnly QuarterAfter { get; set; }
+    public DateOnly? QuarterAfter { get; set; }
 
     /// <summary>The number after this one and those that replace it in turn, in the order they start.</summary>
     public List<string> ChainCusips { get; set; } = [];

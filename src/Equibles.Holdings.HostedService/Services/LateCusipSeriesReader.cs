@@ -27,7 +27,19 @@ public class LateCusipSeriesReader(
     {
         var covered = Covered();
         var proven = Proven();
-        var watched = series.GetAll().Where(row => row.IsActive);
+        // An inactive series may still hold decisions from before the candidate closed.
+        var watched = series
+            .GetAll()
+            .Where(row =>
+                row.IsActive
+                || candidates
+                    .GetAll()
+                    .Any(candidate =>
+                        candidate.ClosedOn == null
+                        && candidate.EquityIssuerId == row.EquityIssuerId
+                        && candidate.Cusip == row.Cusip
+                    )
+            );
         if (only is { } issuerId)
         {
             covered = covered.Where(row => row.EquityIssuerId == issuerId);
@@ -73,19 +85,15 @@ public class LateCusipSeriesReader(
         ).ToLookup(row => row.EquityIssuerId);
         var hops = (
             await verdicts
-                .GetAll()
+                .GetDocumentedHandovers()
                 .AsNoTracking()
-                .Where(row =>
-                    ids.Contains(row.EquityIssuerId)
-                    && row.Verdict == CusipHandoverOutcome.Proven
-                    && row.WithdrawalProof == null
-                    && row.ProofKind != CusipHandoverProof.SameNumber
-                )
+                .Where(row => ids.Contains(row.EquityIssuerId))
                 .Select(row => new
                 {
                     row.EquityIssuerId,
                     row.Cusip,
                     row.ListedTicker,
+                    row.LastSettledOn,
                     row.NextCusip,
                     row.NextStartsOn,
                 })
@@ -95,7 +103,8 @@ public class LateCusipSeriesReader(
             row => new CusipHandoverHop(
                 TickerNormalizer.ArchiveSymbol(row.ListedTicker),
                 row.NextCusip,
-                row.NextStartsOn
+                row.NextStartsOn,
+                row.LastSettledOn
             )
         );
         var stored = (
@@ -127,7 +136,12 @@ public class LateCusipSeriesReader(
                     issuer.Ticker == null ? null : TickerNormalizer.ArchiveSymbol(issuer.Ticker),
                 MainCusip = issuer.Cusip?.ToUpperInvariant(),
                 OwnCusips = held[issuer.Id].Order(StringComparer.Ordinal).ToList(),
+                // Promotion can precede the next candidate sweep. The current number is no longer
+                // a predecessor, even for the purpose of retiring a watch.
                 Candidates = offered[issuer.Id]
+                    .Where(row =>
+                        !string.Equals(row.Cusip, issuer.Cusip, StringComparison.OrdinalIgnoreCase)
+                    )
                     .OrderBy(row => row.Cusip, StringComparer.Ordinal)
                     .Select(row => new LateCusipIssuer.Candidate(
                         row.Cusip,
@@ -206,31 +220,20 @@ public class LateCusipSeriesReader(
                 row.Covered != null && !converted.Contains(row.Cusip)
             )
         )
-            yield return new Target(
-                issuer.Id,
-                candidate.Covered,
-                LateCusipChainStatus.Complete,
-                IsConverted: false
-            );
+            yield return new Target(issuer.Id, candidate.Cusip, candidate.Covered, null);
         foreach (var alias in issuer.Aliases)
         {
             var stored = issuer.Series.SingleOrDefault(series => series.Cusip == alias.Cusip);
-            // The conversion that proves an alias dates it; without a day nothing is late.
-            if ((alias.LastSettledOn ?? stored?.LastSettledOn) is not { } last)
-                continue;
             var chain = ConvertedCusipChain.Read(
                 alias.Cusip,
                 stored == null ? [] : ChainedCusip.Read(stored.ChainCusips, stored.ChainStartsOn),
                 alias.Hops,
                 walk,
-                issuer.MainCusip
+                issuer.MainCusip,
+                stored?.LastSettledOn,
+                alias.LastSettledOn
             );
-            yield return new Target(
-                issuer.Id,
-                LateCusipCandidate.After(alias.Cusip, last, chain.Numbers),
-                chain.Status,
-                IsConverted: true
-            );
+            yield return new Target(issuer.Id, alias.Cusip, chain.Dated(alias.Cusip), chain);
         }
     }
 
@@ -288,8 +291,12 @@ public class LateCusipSeriesReader(
 
     public sealed record Target(
         Guid IssuerId,
+        string Cusip,
         LateCusipCandidate Number,
-        LateCusipChainStatus Status,
-        bool IsConverted
-    );
+        ConvertedCusipChain Conversion
+    )
+    {
+        public bool IsConverted => Conversion != null;
+        public LateCusipChainStatus Status => Conversion?.Status ?? LateCusipChainStatus.Complete;
+    }
 }

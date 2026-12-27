@@ -8,16 +8,17 @@ public static class LateCusipSeriesExtensions
     public static void Describe(
         this LateCusipSeries series,
         LateCusipCandidate number,
-        LateCusipChainStatus status
+        ConvertedCusipChain conversion
     )
     {
-        series.LastSettledOn = number.LastSettledOn;
-        series.QuarterBefore = number.QuarterBefore;
-        series.QuarterAfter = number.QuarterAfter;
-        series.ChainStatus = status;
-        if (number.Chain.SequenceEqual(ChainedCusip.Read(series.ChainCusips, series.ChainStartsOn)))
+        series.LastSettledOn = number?.LastSettledOn;
+        series.QuarterBefore = number?.QuarterBefore;
+        series.QuarterAfter = number?.QuarterAfter;
+        series.ChainStatus = conversion?.Status ?? LateCusipChainStatus.Complete;
+        var chain = conversion?.Numbers ?? number.Chain;
+        if (chain.SequenceEqual(ChainedCusip.Read(series.ChainCusips, series.ChainStartsOn)))
             return;
-        series.ChainCusips = [.. number.Chain.Select(next => next.Cusip)];
-        series.ChainStartsOn = [.. number.Chain.Select(next => next.StartsOn)];
+        series.ChainCusips = [.. chain.Select(next => next.Cusip)];
+        series.ChainStartsOn = [.. chain.Select(next => next.StartsOn)];
     }
 }

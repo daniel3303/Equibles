@@ -34,9 +34,9 @@ public partial class LateCusipQuarterServiceTests
         series.ChainStatus.Should().Be(LateCusipChainStatus.Complete);
         series.ChainCusips.Should().Equal(Next);
         series.ChainStartsOn.Should().Equal(NextFirst);
-        (series.LastSettledOn, series.QuarterBefore, series.QuarterAfter)
-            .Should()
-            .Be((OldLast, new DateOnly(2023, 12, 31), Quarters[0]));
+        series.LastSettledOn.Should().Be(OldLast);
+        series.QuarterBefore.Should().Be(new DateOnly(2023, 12, 31));
+        series.QuarterAfter.Should().Be(Quarters[0]);
         series.StopsBefore.Should().BeNull("everything is read");
         (await Held()).Should().Equal((Quarters[0], true), (Quarters[1], true));
     }
@@ -52,7 +52,12 @@ public partial class LateCusipQuarterServiceTests
             row.ClosedOn = new(2025, 6, 1);
             row.ClosedReason = CusipCandidateClosure.Recorded;
         });
-        await Add(Alias(before.EquityIssuerId, CusipHandoverProof.CoverPages));
+        _issuerId = before.EquityIssuerId;
+        await Edit(async context =>
+            (await context.Set<EquitySecurity>().SingleAsync()).Cusip = Next
+        );
+        await Add(Alias(_issuerId, CusipHandoverProof.OwnRecord));
+        await Add(Verdict("OLD"));
         await AddQuarter(Quarters[2], 60m);
 
         await Refresh();
@@ -91,11 +96,37 @@ public partial class LateCusipQuarterServiceTests
     }
 
     [Theory]
+    [InlineData("next number")]
+    [InlineData("start day")]
+    [InlineData("last day")]
+    public async Task Refresh_OneSourceIsSilent_UsesTheMatchingArchiveStretch(string missing)
+    {
+        await SeedAlias(100m);
+        await Edit(async context =>
+        {
+            var verdict = await context.Set<CusipHandoverVerdict>().SingleAsync();
+            if (missing == "next number")
+                verdict.NextCusip = null;
+            else if (missing == "start day")
+                verdict.NextStartsOn = null;
+            else
+                (await context.Set<EquityIssuerCusipAlias>().SingleAsync()).LastSettledOn = null;
+        });
+
+        await Refresh();
+
+        var series = await OnlySeries();
+        series.ChainStatus.Should().Be(LateCusipChainStatus.Complete);
+        series.LastSettledOn.Should().Be(OldLast);
+        series.ChainStartsOn.Should().Equal(NextFirst);
+        (await Rows()).Should().ContainSingle().Which.LiveCusip.Should().Be(Next);
+    }
+
+    [Theory]
     [InlineData("another number", LateCusipChainStatus.Disputed)]
     [InlineData("another day", LateCusipChainStatus.Disputed)]
-    [InlineData("no number", LateCusipChainStatus.Gap)]
-    [InlineData("no day", LateCusipChainStatus.Gap)]
     [InlineData("a later main number without a day", LateCusipChainStatus.Gap)]
+    [InlineData("no main number", LateCusipChainStatus.Gap)]
     [InlineData("no verdict", LateCusipChainStatus.Unproven)]
     [InlineData("a refused verdict", LateCusipChainStatus.Unproven)]
     public async Task Refresh_ChainIsNotComplete_SaysWhyAndJudgesNothing(
@@ -111,10 +142,8 @@ public partial class LateCusipQuarterServiceTests
                 verdict.NextCusip = Latest;
             else if (state == "another day")
                 verdict.NextStartsOn = NextFirst.AddDays(1);
-            else if (state == "no number")
-                verdict.NextCusip = null;
-            else if (state == "no day")
-                verdict.NextStartsOn = null;
+            else if (state == "no main number")
+                (await context.Set<EquitySecurity>().SingleAsync()).Cusip = null;
             else if (state == "no verdict")
                 context.Remove(verdict);
             else if (state == "a refused verdict")
@@ -330,8 +359,7 @@ public partial class LateCusipQuarterServiceTests
         await Edit(async context =>
         {
             if (change == "an alias")
-                (await context.Set<EquityIssuerCusipAlias>().SingleAsync()).LastSettledOn =
-                    OldLast.AddDays(-1);
+                (await context.Set<EquityIssuerCusipAlias>().SingleAsync()).LastSettledOn = null;
             else if (change == "a verdict")
                 context.Add(Verdict("OLDER"));
             else if (change == "a split")

@@ -716,6 +716,8 @@ public partial class EquityIdentityManager
         if (releasedHolder != null)
             releasedHolder.Cusip = null;
         UsEquityDirectory.MainLine(commonStock).Security.Cusip = normalizedCusip;
+        if (normalizedCusip != null)
+            await EndLateSeries(commonStock.Id, normalizedCusip);
         await AdvanceOwnLateSeries(commonStock.Id);
 
         var resolvedBefore = await ResolveCusips(commonStock.Id);

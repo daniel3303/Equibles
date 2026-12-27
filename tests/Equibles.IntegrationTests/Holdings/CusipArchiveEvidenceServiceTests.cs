@@ -352,6 +352,105 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
         reads.Should().NotContain(row => row.Cusip == Later);
     }
 
+    [Theory]
+    [InlineData("downgraded")]
+    [InlineData("now main")]
+    public async Task Read_PreviouslyCoveredCandidate_UsesOnlyTheOrdinaryComparisons(string change)
+    {
+        await SeedLateReports();
+        await using (var context = fixture.CreateDbContext())
+        {
+            var candidate = await context.Set<CusipHandoverCandidate>().SingleAsync();
+            var series = Watched(isActive: true, isConverted: false);
+            candidate.RuleVersion = UnrecordedCusipRule.Version;
+            candidate.ChainCusips = series.ChainCusips;
+            candidate.ChainStartsOn = series.ChainStartsOn;
+            context.Add(series);
+            await context.SaveChangesAsync();
+
+            // The archive runs before the quarter pass can reconcile the previous watch.
+            if (change == "downgraded")
+                candidate.RuleVersion = 1;
+            else
+                (await context.Set<EquitySecurity>().SingleAsync()).Cusip = Old;
+            await context.SaveChangesAsync();
+        }
+
+        await ReadAll();
+
+        var reads = await Reads();
+        reads.Should().Contain(row => row.Cusip == Old && row.ReportDate == null);
+        reads.Should().Contain(row => row.Cusip == Next && row.ReportDate == SeventhEnd);
+        reads.Should().NotContain(row => row.Cusip == Later);
+    }
+
+    private LateCusipSeries Watched(bool isActive, bool isConverted) =>
+        new()
+        {
+            EquityIssuerId = _issuerId,
+            Cusip = Old,
+            IsActive = isActive,
+            IsConverted = isConverted,
+            LastSettledOn = new(2022, 12, 1),
+            QuarterBefore = new(2022, 9, 30),
+            QuarterAfter = new(2022, 12, 31),
+            ChainCusips = [Next, Later],
+            ChainStartsOn = [new(2022, 12, 2), new(2024, 7, 1)],
+            ChainStatus = LateCusipChainStatus.Complete,
+        };
+
+    private async Task RecordAlias(EquiblesFinancialDbContext context, bool proven)
+    {
+        (await context.Set<EquitySecurity>().SingleAsync()).Cusip = Later;
+        context.Add(
+            new EquityIssuerCusipAlias
+            {
+                EquityIssuerId = _issuerId,
+                Cusip = Old,
+                LastSettledOn = new(2022, 12, 1),
+                ProofKind = CusipHandoverProof.OwnRecord,
+            }
+        );
+        if (proven)
+            context.Add(
+                new CusipHandoverVerdict
+                {
+                    EquityIssuerId = _issuerId,
+                    ListedTicker = "OLD",
+                    Cusip = Old,
+                    Verdict = CusipHandoverOutcome.Proven,
+                    ProofKind = CusipHandoverProof.OwnRecord,
+                    NextCusip = Next,
+                    NextStartsOn = new(2022, 12, 2),
+                }
+            );
+    }
+
+    [Theory]
+    [InlineData(LateCusipChainStatus.Gap)]
+    [InlineData(LateCusipChainStatus.Disputed)]
+    [InlineData(LateCusipChainStatus.Unproven)]
+    [InlineData(LateCusipChainStatus.Complete)] // Proof disappeared before the next quarter pass.
+    public async Task Read_UnverifiedChain_ReadsTheAliasWholeOnly(LateCusipChainStatus status)
+    {
+        await SeedLateReports();
+        await using (var context = fixture.CreateDbContext())
+        {
+            context.Remove(await context.Set<CusipHandoverCandidate>().SingleAsync());
+            var series = Watched(isActive: true, isConverted: true);
+            series.ChainStatus = status;
+            await RecordAlias(context, proven: status != LateCusipChainStatus.Complete);
+            context.Add(series);
+            await context.SaveChangesAsync();
+        }
+
+        await ReadAll();
+
+        (await Reads()).Select(row => (row.Cusip, row.ReportDate))
+            .Should()
+            .Equal((Old, (DateOnly?)null));
+    }
+
     // The number was converted, or had been before there were candidates.
     [Theory]
     [InlineData("closed candidate", true)]
@@ -370,21 +469,8 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
                 context.Remove(candidate);
             else
                 candidate.ClosedOn = new(2024, 12, 1);
-            context.Add(
-                new LateCusipSeries
-                {
-                    EquityIssuerId = _issuerId,
-                    Cusip = Old,
-                    IsActive = isActive,
-                    IsConverted = isActive,
-                    LastSettledOn = new(2022, 12, 1),
-                    QuarterBefore = new(2022, 9, 30),
-                    QuarterAfter = new(2022, 12, 31),
-                    ChainCusips = [Next, Later],
-                    ChainStartsOn = [new(2022, 12, 2), new(2024, 7, 1)],
-                    ChainStatus = LateCusipChainStatus.Complete,
-                }
-            );
+            await RecordAlias(context, proven: true);
+            context.Add(Watched(isActive, isConverted: isActive));
             await context.SaveChangesAsync();
         }
 
@@ -662,6 +748,7 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
     private CusipArchiveEvidenceService Service(EquiblesFinancialDbContext context) =>
         new(
             new CusipHandoverCandidateRepository(context),
+            new CusipHandoverVerdictRepository(context),
             new LateCusipSeriesRepository(context),
             new CusipArchiveReadRepository(context),
             new CusipArchiveFilingRepository(context),

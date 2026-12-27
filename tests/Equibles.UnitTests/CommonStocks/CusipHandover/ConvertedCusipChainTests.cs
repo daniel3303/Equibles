@@ -54,11 +54,57 @@ public class ConvertedCusipChainTests
     }
 
     [Fact]
-    public void Read_ChainHandedOverWithoutAVerdict_IsExtended()
+    public void Read_ChainHandedOverWithoutAVerdict_IsKeptAsEvidenceOnly()
     {
         _hops.Clear();
 
         var chain = Read(ToMiddle);
+
+        chain.Numbers.Should().Equal(ToMiddle);
+        chain.Status.Should().Be(LateCusipChainStatus.Unproven);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(45)]
+    public void Read_LaterHopMoved_IsDisputedAndKeepsTheOriginalDay(int days)
+    {
+        var other = ToMain with { StartsOn = ToMain.StartsOn.AddDays(days) };
+
+        var chain = Read(ToMiddle, other);
+
+        chain.Status.Should().Be(LateCusipChainStatus.Disputed);
+        chain.Numbers.Should().Equal(ToMiddle, other);
+    }
+
+    [Fact]
+    public void Read_QuietDaysBetweenNumbers_AreNotConflictingDates()
+    {
+        _spans[0] = _spans[0] with { Last = ToMiddle.StartsOn.AddDays(-5) };
+
+        Read(ToMiddle, ToMain).Status.Should().Be(LateCusipChainStatus.Complete);
+    }
+
+    [Fact]
+    public void Read_NoCurrentMain_CannotConfirmWhereTheChainEnds()
+    {
+        var chain = ConvertedCusipChain.Read(
+            Old,
+            [ToMiddle, ToMain],
+            _hops,
+            new CusipChainWalk(new CusipSpanArchive(_spans), "CO", null, _known),
+            null
+        );
+
+        chain.Status.Should().Be(LateCusipChainStatus.Gap);
+    }
+
+    [Fact]
+    public void Read_VerdictHasNoDay_TheArchiveDatesTheSameNumber()
+    {
+        _hops[0] = _hops[0] with { NextStartsOn = null };
+
+        var chain = Read();
 
         chain.Numbers.Should().Equal(ToMiddle, ToMain);
         chain.Status.Should().Be(LateCusipChainStatus.Complete);

@@ -31,6 +31,9 @@ public sealed class CusipChainWalk
         _known = known.ToHashSet(StringComparer.Ordinal);
     }
 
+    /// <summary>Whether this number belongs to the set through which the walk may pass.</summary>
+    public bool Knows(string cusip) => _known.Contains(cusip);
+
     /// <summary>Whether the archive pairs the number with the symbol, so that a walk can start there.</summary>
     public bool CanStart(string cusip, string symbol) =>
         _archive.OfCusip(cusip).Any(span => span.Symbol == symbol);

@@ -1,6 +1,8 @@
 using System.Linq.Expressions;
 using Equibles.CommonStocks.BusinessLogic.CusipHandover;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -30,16 +32,95 @@ public partial class EquityIdentityManager
                 cancellationToken
             );
 
+    // The merge owns both issuer locks and drops the retired issuer's verdicts. A collision can
+    // keep the survivor's candidate row, whose decisions cannot stand in for the alias's proof.
+    internal static async Task AdvanceMergedLateSeries(
+        EquiblesFinancialDbContext context,
+        EquityIssuerRepository issuers,
+        Guid survivorId,
+        IReadOnlyList<string> moved,
+        IReadOnlyList<(string Cusip, bool Changed)> promotions,
+        CancellationToken cancellationToken
+    )
+    {
+        if (moved.Count == 0 && promotions.Count == 0)
+            return;
+        var current = promotions.Select(change => change.Cusip).ToList();
+        var changed = promotions.Any(change => change.Changed);
+        await AdvanceLateSeries(
+            context,
+            row =>
+                row.EquityIssuerId == survivorId
+                && (
+                    moved.Contains(row.Cusip)
+                    || (row.IsActive && current.Contains(row.Cusip))
+                    || (changed && row.IsActive && row.IsConverted)
+                ),
+            ends: false,
+            cancellationToken
+        );
+        var affected = await context
+            .Set<LateCusipSeries>()
+            .Where(row =>
+                row.EquityIssuerId == survivorId
+                && (moved.Contains(row.Cusip) || current.Contains(row.Cusip))
+            )
+            .ToListAsync(cancellationToken);
+        if (affected.Count == 0)
+            return;
+
+        var main = await issuers
+            .GetIssuerRows()
+            .Where(issuer => issuer.Id == survivorId)
+            .Select(issuer => UsEquityDirectory.MainLine(issuer).Security.Cusip)
+            .SingleAsync(cancellationToken);
+        var aliases = await context
+            .Set<EquityIssuerCusipAlias>()
+            .Where(row =>
+                row.EquityIssuerId == survivorId
+                && row.ProofKind != null
+                && row.ProofKind != CusipHandoverProof.SameNumber
+            )
+            .Select(row => row.Cusip.ToUpper())
+            .ToListAsync(cancellationToken);
+        var documented = await issuers
+            .GetDocumentedHandovers(survivorId)
+            .ToListAsync(cancellationToken);
+        var invalid = new List<Guid>();
+        foreach (var row in affected)
+        {
+            if (
+                current.Contains(row.Cusip)
+                || string.Equals(main, row.Cusip, StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                row.IsActive = false;
+                row.IsConverted = false;
+                continue;
+            }
+            if (!aliases.Contains(row.Cusip) || documented.Contains(row.Cusip))
+                continue;
+            row.IsActive = true;
+            row.IsConverted = true;
+            row.ChainStatus = LateCusipChainStatus.Unproven;
+            row.StopsBefore = LateCusipCandidate.FirstElapsed(row.LastSettledOn, DateTime.UtcNow);
+            invalid.Add(row.Id);
+        }
+        if (invalid.Count > 0)
+            await issuers.DiscardLateCusipQuarters(invalid.ToArray(), cancellationToken);
+    }
+
     // An alias goes with the watch on its number: it is the main share's own again, or another class's.
     private async Task RemoveCusipAlias(EquityIssuerCusipAlias alias)
     {
         _commonStockRepository.DeleteCusipAlias(alias);
-        await EndLateSeries(alias);
+        await EndLateSeries(alias.EquityIssuerId, alias.Cusip);
     }
 
-    private async Task EndLateSeries(EquityIssuerCusipAlias alias)
+    private async Task EndLateSeries(Guid issuerId, string cusip)
     {
-        if (await FindLateSeries(alias) is not { } series)
+        // Promotion and alias removal can name the same tracked row in a single identity write.
+        if (await FindLateSeries(issuerId, cusip) is not { IsActive: true } series)
             return;
         series.IsActive = false;
         series.IsConverted = false;
@@ -61,6 +142,7 @@ public partial class EquityIdentityManager
 
     private async Task StageLateSeries(
         EquityIssuerCusipAlias alias,
+        DateOnly? previousLast,
         string mainCusip,
         ProvenPredecessor predecessor
     )
@@ -68,18 +150,18 @@ public partial class EquityIdentityManager
         // The main share's own number under an earlier symbol was never replaced.
         if (predecessor.Proof == CusipHandoverProof.SameNumber)
         {
-            await EndLateSeries(alias);
+            await EndLateSeries(alias.EquityIssuerId, alias.Cusip);
             return;
         }
-        if (predecessor.LastSettledOn is not { } last)
-            return;
 
-        var series = await FindLateSeries(alias);
+        var series = await FindLateSeries(alias.EquityIssuerId, alias.Cusip);
         var known =
             series == null ? [] : ChainedCusip.Read(series.ChainCusips, series.ChainStartsOn);
         var chain = ConvertedCusipChain.AtConversion(
-            new CusipHandoverHop(null, predecessor.NextCusip, predecessor.NextStartsOn),
-            predecessor.Chain.Count > 0 ? predecessor.Chain : known,
+            predecessor,
+            known,
+            series?.LastSettledOn,
+            previousLast,
             mainCusip?.ToUpperInvariant()
         );
         if (series == null)
@@ -91,23 +173,34 @@ public partial class EquityIdentityManager
                 }
             );
         else
+        {
+            // Decisions made as a candidate cannot outlive a disputed conversion. Waiting for the
+            // quarter pass would invalidate the same decisions a second time.
+            if (chain.Status != LateCusipChainStatus.Complete)
+                await _commonStockRepository.DiscardLateCusipQuarters([series.Id]);
             series.DecisionVersion++;
+        }
 
         // Nothing read for another chain or another last day says that a quarter-end is ready.
-        if (series.LastSettledOn != last || !chain.Numbers.SequenceEqual(known))
-            series.StopsBefore = LateCusipCandidate.FirstQuarterAfter(last);
+        if (
+            chain.Status != LateCusipChainStatus.Complete
+            || series.LastSettledOn != chain.LastSettledOn
+            || !chain.Numbers.SequenceEqual(known)
+        )
+            series.StopsBefore = LateCusipCandidate.FirstElapsed(
+                chain.LastSettledOn,
+                DateTime.UtcNow
+            );
         series.IsActive = true;
         series.IsConverted = true;
-        series.Describe(LateCusipCandidate.After(series.Cusip, last, chain.Numbers), chain.Status);
+        series.Describe(chain.Dated(series.Cusip), chain);
     }
 
-    private Task<LateCusipSeries> FindLateSeries(EquityIssuerCusipAlias alias)
+    private Task<LateCusipSeries> FindLateSeries(Guid issuerId, string number)
     {
-        var cusip = alias.Cusip.ToUpperInvariant();
+        var cusip = number.ToUpperInvariant();
         return _commonStockRepository
             .GetLateCusipSeries()
-            .SingleOrDefaultAsync(row =>
-                row.EquityIssuerId == alias.EquityIssuerId && row.Cusip == cusip
-            );
+            .SingleOrDefaultAsync(row => row.EquityIssuerId == issuerId && row.Cusip == cusip);
     }
 }

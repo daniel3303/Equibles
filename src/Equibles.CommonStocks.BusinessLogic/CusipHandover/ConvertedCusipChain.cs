@@ -2,80 +2,130 @@ using Equibles.CommonStocks.Data.Models;
 
 namespace Equibles.CommonStocks.BusinessLogic.CusipHandover;
 
-/// <summary>
-/// The dated numbers after one that became an alias, and whether the sources give them all. A chain
-/// handed over with the number comes first; the proven verdicts and the walk through the fails archive
-/// confirm and extend it, or give it when none was handed over.
-/// </summary>
+/// <summary>The dated successors of a converted number, and what the surviving evidence supports.</summary>
 public sealed record ConvertedCusipChain(
     IReadOnlyList<ChainedCusip> Numbers,
-    LateCusipChainStatus Status
+    LateCusipChainStatus Status,
+    DateOnly? LastSettledOn
 )
 {
-    /// <summary>What the conversion itself can say, without the archive.</summary>
-    /// <param name="hop">What the verdict it acts on says follows.</param>
-    /// <param name="handed">The chain its caller has; empty when it has none.</param>
-    /// <param name="mainCusip">The issuer's main number; null when none is stored.</param>
+    /// <summary>An undated alias is watched, but has no sequence of quarter-ends to judge.</summary>
+    public LateCusipCandidate Dated(string cusip) =>
+        LastSettledOn is { } last ? LateCusipCandidate.After(cusip, last, Numbers) : null;
+
+    /// <summary>What the conversion itself can say, before the next archive walk.</summary>
     public static ConvertedCusipChain AtConversion(
-        CusipHandoverHop hop,
-        IReadOnlyList<ChainedCusip> handed,
+        ProvenPredecessor predecessor,
+        IReadOnlyList<ChainedCusip> stored,
+        DateOnly? storedLast,
+        DateOnly? aliasLast,
         string mainCusip
     )
     {
-        var first = First(hop);
-        // Nobody looked for a number between this one and the main share's yet.
-        if (handed.Count == 0)
-            return new(first == null ? [] : [first], LateCusipChainStatus.Gap);
-        return first == null || handed[0] == first
-            ? Reaching(handed, mainCusip)
-            : new([], LateCusipChainStatus.Disputed);
+        var hop = new CusipHandoverHop(
+            predecessor.ListedTicker,
+            predecessor.NextCusip,
+            predecessor.NextStartsOn,
+            predecessor.LastSettledOn
+        );
+        var last = storedLast ?? aliasLast ?? predecessor.LastSettledOn;
+        var numbers = Longer(stored, predecessor.Chain);
+        if (
+            Conflicts(stored, predecessor.Chain)
+            || Conflicts(hop, numbers.FirstOrDefault())
+            || (aliasLast != null && aliasLast != last)
+            || (hop.LastSettledOn != null && hop.LastSettledOn != last)
+        )
+            return new(stored.Count > 0 ? stored : numbers, LateCusipChainStatus.Disputed, last);
+
+        // A single verdict does not say whether another number traded between it and the main one.
+        if (numbers.Count == 0)
+            return new(First(hop) is { } first ? [first] : [], LateCusipChainStatus.Gap, last);
+        return Reaching(numbers, last, mainCusip);
     }
 
     /// <summary>The chain as the stored evidence gives it now.</summary>
-    /// <param name="stored">The chain kept so far; empty when there is none.</param>
-    /// <param name="hops">The proven verdicts that survive for the number.</param>
     public static ConvertedCusipChain Read(
         string cusip,
         IReadOnlyList<ChainedCusip> stored,
         IReadOnlyCollection<CusipHandoverHop> hops,
         CusipChainWalk walk,
-        string mainCusip
+        string mainCusip,
+        DateOnly? storedLast = null,
+        DateOnly? aliasLast = null
     )
     {
+        // A candidate can have supplied every stored date without ever proving ownership.
+        var last = storedLast ?? aliasLast;
         if (hops.Count == 0)
-            return stored.Count == 0
-                ? new([], LateCusipChainStatus.Unproven)
-                : Reaching(walk.Extend(stored), mainCusip);
+            return new(stored, LateCusipChainStatus.Unproven, last);
 
-        var disputed = new ConvertedCusipChain(stored, LateCusipChainStatus.Disputed);
-        if (hops.Select(hop => (hop.NextCusip, hop.NextStartsOn)).Distinct().Count() > 1)
+        var starts = hops.Where(hop => walk.CanStart(cusip, hop.Symbol)).ToList();
+        // Compare ends only to ends. A quiet interval before the next number starts is legitimate.
+        var ends = hops.Select(hop => hop.LastSettledOn)
+            .Append(storedLast)
+            .Append(aliasLast)
+            .Concat(starts.Select(hop => (DateOnly?)walk.LastSettledOn(cusip, hop.Symbol)))
+            .Where(day => day != null)
+            .Distinct()
+            .ToList();
+        last ??= ends.FirstOrDefault();
+        var disputed = new ConvertedCusipChain(stored, LateCusipChainStatus.Disputed, last);
+        if (
+            ends.Count > 1
+            || hops.Select(hop => hop.NextCusip).OfType<string>().Distinct().Count() > 1
+            || hops.Select(hop => hop.NextStartsOn).OfType<DateOnly>().Distinct().Count() > 1
+        )
             return disputed;
-        var hop = hops.First();
-        if (First(hop) is not { } first || !walk.CanStart(cusip, hop.Symbol))
-            return stored.Count == 0
-                ? new([], LateCusipChainStatus.Gap)
-                : Reaching(walk.Extend(stored), mainCusip);
 
-        var walked = walk.From(walk.Next(cusip, hop.Symbol));
-        if (walked.Count == 0 || walked[0] != first)
+        IReadOnlyList<ChainedCusip> numbers = stored;
+        foreach (var hop in starts)
+        {
+            var walked = walk.From(walk.Next(cusip, hop.Symbol));
+            if (
+                Conflicts(numbers, walked)
+                || (mainCusip != null && hop.NextCusip != null && !walk.Knows(hop.NextCusip))
+            )
+                return disputed;
+            numbers = Longer(numbers, walked);
+        }
+
+        if (hops.Any(hop => Conflicts(hop, numbers.FirstOrDefault())))
             return disputed;
-        // One of the two may only be longer than the other. A day the archive moved is the archive's.
-        if (stored.Zip(walked).Any(pair => pair.First.Cusip != pair.Second.Cusip))
-            return disputed;
-        return Reaching(walked.Count >= stored.Count ? walked : stored, mainCusip);
+        if (numbers.Count == 0)
+            return new([], LateCusipChainStatus.Gap, last);
+        return Reaching(walk.Extend(numbers), last, mainCusip);
     }
 
-    // The main share's number took over from the last one at some time, so a chain that never reaches it
-    // misses a change nobody dated yet.
+    // One source may extend another, but every overlapping number and start day must agree.
+    private static bool Conflicts(
+        IReadOnlyList<ChainedCusip> one,
+        IReadOnlyList<ChainedCusip> other
+    ) => one.Zip(other).Any(pair => pair.First != pair.Second);
+
+    private static bool Conflicts(CusipHandoverHop hop, ChainedCusip first) =>
+        first != null
+        && (
+            (hop.NextCusip != null && hop.NextCusip != first.Cusip)
+            || (hop.NextStartsOn != null && hop.NextStartsOn != first.StartsOn)
+        );
+
+    private static IReadOnlyList<ChainedCusip> Longer(
+        IReadOnlyList<ChainedCusip> one,
+        IReadOnlyList<ChainedCusip> other
+    ) => one.Count >= other.Count ? one : other;
+
     private static ConvertedCusipChain Reaching(
         IReadOnlyList<ChainedCusip> numbers,
+        DateOnly? last,
         string mainCusip
     ) =>
         new(
             numbers,
-            mainCusip == null || numbers.Any(number => number.Cusip == mainCusip)
+            last != null && mainCusip != null && numbers[^1].Cusip == mainCusip
                 ? LateCusipChainStatus.Complete
-                : LateCusipChainStatus.Gap
+                : LateCusipChainStatus.Gap,
+            last
         );
 
     private static ChainedCusip First(CusipHandoverHop hop) =>

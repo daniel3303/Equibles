@@ -260,6 +260,7 @@ public class CusipHolderContinuityServiceTests(ParadeDbFixture fixture) : IAsync
         await new CusipHolderContinuityService(
             new CusipArchiveEvidenceService(
                 candidates,
+                new CusipHandoverVerdictRepository(context),
                 new LateCusipSeriesRepository(context),
                 reads,
                 filings,

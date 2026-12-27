@@ -16,7 +16,7 @@ public enum LateCusipChainStatus
     [Display(Name = "Disputed")]
     Disputed = 3,
 
-    /// <summary>No proven verdict stands behind the number, and no chain was handed over with it.</summary>
+    /// <summary>No surviving documentary verdict stands behind the number.</summary>
     [Display(Name = "Unproven")]
     Unproven = 4,
 }

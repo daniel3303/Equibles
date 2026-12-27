@@ -25,7 +25,6 @@ namespace Equibles.Holdings.HostedService.Services;
 public class LateCusipQuarterService(
     LateCusipSeriesReader reader,
     LateCusipSeriesRepository series,
-    CusipHandoverCandidateRepository candidates,
     LateCusipQuarterRepository quarters,
     CusipArchiveReadRepository reads,
     CusipArchiveFilingRepository filings,
@@ -72,20 +71,6 @@ public class LateCusipQuarterService(
         );
         foreach (var chunk in watched.Chunk(IssuersPerChunk))
             await Judge(chunk, pass, cancellationToken);
-        // A closed candidate keeps its rows; one that is offered and no longer covered loses them.
-        pass.Deleted += await quarters
-            .GetAll()
-            .Where(row =>
-                !row.Series.IsActive
-                && candidates
-                    .GetAll()
-                    .Any(candidate =>
-                        candidate.ClosedOn == null
-                        && candidate.EquityIssuerId == row.Series.EquityIssuerId
-                        && candidate.Cusip == row.Series.Cusip
-                    )
-            )
-            .ExecuteDeleteAsync(cancellationToken);
         // What another writer changed meanwhile is judged in the next pass, not a day later.
         if (pass.Skipped == 0)
             memory.Record(now, readThrough.Count, newest, Digest(watched, splitEvents));
@@ -181,7 +166,7 @@ public class LateCusipQuarterService(
             .SelectMany(issuer => pass.Targets[issuer.Id])
             .Where(target => target.Status == LateCusipChainStatus.Complete)
             .ToList();
-        var cusips = numbers.Select(target => target.Number.Cusip).Distinct().ToList();
+        var cusips = numbers.Select(target => target.Cusip).Distinct().ToList();
         var reported = (
             await HeldOutright()
                 .Where(row => cusips.Contains(row.Cusip))
@@ -196,7 +181,7 @@ public class LateCusipQuarterService(
             target =>
                 Follow(
                     target.Number,
-                    reported[target.Number.Cusip]
+                    reported[target.Cusip]
                         .Where(quarter => quarter > target.Number.LastSettledOn)
                         .ToHashSet(),
                     pass.ReadThrough,
@@ -205,7 +190,7 @@ public class LateCusipQuarterService(
         );
         var judged = numbers.Where(target => sequences[target].Ready.Count > 0).ToList();
         var book = await LoadBook(
-            judged.Select(target => target.Number.Cusip).ToHashSet(StringComparer.Ordinal),
+            judged.Select(target => target.Cusip).ToHashSet(StringComparer.Ordinal),
             judged
                 .SelectMany(target => sequences[target].Ready)
                 .Where(quarter => quarter.LiveCusip != null)
@@ -228,7 +213,7 @@ public class LateCusipQuarterService(
             var staged = new Pass(pass.Now, pass.ReadThrough, pass.SplitEvents, pass.Targets);
             foreach (var target in pass.Targets[issuer.Id])
                 Stage(issuer, target, sequences.GetValueOrDefault(target), book, stored, staged);
-            Retire(issuer, pass.Targets[issuer.Id], staged);
+            Retire(issuer, pass.Targets[issuer.Id], stored, staged);
             if (!staged.HasChanges || await Save(issuer, before, cancellationToken))
                 pass.Add(staged);
             else
@@ -285,14 +270,14 @@ public class LateCusipQuarterService(
         Pass pass
     )
     {
-        var row = issuer.Series.SingleOrDefault(known => known.Cusip == target.Number.Cusip);
+        var row = issuer.Series.SingleOrDefault(known => known.Cusip == target.Cusip);
         var isNew = row == null;
         if (isNew)
             issuer.Series.Add(
                 row = new LateCusipSeries
                 {
                     EquityIssuerId = issuer.Id,
-                    Cusip = target.Number.Cusip,
+                    Cusip = target.Cusip,
                     CreationTime = pass.Now,
                 }
             );
@@ -300,14 +285,14 @@ public class LateCusipQuarterService(
             series.Attach(row);
         row.IsActive = true;
         row.IsConverted = target.IsConverted;
-        row.Describe(target.Number, target.Status);
+        row.Describe(target.Number, target.Conversion);
 
         var events = pass.SplitEvents[issuer.Id];
         var known = stored[row.Id].ToDictionary(quarter => quarter.ReportDate);
         var isDecisionChanged = false;
         if (sequence == null)
             // Nothing is ready while nobody knows which number is alive at a quarter-end.
-            row.StopsBefore = FirstElapsed(target.Number.LastSettledOn, pass.Now);
+            row.StopsBefore = LateCusipCandidate.FirstElapsed(row.LastSettledOn, pass.Now);
         else
         {
             row.StopsBefore = sequence.StopsBefore;
@@ -352,18 +337,28 @@ public class LateCusipQuarterService(
         pass.Changed++;
     }
 
-    // Its rows stay: they are what was found while the number was watched.
+    // A closure preserves the last decisions. Reopening uncovered invalidates them even when the
+    // series is already inactive, so deletion and retirement share one locked, versioned save.
     private void Retire(
         LateCusipIssuer issuer,
         IEnumerable<LateCusipSeriesReader.Target> targets,
+        ILookup<Guid, LateCusipQuarter> stored,
         Pass pass
     )
     {
-        var wanted = targets
-            .Select(target => target.Number.Cusip)
-            .ToHashSet(StringComparer.Ordinal);
-        foreach (var row in issuer.Series.Where(row => row.IsActive && !wanted.Contains(row.Cusip)))
+        var wanted = targets.Select(target => target.Cusip).ToHashSet(StringComparer.Ordinal);
+        foreach (var row in issuer.Series.Where(row => !wanted.Contains(row.Cusip)))
         {
+            var discard =
+                stored.Contains(row.Id)
+                && issuer.Candidates.Any(candidate => candidate.Cusip == row.Cusip);
+            if (!row.IsActive && !discard)
+                continue;
+            if (discard)
+            {
+                quarters.Delete(stored[row.Id]);
+                pass.Deleted += stored[row.Id].Count();
+            }
             series.Attach(row);
             row.IsActive = false;
             row.IsConverted = false;
@@ -376,12 +371,6 @@ public class LateCusipQuarterService(
     private static (bool IsHeld, bool NearestIsHeld, decimal? LivePrice)? Decision(
         LateCusipQuarter row
     ) => row == null ? null : (row.IsHeld, row.NearestIsHeld, row.LivePrice);
-
-    private static DateOnly? FirstElapsed(DateOnly lastSettledOn, DateTime now)
-    {
-        var first = LateCusipCandidate.FirstQuarterAfter(lastSettledOn);
-        return first < DateOnly.FromDateTime(now) ? first : null;
-    }
 
     // The late quarter-ends whose reports are all read, up to the first that is not. A later one stays out
     // as well: a hold runs over an untested quarter-end, and an unread one could still be a breach.

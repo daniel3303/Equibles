@@ -416,7 +416,6 @@ public partial class LateCusipQuarterServiceTests(ParadeDbFixture fixture) : IAs
                 new EquityIssuerRepository(context)
             ),
             new LateCusipSeriesRepository(context),
-            new CusipHandoverCandidateRepository(context),
             new LateCusipQuarterRepository(context),
             new CusipArchiveReadRepository(context),
             new CusipArchiveFilingRepository(context),

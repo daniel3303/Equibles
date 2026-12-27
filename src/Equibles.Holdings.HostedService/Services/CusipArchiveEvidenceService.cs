@@ -1,5 +1,7 @@
 using System.Data;
 using Equibles.CommonStocks.BusinessLogic.CusipHandover;
+using Equibles.CommonStocks.Data.Helpers;
+using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Errors.BusinessLogic;
@@ -19,6 +21,7 @@ namespace Equibles.Holdings.HostedService.Services;
 [Service]
 public class CusipArchiveEvidenceService(
     CusipHandoverCandidateRepository candidates,
+    CusipHandoverVerdictRepository verdicts,
     LateCusipSeriesRepository series,
     CusipArchiveReadRepository reads,
     CusipArchiveFilingRepository filings,
@@ -117,7 +120,7 @@ public class CusipArchiveEvidenceService(
     // Every report that names a candidate, and for the numbers it is compared with the quarters around the
     // change, then those at which a filer still reports shares under the candidate after another number
     // took over, for the number in use there too. The later ones come from the filings stored so far, so a
-    // pass can add some for the next. A watched number keeps the last part whatever its candidate does.
+    // pass can add some for the next. A documented alias keeps the last part after its candidate closes.
     private async Task<HashSet<(string Cusip, DateOnly? ReportDate)>> LoadWanted(
         CancellationToken cancellationToken
     )
@@ -130,7 +133,9 @@ public class CusipArchiveEvidenceService(
             .Select(row => new
             {
                 row.Id,
+                row.EquityIssuerId,
                 row.Cusip,
+                MainCusip = UsEquityDirectory.MainLine(row.Issuer).Security.Cusip,
                 row.ComparedCusips,
                 row.RuleVersion,
                 row.ChainCusips,
@@ -160,23 +165,41 @@ public class CusipArchiveEvidenceService(
                 .Distinct()
                 .ToListAsync(cancellationToken)
         ).ToLookup(row => row.Id, row => row.ReportDate);
-        // A watched number outlives its candidate, or never had one.
-        var watched = await series
+        // A candidate can be downgraded before this pass. Its current row alone can supply a
+        // chain. Only a converted alias has a watch independent of the candidate.
+        var converted = series
             .GetAll()
             .AsNoTracking()
-            .Where(row => row.IsActive)
+            .Where(row =>
+                row.IsActive
+                && row.IsConverted
+                && (
+                    UsEquityDirectory.MainLine(row.Issuer).Security.Cusip == null
+                    || UsEquityDirectory.MainLine(row.Issuer).Security.Cusip.ToUpper() != row.Cusip
+                )
+            );
+        var watched = await converted
             .Select(row => new
             {
                 row.Id,
+                row.EquityIssuerId,
                 row.Cusip,
+                MainCusip = UsEquityDirectory.MainLine(row.Issuer).Security.Cusip,
                 row.ChainCusips,
                 row.ChainStartsOn,
             })
             .ToListAsync(cancellationToken);
+        var aliases = watched.Select(row => (row.EquityIssuerId, row.Cusip)).ToHashSet();
+        // Proof can disappear before the next judgement. Keep reading the old number itself.
+        var documented = verdicts.GetDocumentedHandovers();
         var lateWatched = (
-            await series
-                .GetAll()
-                .Where(row => row.IsActive)
+            await converted
+                .Where(row =>
+                    row.ChainStatus == LateCusipChainStatus.Complete
+                    && documented.Any(proof =>
+                        proof.EquityIssuerId == row.EquityIssuerId && proof.Cusip == row.Cusip
+                    )
+                )
                 .Join(
                     filings.GetAll().Where(filing => filing.PositionsRead && filing.Shares != null),
                     row => row.Cusip,
@@ -211,6 +234,8 @@ public class CusipArchiveEvidenceService(
                 // Only a current chain can add a live number beyond those comparisons.
                 var chain =
                     row.RuleVersion == UnrecordedCusipRule.Version
+                    && !string.Equals(row.Cusip, row.MainCusip, StringComparison.OrdinalIgnoreCase)
+                    && !aliases.Contains((row.EquityIssuerId, row.Cusip))
                         ? ChainedCusip.Read(row.ChainCusips, row.ChainStartsOn)
                         : [];
                 return row
@@ -233,6 +258,15 @@ public class CusipArchiveEvidenceService(
                 watched.SelectMany(row =>
                 {
                     var chain = ChainedCusip.Read(row.ChainCusips, row.ChainStartsOn);
+                    if (
+                        chain.Count == 0
+                        || !string.Equals(
+                            chain[^1].Cusip,
+                            row.MainCusip,
+                            StringComparison.OrdinalIgnoreCase
+                        )
+                    )
+                        return Enumerable.Empty<(string Cusip, DateOnly? Quarter)>();
                     return lateWatched[row.Id]
                         .Select(quarter =>
                             (

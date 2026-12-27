@@ -33,7 +33,9 @@ public sealed class LateCusipIssuer
     public bool IsWatched =>
         Aliases.Count > 0
         || Candidates.Any(candidate => candidate.Covered != null)
-        || Series.Any(series => series.IsActive);
+        || Series.Any(series =>
+            series.IsActive || Candidates.Any(candidate => candidate.Cusip == series.Cusip)
+        );
 
     /// <summary>The same text for the same state, whatever read it.</summary>
     public string Describe() =>

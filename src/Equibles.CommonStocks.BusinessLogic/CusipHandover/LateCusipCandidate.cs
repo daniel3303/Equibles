@@ -32,4 +32,13 @@ public sealed record LateCusipCandidate(
     /// <summary>The first quarter-end after a day.</summary>
     public static DateOnly FirstQuarterAfter(DateOnly day) =>
         UnrecordedCusipRule.QuarterEndAfter(UnrecordedCusipRule.QuarterEndBefore(day.AddDays(1)));
+
+    /// <summary>The first elapsed quarter-end when no quarter can be judged yet.</summary>
+    public static DateOnly? FirstElapsed(DateOnly? lastSettledOn, DateTime now)
+    {
+        if (lastSettledOn is not { } last)
+            return null;
+        var first = FirstQuarterAfter(last);
+        return first < DateOnly.FromDateTime(now) ? first : null;
+    }
 }
