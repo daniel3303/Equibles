@@ -123,9 +123,9 @@ public partial class PerShareScaleGateTests
     {
         var json = await PreviousJsonRead();
         var files = Substitute.For<IFileManager>();
-        files.GetContent(Arg.Any<File>()).Returns(
-            GzipCompressor.Compress(System.Text.Encoding.UTF8.GetBytes(Json(2030, "60")))
-        );
+        files
+            .GetContent(Arg.Any<File>())
+            .Returns(GzipCompressor.Compress(System.Text.Encoding.UTF8.GetBytes(Json(2030, "60"))));
         await using var reader = Fixture.CreateDbContext();
         var worker = Worker(reader, files);
 
@@ -175,24 +175,26 @@ public partial class PerShareScaleGateTests
         var json = await PreviousJsonRead();
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var files = Substitute.For<IFileManager>();
-        files.GetContent(Arg.Any<File>()).Returns(async call =>
-        {
-            if (cancel)
+        files
+            .GetContent(Arg.Any<File>())
+            .Returns(async call =>
             {
-                stop.Cancel();
-                stop.Token.ThrowIfCancellationRequested();
-            }
-            await using var replacement = Fixture.CreateDbContext();
-            await replacement
-                .Set<Document>()
-                .Where(d => d.Id == json.Id)
-                .ExecuteUpdateAsync(setters =>
-                    setters
-                        .SetProperty(d => d.XbrlContentId, json.ContentId)
-                        .SetProperty(d => d.XbrlType, XbrlType.InlineIxbrl)
-                );
-            return ((File)call[0]).FileContent.Bytes;
-        });
+                if (cancel)
+                {
+                    stop.Cancel();
+                    stop.Token.ThrowIfCancellationRequested();
+                }
+                await using var replacement = Fixture.CreateDbContext();
+                await replacement
+                    .Set<Document>()
+                    .Where(d => d.Id == json.Id)
+                    .ExecuteUpdateAsync(setters =>
+                        setters
+                            .SetProperty(d => d.XbrlContentId, json.ContentId)
+                            .SetProperty(d => d.XbrlType, XbrlType.InlineIxbrl)
+                    );
+                return ((File)call[0]).FileContent.Bytes;
+            });
         await using var reader = Fixture.CreateDbContext();
         var worker = Worker(reader, files);
 

@@ -235,9 +235,9 @@ public class PerShareScaleGate
         var pending = await PerShareScaleReplay
             .JsonLineEvidence(
                 dbContext,
-                dbContext.Set<Document>().Where(d =>
-                    d.EquityIssuerId == issuerId && d.Id != document.Id
-                )
+                dbContext
+                    .Set<Document>()
+                    .Where(d => d.EquityIssuerId == issuerId && d.Id != document.Id)
             )
             .Select(d => d.Id)
             .ToHashSetAsync(cancellationToken);

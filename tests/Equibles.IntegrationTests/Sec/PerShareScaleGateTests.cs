@@ -522,10 +522,12 @@ public partial class PerShareScaleGateTests : ParadeDbMcpTestBase
         {
             await Extract(other);
             (await Stored(json)).Should().Equal((2024, 1.47m));
-            (await Ledger()).Should().BeEquivalentTo([
-                (2024, 1470m, nameof(PerShareScaleRule.CorrectedPerShareScale)),
-                (2025, 2290m, nameof(PerShareScaleRule.UnprovenPerShareScale)),
-            ]);
+            (await Ledger())
+                .Should()
+                .BeEquivalentTo([
+                    (2024, 1470m, nameof(PerShareScaleRule.CorrectedPerShareScale)),
+                    (2025, 2290m, nameof(PerShareScaleRule.UnprovenPerShareScale)),
+                ]);
         }
 
         // The second period now has a contradiction of its own. No count proves a divisor.

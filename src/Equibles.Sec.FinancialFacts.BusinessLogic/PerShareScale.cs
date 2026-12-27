@@ -558,10 +558,7 @@ public static class PerShareScale
             || candidate.OwnRatio is { } own
                 && MisfiledScales.Any(scale =>
                     !scales.Contains(scale)
-                    && (
-                        IsNear(own, Factor(scale))
-                        || IsNear(own, Factor(scale + MinorUnitScale))
-                    )
+                    && (IsNear(own, Factor(scale)) || IsNear(own, Factor(scale + MinorUnitScale)))
                 )
         )
             return withheld;
@@ -569,9 +566,10 @@ public static class PerShareScale
         var proofs = new List<PerShareScaleVerdict>();
         foreach (var scale in scales)
         {
-            var product = candidate.OwnRatio == null && candidate.Scale == scale
-                ? candidate.Product
-                : Product(candidate.OwnRatio, scale);
+            var product =
+                candidate.OwnRatio == null && candidate.Scale == scale
+                    ? candidate.Product
+                    : Product(candidate.OwnRatio, scale);
             var scaled = doubtful with { Scale = scale, Product = product };
             var against = direct
                 .Where(d => d.Scale == scale && !d.Split && !d.DifferentCounts)
@@ -583,13 +581,12 @@ public static class PerShareScale
                     && w.WeightedShares is > 0
                     && IsNear(candidate.WeightedShares.Value / w.WeightedShares.Value, 1m)
             );
-            var combined = candidate.OwnRatio is { } ratio
-                && IsNear(ratio, Factor(scale + MinorUnitScale));
+            var combined =
+                candidate.OwnRatio is { } ratio && IsNear(ratio, Factor(scale + MinorUnitScale));
             if (witness == null && product != PerShareScaleProduct.RefutesScale && !combined)
                 continue;
-            var proof = witness == null
-                ? PerShareScaleProof.OwnProduct
-                : PerShareScaleProof.OtherFiling;
+            var proof =
+                witness == null ? PerShareScaleProof.OwnProduct : PerShareScaleProof.OtherFiling;
             var verdict = JudgeUnit(
                 new(scaled, proof, witness ?? against.FirstOrDefault()),
                 splitDates

@@ -150,19 +150,21 @@ internal static class PerShareScaleReplay
                 d.DocumentType == DocumentType.EsefAnnualReport
                 || d.DocumentType == DocumentType.EsefReport
             )
-            && dbContext.Set<FinancialFactRefusal>().Any(row =>
-                row.EquityIssuerId == d.EquityIssuerId
-                && row.DocumentId == d.Id
-                && row.AccessionNumber == d.AccessionNumber
-                && row.Form == d.DocumentType
-                && row.DimensionsKey == ""
-                && (
-                    row.Rule == nameof(PerShareScaleRule.UnprovenPerShareScale)
-                    || row.Rule == nameof(PerShareScaleRule.CorrectedPerShareScale)
+            && dbContext
+                .Set<FinancialFactRefusal>()
+                .Any(row =>
+                    row.EquityIssuerId == d.EquityIssuerId
+                    && row.DocumentId == d.Id
+                    && row.AccessionNumber == d.AccessionNumber
+                    && row.Form == d.DocumentType
+                    && row.DimensionsKey == ""
+                    && (
+                        row.Rule == nameof(PerShareScaleRule.UnprovenPerShareScale)
+                        || row.Rule == nameof(PerShareScaleRule.CorrectedPerShareScale)
+                    )
+                    && EF.Functions.JsonContains(row.Evidence, """{"fault":"UnscaledCopy"}""")
+                    && !EF.Functions.JsonContains(row.Evidence, """{"proof":"InlineCopy"}""")
                 )
-                && EF.Functions.JsonContains(row.Evidence, """{"fault":"UnscaledCopy"}""")
-                && !EF.Functions.JsonContains(row.Evidence, """{"proof":"InlineCopy"}""")
-            )
         );
 
     internal static IQueryable<Document> JsonLines(

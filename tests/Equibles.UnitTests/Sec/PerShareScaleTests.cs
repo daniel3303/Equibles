@@ -592,10 +592,7 @@ public class PerShareScaleTests
         var other = Undoubted(2290m, 2025);
 
         PerShareScale
-            .Judge(
-                [contradicted, other with { Tag = EsefPerShareReport.DilutedEps }],
-                []
-            )[1]
+            .Judge([contradicted, other with { Tag = EsefPerShareReport.DilutedEps }], [])[1]
             .Candidate.Fault.Should()
             .Be(PerShareScaleFault.MinorUnit);
         // A consolidation between the two filings.
@@ -858,9 +855,9 @@ public class PerShareScaleTests
             split ? [new DateOnly(2025, 2, 5)] : []
         )[1];
 
-        verdict.Proof.Should().Be(
-            corrected ? PerShareScaleProof.OwnProduct : PerShareScaleProof.None
-        );
+        verdict
+            .Proof.Should()
+            .Be(corrected ? PerShareScaleProof.OwnProduct : PerShareScaleProof.None);
         verdict.Corrected.Should().Be(corrected ? 1.146m : 114_600m);
         verdict.UnitWitness.Should().Be(corrected ? main : null);
         verdict.Witness.Should().BeNull();
@@ -883,12 +880,12 @@ public class PerShareScaleTests
 
         var verdicts = PerShareScale.Judge([.. line, diluted], []);
 
-        verdicts[1].Unit.Should().Be(
-            agrees ? PerShareUnitProof.OtherFilingAndOwnProduct : PerShareUnitProof.None
-        );
-        verdicts[2].Unit.Should().Be(
-            agrees ? PerShareUnitProof.PairedLine : PerShareUnitProof.None
-        );
+        verdicts[1]
+            .Unit.Should()
+            .Be(agrees ? PerShareUnitProof.OtherFilingAndOwnProduct : PerShareUnitProof.None);
+        verdicts[2]
+            .Unit.Should()
+            .Be(agrees ? PerShareUnitProof.PairedLine : PerShareUnitProof.None);
         verdicts[2].Corrected.Should().Be(agrees ? 61m : 6100m);
     }
 
