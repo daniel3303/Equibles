@@ -166,9 +166,8 @@ public class XbrlFactExtractionService
     public const int PrecisionReplayVersion = 19;
 
     /// <summary>
-    /// Starts one reading of a document: a company calendar that changed makes it unread, and the
-    /// failures an earlier version counted, or its stop at evidence still missing for one period, do
-    /// not count against this one.
+    /// A changed company calendar makes the document unread. A new replay for this kind of
+    /// document gives it fresh attempts, including after a stop for missing evidence.
     /// </summary>
     public static void BeginAttempt(Document document, string calendarFingerprint)
     {
@@ -178,7 +177,21 @@ public class XbrlFactExtractionService
             document.XbrlFactsVersion = 0;
         }
         document.XbrlCalendarEvidenceFingerprint = calendarFingerprint;
-        if (document.XbrlFactsAttemptVersion < CurrentVersion)
+        // An unrelated SEC replay must not replenish a European report's remaining attempts.
+        // A newer full-corpus replay still applies to every report.
+        var retryVersion = CurrentVersion;
+        if (document.DocumentType?.IsEsef() == true)
+        {
+            var replayVersion = document.XbrlType switch
+            {
+                XbrlType.JsonXbrl => JsonPerShareReplayVersion,
+                XbrlType.InlineIxbrl => MinorUnitReplayVersion,
+                _ => CurrentVersion,
+            };
+            if (document.XbrlFactsVersion < replayVersion)
+                retryVersion = Math.Max(TargetedReplayFloor, replayVersion);
+        }
+        if (document.XbrlFactsAttemptVersion < retryVersion)
             document.XbrlFactsAttempts = 0;
         document.XbrlFactsAttemptVersion = CurrentVersion;
     }

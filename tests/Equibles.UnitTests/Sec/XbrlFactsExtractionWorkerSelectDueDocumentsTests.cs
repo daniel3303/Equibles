@@ -528,6 +528,29 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             .Equal(document);
     }
 
+    [Theory]
+    [InlineData(XbrlType.JsonXbrl, 24, 25)]
+    [InlineData(XbrlType.InlineIxbrl, 23, 24)]
+    public void BeginAttempt_CalendarChangedDuringReplay_RestartsTheReadWithFreshAttempts(
+        XbrlType type,
+        int version,
+        int attemptVersion
+    )
+    {
+        var report = Filing(version, "EsefAnnualReport", "2026-03-31");
+        report.XbrlType = type;
+        report.XbrlFactsAttemptVersion = attemptVersion;
+        report.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        report.XbrlCalendarEvidenceFingerprint = "before";
+
+        XbrlFactExtractionService.BeginAttempt(report, "after");
+
+        report.XbrlFactsVersion.Should().Be(0);
+        report.XbrlFactsAttempts.Should().Be(0);
+        report.XbrlFactsAttemptVersion.Should().Be(XbrlFactExtractionService.CurrentVersion);
+        report.XbrlCalendarEvidenceFingerprint.Should().Be("after");
+    }
+
     [Fact]
     public void BeginAttempt_GivesAnEarlierVersionsStopOneNewBudget()
     {

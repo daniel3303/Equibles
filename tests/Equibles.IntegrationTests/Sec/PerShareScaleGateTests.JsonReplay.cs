@@ -169,6 +169,59 @@ public partial class PerShareScaleGateTests
     }
 
     [Fact]
+    public async Task Replay_InlineAttemptedAtVersion24_KeepsItsRemainingAttempts()
+    {
+        var right = await Seed(2024, Right().Build(Lei));
+        await Stamp(right);
+        var larger = await Seed(2025, Scaled().Build(Lei));
+        larger.XbrlFactsVersion = 23;
+        larger.XbrlFactsAttemptVersion = 24;
+        larger.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts - 1;
+        await StoreConcept();
+        await Store(right, 2024, -0.0214m, FinancialFactSource.FilingXbrl, unit: "AUD/shares");
+        await Store(larger, 2024, -2.14m, FinancialFactSource.FilingXbrl, unit: "AUD/shares");
+        (await Due()).Should().Equal(larger.Id);
+
+        var files = Substitute.For<IFileManager>();
+        files.GetContent(Arg.Any<File>()).Returns(new byte[] { 1, 2, 3 });
+        await using var reader = Fixture.CreateDbContext();
+
+        await Worker(reader, files).Run();
+        await Worker(reader, files).Run();
+
+        await files.Received(1).GetContent(Arg.Any<File>());
+        (await Due()).Should().BeEmpty();
+        (await ReadVersion(larger)).Should().Be(23);
+    }
+
+    [Theory]
+    [InlineData(25, 0, 0)]
+    [InlineData(24, Document.MaxXbrlFactsAttempts, 0)]
+    [InlineData(24, Document.MaxXbrlFactsAttempts - 1, 1)]
+    public async Task Replay_JsonAttemptedAtVersion25_KeepsItsRemainingAttempts(
+        int version,
+        int attempts,
+        int remaining
+    )
+    {
+        var json = await PreviousJsonRead();
+        json.XbrlFactsVersion = version;
+        json.XbrlFactsAttemptVersion = 25;
+        json.XbrlFactsAttempts = attempts;
+        await DbContext.SaveChangesAsync();
+        var files = Substitute.For<IFileManager>();
+        files.GetContent(Arg.Any<File>()).Returns(new byte[] { 1, 2, 3 });
+        await using var reader = Fixture.CreateDbContext();
+
+        await Worker(reader, files).Run();
+        await Worker(reader, files).Run();
+
+        await files.Received(remaining).GetContent(Arg.Any<File>());
+        (await JsonDue()).Should().BeEmpty();
+        (await ReadVersion(json)).Should().Be(version);
+    }
+
+    [Fact]
     public async Task Replay_JsonKeepsFailing_OnlyGetsOneNewAllowance()
     {
         var json = await PreviousJsonRead();
