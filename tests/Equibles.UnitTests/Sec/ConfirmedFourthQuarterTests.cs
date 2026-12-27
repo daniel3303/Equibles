@@ -140,6 +140,45 @@ public class ConfirmedFourthQuarterTests
             """
         );
 
+    // Every sum carries its component's form and accession, though no filing states the sum.
+    [Fact]
+    public void History_BankSums_ConfirmNoNineMonthsAndKeepTheOrdinaryFourth()
+    {
+        List<FinancialFact> Part(decimal share) =>
+            Revised()
+                .ConvertAll(f =>
+                {
+                    f.FinancialConceptId = Guid.NewGuid();
+                    f.Value *= share;
+                    return f;
+                });
+        var (sums, _) = BankTopLine.Fold([], Part(0.6m), Part(0.4m), new Dictionary<Guid, int>());
+        sums.Should().HaveCount(9).And.OnlyContain(f => f.AccessionNumber != null);
+
+        Fourth(sums, []).Should().BeNull();
+
+        sums.RemoveRange(5, 4);
+        sums[0].Value = 20_000_000m;
+        Fourth(sums, []).Value.Should().Be(30_000_000m);
+    }
+
+    [Fact]
+    public void History_DepreciationSums_ConfirmNoNineMonths()
+    {
+        foreach (
+            var id in new[]
+            {
+                DepreciationTotal.ConceptId,
+                DepreciationTotal.ImpairmentInclusiveSumConceptId,
+            }
+        )
+        {
+            var sums = Revised();
+            sums.ForEach(f => f.FinancialConceptId = id);
+            Fourth(sums, []).Should().BeNull();
+        }
+    }
+
     // The year is a proven revenue total. Its nine months may be the part another filing tagged alike.
     [Theory]
     [InlineData("no claim", 30_000_000)]
