@@ -902,8 +902,8 @@ public partial class HoldingsImportService
             var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
             context.Watches = await LateWatch.Load(db, mappedStockIds, cancellationToken);
             context.WatchedIssuers = context.Watches.Values.Select(w => w.IssuerId).ToHashSet();
-            context.LiveNumbers = context.Watches.Values.Where(w => w.Complete)
-                .SelectMany(w => w.Series.ChainCusips.Select(number => (Watch: w, Number: number)))
+            context.LiveNumbers = context.Watches.Values
+                .SelectMany(w => w.Numbers().Select(number => (Watch: w, Number: number)))
                 .ToLookup(pair => (pair.Watch.IssuerId, pair.Number), pair => pair.Watch);
         }
         context.IssuerSizes = await LoadIssuerSizes(stockRepo, mappedStockIds, cancellationToken);

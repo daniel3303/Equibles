@@ -32,6 +32,9 @@ internal sealed record LateWatch(
     internal string Live(DateOnly quarter) => !Complete ? null :
         ChainedCusip.AliveAt(ChainedCusip.Read(Series.ChainCusips, Series.ChainStartsOn), quarter);
 
+    internal IEnumerable<string> Numbers() =>
+        (Series?.ChainCusips ?? []).Append(MainCusip).Append(Cusip).OfType<string>();
+
     internal bool Late(DateOnly date) => Last == null || date > Last;
     internal bool Ready(DateOnly date) => Complete
         && date.AddDays(HolderContinuity.DaysToReport) <= DateOnly.FromDateTime(DateTime.UtcNow)
@@ -55,14 +58,6 @@ internal sealed record LateWatch(
         var rows = await (
             from alias in aliases
             where alias.ProofKind != null && alias.ProofKind != CusipHandoverProof.SameNumber
-            let main = UsEquityDirectory.MainLine(alias.Issuer)
-            where (alias.EquitySecurityId == null || alias.EquitySecurityId == main.EquitySecurityId)
-                && (main.Security.Cusip == null || main.Security.Cusip.ToUpper() != alias.Cusip.ToUpper())
-                && (main.Security.SecurityType == EquitySecurityKind.Unknown
-                    || main.Security.SecurityType == EquitySecurityKind.OrdinaryShare
-                    || main.Security.SecurityType == EquitySecurityKind.DepositaryReceipt)
-                && (main.Security.RegistrationType == ListedSecurityType.Unknown
-                    || main.Security.RegistrationType == ListedSecurityType.CommonShares)
             join watch in db.Set<LateCusipSeries>().Where(row => row.IsActive && row.IsConverted)
                 on new { alias.EquityIssuerId, Cusip = alias.Cusip.ToUpper() }
                 equals new { watch.EquityIssuerId, watch.Cusip } into matches
@@ -72,16 +67,27 @@ internal sealed record LateWatch(
                 alias.EquityIssuerId,
                 alias.Cusip,
                 alias.LastSettledOn,
-                SecurityId = (Guid?)main.EquitySecurityId,
-                ListingId = (Guid?)main.Id,
-                Main = main.Security.Cusip,
-                main.Security.RegistrationTitle,
+                alias.EquitySecurityId,
+                // Keep each navigation on MainLine so query expansion can distribute it over
+                // the two possible listings before the provider translates the projection.
+                SecurityId = (Guid?)UsEquityDirectory.MainLine(alias.Issuer).EquitySecurityId,
+                ListingId = (Guid?)UsEquityDirectory.MainLine(alias.Issuer).Id,
+                Main = UsEquityDirectory.MainLine(alias.Issuer).Security.Cusip,
+                Kind = (EquitySecurityKind?)UsEquityDirectory.MainLine(alias.Issuer).Security.SecurityType,
+                Registration = (ListedSecurityType?)UsEquityDirectory.MainLine(alias.Issuer).Security.RegistrationType,
+                UsEquityDirectory.MainLine(alias.Issuer).Security.RegistrationTitle,
                 Documented = documented.Any(proof =>
                     proof.EquityIssuerId == alias.EquityIssuerId && proof.Cusip == alias.Cusip),
                 Series = series,
             }
         ).AsNoTracking().ToListAsync(token);
-        return rows.ToDictionary(
+        return rows.Where(row =>
+            (row.EquitySecurityId == null || row.EquitySecurityId == row.SecurityId)
+            && !string.Equals(row.Main, row.Cusip, StringComparison.OrdinalIgnoreCase)
+            && row.Kind is null or EquitySecurityKind.Unknown or EquitySecurityKind.OrdinaryShare
+                or EquitySecurityKind.DepositaryReceipt
+            && row.Registration is null or ListedSecurityType.Unknown or ListedSecurityType.CommonShares
+        ).ToDictionary(
             row => row.Cusip,
             row => new LateWatch(
                 row.EquityIssuerId, row.SecurityId, row.ListingId, row.Cusip.ToUpperInvariant(),

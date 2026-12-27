@@ -345,7 +345,7 @@ public class HoldingsCusipRescanService(
     // The one filing left out without that proof is one its filer restated within the archive,
     // while its accession stores nothing: the import drops it and the restatement, judged in its
     // own right, speaks for the quarter.
-    private async Task<IReadOnlyList<HoldingsCusipArchiveScanner.Filing>> WithoutSettledFilings(
+    internal async Task<IReadOnlyList<HoldingsCusipArchiveScanner.Filing>> WithoutSettledFilings(
         IReadOnlyList<HoldingsCusipArchiveScanner.Filing> named,
         HashSet<string> cusips,
         CancellationToken cancellationToken

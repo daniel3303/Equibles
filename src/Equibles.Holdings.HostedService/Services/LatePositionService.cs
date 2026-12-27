@@ -4,7 +4,6 @@ using Equibles.Core.AutoWiring;
 using Equibles.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
-using Equibles.Integrations.Sec.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.HostedService.Services;
@@ -53,8 +52,14 @@ public class LatePositionService(
             from filing in db.Set<CusipArchiveFiling>()
             join alias in db.Set<CommonStocks.Data.Models.EquityIssuerCusipAlias>()
                 on filing.Cusip equals alias.Cusip
+            join active in db.Set<CommonStocks.Data.Models.LateCusipSeries>()
+                .Where(s => s.IsActive && s.IsConverted)
+                on new { alias.EquityIssuerId, alias.Cusip }
+                equals new { active.EquityIssuerId, active.Cusip } into series
+            from active in series.DefaultIfEmpty()
+            let last = alias.LastSettledOn ?? active.LastSettledOn
             where old.Contains(filing.Cusip) && filing.ReportDate >= min && filing.Shares != null
-                && (alias.LastSettledOn == null || filing.ReportDate > alias.LastSettledOn)
+                && (last == null || filing.ReportDate > last)
                 && !db.Set<LateCusipPosition>().Any(p =>
                     p.AccessionNumber == filing.AccessionNumber && p.Cusip == filing.Cusip
                     && p.EquityIssuerId == alias.EquityIssuerId)
@@ -63,7 +68,7 @@ public class LatePositionService(
         ).Take(BatchSize).ToListAsync(token);
         if (due.Count == 0)
             return false;
-        var periods = HoldingsDataSetClient.GetDataSetFileNames(oldest.AddYears(-1))
+        var periods = HoldingsDataSetClient.GetDataSetFileNames(oldest.Year > 2013 ? oldest.AddYears(-1) : oldest)
             .Select(name => (Name: name, End: Holdings13FRealtimeWorker.ParseDataSetEndDate(name)))
             .OrderBy(x => x.End).ToList();
         var next = periods.FirstOrDefault(x => x.End >= due[0].FilingDate);
@@ -86,33 +91,36 @@ public class LatePositionService(
     )
     {
         var ids = watches.Values.Select(w => w.IssuerId).Distinct().ToList();
-        var newest = await db.Set<CusipArchiveRead>().MaxAsync(r => (DateOnly?)r.ReadThrough, token);
-        var since = newest ?? min;
+        var numbers = watches.Values.SelectMany(w => w.Numbers()).Distinct().ToArray();
+        // One alias's read can lag another's. A global maximum could hide a contribution
+        // in a realtime filing while its own old number has not been read yet.
+        var old = watches.Keys.ToArray();
+        var through = await db.Set<CusipArchiveRead>()
+            .Where(r => r.ReportDate == null && old.Contains(r.Cusip))
+            .Select(r => r.ReadThrough).ToListAsync(token);
+        var since = through.Count == old.Length ? through.Min() : min;
         var rows = await db.Set<InstitutionalHolding>()
             .Where(h => h.FilingType == FilingType.Form13F && h.ShareType == ShareType.Shares
                 && h.OptionType == null && h.FilingDate > since && h.ReportDate >= min
-                && ids.Contains(h.EquityIssuerId)
+                && ids.Contains(h.EquityIssuerId) && numbers.Contains(h.Cusip.ToUpper())
                 && db.Set<ProcessedFiling>().Any(f => f.AccessionNumber == h.AccessionNumber)
                 && !db.Set<LateCusipPosition>().Any(p =>
                     p.AccessionNumber == h.AccessionNumber && p.EquityIssuerId == h.EquityIssuerId))
-            .Select(h => new { h.AccessionNumber, h.InstitutionalHolder.Cik, h.FilingDate, h.IsAmendment })
+            .Select(h => new { h.AccessionNumber, h.InstitutionalHolder.Cik, h.FilingDate, h.ReportDate })
             .Distinct().OrderBy(f => f.FilingDate).ThenBy(f => f.AccessionNumber)
             .Take(RealtimeBatch).ToListAsync(token);
-        foreach (var row in rows)
+        var recorded = 0;
+        foreach (var book in rows.GroupBy(row => (row.Cik, row.ReportDate)))
         {
-            var filing = await realtime.ParseFiling(new EdgarDailyIndexEntry
-            {
-                AccessionNumber = row.AccessionNumber,
-                Cik = row.Cik,
-                DateFiled = row.FilingDate,
-                FormType = row.IsAmendment ? "13F-HR/A" : "13F-HR",
-            }, token);
-            if (filing == null)
+            var filings = await realtime.ReadLateBook(
+                book.Key.Cik, book.Key.ReportDate, book.Max(row => row.FilingDate), token);
+            if (filings.Count == 0)
                 continue;
-            using var archive = new Realtime13FArchiveBuilder().Build([filing]);
-            await importer.RecordLate(archive, new HashSet<string> { row.AccessionNumber }, min, token);
+            using var archive = new Realtime13FArchiveBuilder().Build(filings);
+            recorded += await importer.RecordLate(archive,
+                filings.Select(f => f.AccessionNumber).ToHashSet(), min, token);
         }
-        return rows.Count == RealtimeBatch;
+        return recorded > 0 && rows.Count == RealtimeBatch;
     }
 
     internal async Task<bool> Reconcile(CancellationToken token)
@@ -121,6 +129,9 @@ public class LatePositionService(
         var before = DateTime.UtcNow.AddHours(-12);
         var due = await db.Set<LateCusipPosition>().AsNoTracking()
             .Where(p => p.IsLate && p.SupersededBy == null && (enforce || !p.IsApplied)
+                && db.Set<CommonStocks.Data.Models.EquityIssuerCusipAlias>().Any(a =>
+                    a.EquityIssuerId == p.EquityIssuerId && a.Cusip == p.Cusip
+                    && a.ProofKind != null && a.ProofKind != CommonStocks.Data.Models.CusipHandoverProof.SameNumber)
                 && (p.CheckedAt < before || (enforce && !p.IsApplied)
                     || db.Set<CommonStocks.Data.Models.LateCusipSeries>().Any(s =>
                         s.EquityIssuerId == p.EquityIssuerId && s.Cusip == p.Cusip && s.IsConverted
@@ -131,7 +142,7 @@ public class LatePositionService(
             .ThenBy(p => p.AccessionNumber).Take(BatchSize)
             .Select(p => new { p.Id, p.EquityIssuerId }).ToListAsync(token);
         var queued = 0;
-        foreach (var item in due)
+        foreach (var group in due.GroupBy(item => item.EquityIssuerId))
         {
             db.ChangeTracker.Clear();
             var issuers = new EquityIssuerRepository(db);
@@ -139,50 +150,61 @@ public class LatePositionService(
             // lock. The ordinary importer takes book then issuer and never asks for identity.
             await using var tx = enforce ? await issuers.BeginCusipIdentityWrite(token)
                 : await db.Database.BeginTransactionAsync(token);
-            await issuers.LockIssuersForNoKeyUpdate([item.EquityIssuerId], token);
-            var position = await db.Set<LateCusipPosition>()
-                .SingleOrDefaultAsync(p => p.Id == item.Id && p.EquityIssuerId == item.EquityIssuerId
-                    && p.SupersededBy == null, token);
-            if (position == null || (!enforce && position.IsApplied))
-                continue;
-            var watches = await LateWatch.Load(db, [item.EquityIssuerId], token);
-            var watch = watches.GetValueOrDefault(position.Cusip);
-            position.CheckedAt = DateTime.UtcNow;
-            var changed = false;
-            if (watch != null && watch.Late(position.ReportDate))
+            await issuers.LockIssuersForNoKeyUpdate([group.Key], token);
+            var ids = group.Select(item => item.Id).ToArray();
+            var watches = await LateWatch.Load(db, [group.Key], token);
+            var positions = await db.Set<LateCusipPosition>()
+                .Where(p => ids.Contains(p.Id) && p.EquityIssuerId == group.Key
+                    && p.IsLate && p.SupersededBy == null && (enforce || !p.IsApplied))
+                .ToListAsync(token);
+            var accessions = positions.Select(row => row.AccessionNumber).Distinct().ToList();
+            var companions = await db.Set<LateCusipPosition>().AsNoTracking()
+                .Where(p => accessions.Contains(p.AccessionNumber) && p.EquityIssuerId == group.Key
+                    && !p.IsLate && p.SupersededBy == null)
+                .ToDictionaryAsync(p => (p.AccessionNumber, p.Cusip), token);
+            var changed = new HashSet<string>();
+            foreach (var period in positions.GroupBy(p => p.ReportDate).OrderBy(g => g.Key))
             {
-                var evidence = await LatePositionEvidence.Load(db, [watch], position.ReportDate,
-                    position.FilerCik, enforce, token);
-                var revised = (LateCusipPosition)db.Entry(position).CurrentValues.ToObject();
-                evidence.Judge(revised, watch);
-                var companion = await db.Set<LateCusipPosition>().AsNoTracking()
-                    .SingleOrDefaultAsync(p => p.AccessionNumber == position.AccessionNumber
-                        && p.Cusip == revised.LiveCusip && p.EquityIssuerId == position.EquityIssuerId
-                        && !p.IsLate && p.SupersededBy == null, token);
-                if (companion != null && LatePositionRule.Duplicate(revised, companion))
+                var evidence = await LatePositionEvidence.Load(db, watches.Values, period.Key,
+                    period.Select(p => p.FilerCik).Distinct().ToList(), enforce, token);
+                foreach (var position in period)
                 {
-                    revised.Reason = LatePositionReason.Duplicate;
-                    revised.PublishedShares = 0;
-                    revised.PublishedFiledValue = null;
+                    position.CheckedAt = DateTime.UtcNow;
+                    var watch = watches.GetValueOrDefault(position.Cusip);
+                    if (watch == null || !watch.Late(position.ReportDate))
+                        continue;
+                    var revised = (LateCusipPosition)db.Entry(position).CurrentValues.ToObject();
+                    evidence.Judge(revised, watch);
+                    var companion = companions.GetValueOrDefault((position.AccessionNumber, revised.LiveCusip));
+                    if (companion != null && LatePositionRule.Duplicate(revised, companion))
+                    {
+                        revised.Reason = LatePositionReason.Duplicate;
+                        revised.PublishedShares = 0;
+                        revised.PublishedFiledValue = null;
+                    }
+                    if (!enforce)
+                        db.Entry(position).CurrentValues.SetValues(revised);
+                    else if (!position.IsApplied || revised.Reason != position.Reason
+                        || revised.SeriesId != position.SeriesId || revised.LiveCusip != position.LiveCusip
+                        || revised.PublishedShares != position.PublishedShares
+                        || revised.PublishedFiledValue != position.PublishedFiledValue
+                        || revised.CarriesOffPrice != position.CarriesOffPrice
+                        || revised.LivePrice != position.LivePrice || revised.PriorPrice != position.PriorPrice)
+                    {
+                        if (changed.Add(position.AccessionNumber) || revised.Reason == LatePositionReason.Held)
+                            await Recover(position, revised.Reason == LatePositionReason.Held, token);
+                    }
+                    else
+                        // A change in another quarter need not cause a replay of an identical decision.
+                        position.DecisionVersion = revised.DecisionVersion;
                 }
-                if (!enforce)
-                    db.Entry(position).CurrentValues.SetValues(revised);
-                else if (!position.IsApplied || revised.Reason != position.Reason
-                    || revised.SeriesId != position.SeriesId
-                    || revised.DecisionVersion != position.DecisionVersion
-                    || revised.PublishedShares != position.PublishedShares
-                    || revised.PublishedFiledValue != position.PublishedFiledValue
-                    || revised.CarriesOffPrice != position.CarriesOffPrice
-                    || revised.LivePrice != position.LivePrice || revised.PriorPrice != position.PriorPrice)
-                {
-                    changed = await Recover(position, revised.Reason == LatePositionReason.Held, token);
-                }
+                // A later quarter inherits the result of the earlier one in this transaction.
+                await db.SaveChangesAsync(token);
             }
-            await db.SaveChangesAsync(token);
             await tx.CommitAsync(token);
-            if (changed)
+            if (changed.Count > 0)
             {
-                queued++;
+                queued += changed.Count;
                 signal.RequestRecovery();
             }
         }
@@ -191,7 +213,7 @@ public class LatePositionService(
         return due.Count == BatchSize;
     }
 
-    private async Task<bool> Recover(LateCusipPosition row, bool held, CancellationToken token)
+    private async Task Recover(LateCusipPosition row, bool held, CancellationToken token)
     {
         var existing = await db.Set<InstitutionalHolding>().AsNoTracking()
             .Where(h => h.FilingType == FilingType.Form13F && h.ReportDate == row.ReportDate
@@ -233,6 +255,5 @@ public class LatePositionService(
             await failures.EnqueueLate(row.EquityIssuerId, source.AccessionNumber, row.FilerCik,
                 source.FilingDate, token);
         }
-        return true;
     }
 }

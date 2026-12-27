@@ -28,11 +28,11 @@ public class LatePositionRuleTests
     }
 
     [Theory]
-    [InlineData(9000, LatePositionReason.Fit)]
-    [InlineData(11000, LatePositionReason.Fit)]
-    [InlineData(8999, LatePositionReason.OffPrice)]
-    [InlineData(11001, LatePositionReason.OffPrice)]
-    [InlineData(999, LatePositionReason.Untested)]
+    [InlineData(9000L, LatePositionReason.Fit)]
+    [InlineData(11000L, LatePositionReason.Fit)]
+    [InlineData(8999L, LatePositionReason.OffPrice)]
+    [InlineData(11001L, LatePositionReason.OffPrice)]
+    [InlineData(999L, LatePositionReason.Untested)]
     [InlineData(null, LatePositionReason.Untested)]
     public void Judge_MatureQuarter_UsesRawPrices(long? value, LatePositionReason expected)
     {
@@ -109,7 +109,7 @@ public class LatePositionRuleTests
     [Theory]
     [InlineData(49, 490, false, LatePositionReason.Untested, null)]
     [InlineData(50, 500, false, LatePositionReason.Fit, null)]
-    [InlineData(50, 500, true, LatePositionReason.Fit, 50000)]
+    [InlineData(50, 500, true, LatePositionReason.Fit, 50000L)]
     public void Judge_FloorsInSelectedUnit_ChangesDollarsOnlyWhenCorroborated(
         long raw, long shares, bool corroborated, LatePositionReason reason, long? dollars
     )

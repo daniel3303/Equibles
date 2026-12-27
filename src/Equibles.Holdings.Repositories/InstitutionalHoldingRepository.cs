@@ -21,7 +21,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
 
     public IQueryable<LateCusipPosition> GetAppliedLatePositions() =>
         DbContext.Set<LateCusipPosition>().Where(p =>
-            p.IsApplied && p.Reason != LatePositionReason.Reference);
+            p.IsApplied && p.SupersededBy != p.AccessionNumber && p.Reason != LatePositionReason.Reference);
 
     // 13F-only filter shared by the per-stock and per-holder 13F surfaces. Schedule 13D/G rows
     // live in this same table (distinguished by FilingType); excluding them keeps a filer's 13F

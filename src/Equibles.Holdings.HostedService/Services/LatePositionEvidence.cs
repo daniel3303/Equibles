@@ -13,10 +13,11 @@ namespace Equibles.Holdings.HostedService.Services;
 internal sealed class LatePositionEvidence
 {
     private ILookup<Guid, LateCusipQuarter> _quarters;
+    private ILookup<Guid, LateWatch> _watches;
     private ILookup<Guid, StockSplit> _splits;
     private ILookup<(string, DateOnly), Observation> _prices;
-    private ILookup<string, Observation> _history;
-    private ILookup<(Guid, string), LateCusipPosition> _prior;
+    private ILookup<(string, string), Observation> _history;
+    private ILookup<(Guid, string, string), LateCusipPosition> _prior;
 
     private sealed record Observation(
         string Cusip, string Cik, DateOnly Report, DateOnly Filed, string Accession,
@@ -30,7 +31,7 @@ internal sealed class LatePositionEvidence
 
     internal static async Task<LatePositionEvidence> Load(
         EquiblesFinancialDbContext db, IReadOnlyCollection<LateWatch> watches,
-        DateOnly report, string cik, bool applied, CancellationToken token
+        DateOnly report, IReadOnlyCollection<string> ciks, bool applied, CancellationToken token
     )
     {
         var ids = watches.Select(w => w.Series?.Id).OfType<Guid>().ToList();
@@ -44,19 +45,26 @@ internal sealed class LatePositionEvidence
             .ToListAsync(token);
         var splits = await StockSplitQueries.EffectiveForIssuers(db, issuers, report)
             .AsNoTracking().ToListAsync(token);
-        var canonical = CikNormalizer.Canonicalize(cik) ?? cik;
+        var canonical = ciks.Select(cik => CikNormalizer.Canonicalize(cik) ?? cik).Distinct().ToList();
         var archive = await db.Set<CusipArchiveFiling>().AsNoTracking()
             .Where(f => !f.IsRestated && numbers.Contains(f.Cusip)
                 && (f.ReportDate == report || f.ReportDate == previous
                     || (old.Contains(f.Cusip) && f.ReportDate < report
-                        && f.FilerCik.TrimStart('0') == canonical)))
+                        && canonical.Contains(f.FilerCik.TrimStart('0')))))
             .ToListAsync(token);
         var observations = await db.Set<LateCusipPosition>().AsNoTracking()
             .Where(p => p.SupersededBy == null && numbers.Contains(p.Cusip)
                 && (p.ReportDate == report || p.ReportDate == previous
-                    || (p.FilerCik.TrimStart('0') == canonical && p.ReportDate < report))
+                    || (canonical.Contains(p.FilerCik.TrimStart('0')) && p.ReportDate < report))
                 && (!applied || p.IsApplied))
-            .ToListAsync(token);
+            .Select(p => new LateCusipPosition
+            {
+                AccessionNumber = p.AccessionNumber, EquityIssuerId = p.EquityIssuerId,
+                Cusip = p.Cusip, FilerCik = p.FilerCik, FilingDate = p.FilingDate,
+                ReportDate = p.ReportDate, RawShares = p.RawShares, RawValue = p.RawValue,
+                SourceComplete = p.SourceComplete, IsLate = p.IsLate,
+                PublishedShares = p.PublishedShares, CarriesOffPrice = p.CarriesOffPrice,
+            }).ToListAsync(token);
 
         // A filing can arrive both in realtime and in the archive. One filer contributes at
         // most one price. A partial filing can exclude its filer, but cannot supply a price.
@@ -75,12 +83,13 @@ internal sealed class LatePositionEvidence
         return new LatePositionEvidence
         {
             _quarters = quarters.ToLookup(q => q.SeriesId),
+            _watches = watches.ToLookup(w => w.IssuerId),
             _splits = splits.ToLookup(s => s.EquityIssuerId),
             _prices = readings.ToLookup(f => (f.Cusip, f.Report)),
-            _history = readings.Where(f => f.Cik == canonical).ToLookup(f => f.Cusip),
-            _prior = observations.Where(p => p.IsLate
-                && (CikNormalizer.Canonicalize(p.FilerCik) ?? p.FilerCik) == canonical)
-                .ToLookup(p => (p.EquityIssuerId, p.Cusip)),
+            _history = readings.ToLookup(f => (f.Cusip, f.Cik)),
+            _prior = observations.Where(p => p.IsLate)
+                .ToLookup(p => (p.EquityIssuerId, p.Cusip,
+                    CikNormalizer.Canonicalize(p.FilerCik) ?? p.FilerCik)),
         };
     }
 
@@ -91,22 +100,22 @@ internal sealed class LatePositionEvidence
         row.EquitySecurityId = watch.SecurityId;
         row.LiveCusip = watch.Live(row.ReportDate);
         var cik = CikNormalizer.Canonicalize(row.FilerCik) ?? row.FilerCik;
-        var prior = _prior[(watch.IssuerId, watch.Cusip)]
+        var prior = _prior[(watch.IssuerId, watch.Cusip, cik)]
             .Where(p => p.ReportDate < row.ReportDate)
             .OrderByDescending(p => p.ReportDate).ThenByDescending(p => p.FilingDate)
             .ThenByDescending(p => p.AccessionNumber, StringComparer.Ordinal).FirstOrDefault();
         var quarter = _quarters[watch.Series?.Id ?? Guid.Empty]
             .Where(q => q.ReportDate <= row.ReportDate && watch.Ready(q.ReportDate))
             .MaxBy(q => q.ReportDate);
-        var live = Median(row.LiveCusip, row.ReportDate, watch.Cusip, cik);
+        var live = Median(row.LiveCusip, row.ReportDate, watch.IssuerId, cik);
         if (quarter?.ReportDate == row.ReportDate && quarter.LiveCusip == row.LiveCusip
-            && quarter.LivePriceFilers >= 3 && row.LiveCusip != null)
+            && quarter.LivePriceFilers >= 3 && row.LiveCusip != null
+            && !_prices.Contains((row.LiveCusip, row.ReportDate)))
             live ??= quarter.LivePrice;
 
         var previous = UnrecordedCusipRule.QuarterEndBefore(row.ReportDate);
         var priorNumber = watch.Late(previous) ? watch.Live(previous) : watch.Cusip;
-        var priorPrice = Median(priorNumber, previous,
-            priorNumber == watch.Cusip ? null : watch.Cusip, cik);
+        var priorPrice = Median(priorNumber, previous, watch.IssuerId, cik);
         var events = LateCusipQuarterService.ReadSplitEvents(
             _splits[watch.IssuerId].ToList(), watch.ListingId);
         foreach (var split in events.Where(s => s.EffectiveDate > previous))
@@ -114,7 +123,7 @@ internal sealed class LatePositionEvidence
         var relevant = events.Where(s => s.EffectiveDate > watch.Last
                 || s.EffectiveDate > watch.Series?.QuarterBefore)
             .OrderBy(s => s.EffectiveDate).ToList();
-        var frozen = relevant.Count == 0 ? null : _history[watch.Cusip]
+        var frozen = relevant.Count == 0 ? null : _history[(watch.Cusip, cik)]
             .Where(f => f.Report < relevant[0].EffectiveDate && !f.Withheld)
             .MaxBy(f => f.Report)?.Shares;
         LatePositionRule.Judge(row, new LatePositionRule.Evidence(
@@ -122,11 +131,14 @@ internal sealed class LatePositionEvidence
             live, priorPrice, relevant, frozen, watch.ReceiptRatio, prior?.CarriesOffPrice == true));
     }
 
-    private decimal? Median(string number, DateOnly date, string old, string filer)
+    private decimal? Median(string number, DateOnly date, Guid issuer, string filer)
     {
         if (number == null)
             return null;
-        var late = _prices[(old, date)].Select(f => f.Cik).ToHashSet();
+        // Several predecessors can lead to this exact live leg. None of their late filers
+        // is an independent price, even when a different old number is being judged.
+        var late = _watches[issuer].Where(w => w.Late(date) && w.Cusip != number)
+            .SelectMany(w => _prices[(w.Cusip, date)]).Select(f => f.Cik).ToHashSet();
         var prices = _prices[(number, date)]
             .Where(f => !f.Withheld && f.Cik != filer && !late.Contains(f.Cik))
             .Select(f => f.Price).OfType<decimal>().ToList();

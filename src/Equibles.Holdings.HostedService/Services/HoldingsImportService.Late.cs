@@ -35,7 +35,8 @@ public partial class HoldingsImportService
             .Select(row => row.Holding.EquityIssuerId).ToHashSet();
         var selected = eligible.Where(row => affected.Contains(row.Holding.EquityIssuerId)
             || context.LiveNumbers[(row.Holding.EquityIssuerId, row.Holding.Cusip.ToUpperInvariant())]
-                .Any(w => recording || !w.Ready(row.Holding.ReportDate)))
+                .Any(w => recording || (w.Live(row.Holding.ReportDate) == row.Holding.Cusip.ToUpperInvariant()
+                    && !w.Ready(row.Holding.ReportDate))))
             .ToList();
         if (selected.Count == 0)
             return null;
@@ -107,7 +108,7 @@ public partial class HoldingsImportService
         var first = batch.Rows[0].Holding;
         var watches = context.Watches.Values.Where(w => batch.Affected.Contains(w.IssuerId)).ToList();
         var evidence = watches.Count == 0 ? null : await LatePositionEvidence.Load(
-            db, watches, first.ReportDate, context.Submissions[first.AccessionNumber].Cik, applied, token);
+            db, watches, first.ReportDate, [context.Submissions[first.AccessionNumber].Cik], applied, token);
         foreach (var group in batch.Rows.GroupBy(row => row.Holding.EquityIssuerId))
         {
             var legs = group.GroupBy(row => row.Holding.Cusip.ToUpperInvariant())
