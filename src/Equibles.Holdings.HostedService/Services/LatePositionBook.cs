@@ -9,27 +9,39 @@ namespace Equibles.Holdings.HostedService.Services;
 internal static class LatePositionBook
 {
     internal static async Task<List<LateCusipPosition>> Read(
-        EquiblesFinancialDbContext db, string cik, DateOnly report, string accession,
+        EquiblesFinancialDbContext db,
+        string cik,
+        DateOnly report,
+        string accession,
         CancellationToken token
     )
     {
         var shortCik = cik.TrimStart('0');
         var padded = shortCik.PadLeft(10, '0');
         return await db.Set<LateCusipPosition>()
-            .Where(p => p.AccessionNumber == accession
-                || ((p.FilerCik == cik || p.FilerCik == padded || p.FilerCik == shortCik)
-                    && p.ReportDate == report))
+            .Where(p =>
+                p.AccessionNumber == accession
+                || (
+                    (p.FilerCik == cik || p.FilerCik == padded || p.FilerCik == shortCik)
+                    && p.ReportDate == report
+                )
+            )
             .ToListAsync(token);
     }
 
     internal static bool Later(LateCusipPosition p, DateOnly filed, string accession) =>
-        p.FilingDate > filed || (p.FilingDate == filed
-            && string.CompareOrdinal(p.AccessionNumber, accession) > 0);
+        p.FilingDate > filed
+        || (p.FilingDate == filed && string.CompareOrdinal(p.AccessionNumber, accession) > 0);
 
     internal static void Store(
-        EquiblesFinancialDbContext db, List<LateCusipPosition> existing,
-        List<LateCusipPosition> next, string accession, DateOnly filed, bool addition,
-        IReadOnlySet<Guid> incoming, bool applied
+        EquiblesFinancialDbContext db,
+        List<LateCusipPosition> existing,
+        List<LateCusipPosition> next,
+        string accession,
+        DateOnly filed,
+        bool addition,
+        IReadOnlySet<Guid> incoming,
+        bool applied
     )
     {
         foreach (var old in existing)
@@ -63,15 +75,27 @@ internal static class LatePositionBook
         foreach (var row in next)
         {
             var stored = existing.SingleOrDefault(p =>
-                p.AccessionNumber == accession && p.Cusip == row.Cusip);
+                p.AccessionNumber == accession && p.Cusip == row.Cusip
+            );
             if (stored?.IsApplied == true && !applied)
                 continue;
-            var replacement = existing.Where(p => Later(p, filed, accession)
+            var replacement = existing
+                .Where(p =>
+                    Later(p, filed, accession)
                     && (!applied || p.IsApplied)
-                    && (!p.IsAddition || (!applied && p.EquityIssuerId == row.EquityIssuerId
-                        && p.PublishedShares > 0 && p.SupersededBy == null)))
+                    && (
+                        !p.IsAddition
+                        || (
+                            !applied
+                            && p.EquityIssuerId == row.EquityIssuerId
+                            && p.PublishedShares > 0
+                            && p.SupersededBy == null
+                        )
+                    )
+                )
                 .OrderByDescending(p => p.FilingDate)
-                .ThenByDescending(p => p.AccessionNumber, StringComparer.Ordinal).FirstOrDefault();
+                .ThenByDescending(p => p.AccessionNumber, StringComparer.Ordinal)
+                .FirstOrDefault();
             if (row.SupersededBy == null && replacement != null)
             {
                 row.SupersededBy = replacement.AccessionNumber;

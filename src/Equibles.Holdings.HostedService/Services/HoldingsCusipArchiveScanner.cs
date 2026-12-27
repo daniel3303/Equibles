@@ -101,9 +101,12 @@ internal static class HoldingsCusipArchiveScanner
                     ParseShareType(GetValue(row, "SSHPRNAMTTYPE")),
                     ParseOptionType(GetValue(row, "PUTCALL"))
                 );
-                if (row.GetValueOrDefault("SSHPRNAMTTYPE") == null
-                    || row.GetValueOrDefault("PUTCALL") == null || !valueRead
-                    || !long.TryParse(row.GetValueOrDefault("SSHPRNAMT"), out _))
+                if (
+                    row.GetValueOrDefault("SSHPRNAMTTYPE") == null
+                    || row.GetValueOrDefault("PUTCALL") == null
+                    || !valueRead
+                    || !long.TryParse(row.GetValueOrDefault("SSHPRNAMT"), out _)
+                )
                     incomplete.Add(accession);
                 if (
                     row.GetValueOrDefault("SSHPRNAMTTYPE") == null

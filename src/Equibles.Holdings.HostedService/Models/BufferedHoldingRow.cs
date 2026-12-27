@@ -1,5 +1,5 @@
-using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.HostedService.Services;
 
 namespace Equibles.Holdings.HostedService.Models;
 

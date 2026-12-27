@@ -22,26 +22,36 @@ internal sealed record LateWatch(
 )
 {
     internal bool Complete =>
-        Documented && Last != null && MainCusip != null
+        Documented
+        && Last != null
+        && MainCusip != null
         && Series is { ChainStatus: LateCusipChainStatus.Complete, QuarterBefore: not null }
         && Series.LastSettledOn == Last
         && Series.ChainCusips.Count > 0
         && Series.ChainCusips.Count == Series.ChainStartsOn.Count
         && Series.ChainCusips[^1] == MainCusip;
 
-    internal string Live(DateOnly quarter) => !Complete ? null :
-        ChainedCusip.AliveAt(ChainedCusip.Read(Series.ChainCusips, Series.ChainStartsOn), quarter);
+    internal string Live(DateOnly quarter) =>
+        !Complete
+            ? null
+            : ChainedCusip.AliveAt(
+                ChainedCusip.Read(Series.ChainCusips, Series.ChainStartsOn),
+                quarter
+            );
 
     internal IEnumerable<string> Numbers() =>
         (Series?.ChainCusips ?? []).Append(MainCusip).Append(Cusip).OfType<string>();
 
     internal bool Late(DateOnly date) => Last == null || date > Last;
-    internal bool Ready(DateOnly date) => Complete
+
+    internal bool Ready(DateOnly date) =>
+        Complete
         && date.AddDays(HolderContinuity.DaysToReport) <= DateOnly.FromDateTime(DateTime.UtcNow)
         && (Series.StopsBefore == null || date < Series.StopsBefore);
 
     internal bool Same(LateWatch other) =>
-        other != null && (this with { Series = null }) == (other with { Series = null })
+        other != null
+        && (this with { Series = null }) == (other with { Series = null })
         && Series?.Id == other.Series?.Id
         && Series?.DecisionVersion == other.Series?.DecisionVersion;
 
@@ -59,8 +69,12 @@ internal sealed record LateWatch(
             from alias in aliases
             where alias.ProofKind != null && alias.ProofKind != CusipHandoverProof.SameNumber
             join watch in db.Set<LateCusipSeries>().Where(row => row.IsActive && row.IsConverted)
-                on new { alias.EquityIssuerId, Cusip = alias.Cusip.ToUpper() }
-                equals new { watch.EquityIssuerId, watch.Cusip } into matches
+                on new { alias.EquityIssuerId, Cusip = alias.Cusip.ToUpper() } equals new
+                {
+                    watch.EquityIssuerId,
+                    watch.Cusip,
+                }
+                into matches
             from series in matches.DefaultIfEmpty()
             select new
             {
@@ -73,32 +87,55 @@ internal sealed record LateWatch(
                 SecurityId = (Guid?)UsEquityDirectory.MainLine(alias.Issuer).EquitySecurityId,
                 ListingId = (Guid?)UsEquityDirectory.MainLine(alias.Issuer).Id,
                 Main = UsEquityDirectory.MainLine(alias.Issuer).Security.Cusip,
-                Kind = (EquitySecurityKind?)UsEquityDirectory.MainLine(alias.Issuer).Security.SecurityType,
-                Registration = (ListedSecurityType?)UsEquityDirectory.MainLine(alias.Issuer).Security.RegistrationType,
+                Kind = (EquitySecurityKind?)
+                    UsEquityDirectory.MainLine(alias.Issuer).Security.SecurityType,
+                Registration = (ListedSecurityType?)
+                    UsEquityDirectory.MainLine(alias.Issuer).Security.RegistrationType,
                 UsEquityDirectory.MainLine(alias.Issuer).Security.RegistrationTitle,
                 Documented = documented.Any(proof =>
-                    proof.EquityIssuerId == alias.EquityIssuerId && proof.Cusip == alias.Cusip),
+                    proof.EquityIssuerId == alias.EquityIssuerId && proof.Cusip == alias.Cusip
+                ),
                 Series = series,
             }
-        ).AsNoTracking().ToListAsync(token);
+        )
+            .AsNoTracking()
+            .ToListAsync(token);
         return rows.Where(row =>
-            (row.EquitySecurityId == null || row.EquitySecurityId == row.SecurityId)
-            && !string.Equals(row.Main, row.Cusip, StringComparison.OrdinalIgnoreCase)
-            && row.Kind is null or EquitySecurityKind.Unknown or EquitySecurityKind.OrdinaryShare
-                or EquitySecurityKind.DepositaryReceipt
-            && row.Registration is null or ListedSecurityType.Unknown or ListedSecurityType.CommonShares
-        ).ToDictionary(
-            row => row.Cusip,
-            row => new LateWatch(
-                row.EquityIssuerId, row.SecurityId, row.ListingId, row.Cusip.ToUpperInvariant(),
-                row.Main?.ToUpperInvariant(), row.LastSettledOn ?? row.Series?.LastSettledOn,
-                HolderRatio.SharesPerReceipt(row.RegistrationTitle), row.Documented, row.Series
-            ),
-            StringComparer.OrdinalIgnoreCase
-        );
+                (row.EquitySecurityId == null || row.EquitySecurityId == row.SecurityId)
+                && !string.Equals(row.Main, row.Cusip, StringComparison.OrdinalIgnoreCase)
+                && row.Kind
+                    is null
+                        or EquitySecurityKind.Unknown
+                        or EquitySecurityKind.OrdinaryShare
+                        or EquitySecurityKind.DepositaryReceipt
+                && row.Registration
+                    is null
+                        or ListedSecurityType.Unknown
+                        or ListedSecurityType.CommonShares
+            )
+            .ToDictionary(
+                row => row.Cusip,
+                row => new LateWatch(
+                    row.EquityIssuerId,
+                    row.SecurityId,
+                    row.ListingId,
+                    row.Cusip.ToUpperInvariant(),
+                    row.Main?.ToUpperInvariant(),
+                    row.LastSettledOn ?? row.Series?.LastSettledOn,
+                    HolderRatio.SharesPerReceipt(row.RegistrationTitle),
+                    row.Documented,
+                    row.Series
+                ),
+                StringComparer.OrdinalIgnoreCase
+            );
     }
 
     internal static bool Outright(InstitutionalHolding row) =>
-        row is { FilingType: FilingType.Form13F, ShareType: ShareType.Shares,
-            OptionType: null, ListedTicker: null };
+        row
+            is {
+                FilingType: FilingType.Form13F,
+                ShareType: ShareType.Shares,
+                OptionType: null,
+                ListedTicker: null
+            };
 }

@@ -35,26 +35,43 @@ public partial class LatePositionImportTests
         series.EquityIssuerId = _other;
         series.Cusip = Former;
         series.ChainCusips = [Other];
-        db.AddRange(issuer, series, new EquityIssuerCusipAlias
-        {
-            EquityIssuerId = _other, Cusip = Former, LastSettledOn = Last,
-            ProofKind = CusipHandoverProof.OwnRecord,
-        }, new CusipHandoverVerdict
-        {
-            EquityIssuerId = _other, Cusip = Former, ListedTicker = "PREV",
-            Verdict = CusipHandoverOutcome.Proven, ProofKind = CusipHandoverProof.OwnRecord,
-            LastSettledOn = Last, NextCusip = Other, NextStartsOn = Last.AddDays(1),
-        });
+        db.AddRange(
+            issuer,
+            series,
+            new EquityIssuerCusipAlias
+            {
+                EquityIssuerId = _other,
+                Cusip = Former,
+                LastSettledOn = Last,
+                ProofKind = CusipHandoverProof.OwnRecord,
+            },
+            new CusipHandoverVerdict
+            {
+                EquityIssuerId = _other,
+                Cusip = Former,
+                ListedTicker = "PREV",
+                Verdict = CusipHandoverOutcome.Proven,
+                ProofKind = CusipHandoverProof.OwnRecord,
+                LastSettledOn = Last,
+                NextCusip = Other,
+                NextStartsOn = Last.AddDays(1),
+            }
+        );
         await db.SaveChangesAsync();
     }
 
     private async Task Hold(EquiblesFinancialDbContext db)
     {
-        db.Add(new LateCusipQuarter
-        {
-            SeriesId = _series, ReportDate = Report, NearestIsHeld = true,
-        });
-        await db.Set<LateCusipSeries>().Where(s => s.Id == _series)
+        db.Add(
+            new LateCusipQuarter
+            {
+                SeriesId = _series,
+                ReportDate = Report,
+                NearestIsHeld = true,
+            }
+        );
+        await db.Set<LateCusipSeries>()
+            .Where(s => s.Id == _series)
             .ExecuteUpdateAsync(set => set.SetProperty(s => s.DecisionVersion, 2L));
         await db.SaveChangesAsync();
     }
@@ -64,7 +81,10 @@ public partial class LatePositionImportTests
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public async Task Replay_AdditionReplacesOneIssuer_RecoversOtherLiveLeg(bool reversed, bool twice)
+    public async Task Replay_AdditionReplacesOneIssuer_RecoversOtherLiveLeg(
+        bool reversed,
+        bool twice
+    )
     {
         await using var db = fixture.CreateDbContext();
         await OtherIssuer(db);
@@ -78,7 +98,8 @@ public partial class LatePositionImportTests
         await Hold(db);
         await Worker(db).Reconcile(default);
         (await db.Set<InstitutionalHolding>().CountAsync(h => h.EquityIssuerId == _issuer))
-            .Should().Be(0);
+            .Should()
+            .Be(0);
         for (var pass = 0; pass < 2; pass++)
         {
             if (reversed)
@@ -95,13 +116,20 @@ public partial class LatePositionImportTests
     }
 
     private static async Task AssertHolding(
-        EquiblesFinancialDbContext db, Guid issuer, string accession, string cusip, long count)
+        EquiblesFinancialDbContext db,
+        Guid issuer,
+        string accession,
+        string cusip,
+        long count
+    )
     {
-        var h = await db.Set<InstitutionalHolding>().AsNoTracking()
+        var h = await db.Set<InstitutionalHolding>()
+            .AsNoTracking()
             .SingleAsync(row => row.EquityIssuerId == issuer && row.ReportDate == Report);
         (h.AccessionNumber, h.Cusip, h.Shares).Should().Be((accession, cusip, count));
         h.ManagerEntries.Sum(m => m.Shares).Should().Be(count);
-        var rollup = await db.Set<InstitutionalFiling>().AsNoTracking()
+        var rollup = await db.Set<InstitutionalFiling>()
+            .AsNoTracking()
             .SingleAsync(f => f.AccessionNumber == accession);
         (rollup.PositionCount, rollup.TotalValue).Should().Be((1, count * 100));
     }
@@ -145,7 +173,8 @@ public partial class LatePositionImportTests
         await Hold(db);
         await Worker(db).Reconcile(default);
         (await db.Set<HoldingsLateRecoveryFiling>().Select(f => f.AccessionNumber).ToListAsync())
-            .Should().BeEquivalentTo(["a", "b"]);
+            .Should()
+            .BeEquivalentTo(["a", "b"]);
         await Import([Leg(Live)]);
         await Import([Leg(Old, 15000, 150)], "b", "NEW HOLDINGS");
         await AssertHolding(db, _issuer, "a", Live, 100);
@@ -160,7 +189,8 @@ public partial class LatePositionImportTests
         await Importer(false).RecordLate(prior, new HashSet<string> { "a" }, Min, default);
         await Importer(false).RecordLate(addition, new HashSet<string> { "b" }, Min, default);
         (await db.Set<LateCusipPosition>().SingleAsync(p => p.AccessionNumber == "a"))
-            .SupersededBy.Should().BeNull();
+            .SupersededBy.Should()
+            .BeNull();
     }
 
     [Theory]
@@ -172,8 +202,11 @@ public partial class LatePositionImportTests
         await OtherIssuer(db);
         if (!benchmark)
             await db.Set<CusipArchiveFiling>().ExecuteDeleteAsync();
-        var parts = Enumerable.Range(1, 4)
-            .Select(i => Leg(Other, 1000 * i, 1000 * i)).Append(Leg(Old, 12000, 12000)).ToArray();
+        var parts = Enumerable
+            .Range(1, 4)
+            .Select(i => Leg(Other, 1000 * i, 1000 * i))
+            .Append(Leg(Old, 12000, 12000))
+            .ToArray();
         await Import(parts);
         var old = await db.Set<LateCusipPosition>().SingleAsync(p => p.IsLate);
         old.Reason.Should().Be(LatePositionReason.Pending);
@@ -206,14 +239,21 @@ public partial class LatePositionImportTests
             return part;
         }
         Parsed13FHolding[] parts =
-            [Broken(Old), Broken(Live), Broken(Other), Broken(Other), Broken(Other)];
+        [
+            Broken(Old),
+            Broken(Live),
+            Broken(Other),
+            Broken(Other),
+            Broken(Other),
+        ];
         for (var pass = 0; pass < 2; pass++)
         {
             Array.Reverse(parts);
             if (recording)
             {
                 using var archive = Filing(parts);
-                await Importer(false).RecordLate(archive, new HashSet<string> { "a" }, Min, default);
+                await Importer(false)
+                    .RecordLate(archive, new HashSet<string> { "a" }, Min, default);
             }
             else
                 await Import(parts);
@@ -244,16 +284,37 @@ public partial class LatePositionImportTests
         var holdings = new InstitutionalHoldingRepository(db);
         using var source = Filing(parts);
         var numbers = new HashSet<string> { Old, Live };
-        var named = await HoldingsCusipArchiveScanner.FindAffectedFilings(source, numbers, Min, default);
-        var scan = new HoldingsCusipRescanService(null, null, null, null,
-            failures, holdings, new EquityIssuerRepository(db), null, null,
+        var named = await HoldingsCusipArchiveScanner.FindAffectedFilings(
+            source,
+            numbers,
+            Min,
+            default
+        );
+        var scan = new HoldingsCusipRescanService(
+            null,
+            null,
+            null,
+            null,
+            failures,
+            holdings,
+            new EquityIssuerRepository(db),
+            null,
+            null,
             NullLogger<HoldingsCusipRescanService>.Instance,
-            Options.Create(new WorkerOptions { EnforceLateCusipPositions = true }));
+            Options.Create(new WorkerOptions { EnforceLateCusipPositions = true })
+        );
         (await scan.WithoutSettledFilings(named, numbers, default)).Should().BeEmpty();
-        var audit = new HoldingsArchiveCoverageService(Importer(), null,
-            new ProcessedDataSetRepository(db), new InstitutionalHolderRepository(db),
-            holdings, failures, new HoldingsCusipRescanRepository(db),
-            new HoldingsRealtimeReplaySignal(), NullLogger<HoldingsArchiveCoverageService>.Instance);
+        var audit = new HoldingsArchiveCoverageService(
+            Importer(),
+            null,
+            new ProcessedDataSetRepository(db),
+            new InstitutionalHolderRepository(db),
+            holdings,
+            failures,
+            new HoldingsCusipRescanRepository(db),
+            new HoldingsRealtimeReplaySignal(),
+            NullLogger<HoldingsArchiveCoverageService>.Instance
+        );
         await audit.Audit(source, Min, default);
         (await failures.GetAll().CountAsync()).Should().Be(0);
     }
@@ -264,22 +325,38 @@ public partial class LatePositionImportTests
     public async Task Import_CompanionStraddlesSplit_OnlyTheLiveCountIsRebased(bool recording)
     {
         await using var db = fixture.CreateDbContext();
-        db.Add(new StockSplit
-        {
-            EquityIssuerId = _issuer, EquityListingId = await db.Set<EquityListing>().Select(l => l.Id).SingleAsync(),
-            EffectiveDate = Report.AddDays(10), Numerator = 2m, Denominator = 1m,
-            ShareCountEvidence = StockSplitShareCountEvidence.Confirmed, PriceSeriesTicker = "CO",
-            Source = StockSplitSource.External, PriceAdjustmentAppliedTime = DateTime.UtcNow,
-        });
+        db.Add(
+            new StockSplit
+            {
+                EquityIssuerId = _issuer,
+                EquityListingId = await db.Set<EquityListing>().Select(l => l.Id).SingleAsync(),
+                EffectiveDate = Report.AddDays(10),
+                Numerator = 2m,
+                Denominator = 1m,
+                ShareCountEvidence = StockSplitShareCountEvidence.Confirmed,
+                PriceSeriesTicker = "CO",
+                Source = StockSplitSource.External,
+                PriceAdjustmentAppliedTime = DateTime.UtcNow,
+            }
+        );
         for (var index = 0; index < 3; index++)
         {
             var holder = new InstitutionalHolder { Cik = $"30{index}", Name = "Filer" };
-            db.AddRange(holder, new InstitutionalHolding
-            {
-                EquityIssuerId = _issuer, InstitutionalHolderId = holder.Id,
-                AccessionNumber = $"control-{index}", Cusip = Live, ReportDate = Report,
-                FilingDate = Report.AddDays(2), Value = 20000, FiledValue = 20000, Shares = 100,
-            });
+            db.AddRange(
+                holder,
+                new InstitutionalHolding
+                {
+                    EquityIssuerId = _issuer,
+                    InstitutionalHolderId = holder.Id,
+                    AccessionNumber = $"control-{index}",
+                    Cusip = Live,
+                    ReportDate = Report,
+                    FilingDate = Report.AddDays(2),
+                    Value = 20000,
+                    FiledValue = 20000,
+                    Shares = 100,
+                }
+            );
         }
         await db.SaveChangesAsync();
         Parsed13FHolding[] parts = [Leg(Old, 5000, 100), Leg(Live, 24000, 240)];
@@ -294,10 +371,12 @@ public partial class LatePositionImportTests
         live.RawShares.Should().Be(240);
         live.PublishedShares.Should().Be(120);
         (await db.Set<LateCusipPosition>().SingleAsync(p => p.Cusip == Old))
-            .Reason.Should().Be(LatePositionReason.OffPrice);
+            .Reason.Should()
+            .Be(LatePositionReason.OffPrice);
         if (!recording)
         {
-            var holding = await db.Set<InstitutionalHolding>().SingleAsync(h => h.AccessionNumber == "a");
+            var holding = await db.Set<InstitutionalHolding>()
+                .SingleAsync(h => h.AccessionNumber == "a");
             holding.Shares.Should().Be(120);
             holding.ManagerEntries.Single().Shares.Should().Be(120);
             await CheckCoverage(db, parts);
@@ -314,7 +393,10 @@ public partial class LatePositionImportTests
     [InlineData(true, true, true)]
     [InlineData(false, true, true)]
     public async Task Import_ThousandsOnBothLegs_UsesOneBasis(
-        bool corroborated, bool recording, bool conflict)
+        bool corroborated,
+        bool recording,
+        bool conflict
+    )
     {
         await using var db = fixture.CreateDbContext();
         await OtherIssuer(db);
@@ -329,29 +411,38 @@ public partial class LatePositionImportTests
             if (recording)
             {
                 using var archive = Filing(parts);
-                await Importer(false).RecordLate(archive, new HashSet<string> { "a" }, Min, default);
+                await Importer(false)
+                    .RecordLate(archive, new HashSet<string> { "a" }, Min, default);
             }
             else
                 await Import(parts);
             await Worker(db, !recording).Reconcile(default);
         }
-        var rows = await db.Set<LateCusipPosition>().AsNoTracking()
-            .Where(p => p.EquityIssuerId == _issuer).ToListAsync();
+        var rows = await db.Set<LateCusipPosition>()
+            .AsNoTracking()
+            .Where(p => p.EquityIssuerId == _issuer)
+            .ToListAsync();
         var retired = rows.Single(p => p.Cusip == Old);
-        retired.Reason.Should().Be(conflict ? LatePositionReason.Fit : LatePositionReason.Duplicate);
+        retired
+            .Reason.Should()
+            .Be(conflict ? LatePositionReason.Fit : LatePositionReason.Duplicate);
         rows.Should().OnlyContain(p => p.RawValue == 50 && p.RawShares == 500);
         rows.Sum(p => p.PublishedShares).Should().Be(conflict ? 1000 : 500);
-        rows.Single(p => p.Cusip == Live).PublishedFiledValue.Should().Be(corroborated ? 50000L : null);
+        rows.Single(p => p.Cusip == Live)
+            .PublishedFiledValue.Should()
+            .Be(corroborated ? 50000L : null);
         (await db.Set<HoldingsLateRecoveryFiling>().CountAsync()).Should().Be(0);
         if (recording)
             return;
-        var h = await db.Set<InstitutionalHolding>().SingleAsync(row => row.EquityIssuerId == _issuer);
+        var h = await db.Set<InstitutionalHolding>()
+            .SingleAsync(row => row.EquityIssuerId == _issuer);
         h.Shares.Should().Be(conflict ? 1000 : 500);
         h.ManagerEntries.Sum(m => m.Shares).Should().Be(h.Shares);
         h.FiledValue.Should().Be(corroborated ? h.Shares * 100 : null);
         h.Value.Should().Be(h.Shares * 100);
         await CheckCoverage(db, parts);
     }
+
     [Theory]
     [InlineData("unreadable")]
     [InlineData("empty")]
@@ -371,74 +462,127 @@ public partial class LatePositionImportTests
             var cik = (600 + index).ToString();
             var accession = $"filing-{index:00}";
             var holder = new InstitutionalHolder { Cik = cik, Name = "Filer " + cik };
-            db.AddRange(holder, new ProcessedFiling { AccessionNumber = accession },
+            db.AddRange(
+                holder,
+                new ProcessedFiling { AccessionNumber = accession },
                 new InstitutionalHolding
                 {
-                    EquityIssuerId = _other, InstitutionalHolderId = holder.Id,
-                    ReportDate = Report, FilingDate = filed, FilingType = FilingType.Form13F,
-                    ShareType = ShareType.Shares, Cusip = Other, AccessionNumber = accession, Shares = 100,
-                });
-            edgar.GetCompanyFilings(cik, null, Report, filed).Returns(_ =>
-            {
-                attempts.Add(cik);
-                if (!restored && cik != "610" && failure == "empty")
-                    return new List<FilingData>();
-                return new List<FilingData>
+                    EquityIssuerId = _other,
+                    InstitutionalHolderId = holder.Id,
+                    ReportDate = Report,
+                    FilingDate = filed,
+                    FilingType = FilingType.Form13F,
+                    ShareType = ShareType.Shares,
+                    Cusip = Other,
+                    AccessionNumber = accession,
+                    Shares = 100,
+                }
+            );
+            edgar
+                .GetCompanyFilings(cik, null, Report, filed)
+                .Returns(_ =>
                 {
-                    new() { AccessionNumber = accession, FilingDate = filed, Form = "13F-HR", ReportDate = Report },
-                };
-            });
-            edgar.GetDocumentContent(accession, cik, Arg.Any<CancellationToken>()).Returns(_ =>
-                !restored && cik != "610" && failure == "unreadable"
-                    ? Task.FromException<string>(new InvalidDataException("Incomplete filing"))
-                    : Task.FromResult(Submission(false)
-                        .Replace("<cik>123</cik>", $"<cik>{cik}</cik>")
-                        .Replace(Live, Other)));
+                    attempts.Add(cik);
+                    if (!restored && cik != "610" && failure == "empty")
+                        return new List<FilingData>();
+                    return new List<FilingData>
+                    {
+                        new()
+                        {
+                            AccessionNumber = accession,
+                            FilingDate = filed,
+                            Form = "13F-HR",
+                            ReportDate = Report,
+                        },
+                    };
+                });
+            edgar
+                .GetDocumentContent(accession, cik, Arg.Any<CancellationToken>())
+                .Returns(_ =>
+                    !restored && cik != "610" && failure == "unreadable"
+                        ? Task.FromException<string>(new InvalidDataException("Incomplete filing"))
+                        : Task.FromResult(
+                            Submission(false)
+                                .Replace("<cik>123</cik>", $"<cik>{cik}</cik>")
+                                .Replace(Live, Other)
+                        )
+                );
         }
         if (failure == "archive")
         {
-            db.Add(new CusipArchiveFiling
-            {
-                Cusip = Former, FilerCik = "700", ReportDate = Report, FilingDate = filed,
-                AccessionNumber = "archive", Shares = 100, PositionsRead = true,
-            });
-            edgar.DownloadStream(Arg.Any<string>()).Returns(_ =>
-            {
-                if (!restored)
-                    return Task.FromException<Stream>(new InvalidDataException("Incomplete archive"));
-                var stream = new MemoryStream();
-                using var source = Filing([Leg(Former)], "archive", cik: "700");
-                using (var target = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
-                    foreach (var entry in source.Entries)
-                    {
-                        using var input = entry.Open();
-                        using var destination = target.CreateEntry(entry.Name).Open();
-                        input.CopyTo(destination);
-                    }
-                stream.Position = 0;
-                return Task.FromResult<Stream>(stream);
-            });
+            db.Add(
+                new CusipArchiveFiling
+                {
+                    Cusip = Former,
+                    FilerCik = "700",
+                    ReportDate = Report,
+                    FilingDate = filed,
+                    AccessionNumber = "archive",
+                    Shares = 100,
+                    PositionsRead = true,
+                }
+            );
+            edgar
+                .DownloadStream(Arg.Any<string>())
+                .Returns(_ =>
+                {
+                    if (!restored)
+                        return Task.FromException<Stream>(
+                            new InvalidDataException("Incomplete archive")
+                        );
+                    var stream = new MemoryStream();
+                    using var source = Filing([Leg(Former)], "archive", cik: "700");
+                    using (
+                        var target = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true)
+                    )
+                        foreach (var entry in source.Entries)
+                        {
+                            using var input = entry.Open();
+                            using var destination = target.CreateEntry(entry.Name).Open();
+                            input.CopyTo(destination);
+                        }
+                    stream.Position = 0;
+                    return Task.FromResult<Stream>(stream);
+                });
         }
         await db.SaveChangesAsync();
-        var ingestion = new Realtime13FIngestionService(edgar, new Filing13FXmlParser(),
-            new Realtime13FArchiveBuilder(), Importer(), _services.GetRequiredService<IServiceScopeFactory>(),
-            NullLogger<Realtime13FIngestionService>.Instance);
-        var service = new LatePositionService(db, Importer(),
+        var ingestion = new Realtime13FIngestionService(
+            edgar,
+            new Filing13FXmlParser(),
+            new Realtime13FArchiveBuilder(),
+            Importer(),
+            _services.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<Realtime13FIngestionService>.Instance
+        );
+        var service = new LatePositionService(
+            db,
+            Importer(),
             new HoldingsDataSetClient(edgar, NullLogger<HoldingsDataSetClient>.Instance),
-            ingestion, new HoldingsRealtimeReplaySignal(), NullLogger<LatePositionService>.Instance);
+            ingestion,
+            new HoldingsRealtimeReplaySignal(),
+            NullLogger<LatePositionService>.Instance
+        );
 
         async Task Pass() => await service.Refresh(Min.ToDateTime(TimeOnly.MinValue), default);
         await Pass();
-        (await db.Set<InstitutionalHolding>().CountAsync(h => h.EquityIssuerId == _issuer)).Should().Be(0);
-        (await db.Set<HoldingsLateRecoveryFiling>().SingleAsync()).EquityIssuerId.Should().Be(_issuer);
+        (await db.Set<InstitutionalHolding>().CountAsync(h => h.EquityIssuerId == _issuer))
+            .Should()
+            .Be(0);
+        (await db.Set<HoldingsLateRecoveryFiling>().SingleAsync())
+            .EquityIssuerId.Should()
+            .Be(_issuer);
         await Pass();
         (await db.Set<LateCusipPosition>().AnyAsync(p => p.FilerCik == "610")).Should().BeTrue();
         (await db.Set<ProcessedFiling>().CountAsync()).Should().Be(11);
-        (await db.Set<InstitutionalHolding>().CountAsync(h => h.EquityIssuerId == _other)).Should().Be(11);
+        (await db.Set<InstitutionalHolding>().CountAsync(h => h.EquityIssuerId == _other))
+            .Should()
+            .Be(11);
         if (failure != "archive")
         {
             attempts.Count(cik => cik == "600").Should().Be(1);
-            (await db.Set<LateCusipPosition>().AnyAsync(p => p.FilerCik == "600")).Should().BeFalse();
+            (await db.Set<LateCusipPosition>().AnyAsync(p => p.FilerCik == "600"))
+                .Should()
+                .BeFalse();
         }
         restored = true;
         await Pass();
@@ -451,22 +595,36 @@ public partial class LatePositionImportTests
     public async Task Refresh_CancelledSource_PropagatesCancellation()
     {
         await using var db = fixture.CreateDbContext();
-        db.Add(new CusipArchiveFiling
-        {
-            Cusip = Old, FilerCik = Cik, ReportDate = Report, FilingDate = Report.AddDays(40),
-            AccessionNumber = "archive", Shares = 100, PositionsRead = true,
-        });
+        db.Add(
+            new CusipArchiveFiling
+            {
+                Cusip = Old,
+                FilerCik = Cik,
+                ReportDate = Report,
+                FilingDate = Report.AddDays(40),
+                AccessionNumber = "archive",
+                Shares = 100,
+                PositionsRead = true,
+            }
+        );
         await db.SaveChangesAsync();
         using var cancel = new CancellationTokenSource();
         var edgar = Substitute.For<ISecEdgarClient>();
-        edgar.DownloadStream(Arg.Any<string>()).Returns(_ =>
-        {
-            cancel.Cancel();
-            return Task.FromCanceled<Stream>(cancel.Token);
-        });
-        var service = new LatePositionService(db, Importer(false),
+        edgar
+            .DownloadStream(Arg.Any<string>())
+            .Returns(_ =>
+            {
+                cancel.Cancel();
+                return Task.FromCanceled<Stream>(cancel.Token);
+            });
+        var service = new LatePositionService(
+            db,
+            Importer(false),
             new HoldingsDataSetClient(edgar, NullLogger<HoldingsDataSetClient>.Instance),
-            null, new HoldingsRealtimeReplaySignal(), NullLogger<LatePositionService>.Instance);
+            null,
+            new HoldingsRealtimeReplaySignal(),
+            NullLogger<LatePositionService>.Instance
+        );
         var act = () => service.Refresh(Min.ToDateTime(TimeOnly.MinValue), cancel.Token);
         await act.Should().ThrowAsync<OperationCanceledException>();
         (await db.Set<LateCusipPosition>().CountAsync()).Should().Be(0);

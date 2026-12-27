@@ -297,8 +297,12 @@ public class Filing13FXmlParser
     }
 
     private static bool IsQuantity(XElement field) =>
-        long.TryParse(Value(field)?.Replace(",", string.Empty), NumberStyles.Integer,
-            CultureInfo.InvariantCulture, out _);
+        long.TryParse(
+            Value(field)?.Replace(",", string.Empty),
+            NumberStyles.Integer,
+            CultureInfo.InvariantCulture,
+            out _
+        );
 
     private static long ParseLong(string raw) =>
         long.TryParse(

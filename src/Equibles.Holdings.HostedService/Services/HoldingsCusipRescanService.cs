@@ -1,12 +1,12 @@
-using Equibles.Core.Configuration;
-using Microsoft.Extensions.Options;
 using System.Data;
 using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
+using Equibles.Core.Configuration;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Equibles.Holdings.HostedService.Services;
 
@@ -353,24 +353,27 @@ public class HoldingsCusipRescanService(
     {
         if (named.Count == 0)
             return named;
-        var applied = await LateCoverage.Load(holdings, named.Select(f => f.AccessionNumber),
-            options?.Value.EnforceLateCusipPositions == true, cancellationToken);
+        var applied = await LateCoverage.Load(
+            holdings,
+            named.Select(f => f.AccessionNumber),
+            options?.Value.EnforceLateCusipPositions == true,
+            cancellationToken
+        );
         var original = named.ToDictionary(f => f.AccessionNumber);
         named = named.Select(f => LateCoverage.Adjust(f, applied[f.AccessionNumber])).ToList();
-        var numbers = cusips.Concat(named.SelectMany(f => f.Positions.Keys.Select(p => p.Cusip)))
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var numbers = cusips
+            .Concat(named.SelectMany(f => f.Positions.Keys.Select(p => p.Cusip)))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
         var owners = CusipResolution.Resolve(
-            await CusipResolution.Load(
-                issuers,
-                issuers.GetAll(),
-                numbers,
-                cancellationToken
-            ),
+            await CusipResolution.Load(issuers, issuers.GetAll(), numbers, cancellationToken),
             contested: []
         );
         var scanned = numbers.Select(cusip => cusip.ToUpperInvariant()).Distinct().ToList();
-        var requested = named.ToDictionary(f => f.AccessionNumber, f =>
-            f.Positions.Keys.Select(p => p.Cusip).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        var requested = named.ToDictionary(
+            f => f.AccessionNumber,
+            f => f.Positions.Keys.Select(p => p.Cusip).ToHashSet(StringComparer.OrdinalIgnoreCase)
+        );
         var stored = new Dictionary<string, List<StoredPosition>>(StringComparer.Ordinal);
         foreach (var filings in named.Chunk(StoredLookupFilings))
         {
@@ -391,7 +394,10 @@ public class HoldingsCusipRescanService(
                 .ToListAsync(cancellationToken);
             foreach (var row in rows)
             {
-                if (!cusips.Contains(row.Cusip) && !requested[row.AccessionNumber].Contains(row.Cusip))
+                if (
+                    !cusips.Contains(row.Cusip)
+                    && !requested[row.AccessionNumber].Contains(row.Cusip)
+                )
                     continue;
                 if (!stored.TryGetValue(row.AccessionNumber, out var positions))
                     stored[row.AccessionNumber] = positions = [];
@@ -426,7 +432,9 @@ public class HoldingsCusipRescanService(
                 ).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return named
             .Where(filing => !filing.Restated || retained.Contains(filing.AccessionNumber))
-            .Where(filing => filing.Positions.Count != 0 || stored.ContainsKey(filing.AccessionNumber))
+            .Where(filing =>
+                filing.Positions.Count != 0 || stored.ContainsKey(filing.AccessionNumber)
+            )
             .Where(filing =>
                 !filing.PositionsRead
                 || !stored.TryGetValue(filing.AccessionNumber, out var positions)

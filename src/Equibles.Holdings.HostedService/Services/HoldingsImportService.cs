@@ -132,8 +132,14 @@ public partial class HoldingsImportService
         {
             try
             {
-                return await ImportCaptured(archive, minReportDate, batchPause,
-                    confirmedZeroRestatement, dataSetFileName, cancellationToken);
+                return await ImportCaptured(
+                    archive,
+                    minReportDate,
+                    batchPause,
+                    confirmedZeroRestatement,
+                    dataSetFileName,
+                    cancellationToken
+                );
             }
             catch (LateIdentityDrift)
             {
@@ -236,7 +242,10 @@ public partial class HoldingsImportService
             IsComplete: true,
             InsertedHoldings: holdingsResult.Inserted,
             ConflictedFilings: holdingsResult.ConflictedAccessions
-        ) { IntentionalExclusion = context.IntentionalExclusion };
+        )
+        {
+            IntentionalExclusion = context.IntentionalExclusion,
+        };
     }
 
     private async Task<DataSetCheckpoint> LoadCheckpoint(
@@ -902,8 +911,10 @@ public partial class HoldingsImportService
             var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
             context.Watches = await LateWatch.Load(db, mappedStockIds, cancellationToken);
             context.WatchedIssuers = context.Watches.Values.Select(w => w.IssuerId).ToHashSet();
-            context.LiveNumbers = context.Watches.Values
-                .SelectMany(w => w.Numbers().Select(number => (Watch: w, Number: number)))
+            context.LiveNumbers = context
+                .Watches.Values.SelectMany(w =>
+                    w.Numbers().Select(number => (Watch: w, Number: number))
+                )
                 .ToLookup(pair => (pair.Watch.IssuerId, pair.Number), pair => pair.Watch);
         }
         context.IssuerSizes = await LoadIssuerSizes(stockRepo, mappedStockIds, cancellationToken);
@@ -1871,10 +1882,14 @@ public partial class HoldingsImportService
         var deleted = 0;
         if (filingType == FilingType.Form13F)
         {
-            if (EnforcesLatePositions
-                && TryParseDateOnly(context.Submissions[accession].FilingDate, out var filed))
-                existing = existing.Where(h => h.FilingDate < filed
-                    || (h.FilingDate == filed && string.Compare(h.AccessionNumber, accession) <= 0));
+            if (
+                EnforcesLatePositions
+                && TryParseDateOnly(context.Submissions[accession].FilingDate, out var filed)
+            )
+                existing = existing.Where(h =>
+                    h.FilingDate < filed
+                    || (h.FilingDate == filed && string.Compare(h.AccessionNumber, accession) <= 0)
+                );
             deleted = await existing.ExecuteDeleteAsync(cancellationToken);
         }
         else if (context.ScheduleAccessionTargets.TryGetValue(accession, out var targets))
@@ -2089,7 +2104,8 @@ public partial class HoldingsImportService
                         ManagerEntry = managerEntry,
                         ReportedValue = reportedValue,
                         Source = context.WatchedIssuers.Contains(holding.EquityIssuerId)
-                            ? LateSourcePart.Read(row, context) : null,
+                            ? LateSourcePart.Read(row, context)
+                            : null,
                     }
                 );
             }
@@ -2186,7 +2202,12 @@ public partial class HoldingsImportService
             );
         var late = Separate(bufferedRows, context);
         var splitBasisCorrections = await RepairSource(
-            accession, bufferedRows, late, context, cancellationToken);
+            accession,
+            bufferedRows,
+            late,
+            context,
+            cancellationToken
+        );
 
         var holdingsMap = new Dictionary<string, InstitutionalHolding>();
         var duplicates = 0;
@@ -2255,8 +2276,12 @@ public partial class HoldingsImportService
     )
     {
         var duplicated = Corrupt13FShareCountRepairer.IsSuspect(bufferedRows);
-        var swapped = !duplicated && Swapped13FColumnRepairer.IsSuspect(
-            bufferedRows, holding => FilingBasisPrice(holding, context));
+        var swapped =
+            !duplicated
+            && Swapped13FColumnRepairer.IsSuspect(
+                bufferedRows,
+                holding => FilingBasisPrice(holding, context)
+            );
         // Both columns are diagnosed over the whole filing. A suspect old count cannot
         // validate itself with a price-derived repair, or pass untested without a price.
         if (context.Watches.Count != 0)
@@ -2264,8 +2289,13 @@ public partial class HoldingsImportService
             foreach (var row in bufferedRows.Where(row => row.IsLateNumber))
                 row.UnreliableCount =
                     (duplicated && Corrupt13FShareCountRepairer.IsDuplicatedRow(row))
-                    || (swapped && Swapped13FColumnRepairer.NeedsSwap(
-                        row, holding => FilingBasisPrice(holding, context)));
+                    || (
+                        swapped
+                        && Swapped13FColumnRepairer.NeedsSwap(
+                            row,
+                            holding => FilingBasisPrice(holding, context)
+                        )
+                    );
             bufferedRows.RemoveAll(row => row.IsLateNumber);
         }
         if (duplicated)
@@ -2952,43 +2982,102 @@ public partial class HoldingsImportService
             cancellationToken
         );
         var enforce = EnforcesLatePositions && filingType == FilingType.Form13F;
-        await ValidateCapturedCusipMapping(dbContext, sourceCusips, context, cancellationToken, enforce);
+        await ValidateCapturedCusipMapping(
+            dbContext,
+            sourceCusips,
+            context,
+            cancellationToken,
+            enforce
+        );
         List<LateCusipPosition> decisions = [];
         if (enforce)
         {
             TryParseDateOnly(submission.FilingDate, out var filed);
             var book = await LatePositionBook.Read(
-                dbContext, submission.Cik, reportDate, accession, cancellationToken);
-            var replacement = book.Any(p => p.IsApplied && !p.IsAddition
-                && LatePositionBook.Later(p, filed, accession));
-            if (replacement || book.Any(p => p.AccessionNumber == accession && p.IsApplied
-                    && p.SupersededBy != null && p.SupersededBy != accession
-                    && p.SupersededByAddition == false))
+                dbContext,
+                submission.Cik,
+                reportDate,
+                accession,
+                cancellationToken
+            );
+            var replacement = book.Any(p =>
+                p.IsApplied && !p.IsAddition && LatePositionBook.Later(p, filed, accession)
+            );
+            if (
+                replacement
+                || book.Any(p =>
+                    p.AccessionNumber == accession
+                    && p.IsApplied
+                    && p.SupersededBy != null
+                    && p.SupersededBy != accession
+                    && p.SupersededByAddition == false
+                )
+            )
             {
                 context.IntentionalExclusion = true;
                 await RecordCommitted(dbContext, accession, context, cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
                 return new HoldingsFlushResult(0, false);
             }
-            decisions = await JudgeLate(dbContext, late, context, safeHoldings, true, cancellationToken);
+            decisions = await JudgeLate(
+                dbContext,
+                late,
+                context,
+                safeHoldings,
+                true,
+                cancellationToken
+            );
             var addition = IsNewHoldingsAmendment(accession, context);
             // An addition that published nothing cannot protect the key. Check actual owners
             // even for a live-only addition whose fully read quarter needed no evidence row.
-            var affected = decisions.Where(p => p.IsLate).Select(p => p.EquityIssuerId)
-                .Concat(book.Where(p => p.IsApplied && (p.AccessionNumber == accession
-                    || (p.IsAddition && LatePositionBook.Later(p, filed, accession))))
-                    .Select(p => p.EquityIssuerId))
-                .Distinct().ToList();
+            var affected = decisions
+                .Where(p => p.IsLate)
+                .Select(p => p.EquityIssuerId)
+                .Concat(
+                    book.Where(p =>
+                            p.IsApplied
+                            && (
+                                p.AccessionNumber == accession
+                                || (p.IsAddition && LatePositionBook.Later(p, filed, accession))
+                            )
+                        )
+                        .Select(p => p.EquityIssuerId)
+                )
+                .Distinct()
+                .ToList();
             if (affected.Count != 0)
             {
-                await PrepareLateReplay(dbContext, holderId, reportDate, accession, filed, addition,
-                    affected, book, decisions, safeHoldings, identityRows, sourceCusips, cancellationToken);
+                await PrepareLateReplay(
+                    dbContext,
+                    holderId,
+                    reportDate,
+                    accession,
+                    filed,
+                    addition,
+                    affected,
+                    book,
+                    decisions,
+                    safeHoldings,
+                    identityRows,
+                    sourceCusips,
+                    cancellationToken
+                );
                 context.IntentionalExclusion |= safeHoldings.Count == 0;
             }
-            var published = safeHoldings.Where(LateWatch.Outright)
-                .Select(h => h.EquityIssuerId).ToHashSet();
-            LatePositionBook.Store(dbContext, book, decisions, accession, filed,
-                addition, published, true);
+            var published = safeHoldings
+                .Where(LateWatch.Outright)
+                .Select(h => h.EquityIssuerId)
+                .ToHashSet();
+            LatePositionBook.Store(
+                dbContext,
+                book,
+                decisions,
+                accession,
+                filed,
+                addition,
+                published,
+                true
+            );
         }
         var writableKeys = safeHoldings.Select(BuildHoldingKey).ToHashSet(StringComparer.Ordinal);
         var retiredDuplicates = await PreserveStoredObservationKeys(
@@ -3004,8 +3093,11 @@ public partial class HoldingsImportService
             row.Cusip = identity.Cusip;
             row.ListedTicker = identity.ListedTicker;
             if (decisions.Count != 0 && row.ShareType == ShareType.Shares && row.OptionType == null)
-                foreach (var part in decisions.Where(p => p.EquityIssuerId == row.EquityIssuerId
-                    && p.StoredCusip == row.Cusip))
+                foreach (
+                    var part in decisions.Where(p =>
+                        p.EquityIssuerId == row.EquityIssuerId && p.StoredCusip == row.Cusip
+                    )
+                )
                     part.ListedTicker = row.ListedTicker;
         }
         if (enforce)
@@ -3312,7 +3404,10 @@ public partial class HoldingsImportService
         var current = CusipResolution.Resolve(claims, []);
         if (enforce && (claims.Aliases.Count != 0 || cusips.Any(context.Watches.ContainsKey)))
         {
-            var owners = cusips.Select(c => context.CusipMapping[c].CommonStockId).Distinct().ToList();
+            var owners = cusips
+                .Select(c => context.CusipMapping[c].CommonStockId)
+                .Distinct()
+                .ToList();
             var now = await LateWatch.Load(dbContext, owners, cancellationToken);
             foreach (var cusip in cusips)
             {

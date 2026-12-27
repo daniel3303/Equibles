@@ -23,12 +23,20 @@ internal sealed record LateSourcePart(
         var managers = Field("OTHERMANAGER");
         var (number, _) = HoldingsParsingHelper.ParseOtherManagerAttribution(managers);
         var identity = number.HasValue
-            ? context.OtherManagers.GetValueOrDefault(Field("ACCESSION_NUMBER"))?.GetValueOrDefault(number.Value)
+            ? context
+                .OtherManagers.GetValueOrDefault(Field("ACCESSION_NUMBER"))
+                ?.GetValueOrDefault(number.Value)
             : null;
         return new LateSourcePart(
-            managers, identity, Field("INVESTMENTDISCRETION"),
-            Number("VOTING_AUTH_SOLE"), Number("VOTING_AUTH_SHARED"), Number("VOTING_AUTH_NONE"),
-            Number("SSHPRNAMT"), Number("VALUE"), Field("TITLEOFCLASS")
+            managers,
+            identity,
+            Field("INVESTMENTDISCRETION"),
+            Number("VOTING_AUTH_SOLE"),
+            Number("VOTING_AUTH_SHARED"),
+            Number("VOTING_AUTH_NONE"),
+            Number("SSHPRNAMT"),
+            Number("VALUE"),
+            Field("TITLEOFCLASS")
         );
     }
 
@@ -37,15 +45,35 @@ internal sealed record LateSourcePart(
         static string[] Provenance(string json)
         {
             var parts = JsonSerializer.Deserialize<LateSourcePart[]>(json);
-            if (parts.Length == 0 || parts.Any(part =>
-                part.Value is not > 0 || part.Shares is not > 0
-                || part.Managers == null || string.IsNullOrEmpty(part.Discretion)
-                || part.Sole == null || part.Shared == null || part.None == null))
+            if (
+                parts.Length == 0
+                || parts.Any(part =>
+                    part.Value is not > 0
+                    || part.Shares is not > 0
+                    || part.Managers == null
+                    || string.IsNullOrEmpty(part.Discretion)
+                    || part.Sole == null
+                    || part.Shared == null
+                    || part.None == null
+                )
+            )
                 return null;
-            return parts.Select(part => JsonSerializer.Serialize(part with { Title = null, Shares = null, Value = null }))
-                .Order(StringComparer.Ordinal).ToArray();
+            return parts
+                .Select(part =>
+                    JsonSerializer.Serialize(
+                        part with
+                        {
+                            Title = null,
+                            Shares = null,
+                            Value = null,
+                        }
+                    )
+                )
+                .Order(StringComparer.Ordinal)
+                .ToArray();
         }
-        return Provenance(one) is { } left && Provenance(other) is { } right
+        return Provenance(one) is { } left
+            && Provenance(other) is { } right
             && left.SequenceEqual(right);
     }
 }

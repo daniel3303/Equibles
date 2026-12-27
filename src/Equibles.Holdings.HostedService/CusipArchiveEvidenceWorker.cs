@@ -54,7 +54,8 @@ public class CusipArchiveEvidenceWorker(
             .ServiceProvider.GetRequiredService<LateCusipQuarterService>()
             .Refresh(stoppingToken);
         if (
-            await scope.ServiceProvider.GetRequiredService<LatePositionService>()
+            await scope
+                .ServiceProvider.GetRequiredService<LatePositionService>()
                 .Refresh(oldestArchive, stoppingToken)
         )
             RequestImmediateContinuation();

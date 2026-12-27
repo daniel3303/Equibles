@@ -63,10 +63,14 @@ public class HoldingsImportCoverage(
         return await GetFilingsReason(
             reportDate,
             await LoadCursors(cancellationToken),
-            failures.GetWithheld().Where(row =>
-                row.Reason != HoldingsImportFailureReason.PendingRecovery
-                || !failures.GetLateRecoveries().Any(link => link.AccessionNumber == row.AccessionNumber)
-            ),
+            failures
+                .GetWithheld()
+                .Where(row =>
+                    row.Reason != HoldingsImportFailureReason.PendingRecovery
+                    || !failures
+                        .GetLateRecoveries()
+                        .Any(link => link.AccessionNumber == row.AccessionNumber)
+                ),
             cancellationToken
         );
     }
@@ -82,8 +86,11 @@ public class HoldingsImportCoverage(
         CancellationToken cancellationToken = default
     )
     {
-        if (await failures.GetLateRecoveries()
-            .AnyAsync(row => row.EquityIssuerId == equityIssuerId, cancellationToken))
+        if (
+            await failures
+                .GetLateRecoveries()
+                .AnyAsync(row => row.EquityIssuerId == equityIssuerId, cancellationToken)
+        )
             return Reconciling;
         // Requests, then markers, then the sweep: the work passes from one to the next in that
         // order, so a read in any other could fall between two steps and see none of them.

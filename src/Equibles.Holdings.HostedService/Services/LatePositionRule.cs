@@ -31,8 +31,15 @@ internal static class LatePositionRule
         var raw = new LateCusipHolding(row.RawShares, row.RawValue ?? 0, dollars);
         row.InDollars = row.RawShares > 0 ? raw.NearestUnit(evidence.LivePrice).Value : dollars;
         row.Reason = Decide(row, raw, evidence);
-        if (row.Reason is not (LatePositionReason.Fit or LatePositionReason.Stale
-            or LatePositionReason.Provisional or LatePositionReason.Untested))
+        if (
+            row.Reason
+            is not (
+                LatePositionReason.Fit
+                or LatePositionReason.Stale
+                or LatePositionReason.Provisional
+                or LatePositionReason.Untested
+            )
+        )
             return;
 
         row.PublishedShares = row.AdjustedShares;
@@ -63,9 +70,13 @@ internal static class LatePositionRule
         if (live is > 0 && raw.UnflooredPrice is > 0 && evidence.ReceiptRatio is > 0 and not 1)
         {
             var ratio = raw.UnflooredPrice.Value / live.Value;
-            if (!Near(ratio, 1, 0.1m)
-                && (Near(ratio, evidence.ReceiptRatio, 0.1m)
-                    || Near(ratio, 1 / evidence.ReceiptRatio, 0.1m)))
+            if (
+                !Near(ratio, 1, 0.1m)
+                && (
+                    Near(ratio, evidence.ReceiptRatio, 0.1m)
+                    || Near(ratio, 1 / evidence.ReceiptRatio, 0.1m)
+                )
+            )
                 return LatePositionReason.UnitsUnclear;
         }
 
@@ -74,14 +85,18 @@ internal static class LatePositionRule
             var factor = evidence.Splits.Aggregate((decimal?)1, (sum, split) => sum * split.Ratio);
             if (factor is not > 0)
                 return LatePositionReason.UnitsUnclear;
-            if (!LateCusipRule.HasSameBasis(factor.Value, 1)
-                && !SameBasis(price, live))
+            if (!LateCusipRule.HasSameBasis(factor.Value, 1) && !SameBasis(price, live))
             {
-                var frozen = row.RawShares >= 100 && row.RawShares == evidence.LastCount
+                var frozen =
+                    row.RawShares >= 100
+                    && row.RawShares == evidence.LastCount
                     && evidence.Splits.All(split => split.IsConfirmed);
                 if (!frozen && !SameBasis(price / factor, live))
                     return LatePositionReason.UnitsUnclear;
-                var adjusted = Math.Round(row.RawShares * factor.Value, MidpointRounding.AwayFromZero);
+                var adjusted = Math.Round(
+                    row.RawShares * factor.Value,
+                    MidpointRounding.AwayFromZero
+                );
                 if (adjusted is < 1 or > long.MaxValue)
                     return LatePositionReason.UnitsUnclear;
                 row.SplitFactor = factor;
@@ -111,7 +126,8 @@ internal static class LatePositionRule
         value is { } price && reference is { } live && LateCusipRule.HasSameBasis(price, live);
 
     private static bool Near(decimal? value, decimal? reference, decimal tolerance) =>
-        value is > 0 && reference is > 0
+        value is > 0
+        && reference is > 0
         && Math.Abs(value.Value - reference.Value) <= tolerance * reference.Value;
 
     // A companion reported in thousands needs the same dollar safeguard as the old leg.
@@ -125,12 +141,20 @@ internal static class LatePositionRule
         var raw = new LateCusipHolding(live.RawShares, live.RawValue.Value, dollars);
         live.InDollars = raw.NearestUnit(old.LivePrice).Value;
         var amount = (raw with { IsInDollars = live.InDollars }).Dollars;
-        live.PublishedFiledValue = (live.InDollars == dollars || live.UnitCorroborated)
-            && amount is > 0 and <= long.MaxValue ? (long)amount : null;
+        live.PublishedFiledValue =
+            (live.InDollars == dollars || live.UnitCorroborated)
+            && amount is > 0 and <= long.MaxValue
+                ? (long)amount
+                : null;
 
-        if (old.PublishedShares <= 0 || old.PublishedShares != live.PublishedShares
-            || old.RawValue is not > 0 || old.InDollars != live.InDollars
-            || old.RawValue != live.RawValue || !LateSourcePart.Agrees(old.SourceLegs, live.SourceLegs))
+        if (
+            old.PublishedShares <= 0
+            || old.PublishedShares != live.PublishedShares
+            || old.RawValue is not > 0
+            || old.InDollars != live.InDollars
+            || old.RawValue != live.RawValue
+            || !LateSourcePart.Agrees(old.SourceLegs, live.SourceLegs)
+        )
             return;
         old.Reason = LatePositionReason.Duplicate;
         old.PublishedShares = 0;

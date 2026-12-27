@@ -7,12 +7,24 @@ namespace Equibles.UnitTests.Holdings;
 public class LatePositionRuleTests
 {
     private static readonly DateOnly Filed = new(2024, 5, 1);
-    private static readonly LatePositionRule.Evidence Ready =
-        new(true, false, true, 100, null, [], null, null, false);
+    private static readonly LatePositionRule.Evidence Ready = new(
+        true,
+        false,
+        true,
+        100,
+        null,
+        [],
+        null,
+        null,
+        false
+    );
 
     private static LateCusipPosition Judge(
-        LatePositionRule.Evidence evidence, long? value = 10000, long shares = 100,
-        bool corroborated = false, DateOnly? filed = null
+        LatePositionRule.Evidence evidence,
+        long? value = 10000,
+        long shares = 100,
+        bool corroborated = false,
+        DateOnly? filed = null
     )
     {
         var row = new LateCusipPosition
@@ -80,7 +92,11 @@ public class LatePositionRuleTests
     [InlineData(0, true, 99, 0, LatePositionReason.UnitsUnclear)]
     [InlineData(0, false, 100, 0, LatePositionReason.UnitsUnclear)]
     public void Judge_Split_ChecksNewBasisBeforeConverting(
-        long value, bool confirmed, long prior, long shares, LatePositionReason reason
+        long value,
+        bool confirmed,
+        long prior,
+        long shares,
+        LatePositionReason reason
     )
     {
         var evidence = Ready with
@@ -99,11 +115,15 @@ public class LatePositionRuleTests
     {
         var split = new LateCusipSplitEvent(new(2024, 1, 1), null, true);
         Judge(Ready with { Splits = [split] }).Reason.Should().Be(LatePositionReason.UnitsUnclear);
-        var mixed = Ready with { LastCount = 100, Splits = [
-            split with { Ratio = 2m }, new(new(2024, 2, 1), 2m, false)] };
+        var mixed = Ready with
+        {
+            LastCount = 100,
+            Splits = [split with { Ratio = 2m }, new(new(2024, 2, 1), 2m, false)],
+        };
         Judge(mixed, null).PublishedShares.Should().Be(0);
         Judge(mixed with { Splits = [split with { Ratio = 1.25m }] }, null)
-            .PublishedShares.Should().Be(100);
+            .PublishedShares.Should()
+            .Be(100);
     }
 
     [Theory]
@@ -111,7 +131,11 @@ public class LatePositionRuleTests
     [InlineData(50, 500, false, LatePositionReason.Fit, null)]
     [InlineData(50, 500, true, LatePositionReason.Fit, 50000L)]
     public void Judge_FloorsInSelectedUnit_ChangesDollarsOnlyWhenCorroborated(
-        long raw, long shares, bool corroborated, LatePositionReason reason, long? dollars
+        long raw,
+        long shares,
+        bool corroborated,
+        LatePositionReason reason,
+        long? dollars
     )
     {
         var row = Judge(Ready, raw, shares, corroborated);
