@@ -1806,6 +1806,7 @@ public class DocumentScraper : IDocumentScraper
                         XbrlCaptureStatus.NotChecked,
                         acceptedAt,
                         asFiledPdf,
+                        content,
                         skipAccessionUnderAnyIssuer: requiredFilerCik != null,
                         cancellationToken
                     )

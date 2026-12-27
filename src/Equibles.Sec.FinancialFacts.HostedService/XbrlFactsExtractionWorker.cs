@@ -35,6 +35,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     // Scanned once per process: every report in it leaves the due query for good once this version has read it. Null
     // until a scan succeeds.
     private List<Guid> _perShareScaleReplay;
+    private List<Guid> _jsonPerShareReplay;
 
     protected override string WorkerName => "XBRL facts extraction";
     protected override TimeSpan SleepInterval { get; }
@@ -77,7 +78,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         if ((await gate.IssuersDue(1, [], stoppingToken)).Count > 0)
             return null;
         await ScanPerShareScaleReplay(stoppingToken);
-        if (_perShareScaleReplay is { Count: > 0 })
+        if (_perShareScaleReplay is { Count: > 0 } || _jsonPerShareReplay is { Count: > 0 })
             return null;
         return await base.ReadLastCycleCompletion(stoppingToken);
     }
@@ -91,15 +92,19 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         try
         {
             await using var scope = ScopeFactory.CreateAsyncScope();
-            _perShareScaleReplay = await PerShareScaleReplay.Due(
-                scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
-                scope.ServiceProvider.GetRequiredService<DocumentRepository>().GetLiveDocuments(),
-                stoppingToken
-            );
+            var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+            var live = scope
+                .ServiceProvider.GetRequiredService<DocumentRepository>()
+                .GetLiveDocuments();
+            _jsonPerShareReplay = await PerShareScaleReplay
+                .JsonLines(db, live)
+                .Select(d => d.Id)
+                .ToListAsync(stoppingToken);
+            _perShareScaleReplay = await PerShareScaleReplay.Due(db, live, stoppingToken);
             Logger.LogInformation(
                 "Selected {Count} European reports for per-share replay at version {Version}.",
-                _perShareScaleReplay.Count,
-                XbrlFactExtractionService.MinorUnitReplayVersion
+                _perShareScaleReplay.Union(_jsonPerShareReplay).Count(),
+                XbrlFactExtractionService.JsonPerShareReplayVersion
             );
         }
         catch (Exception ex)
@@ -184,12 +189,25 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
             var checkpoints = db.Set<FinancialFactsSyncStatus>();
             var registrations = db.Set<IssuerSecurityRegistration>();
+            // A cached id is only a hint. Recheck the live document, refusal and attempt
+            // budget in the batch query, including after a replacement or a zero-fill success.
+            var json = _jsonPerShareReplay is { Count: > 0 }
+                ? PerShareScaleReplay
+                    .JsonLines(
+                        db,
+                        documentRepository
+                            .GetLiveDocuments()
+                            .Where(d => _jsonPerShareReplay.Contains(d.Id))
+                    )
+                    .Select(d => d.Id)
+                : null;
             var batch = await SelectDueDocuments(
                     documentRepository,
                     checkpoints,
                     registrations,
                     db.Set<FinancialFact>(),
-                    _perShareScaleReplay
+                    _perShareScaleReplay,
+                    json
                 )
                 .OrderByDescending(d => d.ReportingDate)
                 .Take(batchSize)
@@ -296,14 +314,16 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         IQueryable<FinancialFactsSyncStatus> checkpoints,
         IQueryable<IssuerSecurityRegistration> registrations,
         IQueryable<FinancialFact> facts,
-        IReadOnlyCollection<Guid> perShareScaleReplay = null
+        IReadOnlyCollection<Guid> perShareScaleReplay = null,
+        IQueryable<Guid> jsonPerShareReplay = null
     ) =>
         SelectDueDocuments(
             documents.GetLiveDocuments().Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
             checkpoints,
             registrations,
             facts,
-            perShareScaleReplay
+            perShareScaleReplay,
+            jsonPerShareReplay
         );
 
     internal static IQueryable<Document> SelectDueDocuments(
@@ -311,10 +331,12 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         IQueryable<FinancialFactsSyncStatus> checkpoints,
         IQueryable<IssuerSecurityRegistration> registrations,
         IQueryable<FinancialFact> facts,
-        IReadOnlyCollection<Guid> perShareScaleReplay = null
+        IReadOnlyCollection<Guid> perShareScaleReplay = null,
+        IQueryable<Guid> jsonPerShareReplay = null
     )
     {
         var perShareScale = perShareScaleReplay?.ToList() ?? [];
+        var checkJson = jsonPerShareReplay != null;
         var filedSince = XbrlFactExtractionService.TargetedReplayFiledSince;
         var coverNameFiledSince = XbrlFactExtractionService.CoverNameReplayFiledSince;
         var coverCounts = XbrlFactExtractionService.ConsolidatedCoverCounts(facts);
@@ -510,6 +532,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 )
                 && perShareScale.Contains(d.Id)
             )
+            || (checkJson && jsonPerShareReplay.Contains(d.Id))
             || checkpoints.Any(s =>
                 s.EquityIssuerId == d.EquityIssuerId
                 && s.CalendarEvidenceFingerprint != null

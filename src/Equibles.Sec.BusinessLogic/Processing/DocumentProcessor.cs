@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Core.AutoWiring;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.BusinessLogic.Embeddings;
+using Equibles.Sec.BusinessLogic.FundSections;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
 using Equibles.Sec.Repositories;
@@ -189,6 +190,8 @@ public class DocumentProcessor : IDocumentProcessor
         }
 
         var chunks = CreateChunks(document, content);
+        // Positions speak of this text, so the funds' sections are found wherever its chunks are cut.
+        DocumentFunds.Locate(document, content);
         await MarkChunked(document);
         _logger.LogInformation(
             "Created {ChunkCount} chunks for document {DocumentId}",

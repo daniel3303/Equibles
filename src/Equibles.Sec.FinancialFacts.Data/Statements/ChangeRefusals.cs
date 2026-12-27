@@ -21,6 +21,9 @@ public sealed class ChangeRefusals(
 {
     public static readonly ChangeRefusals None = new([], ComparableRevenueTotals.None, []);
 
+    /// <summary>Effective dates that separate counts kept on their own historical share bases.</summary>
+    public IReadOnlyCollection<DateOnly> ShareBasisChanges { get; init; } = [];
+
     private readonly bool _refusesNothing =
         totals.Claims.Count == 0 && breaks.Count == 0 && !series.Any(f => f.AsFirstFiled);
 
@@ -31,7 +34,7 @@ public sealed class ChangeRefusals(
     /// </summary>
     public ChangeRefusal? Against(FinancialFact row, int yearsBack)
     {
-        if (_refusesNothing)
+        if (_refusesNothing && ShareBasisChanges.Count == 0)
             return null;
         // Two spans can carry one year's label; a reader may set the row against either.
         return series
@@ -45,7 +48,9 @@ public sealed class ChangeRefusals(
     }
 
     private ChangeRefusal? Between(FinancialFact row, FinancialFact earlier) =>
-        !totals.Comparable(row, earlier) ? ChangeRefusal.RevenuePartBesideProvenTotal
+        ShareBasisChanges.Any(day => day > earlier.PeriodEnd && day <= row.PeriodEnd)
+            ? ChangeRefusal.ShareBasisChanged
+        : !totals.Comparable(row, earlier) ? ChangeRefusal.RevenuePartBesideProvenTotal
         // Quarters stay on their own reports, so only a year's change can cross a restated one.
         : row.FiscalPeriod == SecFiscalPeriod.FullYear
         && breaks.Any(year =>

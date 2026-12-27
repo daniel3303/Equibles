@@ -128,11 +128,15 @@ public class XbrlFactExtractionService
     // of the issuer states (PerShareScaleReplay).
     // Version 24: Polish EPS rows can prove cents. Only inline reports still holding an
     // exact hundredfold discrepancy on the affected lines and units need another read.
-    // Version 25: a filing several companies make together gives each its own figures (RegistrantOwnership): the
+    // Version 25: judge all periods of a disputed JSON per-share line from the retained report.
+    // Version 26: a filing several companies make together gives each its own figures (RegistrantOwnership): the
     // filer keeps the untagged facts, a co-registrant only the ones under its own legal-entity member, and what an
     // earlier read or Company Facts stored of another company's goes. The replay is every periodic report another
     // issuer also stores (RegistrantReplayVersion).
-    public const int CurrentVersion = 25;
+    public const int CurrentVersion = 26;
+
+    /// <summary>The first read covering other periods of a disputed JSON line.</summary>
+    internal const int JsonPerShareReplayVersion = 25;
 
     /// <summary>Reports below this version still need the original replay, including JSON.</summary>
     internal const int FirstMinorUnitReplayVersion = 23;
@@ -162,9 +166,8 @@ public class XbrlFactExtractionService
     public const int PrecisionReplayVersion = 19;
 
     /// <summary>
-    /// Starts one reading of a document: a company calendar that changed makes it unread, and the
-    /// failures an earlier version counted, or its stop at evidence still missing for one period, do
-    /// not count against this one.
+    /// A changed company calendar makes the document unread. A new replay for this kind of
+    /// document gives it fresh attempts, including after a stop for missing evidence.
     /// </summary>
     public static void BeginAttempt(Document document, string calendarFingerprint)
     {
@@ -174,7 +177,21 @@ public class XbrlFactExtractionService
             document.XbrlFactsVersion = 0;
         }
         document.XbrlCalendarEvidenceFingerprint = calendarFingerprint;
-        if (document.XbrlFactsAttemptVersion < CurrentVersion)
+        // An unrelated SEC replay must not replenish a European report's remaining attempts.
+        // A newer full-corpus replay still applies to every report.
+        var retryVersion = CurrentVersion;
+        if (document.DocumentType?.IsEsef() == true)
+        {
+            var replayVersion = document.XbrlType switch
+            {
+                XbrlType.JsonXbrl => JsonPerShareReplayVersion,
+                XbrlType.InlineIxbrl => MinorUnitReplayVersion,
+                _ => CurrentVersion,
+            };
+            if (document.XbrlFactsVersion < replayVersion)
+                retryVersion = Math.Max(TargetedReplayFloor, replayVersion);
+        }
+        if (document.XbrlFactsAttemptVersion < retryVersion)
             document.XbrlFactsAttempts = 0;
         document.XbrlFactsAttemptVersion = CurrentVersion;
     }
@@ -189,7 +206,7 @@ public class XbrlFactExtractionService
     public const int CoRegistrantReplayVersion = 15;
 
     /// <summary>The version the periodic reports several issuers store were last re-read at for whose figures they are.</summary>
-    public const int RegistrantReplayVersion = 25;
+    public const int RegistrantReplayVersion = 26;
 
     /// <summary>The version every xBRL-JSON document was last re-read at.</summary>
     public const int JsonReplayVersion = 13;

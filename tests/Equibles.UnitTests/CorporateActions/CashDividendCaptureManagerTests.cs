@@ -295,6 +295,168 @@ public class CashDividendCaptureManagerTests
         stored.IncomePerShare.Should().Be(2m);
     }
 
+    private static CapturedDividend InShares(DateOnly exDate, decimal amount, decimal? inKind) =>
+        new()
+        {
+            ExDate = exDate,
+            AmountPerShare = amount,
+            Currency = "USD",
+            Source = CashDividendSource.External,
+            Kinds = CashDividendKinds.DistributionInShares,
+            ReturnOfCapitalPerShare = 0m,
+            InKindPerShare = inKind,
+        };
+
+    // A company hands out shares of another one on the day of its ordinary dividend: the price falls by both, and only
+    // the cash is income.
+    [Fact]
+    public async Task Capture_ADistributionInSharesBesideACashDividend_CountsOnlyTheCashAsIncome()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db);
+        var exDate = new DateOnly(2026, 8, 7);
+        var events = new[]
+        {
+            InShares(exDate, 5m, 5m),
+            Classified(exDate, 0.25m, CashDividendKinds.Dividend),
+        };
+
+        var changes = await NewManager(db)
+            .Capture(stock.Id, stock.Presentation.Listing.Ticker, events);
+        var secondPass = await NewManager(db)
+            .Capture(stock.Id, stock.Presentation.Listing.Ticker, events);
+
+        (changes, secondPass).Should().Be((1, 0));
+        var stored = await db.Set<CashDividend>().SingleAsync();
+        stored
+            .Kinds.Should()
+            .Be(CashDividendKinds.DistributionInShares | CashDividendKinds.Dividend);
+        (stored.AmountPerShare, stored.InKindPerShare, stored.ReturnOfCapitalPerShare)
+            .Should()
+            .Be((5.25m, 5m, 0m));
+        stored.IncomePerShare.Should().Be(0.25m);
+    }
+
+    // One payment of open form leaves the day's form open; the day is all cash only when both payments are.
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(0.0, 0.0)]
+    public async Task Capture_TwoPaymentsOnADay_AreAllCashOnlyWhenBothAre(
+        double? second,
+        double? expected
+    )
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db);
+        var exDate = new DateOnly(2026, 8, 7);
+        var cash = Classified(exDate, 0.25m, CashDividendKinds.Dividend);
+        cash.InKindPerShare = 0m;
+        var other = Classified(exDate, 5m, CashDividendKinds.Dividend);
+        other.InKindPerShare = (decimal?)second;
+
+        await NewManager(db).Capture(stock.Id, stock.Presentation.Listing.Ticker, [cash, other]);
+
+        var stored = await db.Set<CashDividend>().SingleAsync();
+        (stored.AmountPerShare, stored.InKindPerShare).Should().Be((5.25m, (decimal?)expected));
+    }
+
+    // CENT, 6 February 2007: the price feed states two shares of a new class as $22.87 of cash. What was established
+    // about the form of a payment outlives the feed's next statement of the same amount, and a new amount reopens it.
+    [Theory]
+    [InlineData(CashDividendKinds.DistributionInShares, 22.866093, 0)]
+    [InlineData(CashDividendKinds.None, 0, 22.866093)]
+    public async Task Capture_TheFeedStatesAPaymentOfEstablishedForm_KeepsTheFormUntilTheAmountChanges(
+        CashDividendKinds kinds,
+        double inKind,
+        double income
+    )
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db);
+        var ticker = stock.Presentation.Listing.Ticker;
+        var payment = Dividend(new DateOnly(2007, 2, 6), 22.866093m);
+        await NewManager(db).Capture(stock.Id, ticker, [payment]);
+        var row = await db.Set<CashDividend>().SingleAsync();
+        var appliedAt = DateTime.UtcNow;
+        row.Kinds = kinds;
+        row.ReturnOfCapitalPerShare = kinds == CashDividendKinds.None ? null : 0m;
+        row.InKindPerShare = (decimal)inKind;
+        row.PriceAdjustmentAppliedAmountPerShare = row.AmountPerShare;
+        row.PriceAdjustmentAppliedTime = appliedAt;
+        await db.SaveChangesAsync();
+
+        (await NewManager(db).Capture(stock.Id, ticker, [payment])).Should().Be(0);
+
+        var kept = await db.Set<CashDividend>().SingleAsync();
+        (kept.Kinds, kept.InKindPerShare).Should().Be((kinds, (decimal)inKind));
+        kept.IncomePerShare.Should().Be((decimal)income);
+        kept.PriceAdjustmentAppliedTime.Should().Be(appliedAt);
+
+        payment.AmountPerShare = 11.433m;
+        (await NewManager(db).Capture(stock.Id, ticker, [payment])).Should().Be(1);
+
+        var restated = await db.Set<CashDividend>().SingleAsync();
+        (restated.Kinds, restated.InKindPerShare, restated.ReturnOfCapitalPerShare)
+            .Should()
+            .Be((CashDividendKinds.None, null, null));
+        restated.IncomePerShare.Should().Be(11.433m);
+    }
+
+    // A source that names only the kinds of a payment established as cash leaves that standing; kinds without shares
+    // replace a part in shares.
+    [Theory]
+    [InlineData(CashDividendKinds.None, 0, 0.0)]
+    [InlineData(CashDividendKinds.DistributionInShares, 1.5, null)]
+    public async Task Capture_KindsStatedWithoutTheForm_ReplaceOnlyAPartInShares(
+        CashDividendKinds established,
+        double inKind,
+        double? expected
+    )
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db);
+        var ticker = stock.Presentation.Listing.Ticker;
+        var exDate = new DateOnly(2024, 2, 9);
+        await NewManager(db)
+            .Capture(stock.Id, ticker, [Dividend(exDate, 1.5m, CashDividendSource.External)]);
+        var row = await db.Set<CashDividend>().SingleAsync();
+        row.Kinds = established;
+        row.InKindPerShare = (decimal)inKind;
+        await db.SaveChangesAsync();
+
+        await NewManager(db)
+            .Capture(stock.Id, ticker, [Classified(exDate, 1.5m, CashDividendKinds.Dividend)]);
+
+        var stored = await db.Set<CashDividend>().SingleAsync();
+        stored.Kinds.Should().Be(CashDividendKinds.Dividend);
+        stored.InKindPerShare.Should().Be((decimal?)expected);
+        stored.IncomePerShare.Should().Be(1.5m);
+    }
+
+    // The part in shares is stated with its own kind and lies within the amount; anything else is no usable payment.
+    [Theory]
+    [InlineData(CashDividendKinds.DistributionInShares, null)]
+    [InlineData(CashDividendKinds.DistributionInShares, 0.0)]
+    [InlineData(CashDividendKinds.DistributionInShares, 1.3)]
+    [InlineData(CashDividendKinds.Dividend, 0.5)]
+    [InlineData(CashDividendKinds.Dividend, -0.5)]
+    public async Task Capture_APartInSharesThatContradictsItsPayment_IsDropped(
+        CashDividendKinds kinds,
+        double? inKind
+    )
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db);
+        var payment = InShares(new DateOnly(2026, 8, 7), 1.2m, (decimal?)inKind);
+        payment.Kinds = kinds;
+
+        var changes = await NewManager(db)
+            .Capture(stock.Id, stock.Presentation.Listing.Ticker, [payment]);
+
+        changes.Should().Be(0);
+        (await db.Set<CashDividend>().CountAsync()).Should().Be(0);
+    }
+
     // The capital part is stated with the kinds and lies within the amount; anything else is no usable payment.
     [Theory]
     [InlineData(CashDividendKinds.Amortization, 1.3)]
