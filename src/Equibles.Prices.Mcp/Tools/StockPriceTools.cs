@@ -583,19 +583,18 @@ public class StockPriceTools
                             $"{rowSymbol} on {McpFormat.Invariant(missingDate, "yyyy-MM-dd")}"
                         );
                     var previousClose =
-                        missing != null || previous == null
-                            ? null
-                            : listing.Venue == null
-                                ? DayChangeBasis(price, previous, basis.SplitBoundaryDate)
-                                : venueCalendars
-                                    .GetValueOrDefault(listing.Venue.Id)
-                                    ?.Basis(
-                                        previous.Date,
-                                        previous.Close,
-                                        price.Date,
-                                        between[listing.Venue.Id],
-                                        basis.Start
-                                    );
+                        missing != null || previous == null ? null
+                        : listing.Venue == null
+                            ? DayChangeBasis(price, previous, basis.SplitBoundaryDate)
+                        : venueCalendars
+                            .GetValueOrDefault(listing.Venue.Id)
+                            ?.Basis(
+                                previous.Date,
+                                previous.Close,
+                                price.Date,
+                                between[listing.Venue.Id],
+                                basis.Start
+                            );
                     changeAcrossSplit |=
                         previousClose == null
                         && previous != null
