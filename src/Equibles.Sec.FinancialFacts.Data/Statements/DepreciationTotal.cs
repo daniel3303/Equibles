@@ -714,7 +714,7 @@ public static class DepreciationTotal
 
         var stating =
             depreciation.FiledDate >= amortization.FiledDate ? depreciation : amortization;
-        var sum = stating.Restamped(depreciation.FiscalYear, depreciation.FiscalPeriod);
+        var sum = stating.RestampedAsComputed(depreciation.FiscalYear, depreciation.FiscalPeriod);
         sum.FinancialConceptId = ConceptId;
         sum.Value = depreciation.Value + amortization.Value;
         if (

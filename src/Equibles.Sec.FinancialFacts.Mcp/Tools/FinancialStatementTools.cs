@@ -14,6 +14,7 @@ using Equibles.Errors.Data.Models;
 using Equibles.Mcp;
 using Equibles.Mcp.Helpers;
 using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Calculations;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 using Equibles.Sec.FinancialFacts.BusinessLogic.ReleaseStatements;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
@@ -26,6 +27,7 @@ using Equibles.Sec.FinancialFacts.Mcp.Helpers;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 
@@ -58,6 +60,10 @@ public class FinancialStatementTools
     private readonly ReleaseStatedRevenueRepository _statedRevenueRepository;
     private readonly ILogger<FinancialStatementTools> _logger;
 
+    // Optional: without it, every stored figure is a reported one.
+    private readonly IFactCalculationReader _factCalculationReader;
+
+    [ActivatorUtilitiesConstructor]
     public FinancialStatementTools(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
@@ -75,9 +81,11 @@ public class FinancialStatementTools
         RevenueTotalsOptIn revenueTotalsOptIn = null,
         InterimReportForms interimReportForms = null,
         AsFirstFiledRevenueQuarterOptIn asFirstFiledRevenueOptIn = null,
-        ReleaseStatedRevenueRepository statedRevenueRepository = null
+        ReleaseStatedRevenueRepository statedRevenueRepository = null,
+        IFactCalculationReader factCalculationReader = null
     )
     {
+        _factCalculationReader = factCalculationReader;
         _statedRevenueRepository = statedRevenueRepository;
         _asFirstFiledRevenueOptIn = asFirstFiledRevenueOptIn;
         _interimReportForms = interimReportForms ?? InterimReportForms.SixKOnly;
@@ -97,9 +105,52 @@ public class FinancialStatementTools
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
+    // The signature without the calculation reader, for a host compiled against it: to a compiled caller an added
+    // optional parameter is another signature. It has no defaults, so a call that leaves arguments out binds to the
+    // constructor above, which is also the one a container builds.
+    public FinancialStatementTools(
+        StatementFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        EquityIssuerRepository commonStockRepository,
+        StockSplitRepository stockSplitRepository,
+        ErrorManager errorManager,
+        ILogger<FinancialStatementTools> logger,
+        DocumentRepository documentRepository,
+        ReleaseStatementFigureRepository releaseFigureRepository,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository,
+        IEnumerable<IStandInFactSource> standInSources,
+        ReportedFinancialStatementRepository reportedStatementRepository,
+        FinancialConceptCalculationRepository financialConceptCalculationRepository,
+        IAnnualFinancialFactsReader annualFactsReader,
+        RevenueTotalsOptIn revenueTotalsOptIn,
+        InterimReportForms interimReportForms,
+        AsFirstFiledRevenueQuarterOptIn asFirstFiledRevenueOptIn,
+        ReleaseStatedRevenueRepository statedRevenueRepository
+    )
+        : this(
+            financialFactRepository,
+            financialConceptRepository,
+            commonStockRepository,
+            stockSplitRepository,
+            errorManager,
+            logger,
+            documentRepository,
+            releaseFigureRepository,
+            financialConceptAnchorRepository,
+            standInSources,
+            reportedStatementRepository,
+            financialConceptCalculationRepository,
+            annualFactsReader,
+            revenueTotalsOptIn,
+            interimReportForms,
+            asFirstFiledRevenueOptIn,
+            statedRevenueRepository,
+            factCalculationReader: null
+        ) { }
+
     [McpServerTool(Name = "GetFinancialStatement", Title = "Financial Statements", ReadOnly = true)]
     [Description(
-        "Get a company's income statement, balance sheet or cash-flow statement for one fiscal year and period, from SEC Company Facts (structured XBRL) or, outside the US, the issuer's regulatory filings: the standard line items plus lines the company states itself, latest restated, for one exact period end. Quarterly income and cash-flow lines cover one discrete quarter; H1 and H2 cover a half-year the company reported. Lines marked 'Derived' are computed: Q2 and Q3 from consecutive year-to-date figures, a requested Q4 from the fiscal year less its first three quarters, a requested H2 from the fiscal year less H1. Lines without sufficient compatible figures are omitted. A Q4 balance sheet shows reported year-end balances. Adds a newer earnings release's figures as preliminary, or names that 8-K. Segment and geographic revenue are not included: use GetRevenueBreakdown, and GetFinancialFact or CompareFinancialFact for one line item across periods or companies."
+        "Get a company's income statement, balance sheet or cash-flow statement for one fiscal year and period, from SEC Company Facts (structured XBRL) or, outside the US, the issuer's regulatory filings: the standard lines plus those the company states itself, latest restated, for one exact period end. Quarterly income and cash-flow lines cover one discrete quarter; H1 and H2 cover a half-year the company reported. Lines marked 'Derived' are computed: Q2 and Q3 from consecutive year-to-date figures, a requested Q4 from the fiscal year less its first three quarters, a requested H2 from the fiscal year less H1. 'Calculated' lines are computed figures no filing states. Lines without sufficient compatible figures are omitted. A Q4 balance sheet shows reported year-end balances. Adds a newer earnings release's figures as preliminary, or names that 8-K. For segment and geographic revenue use GetRevenueBreakdown; for one line across periods or companies, GetFinancialFact or CompareFinancialFact."
     )]
     public Task<string> GetFinancialStatement(
         [Description(
@@ -346,6 +397,7 @@ public class FinancialStatementTools
                                 [
                                     .. new[]
                                     {
+                                        capture.CalculationNote,
                                         preliminary.Length > 0 ? PreliminaryReleaseFigures.CardLead
                                         : newerRelease != null && releaseNote.Length > 0
                                             ? newerRelease.CardNote
@@ -847,7 +899,8 @@ public class FinancialStatementTools
             ownersProfitSign,
             costSign,
             knownOn,
-            annual
+            annual,
+            new FactCalculations(_factCalculationReader, annual, [])
         );
         // Counts how often half-years are asked for: the tool's own log line names no company.
         if (table != null && selectedPeriod is SecFiscalPeriod.H1 or SecFiscalPeriod.H2)
@@ -1009,9 +1062,11 @@ public class FinancialStatementTools
         OwnersProfitSign.Reading ownersProfitSign = null,
         CostSign.Reading costSign = null,
         DateOnly? knownOn = null,
-        AnnualFactRows annual = null
+        AnnualFactRows annual = null,
+        FactCalculations calculations = null
     )
     {
+        calculations ??= FactCalculations.None;
         annual ??= AnnualFactRows.Empty;
         var result = MarkdownTable.Start(
             $"{statementType.NameForHumans()} for {EquityListingSymbol.Display(stock)} "
@@ -1024,6 +1079,7 @@ public class FinancialStatementTools
         );
 
         var lines = new List<FinancialStatementCaptureLine>();
+        var printed = new List<(string Name, FinancialFact Fact, bool WorkedOut)>();
         var notes = new List<string>();
         var rendered = 0;
         var omitted = 0;
@@ -1118,6 +1174,7 @@ public class FinancialStatementTools
                 annual.FigureOf(fact) != null
                 && fact.Form == null
                 && string.IsNullOrEmpty(fact.AccessionNumber);
+            var calculation = derivedQuarter ? null : calculations.Of(fact);
             var basis =
                 replaced ? "Derived"
                 : summed && withImpairment ? "Sum of reported parts, incl. impairment"
@@ -1130,6 +1187,11 @@ public class FinancialStatementTools
                         : "Derived quarter"
                 : statedWithoutFiling ? ""
                 : "Reported";
+            // A stand-in keeps its own qualification beside the calculation: each says something the other does not.
+            if (calculation != null)
+                basis = basis is "Reported" or ""
+                    ? calculation.Basis
+                    : $"{calculation.Basis}; {basis}";
             if (line.IsOffStatement)
             {
                 offStatementShown = true;
@@ -1164,13 +1226,17 @@ public class FinancialStatementTools
                         DocumentId: documentId,
                         AsFirstFiled: fact.AsFirstFiled
                     )
+                    {
+                        Calculation = calculation,
+                    }
                 )
             );
+            printed.Add((FactMarkdown.Cell(label), fact, derivedQuarter));
             result.AppendLine(
                 $"| {FactMarkdown.Cell(label)} | "
                     + $"{FactMarkdown.Value(value, fact.Unit)}{(unresolved ? " (as filed)" : "")} | "
                     + $"{FactMarkdown.Cell(fact.Unit)} | "
-                    + $"{basis} | "
+                    + $"{FactMarkdown.Cell(basis)} | "
                     + $"{fact.PeriodStart:yyyy-MM-dd} | "
                     + $"{fact.PeriodEnd:yyyy-MM-dd} | "
                     + $"{FactMarkdown.Cell(fact.Form?.DisplayName)} | "
@@ -1293,6 +1359,13 @@ public class FinancialStatementTools
             );
         if (omitted > 0)
             notes.Add("Lines the company did not report are left out.");
+        var calculated = CalculationNotes.For(
+            printed,
+            calculations,
+            calculation => calculation.Basis,
+            namesRows: true
+        );
+        result.Append(calculated.Table);
 
         return (
             result.ToString(),
@@ -1304,6 +1377,9 @@ public class FinancialStatementTools
                 lines,
                 notes
             )
+            {
+                CalculationNote = calculated.Card,
+            }
         );
     }
 
