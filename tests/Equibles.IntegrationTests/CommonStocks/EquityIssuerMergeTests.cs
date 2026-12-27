@@ -789,6 +789,56 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             .Be(kept.Id);
     }
 
+    // Both issuers can have watched one number. The survivor's row stays, unless only the other is watched.
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, true)]
+    public async Task AWatchedNumberFollowsItsIssuerAndOneOfTwoRowsForItStays(
+        bool isSurvivorsActive,
+        bool isRetiredActive,
+        bool keepsTheSurvivors
+    )
+    {
+        var retired = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "OLD", Name: "Old");
+        var survivor = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "NEW", Name: "New");
+        LateCusipSeries Series(EquityIssuer issuer, string cusip, bool isActive) =>
+            new()
+            {
+                EquityIssuerId = issuer.Id,
+                Cusip = cusip,
+                IsActive = isActive,
+                ChainStatus = LateCusipChainStatus.Complete,
+            };
+        LateCusipQuarter Quarter(LateCusipSeries series) =>
+            new() { SeriesId = series.Id, ReportDate = new(2026, 6, 30) };
+        var alone = Series(retired, "000002100", isActive: true);
+        var untouched = Series(survivor, "000003100", isActive: true);
+        var survivors = Series(survivor, "000001100", isSurvivorsActive);
+        var retireds = Series(retired, "000001100", isRetiredActive);
+        DbContext.AddRange(retired, survivor, alone, untouched, survivors, retireds);
+        DbContext.AddRange(Quarter(alone), Quarter(survivors), Quarter(retireds));
+        await DbContext.SaveChangesAsync();
+        var evidence = await Evidence();
+
+        var report = await Manager().Merge(Request(retired.Id, survivor.Id, evidence.Id));
+
+        report.Refusals.Should().BeEmpty();
+        var kept = keepsTheSurvivors ? survivors : retireds;
+        (await DbContext.Set<LateCusipSeries>().AsNoTracking().ToListAsync())
+            .Select(row => (row.Id, row.EquityIssuerId, row.DecisionVersion))
+            .Should()
+            .BeEquivalentTo([
+                (alone.Id, survivor.Id, 2L),
+                (untouched.Id, survivor.Id, 1L),
+                (kept.Id, survivor.Id, 2L),
+            ]);
+        (await DbContext.Set<LateCusipQuarter>().Select(row => row.SeriesId).ToListAsync())
+            .Should()
+            .BeEquivalentTo([alone.Id, kept.Id]);
+    }
+
     [Fact]
     public async Task ARetiredQuarterBookIsDroppedAndTheSurvivorsIsBuiltFromTheMovedPositions()
     {

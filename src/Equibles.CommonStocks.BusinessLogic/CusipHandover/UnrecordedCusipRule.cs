@@ -13,9 +13,6 @@ public sealed class UnrecordedCusipRule
 
     private const int WindowDays = CusipHandoverRule.WindowDays;
 
-    // Guards against numbers that hand over to each other within one window.
-    private const int MaximumHops = 12;
-
     // Filers switch numbers late, and a thinly traded number's first recorded fail comes late, so
     // the quarter in which the holders moved can lie on either side of the nominal one.
     private const int QuartersBefore = 2;
@@ -165,18 +162,19 @@ public sealed class UnrecordedCusipRule
                 .ThenBy(span => span.Symbol, StringComparer.Ordinal)
                 .First()
                 .Symbol;
-        var (last, _) = End(cusip, symbol);
-        var known = _ownCusips[issuerId]
-            .Concat(offered[issuerId])
-            .ToHashSet(StringComparer.Ordinal);
+        var walk = new CusipChainWalk(
+            _archive,
+            mainSymbol,
+            _issuers[issuerId].Cusip,
+            _ownCusips[issuerId].Concat(offered[issuerId])
+        );
+        var last = walk.LastSettledOn(cusip, symbol);
 
-        var next = Next(issuerId, cusip, symbol, known);
+        var next = walk.Next(cusip, symbol);
         var handover = next?.First ?? last.AddDays(1);
         var quarterBefore = QuarterEndBefore(handover);
         var quarterAfter = QuarterEndAfter(quarterBefore);
-        var chain = Chain(issuerId, next, known)
-            .Select(span => new ChainedCusip(span.Cusip, span.First))
-            .ToList();
+        var chain = walk.From(next);
         string AliveAt(DateOnly quarter) => ChainedCusip.AliveAt(chain, quarter);
 
         return new UnrecordedCusip
@@ -212,72 +210,6 @@ public sealed class UnrecordedCusipRule
         };
     }
 
-    // The next number and those that replace it in turn, each beginning after the one before.
-    private List<CusipSpan> Chain(Guid issuerId, CusipSpan next, IReadOnlySet<string> known)
-    {
-        var chain = new List<CusipSpan>();
-        while (
-            next != null
-            && chain.Count <= MaximumHops
-            && (chain.Count == 0 || next.First > chain[^1].First)
-        )
-        {
-            chain.Add(next);
-            next = Next(issuerId, next.Cusip, next.Symbol, known);
-        }
-        return chain;
-    }
-
-    // The span that takes over: under the main symbol first, then under a symbol the number ended
-    // with, then another number of the issuer that begins where this one ends. The last kind follows
-    // a change of symbol and number on one day, and only leads to a number the issuer has.
-    private CusipSpan Next(Guid issuerId, string cusip, string symbol, IReadOnlySet<string> known)
-    {
-        var (last, lastSymbol) = End(cusip, symbol);
-        var (mainSymbol, mainCusip) = _issuers[issuerId];
-        var line = _archive
-            .OfCusip(cusip)
-            .Where(span => span.Last >= last.AddDays(-WindowDays))
-            .Select(span => span.Symbol)
-            .Append(lastSymbol)
-            .Append(symbol)
-            .ToHashSet(StringComparer.Ordinal);
-        return line.Append(mainSymbol)
-            .Distinct()
-            .SelectMany(_archive.OfSymbol)
-            .Concat(known.SelectMany(_archive.OfCusip))
-            .Where(span =>
-                span.Cusip != cusip
-                && known.Contains(span.Cusip)
-                && IsNear(span.First, last)
-                && _archive.OfCusip(span.Cusip)[0].First >= last.AddDays(-WindowDays)
-            )
-            .OrderBy(span =>
-                span.Symbol == mainSymbol ? 0
-                : line.Contains(span.Symbol) ? 1
-                : span.Cusip == mainCusip ? 2
-                : 3
-            )
-            .ThenBy(span => span.First)
-            .ThenBy(span => span.Cusip, StringComparer.Ordinal)
-            .FirstOrDefault();
-    }
-
-    // The day a number's stretch from one symbol ends, a rename of the same number included.
-    private (DateOnly Last, string Symbol) End(string cusip, string symbol)
-    {
-        var spans = _archive.OfCusip(cusip);
-        var last = spans.Where(span => span.Symbol == symbol).Max(span => span.Last);
-        while (
-            spans
-                .Where(span => span.First <= last.AddDays(WindowDays) && span.Last > last)
-                .MaxBy(span => span.Last)
-                is { } later
-        )
-            (last, symbol) = (later.Last, later.Symbol);
-        return (last, symbol);
-    }
-
     private static Offer OfferTo(
         Dictionary<(Guid IssuerId, string Cusip), Offer> offers,
         Guid issuerId,
@@ -292,10 +224,12 @@ public sealed class UnrecordedCusipRule
     private static bool IsNear(DateOnly one, DateOnly other) =>
         Math.Abs(one.DayNumber - other.DayNumber) <= WindowDays;
 
-    internal static DateOnly QuarterEndBefore(DateOnly day) =>
+    /// <summary>The last quarter-end before a day.</summary>
+    public static DateOnly QuarterEndBefore(DateOnly day) =>
         new DateOnly(day.Year, (day.Month - 1) / 3 * 3 + 1, 1).AddDays(-1);
 
-    internal static DateOnly QuarterEndAfter(DateOnly quarterEnd) =>
+    /// <summary>The quarter-end that follows a quarter-end.</summary>
+    public static DateOnly QuarterEndAfter(DateOnly quarterEnd) =>
         quarterEnd.AddDays(1).AddMonths(3).AddDays(-1);
 
     private sealed class Offer

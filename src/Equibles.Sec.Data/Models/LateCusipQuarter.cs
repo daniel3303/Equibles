@@ -5,19 +5,19 @@ using Microsoft.EntityFrameworkCore;
 namespace Equibles.Sec.Data.Models;
 
 /// <summary>
-/// Whether the 13F positions still reported under a candidate number at a quarter-end after its change
+/// Whether the 13F positions still reported under a replaced number at a quarter-end after its change
 /// are at the price of the number that replaced it. It is evidence only: no holding follows from it. A
-/// candidate's rows end before its first such quarter-end that the archives were not read for whole.
+/// series' rows end before its first such quarter-end that the archives were not read for whole.
 /// </summary>
-[PrimaryKey(nameof(CandidateId), nameof(ReportDate))]
+[PrimaryKey(nameof(SeriesId), nameof(ReportDate))]
 public class LateCusipQuarter
 {
     /// <summary>The decimals the prices and the factor are stored with.</summary>
     public const int Decimals = 6;
 
-    public Guid CandidateId { get; set; }
+    public Guid SeriesId { get; set; }
 
-    public virtual CusipHandoverCandidate Candidate { get; set; }
+    public virtual LateCusipSeries Series { get; set; }
 
     public DateOnly ReportDate { get; set; }
 

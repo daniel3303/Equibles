@@ -147,6 +147,13 @@ public static class CommonEquityReferenceRules
         new("CusipHandoverVerdict") { DropRetired = true },
         // Candidates are found again from what the survivor holds; the evidence about a number names no issuer.
         new("CusipHandoverCandidate") { DropRetired = true },
+        // Of two rows for one number the survivor's stays, unless only the retired issuer's is watched. The
+        // quarters of the row that goes are deleted with it.
+        new("LateCusipSeries")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+            PreferRetiredWhere = "\"IsActive\"",
+        },
         // When the sweep last looked at an issuer; the survivor is looked at again within a day.
         new("RestatedRevenueCheck") { DropRetired = true },
         new("HoldingsCusipRescan"),

@@ -1257,6 +1257,12 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
         DbContext.Set<EquityIssuerCusipAlias>().Remove(alias);
     }
 
+    /// <summary>The watched numbers an identity write must keep in step with the aliases it changes.</summary>
+    public IQueryable<LateCusipSeries> GetLateCusipSeries() => DbContext.Set<LateCusipSeries>();
+
+    public void AddLateCusipSeries(LateCusipSeries series) =>
+        DbContext.Set<LateCusipSeries>().Add(series);
+
     /// <summary>
     /// The first and last settlement days on which the SEC fails archive states each CUSIP, under any
     /// symbol. A CUSIP it never states has no entry.

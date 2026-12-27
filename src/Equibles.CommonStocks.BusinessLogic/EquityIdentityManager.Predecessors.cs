@@ -83,7 +83,7 @@ public partial class EquityIdentityManager
         )
             return false;
 
-        _commonStockRepository.DeleteCusipAlias(alias);
+        await RemoveCusipAlias(alias);
         _commonStockRepository.AddListedCusip(claim);
         await SaveAndAnnounce(issuer, transaction, cancellationToken);
         return true;
@@ -149,7 +149,7 @@ public partial class EquityIdentityManager
         if (string.Equals(main.Cusip, cusip, StringComparison.OrdinalIgnoreCase))
         {
             foreach (var alias in held.Aliases)
-                _commonStockRepository.DeleteCusipAlias(alias);
+                await RemoveCusipAlias(alias);
             return null;
         }
 
@@ -164,6 +164,7 @@ public partial class EquityIdentityManager
         kept.ProofKind = predecessor.Proof;
         kept.ProofSource = predecessor.ProofSource;
         kept.RuleVersion = ruleVersion;
+        await StageLateSeries(kept, main.Cusip, predecessor);
         return null;
     }
 

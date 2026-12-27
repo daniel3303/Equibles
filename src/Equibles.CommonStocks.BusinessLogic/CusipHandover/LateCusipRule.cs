@@ -59,7 +59,7 @@ public sealed class LateCusipRule
         _events = events.OrderBy(split => split.EffectiveDate).ToList();
         _splitsAfter = Earlier(candidate.LastSettledOn, candidate.QuarterBefore);
         // The next number can start after the first quarter-end that follows the last settled day.
-        var following = QuarterEndAfter(QuarterEndBefore(candidate.LastSettledOn.AddDays(1)));
+        var following = LateCusipCandidate.FirstQuarterAfter(candidate.LastSettledOn);
         _firstQuarter = candidate.QuarterAfter > following ? candidate.QuarterAfter : following;
     }
 

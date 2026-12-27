@@ -1,5 +1,6 @@
 using System.Data;
 using Equibles.CommonStocks.BusinessLogic.CusipHandover;
+using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
@@ -11,13 +12,14 @@ using Microsoft.EntityFrameworkCore;
 namespace Equibles.Holdings.HostedService.Services;
 
 /// <summary>
-/// Stores the 13F filings of the quarterly archives that name a candidate number, and those that
-/// name the numbers after it at the quarter-ends around the change and at the later ones that still have
-/// the candidate. It stores evidence only: no position, no rescan request and no recovery row.
+/// Stores the 13F filings of the quarterly archives that name a candidate number or another watched one,
+/// and those that name the numbers after it at the quarter-ends around the change and at the later ones
+/// that still have the number. It stores evidence only: no position, no rescan request and no recovery row.
 /// </summary>
 [Service]
 public class CusipArchiveEvidenceService(
     CusipHandoverCandidateRepository candidates,
+    LateCusipSeriesRepository series,
     CusipArchiveReadRepository reads,
     CusipArchiveFilingRepository filings,
     ProcessedDataSetRepository processed,
@@ -115,7 +117,7 @@ public class CusipArchiveEvidenceService(
     // Every report that names a candidate, and for the numbers it is compared with the quarters around the
     // change, then those at which a filer still reports shares under the candidate after another number
     // took over, for the number in use there too. The later ones come from the filings stored so far, so a
-    // pass can add some for the next.
+    // pass can add some for the next. A watched number keeps the last part whatever its candidate does.
     private async Task<HashSet<(string Cusip, DateOnly? ReportDate)>> LoadWanted(
         CancellationToken cancellationToken
     )
@@ -158,7 +160,43 @@ public class CusipArchiveEvidenceService(
                 .Distinct()
                 .ToListAsync(cancellationToken)
         ).ToLookup(row => row.Id, row => row.ReportDate);
-        var whole = open.Select(row => row.Cusip).ToHashSet(StringComparer.Ordinal);
+        // A watched number outlives its candidate, or never had one.
+        var watched = await series
+            .GetAll()
+            .AsNoTracking()
+            .Where(row => row.IsActive)
+            .Select(row => new
+            {
+                row.Id,
+                row.Cusip,
+                row.ChainCusips,
+                row.ChainStartsOn,
+            })
+            .ToListAsync(cancellationToken);
+        var lateWatched = (
+            await series
+                .GetAll()
+                .Where(row => row.IsActive)
+                .Join(
+                    filings.GetAll().Where(filing => filing.PositionsRead && filing.Shares != null),
+                    row => row.Cusip,
+                    filing => filing.Cusip,
+                    (row, filing) =>
+                        new
+                        {
+                            row.Id,
+                            row.LastSettledOn,
+                            filing.ReportDate,
+                        }
+                )
+                .Where(row => row.ReportDate > row.LastSettledOn)
+                .Select(row => new { row.Id, row.ReportDate })
+                .Distinct()
+                .ToListAsync(cancellationToken)
+        ).ToLookup(row => row.Id, row => row.ReportDate);
+        var whole = open.Select(row => row.Cusip)
+            .Concat(watched.Select(row => row.Cusip))
+            .ToHashSet(StringComparer.Ordinal);
         return open.SelectMany(row =>
             {
                 var window = UnrecordedCusipRule.ComparedQuarters(
@@ -191,6 +229,20 @@ public class CusipArchiveEvidenceService(
                     )
                     .Where(key => !whole.Contains(key.Cusip));
             })
+            .Concat(
+                watched.SelectMany(row =>
+                {
+                    var chain = ChainedCusip.Read(row.ChainCusips, row.ChainStartsOn);
+                    return lateWatched[row.Id]
+                        .Select(quarter =>
+                            (
+                                Cusip: ChainedCusip.AliveAt(chain, quarter),
+                                Quarter: (DateOnly?)quarter
+                            )
+                        )
+                        .Where(key => key.Cusip != null && !whole.Contains(key.Cusip));
+                })
+            )
             .Concat(whole.Select<string, (string, DateOnly?)>(cusip => (cusip, null)))
             .ToHashSet();
     }

@@ -152,9 +152,9 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
         });
         builder.Entity<LateCusipQuarter>(b =>
         {
-            b.HasOne(row => row.Candidate)
+            b.HasOne(row => row.Series)
                 .WithMany()
-                .HasForeignKey(row => row.CandidateId)
+                .HasForeignKey(row => row.SeriesId)
                 .OnDelete(DeleteBehavior.Cascade);
             b.Property(row => row.UntestedReason).HasConversion<string>().HasMaxLength(16);
         });

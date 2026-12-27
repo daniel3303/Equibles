@@ -1,5 +1,7 @@
 using System.IO.Compression;
 using Equibles.CommonStocks.BusinessLogic.CusipHandover;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Holdings.Data.Models;
@@ -350,6 +352,59 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
         reads.Should().NotContain(row => row.Cusip == Later);
     }
 
+    // The number was converted, or had been before there were candidates.
+    [Theory]
+    [InlineData("closed candidate", true)]
+    [InlineData("no candidate", true)]
+    [InlineData("no candidate", false)]
+    public async Task Read_WatchedNumberIsNotOffered_ReadsItAndTheOneInUseAtItsLateQuarterEnds(
+        string state,
+        bool isActive
+    )
+    {
+        await SeedLateReports();
+        await using (var context = fixture.CreateDbContext())
+        {
+            var candidate = await context.Set<CusipHandoverCandidate>().SingleAsync();
+            if (state == "no candidate")
+                context.Remove(candidate);
+            else
+                candidate.ClosedOn = new(2024, 12, 1);
+            context.Add(
+                new LateCusipSeries
+                {
+                    EquityIssuerId = _issuerId,
+                    Cusip = Old,
+                    IsActive = isActive,
+                    IsConverted = isActive,
+                    LastSettledOn = new(2022, 12, 1),
+                    QuarterBefore = new(2022, 9, 30),
+                    QuarterAfter = new(2022, 12, 31),
+                    ChainCusips = [Next, Later],
+                    ChainStartsOn = [new(2022, 12, 2), new(2024, 7, 1)],
+                    ChainStatus = LateCusipChainStatus.Complete,
+                }
+            );
+            await context.SaveChangesAsync();
+        }
+
+        await ReadAll();
+
+        (await Reads())
+            .Select(row => (row.Cusip, row.ReportDate))
+            .Should()
+            .BeEquivalentTo(
+                isActive
+                    ? new (string, DateOnly?)[]
+                    {
+                        (Old, null),
+                        (Next, FourthEnd),
+                        (Later, SeventhEnd),
+                    }
+                    : []
+            );
+    }
+
     [Fact]
     public async Task Read_LateQuarterEndsAreRead_DownloadsNothingAndLeavesNoArchive()
     {
@@ -607,6 +662,7 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
     private CusipArchiveEvidenceService Service(EquiblesFinancialDbContext context) =>
         new(
             new CusipHandoverCandidateRepository(context),
+            new LateCusipSeriesRepository(context),
             new CusipArchiveReadRepository(context),
             new CusipArchiveFilingRepository(context),
             new ProcessedDataSetRepository(context),

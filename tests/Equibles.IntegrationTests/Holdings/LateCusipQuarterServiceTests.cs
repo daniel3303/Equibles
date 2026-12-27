@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
+using Equibles.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
@@ -11,12 +12,13 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Equibles.IntegrationTests.Holdings;
 
 [Collection(ParadeDbCollection.Name)]
-public class LateCusipQuarterServiceTests(ParadeDbFixture fixture) : IAsyncLifetime
+public partial class LateCusipQuarterServiceTests(ParadeDbFixture fixture) : IAsyncLifetime
 {
     private const string Old = "000001100";
     private const string Next = "000009100";
@@ -40,7 +42,7 @@ public class LateCusipQuarterServiceTests(ParadeDbFixture fixture) : IAsyncLifet
     [Fact]
     public async Task Refresh_ArchiveRows_StoresTheExpectedFigures()
     {
-        var keys = new Dictionary<Guid, (string Key, string Cusip)>();
+        var keys = new Dictionary<(Guid IssuerId, string Cusip), string>();
         await using (var context = fixture.CreateDbContext())
         {
             var splits = LateCusipFixture.SplitRows().ToLookup(row => row.Key);
@@ -55,7 +57,7 @@ public class LateCusipQuarterServiceTests(ParadeDbFixture fixture) : IAsyncLifet
                 context.Add(issuer);
                 var candidate = Candidate(issuer.Id, number);
                 context.Add(candidate);
-                keys[candidate.Id] = (key, number.Cusip);
+                keys[(issuer.Id, number.Cusip)] = key;
                 foreach (var row in splits[key])
                 {
                     row.Split.EquityIssuerId = issuer.Id;
@@ -79,8 +81,8 @@ public class LateCusipQuarterServiceTests(ParadeDbFixture fixture) : IAsyncLifet
         rows.Should().HaveCount(39);
         rows.Select(row =>
                 LateCusipFixture.Line(
-                    keys[row.CandidateId].Key,
-                    keys[row.CandidateId].Cusip,
+                    keys[(row.Series.EquityIssuerId, row.Series.Cusip)],
+                    row.Series.Cusip,
                     column => typeof(LateCusipQuarter).GetProperty(column).GetValue(row)
                 )
             )
@@ -91,6 +93,12 @@ public class LateCusipQuarterServiceTests(ParadeDbFixture fixture) : IAsyncLifet
                 row.ArchivesReadThrough == new DateOnly(2026, 11, 30)
                 && row.RuleVersion == LateCusipRule.Version
             );
+        var series = await Series();
+        series.Should().HaveCount(keys.Count).And.OnlyContain(row => row.IsActive);
+        series
+            .GroupBy(row => row.Cusip)
+            .Should()
+            .Contain(number => number.Count() == 2, "a number can be offered to two issuers");
     }
 
     // The third quarter-end is a breach nobody has read the live side of, so it must not pass for an
@@ -163,11 +171,13 @@ public class LateCusipQuarterServiceTests(ParadeDbFixture fixture) : IAsyncLifet
         await Refresh();
         var first = await Rows();
         first.Should().HaveCount(3).And.OnlyContain(row => row.ComputedAt == _clock.UtcNow);
+        var series = await Series();
 
         _clock.Advance(TimeSpan.FromHours(25));
         await Refresh();
 
         (await Rows()).Should().BeEquivalentTo(first);
+        (await Series()).Should().BeEquivalentTo(series);
     }
 
     [Theory]
@@ -258,7 +268,13 @@ public class LateCusipQuarterServiceTests(ParadeDbFixture fixture) : IAsyncLifet
 
         await Refresh();
 
-        (await Rows()).Should().BeEquivalentTo(before.Take(kept));
+        (await Rows())
+            .Should()
+            .BeEquivalentTo(before.Take(kept), options => options.Excluding(row => row.Series));
+        var series = (await Series()).Should().ContainSingle().Subject;
+        (series.IsActive, series.IsConverted, series.DecisionVersion)
+            .Should()
+            .Be((false, false, 2L));
     }
 
     [Fact]
@@ -295,7 +311,14 @@ public class LateCusipQuarterServiceTests(ParadeDbFixture fixture) : IAsyncLifet
             )
         );
         _candidateId = candidate.Id;
-        context.AddRange(issuer, candidate, Read(Old, null, Newest));
+        context.AddRange(issuer, candidate);
+        AddReports(context, latePrices);
+        await context.SaveChangesAsync();
+    }
+
+    private static void AddReports(DbContext context, decimal[] latePrices)
+    {
+        context.Add(Read(Old, null, Newest));
         foreach (var (price, quarter) in latePrices.Zip(Quarters))
         {
             context.Add(Read(Next, quarter, Newest));
@@ -305,7 +328,6 @@ public class LateCusipQuarterServiceTests(ParadeDbFixture fixture) : IAsyncLifet
                     Filing(Next, quarter, $"live-{filer}", 100m)
                 );
         }
-        await context.SaveChangesAsync();
     }
 
     private static CusipHandoverCandidate Candidate(Guid issuerId, LateCusipCandidate number) =>
@@ -378,7 +400,22 @@ public class LateCusipQuarterServiceTests(ParadeDbFixture fixture) : IAsyncLifet
     private async Task Refresh()
     {
         await using var context = fixture.CreateDbContext();
-        await new LateCusipQuarterService(
+        await Service(context).Refresh(CancellationToken.None);
+    }
+
+    private LateCusipQuarterService Service(
+        EquiblesFinancialDbContext context,
+        ILogger<LateCusipQuarterService> logger = null
+    ) =>
+        new(
+            new LateCusipSeriesReader(
+                new CusipHandoverCandidateRepository(context),
+                new CusipHandoverVerdictRepository(context),
+                new FailToDeliverCusipSpanRepository(context),
+                new LateCusipSeriesRepository(context),
+                new EquityIssuerRepository(context)
+            ),
+            new LateCusipSeriesRepository(context),
             new CusipHandoverCandidateRepository(context),
             new LateCusipQuarterRepository(context),
             new CusipArchiveReadRepository(context),
@@ -386,10 +423,9 @@ public class LateCusipQuarterServiceTests(ParadeDbFixture fixture) : IAsyncLifet
             new EquityIssuerRepository(context),
             new StockSplitRepository(context),
             _memory,
-            NullLogger<LateCusipQuarterService>.Instance,
+            logger ?? NullLogger<LateCusipQuarterService>.Instance,
             _clock
-        ).Refresh(CancellationToken.None);
-    }
+        );
 
     private async Task<List<(DateOnly ReportDate, bool IsHeld)>> Held() =>
         (await Rows()).Select(row => (row.ReportDate, row.IsHeld)).ToList();
@@ -401,6 +437,7 @@ public class LateCusipQuarterServiceTests(ParadeDbFixture fixture) : IAsyncLifet
         );
         return await context
             .Set<LateCusipQuarter>()
+            .Include(row => row.Series)
             .AsNoTracking()
             .OrderBy(row => row.ReportDate)
             .ToListAsync();

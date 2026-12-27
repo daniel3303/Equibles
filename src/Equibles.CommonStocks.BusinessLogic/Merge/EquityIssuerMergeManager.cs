@@ -219,6 +219,22 @@ public class EquityIssuerMergeManager
             report,
             cancellationToken
         );
+        // Before the rows move: one that follows, and one that stays in place of another, both change.
+        await EquityIdentityManager.AdvanceLateSeries(
+            _context,
+            series =>
+                series.EquityIssuerId == retiredId
+                || (
+                    series.EquityIssuerId == survivorId
+                    && _context
+                        .Set<LateCusipSeries>()
+                        .Any(other =>
+                            other.EquityIssuerId == retiredId && other.Cusip == series.Cusip
+                        )
+                ),
+            ends: false,
+            cancellationToken
+        );
         // Trigger-guarded rows are lifted out before the securities move, then re-inserted under the survivor.
         var references = rekeyer
             .IssuerReferences(IssuerTable, IssuerKey, IssuerColumnSuffix)
@@ -485,10 +501,33 @@ public class EquityIssuerMergeManager
                 );
             }
             if (from.Cusip != null)
+            {
                 await _context.Database.ExecuteSqlInterpolatedAsync(
                     $"DELETE FROM \"EquityIssuerCusipAlias\" WHERE \"EquityIssuerId\" = {survivor.Id} AND \"Cusip\" = {from.Cusip}",
                     cancellationToken
                 );
+                var current = from.Cusip.ToUpperInvariant();
+                await EquityIdentityManager.AdvanceLateSeries(
+                    _context,
+                    series =>
+                        series.EquityIssuerId == survivor.Id
+                        && series.IsConverted
+                        && series.Cusip == current,
+                    ends: true,
+                    cancellationToken
+                );
+                // The main share changes its number, as in SetCusip.
+                if (from.Cusip != to.Cusip)
+                    await EquityIdentityManager.AdvanceLateSeries(
+                        _context,
+                        series =>
+                            series.EquityIssuerId == survivor.Id
+                            && series.IsConverted
+                            && series.IsActive,
+                        ends: false,
+                        cancellationToken
+                    );
+            }
             await _context.Database.ExecuteSqlInterpolatedAsync(
                 $"""
                 UPDATE "EquitySecurity" SET

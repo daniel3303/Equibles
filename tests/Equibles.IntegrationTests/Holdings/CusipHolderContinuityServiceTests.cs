@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Repositories;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
@@ -259,6 +260,7 @@ public class CusipHolderContinuityServiceTests(ParadeDbFixture fixture) : IAsync
         await new CusipHolderContinuityService(
             new CusipArchiveEvidenceService(
                 candidates,
+                new LateCusipSeriesRepository(context),
                 reads,
                 filings,
                 new ProcessedDataSetRepository(context),
