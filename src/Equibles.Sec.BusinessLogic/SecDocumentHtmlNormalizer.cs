@@ -10,10 +10,6 @@ namespace Equibles.Sec.BusinessLogic;
 [Service(ServiceLifetime.Scoped, typeof(ISecDocumentHtmlNormalizer))]
 public class SecDocumentHtmlNormalizer : ISecDocumentHtmlNormalizer
 {
-    private readonly HtmlParser _parser = new(
-        new HtmlParserOptions { IsAcceptingCustomElementsEverywhere = true }
-    );
-
     private readonly List<IHtmlNormalizationStep> _steps;
 
     public SecDocumentHtmlNormalizer()
@@ -54,13 +50,25 @@ public class SecDocumentHtmlNormalizer : ISecDocumentHtmlNormalizer
 
     private string RunSteps(string html)
     {
-        var tempDoc = _parser.ParseDocument(html);
+        var hiddenCells = new HiddenTableCells(html);
+        var parser = new HtmlParser(
+            new HtmlParserOptions
+            {
+                IsAcceptingCustomElementsEverywhere = true,
+                OnCreated = hiddenCells.RecordPosition,
+            }
+        );
+        var tempDoc = parser.ParseDocument(html);
+        hiddenCells.KeepOriginalCandidates();
         SecAsciiDocument.LiftBlocks(tempDoc);
 
         StylesheetProseConversionStep.Execute(tempDoc, html);
 
         foreach (var step in _steps)
         {
+            // A hidden span would add columns and put figures under the wrong period in Markdown.
+            if (step is TableNormalizationStep)
+                hiddenCells.Remove();
             step.Execute(tempDoc);
         }
 
