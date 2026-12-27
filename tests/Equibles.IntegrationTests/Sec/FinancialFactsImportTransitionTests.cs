@@ -289,7 +289,12 @@ public class FinancialFactsImportTransitionTests(ParadeDbFixture fixture) : IAsy
             AccessionNumber = accession,
             ReportingDate = new DateOnly(2026, 2, 26),
             ReportingForDate = new DateOnly(2025, 12, 31),
-            Content = new() { Name = "filing", Extension = "txt", ContentType = "text/plain" },
+            Content = new()
+            {
+                Name = "filing",
+                Extension = "txt",
+                ContentType = "text/plain",
+            },
         };
 
     // PostgreSQL changes xmin even when an update simply repeats the values already stored.

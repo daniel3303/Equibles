@@ -264,13 +264,7 @@ public class BalanceSheetEvaluatorTests
     ) =>
         BalanceSheetEvaluator.Evaluate([
             .. Sheet("report", YearEnd, debt: 3_684_000_000m, form: form),
-            .. Sheet(
-                    "amendment",
-                    YearEnd,
-                    debt: 0,
-                    form: amendment,
-                    filed: YearEnd.AddDays(90)
-                )
+            .. Sheet("amendment", YearEnd, debt: 0, form: amendment, filed: YearEnd.AddDays(90))
                 .Skip(1),
         ]);
 
