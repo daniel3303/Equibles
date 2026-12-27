@@ -20,7 +20,7 @@ internal sealed class PrintedPerShareReader
         var printed = element.TextContent.Trim();
         var before = Adjacent(element.PreviousSibling);
         var after = Adjacent(element.NextSibling);
-        var (main, minor) = PrintedPerShareUnitReader.Find(
+        var (main, minor, mismatch) = PrintedPerShareUnitReader.Find(
             element,
             fact.Tag,
             fact.Unit,
@@ -35,7 +35,7 @@ internal sealed class PrintedPerShareReader
         };
         var format = Format(fact, before, after);
         var sign = Sign(element, fact.Value, printed, before, after, format);
-        var scale = Scale(fact, unit, format, main, minor);
+        var scale = Scale(fact, unit, format, mismatch);
         if (element.HasAttribute("scale") && fact.FiledScale == null)
             scale = ScaleEvidence.Inconclusive;
 
@@ -141,8 +141,10 @@ internal sealed class PrintedPerShareReader
         var attached =
             before is "-" or "−" or "+"
             && element.PreviousSibling is IText text
-            && text.Data.EndsWith(before, StringComparison.Ordinal)
-            && text.PreviousSibling == null;
+            && text.Data.EndsWith(before, StringComparison.Ordinal);
+        // Inline styling can separate the two ends of a range, or wrap last year's comparative in brackets.
+        if ((paired || attached) && !StartsAmount(element.PreviousSibling))
+            return SignEvidence.Ambiguous;
         if (
             !paired
             && !attached
@@ -166,6 +168,27 @@ internal sealed class PrintedPerShareReader
         if (negative && positive || value == 0)
             return SignEvidence.Ambiguous;
         return negative == (value < 0) ? SignEvidence.Agrees : SignEvidence.Disagrees;
+    }
+
+    private static bool StartsAmount(INode mark)
+    {
+        // A deep or uncertain layout is insufficient evidence for a sign.
+        for (var visited = 0; visited < 64; visited++)
+        {
+            if (mark.PreviousSibling is { } previous)
+            {
+                if (previous is not IText text || !string.IsNullOrWhiteSpace(text.Data))
+                    return false;
+                mark = previous;
+                continue;
+            }
+            if (mark.ParentElement is not { } parent)
+                return false;
+            if (parent.LocalName is "td" or "th" or "p" or "div" or "li" or "body")
+                return true;
+            mark = parent;
+        }
+        return false;
     }
 
     private static FormatEvidence Format(ParsedXbrlFact fact, string before, string after)
@@ -202,12 +225,12 @@ internal sealed class PrintedPerShareReader
         ParsedXbrlFact fact,
         UnitEvidence unit,
         FormatEvidence format,
-        string main,
-        string minor
+        bool mismatch
     )
     {
         if (
             fact.Value == 0
+            || mismatch
             || unit == UnitEvidence.Conflicting
             || format != FormatEvidence.AsDeclared
         )
@@ -216,24 +239,6 @@ internal sealed class PrintedPerShareReader
             return ScaleEvidence.PrecisionConsistent;
         if (unit == UnitEvidence.None)
             return fact.FiledScale > 0 ? ScaleEvidence.Candidate : ScaleEvidence.Inconclusive;
-        // The extraction reader recognises symbols in several currencies. A pound sign cannot prove euros.
-        var currency = fact.Unit[..3];
-        if (
-            main != null
-            && (
-                main.Contains('£') && currency != "GBP"
-                || main.Contains('€') && currency != "EUR"
-                || main.Contains('$') && currency is "EUR" or "GBP"
-            )
-        )
-            return ScaleEvidence.Inconclusive;
-        if (minor != null)
-        {
-            var cents =
-                minor.Contains("cent", StringComparison.OrdinalIgnoreCase) || minor.Contains('¢');
-            if (cents ? currency == "GBP" : currency != "GBP")
-                return ScaleEvidence.Inconclusive;
-        }
         var printedScale = unit == UnitEvidence.Minor ? -2 : 0;
         return (fact.FiledScale ?? 0) == printedScale
             ? ScaleEvidence.Agrees

@@ -49,7 +49,9 @@ public class PrintedMoneyScaleCheckRepository : BaseRepository<PrintedMoneyScale
                     )
             );
 
-    public IQueryable<PrintedMoneyScaleCheck> PendingPerShare(int moneyVersion, int version)
+    // A claim needs readable money evidence both before and after the file read. The retry ceiling only
+    // applies when starting another attempt, since the fifth claim may still succeed.
+    public IQueryable<PrintedMoneyScaleCheck> ReadableMoney(int moneyVersion)
     {
         var eligible = Eligible();
         return GetAll()
@@ -59,18 +61,21 @@ public class PrintedMoneyScaleCheckRepository : BaseRepository<PrintedMoneyScale
                 && eligible.Any(document =>
                     document.Id == check.DocumentId && document.XbrlContentId == check.XbrlContentId
                 )
-                && (
-                    check.PerShareContentId != check.XbrlContentId
-                    || check.PerShareVersion == null
-                    || check.PerShareVersion < version
-                    || (
-                        check.PerShareVersion == version
-                        && check.PerShare == null
-                        && check.PerShareAttempts < PrintedMoneyScaleCheck.MaxAttempts
-                    )
-                )
             );
     }
+
+    public IQueryable<PrintedMoneyScaleCheck> PendingPerShare(int moneyVersion, int version) =>
+        ReadableMoney(moneyVersion)
+            .Where(check =>
+                check.PerShareContentId != check.XbrlContentId
+                || check.PerShareVersion == null
+                || check.PerShareVersion < version
+                || (
+                    check.PerShareVersion == version
+                    && check.PerShare == null
+                    && check.PerShareAttempts < PrintedMoneyScaleCheck.MaxAttempts
+                )
+            );
 
     /// <summary>
     /// Both checks share one selection. A recorded failure belongs only to its own content and rule.

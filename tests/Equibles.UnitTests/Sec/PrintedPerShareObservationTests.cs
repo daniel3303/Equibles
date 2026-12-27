@@ -200,6 +200,114 @@ public class PrintedPerShareObservationTests
         Read(html).Examples.Single().ScaleEvidence.Should().Be(expected);
     }
 
+    [Theory]
+    [InlineData("EUR", "pounds", 0, ScaleEvidence.Inconclusive)]
+    [InlineData("EUR", "pound", 3, ScaleEvidence.Inconclusive)]
+    [InlineData("GBP", "euros", 0, ScaleEvidence.Inconclusive)]
+    [InlineData("SEK", "euro", 3, ScaleEvidence.Inconclusive)]
+    [InlineData("SEK", "$", 0, ScaleEvidence.Inconclusive)]
+    [InlineData("EUR", "dollars", 0, ScaleEvidence.Inconclusive)]
+    [InlineData("AUD", "US$", 0, ScaleEvidence.Inconclusive)]
+    [InlineData("EUR", "US cents", -2, ScaleEvidence.Inconclusive)]
+    [InlineData("AUD", "US cent", 0, ScaleEvidence.Inconclusive)]
+    [InlineData("JPY", "cents", -2, ScaleEvidence.Inconclusive)]
+    [InlineData("DKK", "¢", 0, ScaleEvidence.Inconclusive)]
+    [InlineData("EUR", "pence", -2, ScaleEvidence.Inconclusive)]
+    [InlineData("GBP", "pence", -2, ScaleEvidence.Agrees)]
+    [InlineData("USD", "US cents", -2, ScaleEvidence.Agrees)]
+    [InlineData("USD", "US$", 0, ScaleEvidence.Agrees)]
+    [InlineData("EUR", "cents", -2, ScaleEvidence.Agrees)]
+    [InlineData("AUD", "cents", 0, ScaleEvidence.Disagrees)]
+    [InlineData("CAD", "dollars", 0, ScaleEvidence.Agrees)]
+    [InlineData("EUR", "euro", 0, ScaleEvidence.Agrees)]
+    [InlineData("GBP", "pounds", 0, ScaleEvidence.Agrees)]
+    [InlineData("SEK", "SEK", 0, ScaleEvidence.Agrees)]
+    public void Observe_UnitSuffix_MustMatchTheFiledCurrency(
+        string currency,
+        string suffix,
+        int scale,
+        ScaleEvidence expected
+    )
+    {
+        var html = new EsefPerShareReport().PerShare(Eps, 2025, "1,23", scale).Build(Lei, currency);
+        var row = Read(Surround(html, "", suffix)).Examples.Single();
+
+        (row.MainUnit ?? row.MinorUnit).Should().Be(suffix);
+        row.ScaleEvidence.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("GBP", "Earnings per share (euro)", ScaleEvidence.Inconclusive)]
+    [InlineData("AUD", "Basic earnings per share, US cents", ScaleEvidence.Inconclusive)]
+    [InlineData("GBP", "Earnings per share (p)", ScaleEvidence.Agrees)]
+    [InlineData("GBP", "Earnings per share (p) and percent change", ScaleEvidence.Agrees)]
+    [InlineData("GBP", "Earnings per share (US pence)", ScaleEvidence.Inconclusive)]
+    [InlineData("EUR", "Earnings per share (cents)", ScaleEvidence.Agrees)]
+    [InlineData("USD", "Basic earnings per share, US cents", ScaleEvidence.Agrees)]
+    public void Observe_UnitLabel_UsesTheMatchedUnit(
+        string currency,
+        string label,
+        ScaleEvidence expected
+    )
+    {
+        var html = new EsefPerShareReport()
+            .Text(label)
+            .PerShare(Eps, 2025, "1,23", -2)
+            .Build(Lei, currency);
+        var row = Read(html).Examples.Single();
+
+        (row.MainUnit ?? row.MinorUnit).Should().Be(label);
+        row.ScaleEvidence.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("US dollars", "AUD", ScaleEvidence.Inconclusive)]
+    [InlineData("US dollars", "USD", ScaleEvidence.Agrees)]
+    [InlineData("US$", "CAD", ScaleEvidence.Inconclusive)]
+    [InlineData("USD", "USD", ScaleEvidence.Agrees)]
+    public void Observe_Prefix_KeepsTheCurrencyQualifier(
+        string prefix,
+        string currency,
+        ScaleEvidence expected
+    )
+    {
+        var html = new EsefPerShareReport().PerShare(Eps, 2025, "1,23").Build(Lei, currency);
+        var row = Read(Surround(html, prefix, "")).Examples.Single();
+
+        row.MainUnit.Should().Be(prefix);
+        row.ScaleEvidence.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("<p>@A@ (@B@)</p>", SignEvidence.Ambiguous)]
+    [InlineData("<p><span>@A@</span><span>-@B@</span></p>", SignEvidence.Ambiguous)]
+    [InlineData("<p><b>@A@</b><span><i>(@B@)</i></span></p>", SignEvidence.Ambiguous)]
+    [InlineData(
+        "<p>@A@</p><p><span>Prior year</span><span>(@B@)</span></p>",
+        SignEvidence.Ambiguous
+    )]
+    [InlineData("<p>@A@</p><p><span>-@B@</span></p>", SignEvidence.Disagrees)]
+    [InlineData(
+        "<table><tr><td>@A@</td><td><span>(@B@)</span></td></tr></table>",
+        SignEvidence.Disagrees
+    )]
+    public void Observe_SignAssociation_StopsAtTheCellOrBlock(string layout, SignEvidence expected)
+    {
+        var html = new EsefPerShareReport()
+            .PerShare(Eps, 2025, "1,23")
+            .PerShare(Eps, 2024, "1,10")
+            .Build(Lei);
+        var start = html.IndexOf("<p>", StringComparison.Ordinal);
+        var end = html.IndexOf("</body>", StringComparison.Ordinal);
+        var tags = html[start..end].Split("</p><p>");
+        var body = layout.Replace("@A@", tags[0][3..]).Replace("@B@", tags[1][..^4]);
+        var reading = Read(html[..start] + body + html[end..]);
+
+        reading.Figures.Should().Be(2);
+        reading.Examples[1].Value.Should().Be(1.10m);
+        reading.Examples[1].SignEvidence.Should().Be(expected);
+    }
+
     [Fact]
     public void Observe_HiddenSuffixAndRepeatedUnitId_CannotProveTheUnit()
     {

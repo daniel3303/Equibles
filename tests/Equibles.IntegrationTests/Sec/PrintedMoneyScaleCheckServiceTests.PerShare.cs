@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Equibles.CommonStocks.Data.Models;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
@@ -196,6 +197,99 @@ public partial class PrintedMoneyScaleCheckServiceTests
         AssertPerShare(await Checks().SingleAsync(), null);
         (await Observe()).PerShareObserved.Should().Be(1);
         await AssertTerminal("Empty");
+    }
+
+    [Theory]
+    [InlineData("issuer")]
+    [InlineData("capture")]
+    [InlineData("type")]
+    [InlineData("form")]
+    [InlineData("money")]
+    public async Task PerShare_EligibilityLostDuringRead_DiscardsThenRetries(string change)
+    {
+        var report = await Seed(2025, WithEarnings());
+        await Run();
+        var original = await Checks().SingleAsync();
+
+        int Change(bool restore)
+        {
+            var documents = DbContext.Set<Document>().Where(row => row.Id == report.Id);
+            return change switch
+            {
+                "issuer" => DbContext
+                    .Set<EquityIssuer>()
+                    .Where(row => row.Id == report.EquityIssuerId)
+                    .ExecuteUpdate(setters =>
+                        setters.SetProperty(
+                            row => row.LegalEntityIdentifier,
+                            restore ? Lei : "81560013EACB40B52D17"
+                        )
+                    ),
+                "capture" => documents.ExecuteUpdate(setters =>
+                    setters.SetProperty(
+                        row => row.XbrlStatus,
+                        restore ? XbrlCaptureStatus.Captured : XbrlCaptureStatus.NotPresent
+                    )
+                ),
+                "type" => documents.ExecuteUpdate(setters =>
+                    setters.SetProperty(
+                        row => row.XbrlType,
+                        restore ? XbrlType.InlineIxbrl : XbrlType.JsonXbrl
+                    )
+                ),
+                "form" => documents.ExecuteUpdate(setters =>
+                    setters.SetProperty(
+                        row => row.DocumentType,
+                        restore ? DocumentType.EsefAnnualReport : DocumentType.TwentyF
+                    )
+                ),
+                "money" => DbContext
+                    .Set<PrintedMoneyScaleCheck>()
+                    .Where(row => row.DocumentId == report.Id)
+                    .ExecuteUpdate(setters =>
+                        setters
+                            .SetProperty(
+                                row => row.RuleVersion,
+                                restore ? original.RuleVersion : original.RuleVersion + 1
+                            )
+                            .SetProperty(
+                                row => row.Verdict,
+                                restore ? original.Verdict : PrintedMoneyScaleVerdict.NotJudged
+                            )
+                    ),
+                _ => throw new ArgumentOutOfRangeException(nameof(change)),
+            };
+        }
+
+        var changed = 0;
+        var files = Files();
+        files.When(manager => manager.GetContent(Arg.Any<File>())).Do(_ => changed = Change(false));
+
+        var result = await Observe(files);
+        changed.Should().Be(1);
+        result.PerShareObserved.Should().Be(0);
+        var ignored = await Checks().SingleAsync();
+        ignored.PerShare.Should().BeNull();
+        ignored.PerShareAttempts.Should().Be(1);
+        ignored.PerShareContentId.Should().Be(report.XbrlContentId);
+
+        Change(true).Should().Be(1);
+        (await Observe()).PerShareObserved.Should().Be(1);
+        await AssertTerminal("Observed");
+    }
+
+    [Fact]
+    public async Task PerShare_FifthClaim_CanStillFinish()
+    {
+        var report = await Seed(2025, WithEarnings());
+        await Run();
+        var failed = Files(report.XbrlContentId);
+        for (var index = 1; index < PrintedMoneyScaleCheck.MaxAttempts; index++)
+            (await Observe(failed)).PerShareNotJudged.Should().Be(1);
+
+        (await Observe()).PerShareObserved.Should().Be(1);
+        await AssertTerminal("Observed");
+        (await Observe()).Selected.Should().Be(0);
     }
 
     [Fact]

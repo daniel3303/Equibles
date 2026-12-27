@@ -273,23 +273,30 @@ public class PrintedMoneyScaleCheckService
         if (!await ClaimPerShare(work, token))
             return;
 
+        var claim = _checkRepository
+            .ReadableMoney(PrintedMoneyScale.Version)
+            .Where(check =>
+                check.DocumentId == work.DocumentId
+                && check.XbrlContentId == work.ContentId
+                && check.PerShareContentId == work.ContentId
+                && check.PerShareVersion == PrintedPerShareReading.Version
+                && check.PerShareAttempts == work.PerShareAttempt
+                && check.PerShare == null
+            );
         var document = await StoredReports()
             .Include(row => row.Issuer)
             .SingleOrDefaultAsync(
-                row => row.Id == work.DocumentId && row.XbrlContentId == work.ContentId,
+                row => row.Id == work.DocumentId && claim.Any(check => check.DocumentId == row.Id),
                 token
             );
         if (document?.XbrlContent == null)
             return;
 
+        var issuerLei = document.Issuer.LegalEntityIdentifier;
         var (reading, reason) = await ReadReport(
             document,
             (html, cancellation) =>
-                EsefInlineXbrlParser.ObservePerShare(
-                    html,
-                    document.Issuer.LegalEntityIdentifier,
-                    cancellation
-                ),
+                EsefInlineXbrlParser.ObservePerShare(html, issuerLei, cancellation),
             token
         );
         if (reason == PrintedMoneyScaleReason.Unreadable)
@@ -301,18 +308,12 @@ public class PrintedMoneyScaleCheckService
             ? JsonSerializer.Serialize(new { Status = reason.ToString() }, ObservationFormat)
             : JsonSerializer.Serialize(reading, ObservationFormat);
 
-        // A replacement may not have reached the money worker yet. Check the live document too, and never
-        // finish a newer claim or replace an outcome committed while this file was being read.
-        var finished = await _checkRepository
-            .GetByDocumentId(work.DocumentId)
+        // A correction to the issuer identifier can change which facts qualify without changing either id.
+        // Re-evaluate the live claim and the identity used to read the report in the completing update.
+        var finished = await claim
             .Where(check =>
-                check.Document.XbrlContentId == work.ContentId
-                && check.Document.EquityIssuerId == document.EquityIssuerId
-                && check.XbrlContentId == work.ContentId
-                && check.PerShareContentId == work.ContentId
-                && check.PerShareVersion == PrintedPerShareReading.Version
-                && check.PerShareAttempts == work.PerShareAttempt
-                && check.PerShare == null
+                check.Document.EquityIssuerId == document.EquityIssuerId
+                && check.Document.Issuer.LegalEntityIdentifier == issuerLei
             )
             .ExecuteUpdateAsync(
                 setters =>
