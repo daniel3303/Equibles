@@ -370,7 +370,7 @@ public static class BalanceSheetEvaluator
                 .GroupBy(figure => figure.Accession)
                 .ToDictionary(
                     filing => filing.Key,
-                    filing => (filing.First().Form, filing.Max(figure => figure.Date))
+                    filing => (WitnessForm(filing.First().Form), filing.Max(figure => figure.Date))
                 );
             _totals = figures
                 .Where(figure => Totals.Contains(Key(figure)))
@@ -676,6 +676,11 @@ public static class BalanceSheetEvaluator
                 && others.Count(other => WithinRounding(other.Value, line.Value))
                     >= MinimumLineWitnesses;
         }
+
+        // Transition filings counted as Other when these balances were judged. Recognizing
+        // their lineage must not merge two witnesses and bring a refused figure back.
+        private static DocumentType WitnessForm(DocumentType form) =>
+            SecForms.Find(form)?.Family == SecFormFamily.Transition ? DocumentType.Other : form;
 
         // An amendment of a report repeats that report's tagging: the two are one witness.
         private bool Independent(BalanceSheetFigure left, BalanceSheetFigure right)
