@@ -18,6 +18,7 @@ using Equibles.Mcp.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Calculations;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 using Equibles.Sec.FinancialFacts.BusinessLogic.ReleaseStatements;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
@@ -31,6 +32,7 @@ using Equibles.Sec.FinancialFacts.Mcp.Helpers;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 
@@ -63,11 +65,14 @@ public class FinancialFactsTools
     private readonly AsFirstFiledRevenueQuarterOptIn _asFirstFiledRevenueOptIn;
     private readonly ReleaseStatedRevenueRepository _statedRevenueRepository;
     private readonly IDirectFinancialFact _direct;
+    private readonly IFactCalculationReader _factCalculationReader;
     private readonly ILogger<FinancialFactsTools> _logger;
 
     // The document repository is optional: a host without the filings module has no stored
     // earnings release to point at. Without an annual facts reader, annual rows are the facts',
-    // where the statement repository proves the years later reports restated.
+    // where the statement repository proves the years later reports restated. Without a calculation
+    // reader, every stored figure is a reported one.
+    [ActivatorUtilitiesConstructor]
     public FinancialFactsTools(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
@@ -87,9 +92,11 @@ public class FinancialFactsTools
         InterimReportForms interimReportForms = null,
         AsFirstFiledRevenueQuarterOptIn asFirstFiledRevenueOptIn = null,
         ReleaseStatedRevenueRepository statedRevenueRepository = null,
-        IDirectFinancialFact direct = null
+        IDirectFinancialFact direct = null,
+        IFactCalculationReader factCalculationReader = null
     )
     {
+        _factCalculationReader = factCalculationReader;
         _direct = direct;
         _statedRevenueRepository = statedRevenueRepository;
         _asFirstFiledRevenueOptIn = asFirstFiledRevenueOptIn;
@@ -122,13 +129,61 @@ public class FinancialFactsTools
             financialConceptCalculationRepository,
             annualFactsReader,
             reportedStatementRepository,
-            revenueTotalsOptIn
+            revenueTotalsOptIn,
+            factCalculationReader
         );
     }
 
+    // The signature without the calculation reader, for a host compiled against it: to a compiled caller an added
+    // optional parameter is another signature. It has no defaults, so a call that leaves arguments out binds to the
+    // constructor above, which is also the one a container builds.
+    public FinancialFactsTools(
+        StatementFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        EquityIssuerRepository commonStockRepository,
+        StockSplitRepository stockSplitRepository,
+        ErrorManager errorManager,
+        ILogger<FinancialFactsTools> logger,
+        DocumentRepository documentRepository,
+        ReleaseStatementFigureRepository releaseFigureRepository,
+        INetIncomeFactsReader netIncomeFactsReader,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository,
+        IEnumerable<IStandInFactSource> standInSources,
+        FinancialConceptCalculationRepository financialConceptCalculationRepository,
+        IAnnualFinancialFactsReader annualFactsReader,
+        ReportedFinancialStatementRepository reportedStatementRepository,
+        RevenueTotalsOptIn revenueTotalsOptIn,
+        InterimReportForms interimReportForms,
+        AsFirstFiledRevenueQuarterOptIn asFirstFiledRevenueOptIn,
+        ReleaseStatedRevenueRepository statedRevenueRepository,
+        IDirectFinancialFact direct
+    )
+        : this(
+            financialFactRepository,
+            financialConceptRepository,
+            commonStockRepository,
+            stockSplitRepository,
+            errorManager,
+            logger,
+            documentRepository,
+            releaseFigureRepository,
+            netIncomeFactsReader,
+            financialConceptAnchorRepository,
+            standInSources,
+            financialConceptCalculationRepository,
+            annualFactsReader,
+            reportedStatementRepository,
+            revenueTotalsOptIn,
+            interimReportForms,
+            asFirstFiledRevenueOptIn,
+            statedRevenueRepository,
+            direct,
+            factCalculationReader: null
+        ) { }
+
     [McpServerTool(Name = "GetFinancialFact", Title = "Financial Concept Lookup", ReadOnly = true)]
     [Description(
-        "Get one financial concept (e.g. revenue, net income, diluted EPS, total assets, operating cash flow) over time for a company, from SEC Company Facts (structured XBRL), or the issuer's regulatory filings for a listing outside the US. For shares-issued, see the period-end legal count including treasury shares, without split adjustment. Otherwise latest restated values unless asOriginallyReported is set: one row per fiscal period for flows, per as-of date for balances and share counts, each with its actual period start/end; fiscal years and quarters follow the company's own calendar. Warns when the alias ends well before the company's other facts, which can indicate an XBRL tag change. Adds a newer earnings release's figures as preliminary, or names that 8-K. Dimensioned disclosures such as customer concentration are not covered. For a full statement use GetFinancialStatement; to compare peers use CompareFinancialFact."
+        "Get one financial concept (e.g. revenue, net income, diluted EPS, total assets, operating cash flow) over time for a company, from SEC Company Facts (structured XBRL), or the issuer's regulatory filings for a listing outside the US. For shares-issued, see the period-end legal count including treasury shares, without split adjustment. Otherwise latest restated values unless asOriginallyReported is set: one row per fiscal period for flows, per as-of date for balances and share counts, each with its actual start/end; rows marked (calculated) are figures no filing states; fiscal years and quarters follow the company's own calendar. Warns when the alias ends well before the company's other facts, which can indicate an XBRL tag change. Adds a newer earnings release's figures as preliminary, or names that 8-K. Dimensioned disclosures such as customer concentration are not covered. For a full statement use GetFinancialStatement; to compare peers use CompareFinancialFact."
     )]
     public Task<string> GetFinancialFact(
         [Description(
@@ -144,7 +199,7 @@ public class FinancialFactsTools
         [Description("Latest period end, YYYY-MM-DD")] string toDate = null,
         [Description("Periods to return, newest first (default 40, max 200)")] int maxResults = 40,
         [Description(
-            "true: the earliest periodic filing's value instead of the latest restatement (default false)"
+            "true: the earliest periodic filing's value instead of the latest restatement; calculated rows stay, marked (default false)"
         )]
             bool asOriginallyReported = false,
         [Description(
@@ -673,6 +728,11 @@ public class FinancialFactsTools
                                 .ToArray()
                             : [],
                 };
+                var calculations = new FactCalculations(
+                    _factCalculationReader,
+                    annual,
+                    [hostNetIncome]
+                );
                 var (table, capture) = RenderFactHistory(
                     concept,
                     stock,
@@ -688,7 +748,8 @@ public class FinancialFactsTools
                     ),
                     derived,
                     annual,
-                    changeRefusals
+                    changeRefusals,
+                    calculations
                 );
                 var notes = capture.Notes.ToList();
                 table += DepreciationFootnotes(shown, notes);
@@ -745,6 +806,21 @@ public class FinancialFactsTools
                     table += DerivedHalfYearFootnote;
                     notes.Add(DerivedHalfYearFootnoteCardText);
                 }
+                var calculated = CalculationNotes.For(
+                    shown.Select(f =>
+                        (
+                            f.FiscalPeriod == SecFiscalPeriod.FullYear
+                                ? $"FY{FiscalYearLabel.For(f.FiscalYear, stock)}"
+                                : $"FY{FiscalYearLabel.For(f.FiscalYear, stock)} {f.FiscalPeriod.NameForHumans()}",
+                            f,
+                            derived.Contains(f)
+                        )
+                    ),
+                    calculations,
+                    calculation => calculation.Marker,
+                    namesRows: false
+                );
+                table += calculated.Table;
                 var shownRestated = shown.Where(restatedYears.ContainsKey).ToList();
                 if (shownRestated.Count > 0)
                 {
@@ -783,6 +859,9 @@ public class FinancialFactsTools
                     table += $"\n_{warning}_\n";
                     notes.Add(tagWarning);
                 }
+                // What a figure is comes before what surrounds it: the card must not call a calculated one reported.
+                if (calculated.Card.Length > 0)
+                    notes.Insert(0, calculated.Card);
                 McpResultCapture.Record(capture with { Notes = notes });
                 return table;
             },
@@ -977,7 +1056,7 @@ public class FinancialFactsTools
         ReadOnly = true
     )]
     [Description(
-        "Compare one financial concept across several companies for the same fiscal period (peer comparison): one row per ticker with the latest restated value (shares-issued stays as filed at each period end, including treasury shares, without split adjustment); tickers with no data are listed separately. By default fiscal periods follow each company's OWN calendar (e.g. NVDA's fiscal 2025 ended January 2025), so rows can cover very different months; check the Period End column. For a calendar year ('2025 revenue of NVDA, AMD and INTC'), pass basis 'calendar'."
+        "Compare one financial concept across several companies for the same fiscal period (peer comparison): one row per ticker with the latest restated value (shares-issued stays as filed at each period end, including treasury shares, without split adjustment); tickers with no data are listed separately; a value marked (calculated) is one no filing states. By default fiscal periods follow each company's OWN calendar (e.g. NVDA's fiscal 2025 ended January 2025), so rows can cover very different months; check the Period End column. For a calendar year ('2025 revenue of NVDA, AMD and INTC'), pass basis 'calendar'."
     )]
     public Task<string> CompareFinancialFact(
         [Description("Up to 25 tickers; MIC:TICKER for a non-US listing (XPAR:AIR)")]
@@ -1110,7 +1189,8 @@ public class FinancialFactsTools
                     calendar
                         ? stocks.GroupBy(stock => stock.Id).ToDictionary(g => g.Key, g => g.First())
                         : null,
-                    comparison.Annual
+                    comparison.Annual,
+                    comparison.Calculations
                 );
                 var mistaggedTickers = rows.Where(row =>
                         mistaggedStockIds.Contains(row.Fact.EquityIssuerId)
@@ -1139,6 +1219,21 @@ public class FinancialFactsTools
                         $"\n_{warning}; GetFinancialStatement shows Revenue − Cost of Revenue._\n";
                     notes.Add(warning + ".");
                 }
+                var calculated = CalculationNotes.For(
+                    rows.Select(row =>
+                        (
+                            FactMarkdown.Cell(row.Ticker),
+                            row.Fact,
+                            comparison.CalculationOf(row.Fact) == null
+                        )
+                    ),
+                    comparison.Calculations,
+                    calculation => calculation.Marker,
+                    namesRows: true
+                );
+                table += calculated.Table;
+                if (calculated.Card.Length > 0)
+                    notes.Insert(0, calculated.Card);
                 if (capture.Rows.Count > 0)
                     McpResultCapture.Record(capture with { Notes = notes });
                 return table;
@@ -1193,6 +1288,10 @@ public class FinancialFactsTools
         (DepreciationTotal.MarkerFor(fact) ?? AnchoredStandIns.MarkerFor(fact)) is { } marker
             ? " " + marker
             : "";
+
+    // A calculated figure keeps its filing's form and date, so the mark is all that tells its row from a reported one.
+    private static string CalculationMark(FactCalculation calculation) =>
+        calculation == null ? "" : " " + FactMarkdown.Cell(calculation.Marker);
 
     private const string SumFootnoteText =
         DepreciationTotal.SumMarker + ": " + DepreciationTotal.SumNote;
@@ -1377,15 +1476,29 @@ public class FinancialFactsTools
         FactDocuments sources,
         IReadOnlySet<FinancialFact> derived = null,
         AnnualFactRows annual = null,
-        ChangeRefusals changeRefusals = null
+        ChangeRefusals changeRefusals = null,
+        FactCalculations calculations = null
     )
     {
+        calculations ??= FactCalculations.None;
         annual ??= AnnualFactRows.Empty;
         changeRefusals ??= ChangeRefusals.None;
         var rows = new List<FinancialFactCaptureRow>();
         var notes = new List<string>();
+        // The company filed no calculated figure, so the heading cannot vouch for those rows.
+        var calculatedMarks = string.Join(
+            ", ",
+            perPeriod
+                .Where(f => derived?.Contains(f) != true)
+                .Select(calculations.Of)
+                .Where(calculation => calculation != null)
+                .Select(calculation => FactMarkdown.Cell(calculation.Marker))
+                .Distinct()
+        );
         var basis =
-            asOriginallyReported ? "as originally reported"
+            asOriginallyReported
+                ? "as originally reported"
+                    + (calculatedMarks.Length > 0 ? $", except rows marked {calculatedMarks}" : "")
             : FinancialConceptAliases.Canonical(concept) == RegulatorBalances.SharesIssued
                 ? "latest filed counts"
             : "latest restated";
@@ -1414,6 +1527,7 @@ public class FinancialFactsTools
                 unresolvedBasis |= restated.Unresolved;
                 splitAdjusted |= restated.Adjusted;
                 var isDerived = derived?.Contains(f) == true;
+                var calculation = isDerived ? null : calculations.Of(f);
                 var documentId = sources.IdFor(f);
                 rows.Add(
                     CaptureRow(
@@ -1428,11 +1542,12 @@ public class FinancialFactsTools
                     {
                         YearChangeRefusal = changeRefusals.Against(f, yearsBack: 1),
                         FiveYearChangeRefusal = changeRefusals.Against(f, yearsBack: 5),
+                        Calculation = calculation,
                     }
                 );
                 return $"| {f.PeriodStart:yyyy-MM-dd} | {f.PeriodEnd:yyyy-MM-dd} | {FiscalYearLabel.For(f.FiscalYear, stock)} | "
                     + $"{f.FiscalPeriod.NameForHumans()} | "
-                    + $"{FactMarkdown.Value(value, f.Unit)}{(restated.AsFiled ? " (as filed)" : "")}{SumMark(f)}{(isDerived ? " " + (f.AsFirstFiled ? AsFirstFiledMarker : DerivedMarker) : "")} | "
+                    + $"{FactMarkdown.Value(value, f.Unit)}{(restated.AsFiled ? " (as filed)" : "")}{SumMark(f)}{(isDerived ? " " + (f.AsFirstFiled ? AsFirstFiledMarker : DerivedMarker) : "")}{CalculationMark(calculation)} | "
                     + $"{FactMarkdown.Cell(f.Unit)} | "
                     + $"{FactMarkdown.Cell(f.Form?.DisplayName)} | "
                     + $"{annual.FiledDateOf(f):yyyy-MM-dd} | "
@@ -1702,9 +1817,11 @@ public class FinancialFactsTools
         IReadOnlyDictionary<Guid, string> symbolsByStock,
         FactDocuments sources,
         IReadOnlyDictionary<Guid, EquityIssuer> calendarIssuers = null,
-        AnnualFactRows annual = null
+        AnnualFactRows annual = null,
+        FactCalculations calculations = null
     )
     {
+        calculations ??= FactCalculations.None;
         annual ??= AnnualFactRows.Empty;
         var calendar = calendarIssuers != null;
         var captured = new List<FinancialFactComparisonRow>();
@@ -1750,6 +1867,7 @@ public class FinancialFactsTools
                     && CalendarYearAlignment.ShareIn(r.Fact, fiscalYear)
                         < CalendarYearAlignment.EvenSplitShare;
                 evenSplit |= even;
+                var calculation = calculations.Of(r.Fact);
                 var documentId = sources.IdFor(r.Fact);
                 captured.Add(
                     new FinancialFactComparisonRow(
@@ -1762,7 +1880,10 @@ public class FinancialFactsTools
                             restated.AsFiled,
                             documentId,
                             annual.FiledDateOf(r.Fact)
-                        ),
+                        ) with
+                        {
+                            Calculation = calculation,
+                        },
                         symbolsByStock.GetValueOrDefault(r.Fact.EquityIssuerId),
                         even
                     )
@@ -1780,7 +1901,7 @@ public class FinancialFactsTools
                         + " | ";
                 }
                 return $"| {FactMarkdown.Cell(r.Ticker)} | {FactMarkdown.Cell(r.Name)} | "
-                    + $"{FactMarkdown.Value(value, r.Fact.Unit)}{(restated.AsFiled ? " (as filed)" : "")}{SumMark(r.Fact)} | "
+                    + $"{FactMarkdown.Value(value, r.Fact.Unit)}{(restated.AsFiled ? " (as filed)" : "")}{SumMark(r.Fact)}{CalculationMark(calculation)} | "
                     + $"{FactMarkdown.Cell(r.Fact.Unit)} | "
                     + periodCells
                     + $"{FactMarkdown.Cell(r.Fact.Form?.DisplayName)} | "
