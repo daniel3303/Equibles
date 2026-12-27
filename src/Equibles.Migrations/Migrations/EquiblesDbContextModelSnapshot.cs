@@ -9018,7 +9018,13 @@ namespace Equibles.Migrations.Migrations
                     b.Property<bool>("IsSuperseded")
                         .HasColumnType("boolean");
 
+                    b.Property<decimal?>("MarketPricePerShare")
+                        .HasColumnType("numeric");
+
                     b.Property<decimal?>("MonthlyAverageNetAssets")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("NavPerShare")
                         .HasColumnType("numeric");
 
                     b.Property<string>("RegistrantCik")

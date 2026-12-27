@@ -26,7 +26,8 @@ namespace Equibles.Sec.HostedService.Services;
 public class NCenDataSetImportService
 {
     // Raise to re-import every stored quarter after a parser change.
-    internal const int ParserVersion = 1;
+    // Version 2 reads the net asset value and market price per share.
+    internal const int ParserVersion = 2;
 
     private const int InsertBatchSize = 500;
 
@@ -92,13 +93,14 @@ public class NCenDataSetImportService
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                var stored = await ImportDataSet(link, cancellationToken);
+                var (stored, refusedPerShareValues) = await ImportDataSet(link, cancellationToken);
                 _logger.LogInformation(
-                    "N-CEN data set {Year} Q{Quarter} ({File}): stored {Reports} reports",
+                    "N-CEN data set {Year} Q{Quarter} ({File}): stored {Reports} reports, refused {RefusedPerShareValues} per-share values that were zero, negative or unreadable",
                     link.Year,
                     link.Quarter,
                     link.FileName,
-                    stored
+                    stored,
+                    refusedPerShareValues
                 );
             }
             catch (Exception exception)
@@ -154,12 +156,18 @@ public class NCenDataSetImportService
         await dbContext.SaveChangesAsync(cancellationToken);
     }
 
-    private async Task<int> ImportDataSet(NCenDataSetLink link, CancellationToken cancellationToken)
+    private async Task<(int Stored, int RefusedPerShareValues)> ImportDataSet(
+        NCenDataSetLink link,
+        CancellationToken cancellationToken
+    )
     {
         List<NCenRegistrantReportData> parsed;
         await using (var zipStream = await _secEdgarClient.DownloadStream(link.Url))
         using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Read))
             parsed = NCenDataSetParser.Parse(archive);
+        var refusedPerShareValues = parsed
+            .SelectMany(report => report.Funds)
+            .Sum(fund => fund.RefusedPerShareValues);
 
         var reports = parsed.Select(report => ToEntity(report, link)).ToList();
         var unidentified = reports.Count(report => report == null);
@@ -246,7 +254,7 @@ public class NCenDataSetImportService
             await dbContext.SaveChangesAsync(cancellationToken);
 
             await transaction.CommitAsync(cancellationToken);
-            return reports.Count;
+            return (reports.Count, refusedPerShareValues);
         });
     }
 
@@ -325,6 +333,8 @@ public class NCenDataSetImportService
                 IsIndexExclusive = fund.IsIndexExclusive,
                 MonthlyAverageNetAssets = fund.MonthlyAverageNetAssets,
                 DailyAverageNetAssets = fund.DailyAverageNetAssets,
+                NavPerShare = fund.NavPerShare,
+                MarketPricePerShare = fund.MarketPricePerShare,
             };
             entity.Advisers.AddRange(
                 fund.Advisers.Select(adviser => new NCenFundAdviser
