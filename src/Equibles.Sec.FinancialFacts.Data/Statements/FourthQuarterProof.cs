@@ -132,6 +132,9 @@ public static class FourthQuarterProof
         if (
             plain != null
             || !CurrencyUnits.IsCurrency(year.Unit)
+            // A sum of two lines carries one line's filing, but no filing states the sum.
+            || year.FinancialConceptId == BankTopLine.ConceptId
+            || DepreciationTotal.IsSum(year)
             || quarters.Any(q => q.FinancialConceptId != year.FinancialConceptId)
             || OnTheYearsBasis([year, .. quarters]).Count != 4
         )
@@ -140,7 +143,9 @@ public static class FourthQuarterProof
         var confirmed = FilingVintage.ConfirmedNineMonths(
             new FiledFactVersion(year),
             quarters.Select(q => new FiledFactVersion(q)).ToList(),
-            Under(year.FinancialConceptId, filed),
+            FiledFactVersion.OnePerFigure(
+                filed.Where(f => f.FinancialConceptId == year.FinancialConceptId)
+            ),
             inputs =>
                 inputs.All(v => v.Fact.WorkedOutFrom == null)
                 && totals?.Comparable(inputs.Select(v => v.Fact)) != false,

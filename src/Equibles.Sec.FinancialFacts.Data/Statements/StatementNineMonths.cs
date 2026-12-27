@@ -57,26 +57,28 @@ internal static class StatementNineMonths
             || nine.AccessionNumber != third.AccessionNumber
             || nine.FiledDate != third.FiledDate
             || nine.Value != halves[0].Value + third.Value
-            // Figures rounded one by one can miss their total without any report disagreeing.
+            // Figures rounded one by one can miss their total without any report disagreeing. Only the
+            // three compared here say how far they were rounded.
             || Math.Abs(first.Value + second.Value - halves[0].Value)
                 <= 2m
-                    * new[] { first, second, third, nine }.Min(f =>
+                    * new[] { first, second, halves[0] }.Min(f =>
                         GrossProfitMistag.RoundingUnit(f.Value)
                     )
             || nine.Value <= 0m
             || nine.Value >= year.Value
             || totalsToDate.Any(f => f.Value != nine.Value)
             || cumulative.Any(f => f.PeriodEnd == year.PeriodEnd && f.Value != year.Value)
-            || (totals as ComparableRevenueTotals)?.Comparable([.. sources, .. halves, nine])
-                == false
+            // The result is made of these two. The half and the quarters only have to add up.
+            || (totals as ComparableRevenueTotals)?.Comparable([year, nine]) == false
         )
             return fourth;
 
         // A figure taken out of the series may still show a change of basis.
-        var versions = line.Concat(vintages.Where(OnLine))
-            .Concat(removed.Where(OnLine))
-            .Select(f => new FiledFactVersion(f))
-            .ToList();
+        var versions = FiledFactVersion.OnePerFigure([
+            .. line,
+            .. vintages.Where(OnLine),
+            .. removed.Where(OnLine),
+        ]);
         if (
             sources
                 .Append(nine)

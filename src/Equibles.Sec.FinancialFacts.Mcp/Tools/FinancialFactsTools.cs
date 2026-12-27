@@ -501,6 +501,9 @@ public class FinancialFactsTools
                     );
                     derived.UnionWith(picked.Where(f => f.AsFirstFiled));
                 }
+                // A host's own quarters are the host's to hold back.
+                if (hostNetIncome == null)
+                    picked = DerivedFourthQuarter.WithoutReplacedYears(picked);
                 // A second half is worked out from the year shown, so the half-years follow every replacement of it.
                 List<FinancialFact> HalfYearRows(
                     IReadOnlyCollection<FinancialFact> beside,

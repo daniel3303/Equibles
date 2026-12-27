@@ -61,14 +61,15 @@ public class ConfirmedFourthQuarterTests
     private FinancialFact Fourth(
         List<FinancialFact> facts,
         HashSet<FinancialFact> derived,
-        int year = 2024
+        int year = 2024,
+        ComparableRevenueTotals totals = null
     ) =>
         FlowFactRows
             .PickWithDerivedQuarters(
                 facts,
                 new Dictionary<Guid, int> { [_concept] = 0 },
                 false,
-                ComparableRevenueTotals.None,
+                totals ?? ComparableRevenueTotals.None,
                 facts,
                 derived,
                 FirstFiledReleaseChecks.NoStore
@@ -121,6 +122,136 @@ public class ConfirmedFourthQuarterTests
         fourth.Value.Should().Be(reported.Value);
         fourth.AccessionNumber.Should().Be(reported.AccessionNumber);
         derived.Should().NotContain(fourth);
+    }
+
+    // Invented: the quarters first come to 75, and the next year's reports restate them to the filed 70.
+    private List<FinancialFact> Revised(string year = "100000000", string thousands = "000") =>
+        Parse(
+            $"""
+            2024-01-01 2024-03-31 25000{thousands} Q1 2024-05-10 first
+            2024-04-01 2024-06-30 20000{thousands} Q2 2024-08-09 second
+            2024-07-01 2024-09-30 30000{thousands} Q3 2024-11-08 third
+            2024-01-01 2024-09-30 70000{thousands} Q3 2024-11-08 third
+            2024-01-01 2024-12-31 {year} FullYear 2025-02-14 annual
+            2024-01-01 2024-03-31 20000{thousands} Q1 2025-05-09 later-first
+            2024-04-01 2024-06-30 20000{thousands} Q2 2025-08-08 later-second
+            2024-07-01 2024-09-30 30000{thousands} Q3 2025-11-07 later-third
+            2024-01-01 2024-09-30 70000{thousands} Q3 2025-11-07 later-third
+            """
+        );
+
+    // A year in dollars beside quarters and nine months filed in thousands.
+    [Fact]
+    public void History_NineMonthsOnAnotherScale_LeavesFourthUnproved()
+    {
+        Fourth(Revised(), []).Value.Should().Be(30_000_000m);
+
+        Fourth(Revised(thousands: ""), []).Should().BeNull();
+    }
+
+    // Every sum carries its component's form and accession, though no filing states the sum.
+    [Fact]
+    public void History_BankSums_ConfirmNoNineMonthsAndKeepTheOrdinaryFourth()
+    {
+        List<FinancialFact> Part(decimal share) =>
+            Revised()
+                .ConvertAll(f =>
+                {
+                    f.FinancialConceptId = Guid.NewGuid();
+                    f.Value *= share;
+                    return f;
+                });
+        var (sums, _) = BankTopLine.Fold([], Part(0.6m), Part(0.4m), new Dictionary<Guid, int>());
+        sums.Should().HaveCount(9).And.OnlyContain(f => f.AccessionNumber != null);
+
+        Fourth(sums, []).Should().BeNull();
+
+        sums.RemoveRange(5, 4);
+        sums[0].Value = 20_000_000m;
+        Fourth(sums, []).Value.Should().Be(30_000_000m);
+    }
+
+    [Fact]
+    public void History_DepreciationSums_ConfirmNoNineMonths()
+    {
+        foreach (
+            var id in new[]
+            {
+                DepreciationTotal.ConceptId,
+                DepreciationTotal.ImpairmentInclusiveSumConceptId,
+            }
+        )
+        {
+            var sums = Revised();
+            sums.ForEach(f => f.FinancialConceptId = id);
+            Fourth(sums, []).Should().BeNull();
+        }
+    }
+
+    // The year is a proven revenue total. Its nine months may be the part another filing tagged alike.
+    [Theory]
+    [InlineData("no claim", 30_000_000)]
+    [InlineData("every figure proven", 30_000_000)]
+    [InlineData("nine months unproven", null)]
+    [InlineData("claims without comparison evidence", null)]
+    public void Statement_YearIsAProvenRevenueTotal_NeedsAComparableNineMonths(
+        string evidence,
+        int? fourth
+    )
+    {
+        var facts = Revised();
+        var figures = facts.ConvertAll(FigureOf);
+        var part = Guid.NewGuid();
+        var claim = new RevenueTotalClaim(
+            figures[4].Filing,
+            part,
+            new HashSet<Guid> { part },
+            _concept,
+            60_000_000m,
+            100_000_000m,
+            RevenueIdentities.CostsAndExpenses,
+            false
+        );
+        RevenueTotals totals = evidence switch
+        {
+            "no claim" => ComparableRevenueTotals.None,
+            "every figure proven" => new ComparableRevenueTotals([claim], figures.ToHashSet()),
+            "nine months unproven" => new ComparableRevenueTotals(
+                [claim],
+                new HashSet<RevenueFigure>()
+            ),
+            _ => new RevenueTotals([claim]),
+        };
+
+        (Statement(facts, "Revenues", [], totals)?.Value).Should().Be(fourth);
+        if (totals is ComparableRevenueTotals comparable)
+            (Fourth(facts, [], totals: comparable)?.Value).Should().Be(fourth);
+    }
+
+    // A later annual report can take the place of the year the quarter came from.
+    [Theory]
+    [InlineData(100_000_000, 5)]
+    [InlineData(90_000_000, 4)]
+    [InlineData(null, 3)]
+    public void WithoutReplacedYears_ConfirmedQuarter_StaysOnlyBesideItsOwnYear(
+        int? shown,
+        int rows
+    )
+    {
+        var facts = Revised();
+        var fourth = Fourth(facts, []);
+        List<FinancialFact> history = [.. facts[5..8], fourth];
+        if (shown is { } value)
+        {
+            var year = facts[4].Restamped(2024, SecFiscalPeriod.FullYear);
+            year.Value = value;
+            history.Add(year);
+        }
+
+        var kept = DerivedFourthQuarter.WithoutReplacedYears(history);
+
+        kept.Should().HaveCount(rows);
+        kept.Contains(fourth).Should().Be(rows == 5);
     }
 
     [Theory]
@@ -258,7 +389,8 @@ public class ConfirmedFourthQuarterTests
     private FinancialFact Statement(
         List<FinancialFact> facts,
         string tag,
-        List<FinancialFact> laterVersions
+        List<FinancialFact> laterVersions,
+        RevenueTotals totals = null
     )
     {
         var lines = FinancialStatementConcepts.For(FinancialStatementType.IncomeStatement);
@@ -275,6 +407,7 @@ public class ConfirmedFourthQuarterTests
                 ids,
                 new HashSet<Guid> { _concept },
                 facts[0].FiscalYear,
+                revenueTotals: totals,
                 laterVersions: laterVersions
             )
             .SingleOrDefault(f => f.FiscalPeriod == SecFiscalPeriod.Q4);
@@ -310,6 +443,84 @@ public class ConfirmedFourthQuarterTests
         fourth.WorkedOutFrom.Should().Equal(facts[^1], facts[^2]);
         fourth.FiledDate.Should().Be(new DateOnly(2013, 9, 18));
         Fourth(facts, [], 2012).Value.Should().Be(14_447_000m);
+    }
+
+    // A later report refiled the first quarter with its costs below zero, so nothing in it proves its
+    // revenue beside the year's proven total. The result is made of the year and the nine months alone.
+    [Theory]
+    [InlineData("nine months proven", 14_535_000)]
+    [InlineData("nine months unproven", null)]
+    [InlineData("claims without comparison evidence", 14_447_000)]
+    public void Statement_AQuarterIsUnproven_StillSubtractsAComparableNineMonths(
+        string evidence,
+        int? fourth
+    )
+    {
+        var facts = Sales();
+        var first = facts[0].Restamped(2012, SecFiscalPeriod.Q1);
+        first.FiledDate = new DateOnly(2012, 11, 9);
+        first.AccessionNumber = "0001144204-12-060878";
+        facts.Insert(5, first);
+        var year = FigureOf(facts[^1]);
+        var part = Guid.NewGuid();
+        var claim = new RevenueTotalClaim(
+            year.Filing,
+            part,
+            new HashSet<Guid> { part },
+            _concept,
+            56_000_000m,
+            56_999_000m,
+            RevenueIdentities.CostsAndExpenses,
+            false
+        );
+        RevenueTotals totals = evidence switch
+        {
+            "nine months proven" => new ComparableRevenueTotals(
+                [claim],
+                new HashSet<RevenueFigure> { FigureOf(facts[^2]) }
+            ),
+            "nine months unproven" => new ComparableRevenueTotals(
+                [claim],
+                new HashSet<RevenueFigure>()
+            ),
+            _ => new RevenueTotals([claim]),
+        };
+
+        var result = Statement(facts, "SalesRevenueNet", [], totals);
+
+        (result?.Value).Should().Be(fourth);
+        if (evidence == "nine months proven")
+            result.WorkedOutFrom.Should().Equal(facts[^1], facts[^2]);
+    }
+
+    private RevenueFigure FigureOf(FinancialFact fact)
+    {
+        RevenueFiling.TryOf(fact, out var filing).Should().BeTrue();
+        return new RevenueFigure(filing, _concept);
+    }
+
+    // A corrected total is read twice: its own row and a copy in the place of the tag it corrects.
+    [Fact]
+    public void HistoryAndStatement_CorrectedTotalIsReadTwice_CountsItOnce()
+    {
+        var part = Guid.NewGuid();
+        var revised = Revised();
+        revised.AddRange([
+            revised[4].InPlaceOf(part, 2024, SecFiscalPeriod.FullYear),
+            revised[8].InPlaceOf(part, 2024, SecFiscalPeriod.Q3),
+        ]);
+        var sales = Sales();
+        sales.AddRange([
+            sales[8].InPlaceOf(part, 2012, SecFiscalPeriod.FullYear),
+            sales[7].InPlaceOf(part, 2012, SecFiscalPeriod.Q3),
+        ]);
+
+        Fourth(revised, []).Value.Should().Be(30_000_000m);
+        Statement(sales).Value.Should().Be(14_535_000m);
+
+        // The same filing at another figure still contradicts itself.
+        revised[^1].Value++;
+        Fourth(revised, []).Should().BeNull();
     }
 
     // OperatingIncomeLoss, year ending January 2016. The next annual reports put the year at
@@ -405,6 +616,20 @@ public class ConfirmedFourthQuarterTests
 
         Statement(facts[..6], "Revenues").Value.Should().Be(315_081m);
         Statement(facts, "Revenues").Value.Should().Be(315_926m);
+    }
+
+    // The first two quarters miss the half by one printed thousand. A third quarter and nine months
+    // stated to the dollar say nothing about how far those three were rounded.
+    [Fact]
+    public void Statement_ThirdQuarterStatedMorePrecisely_KeepsTheRoundingOfTheHalf()
+    {
+        var facts = Sales();
+        foreach (var half in new[] { facts[2], facts[3], facts[5] })
+            half.Value = 28_748_000m;
+        facts[^3].Value = 13_803_123m;
+        facts[^2].Value = 42_551_123m;
+
+        Statement(facts).Value.Should().Be(14_446_877m);
     }
 
     [Theory]
