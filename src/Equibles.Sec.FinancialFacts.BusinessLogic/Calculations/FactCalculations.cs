@@ -41,10 +41,10 @@ internal sealed class FactCalculations
     public FactCalculation Of(FinancialFact fact)
     {
         // A copy holding another amount (a sum, a replaced line) is no one stored figure.
-        if (fact?.Unmodified() is not { } figure)
+        if (Figure(fact) is not { } figure)
             return null;
-        if (TryStated(figure, out var stated))
-            return stated;
+        if (IsStated(figure))
+            return _annual.FigureOf(figure) is { } annual ? annual.Calculation : _netIncome[figure];
         return figure.WorkedOutFrom != null || StatementQuarterDerivation.IsDerived(figure)
             ? null
             : _reader?.Of(figure);
@@ -57,9 +57,9 @@ internal sealed class FactCalculations
     /// </summary>
     public IReadOnlyList<FactCalculation> Behind(FinancialFact fact)
     {
-        if (fact?.Unmodified() is not { } figure)
+        if (Figure(fact) is not { } figure)
             return [];
-        if (TryStated(figure, out _) || figure.WorkedOutFrom is not { } inputs)
+        if (IsStated(figure) || figure.WorkedOutFrom is not { } inputs)
             return Of(figure) is { } own ? [own] : [];
         var filed = new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
         return TryTrace(inputs, filed) && filed.Count >= MinInputs
@@ -75,26 +75,26 @@ internal sealed class FactCalculations
         {
             if (input == null)
                 return false;
-            var isStated = input.Unmodified() is { } figure && TryStated(figure, out _);
-            if (!isStated && input.WorkedOutFrom is { } nested)
+            var figure = Figure(input);
+            var isStated = figure != null && IsStated(figure);
+            if (!isStated && figure?.WorkedOutFrom is { } nested)
             {
                 if (!TryTrace(nested, filed))
                     return false;
                 continue;
             }
             // A host can state a year no one filing states; its calculation then says where it comes from.
-            if (input.Form == null && (!isStated || Of(input) == null))
+            if (input.Form == null && (!isStated || Of(figure) == null))
                 return false;
             filed.Add(input);
         }
         return true;
     }
 
-    private bool TryStated(FinancialFact figure, out FactCalculation calculation)
-    {
-        if (_annual.FigureOf(figure) is not { } annual)
-            return _netIncome.TryGetValue(figure, out calculation);
-        calculation = annual.Calculation;
-        return true;
-    }
+    // Looked for at every copy on the way: a host can state a copy of the very fact it replaces, and the fact's own
+    // calculation must not come back through it.
+    private FinancialFact Figure(FinancialFact fact) => fact?.Unmodified(IsStated);
+
+    private bool IsStated(FinancialFact figure) =>
+        _annual.FigureOf(figure) != null || _netIncome.ContainsKey(figure);
 }

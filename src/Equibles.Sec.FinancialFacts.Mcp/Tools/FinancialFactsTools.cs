@@ -32,6 +32,7 @@ using Equibles.Sec.FinancialFacts.Mcp.Helpers;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 
@@ -71,6 +72,7 @@ public class FinancialFactsTools
     // earnings release to point at. Without an annual facts reader, annual rows are the facts',
     // where the statement repository proves the years later reports restated. Without a calculation
     // reader, every stored figure is a reported one.
+    [ActivatorUtilitiesConstructor]
     public FinancialFactsTools(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
@@ -131,6 +133,53 @@ public class FinancialFactsTools
             factCalculationReader
         );
     }
+
+    // The signature without the calculation reader, for a host compiled against it: to a compiled caller an added
+    // optional parameter is another signature. It has no defaults, so a call that leaves arguments out binds to the
+    // constructor above, which is also the one a container builds.
+    public FinancialFactsTools(
+        StatementFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        EquityIssuerRepository commonStockRepository,
+        StockSplitRepository stockSplitRepository,
+        ErrorManager errorManager,
+        ILogger<FinancialFactsTools> logger,
+        DocumentRepository documentRepository,
+        ReleaseStatementFigureRepository releaseFigureRepository,
+        INetIncomeFactsReader netIncomeFactsReader,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository,
+        IEnumerable<IStandInFactSource> standInSources,
+        FinancialConceptCalculationRepository financialConceptCalculationRepository,
+        IAnnualFinancialFactsReader annualFactsReader,
+        ReportedFinancialStatementRepository reportedStatementRepository,
+        RevenueTotalsOptIn revenueTotalsOptIn,
+        InterimReportForms interimReportForms,
+        AsFirstFiledRevenueQuarterOptIn asFirstFiledRevenueOptIn,
+        ReleaseStatedRevenueRepository statedRevenueRepository,
+        IDirectFinancialFact direct
+    )
+        : this(
+            financialFactRepository,
+            financialConceptRepository,
+            commonStockRepository,
+            stockSplitRepository,
+            errorManager,
+            logger,
+            documentRepository,
+            releaseFigureRepository,
+            netIncomeFactsReader,
+            financialConceptAnchorRepository,
+            standInSources,
+            financialConceptCalculationRepository,
+            annualFactsReader,
+            reportedStatementRepository,
+            revenueTotalsOptIn,
+            interimReportForms,
+            asFirstFiledRevenueOptIn,
+            statedRevenueRepository,
+            direct,
+            factCalculationReader: null
+        ) { }
 
     [McpServerTool(Name = "GetFinancialFact", Title = "Financial Concept Lookup", ReadOnly = true)]
     [Description(
@@ -1436,14 +1485,23 @@ public class FinancialFactsTools
         changeRefusals ??= ChangeRefusals.None;
         var rows = new List<FinancialFactCaptureRow>();
         var notes = new List<string>();
-        var basis = asOriginallyReported
-            ? perPeriod.Any(f => calculations.Of(f) != null)
-                // The company filed no calculated figure, so the heading cannot vouch for those rows.
-                ? "as originally reported, except rows marked calculated"
-                : "as originally reported"
+        // The company filed no calculated figure, so the heading cannot vouch for those rows.
+        var calculatedMarks = string.Join(
+            ", ",
+            perPeriod
+                .Where(f => derived?.Contains(f) != true)
+                .Select(calculations.Of)
+                .Where(calculation => calculation != null)
+                .Select(calculation => FactMarkdown.Cell(calculation.Marker))
+                .Distinct()
+        );
+        var basis =
+            asOriginallyReported
+                ? "as originally reported"
+                    + (calculatedMarks.Length > 0 ? $", except rows marked {calculatedMarks}" : "")
             : FinancialConceptAliases.Canonical(concept) == RegulatorBalances.SharesIssued
                 ? "latest filed counts"
-                : "latest restated";
+            : "latest restated";
         var result = MarkdownTable.Start(
             $"{concept} for {EquityListingSymbol.Display(stock)} ({FactMarkdown.Cell(stock.Name)}) — {basis}:",
             "| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession |"

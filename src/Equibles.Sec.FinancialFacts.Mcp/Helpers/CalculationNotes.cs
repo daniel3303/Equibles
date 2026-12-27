@@ -9,6 +9,7 @@ namespace Equibles.Sec.FinancialFacts.Mcp.Helpers;
 /// </summary>
 internal static class CalculationNotes
 {
+    /// <summary>The footnotes and the card line for the calculated figures among the rows.</summary>
     /// <param name="rows">The rows shown, each with its printed name and whether it is a worked-out period.</param>
     /// <param name="calculations">The calculations behind the rows.</param>
     /// <param name="mark">What the table prints beside a calculated figure.</param>

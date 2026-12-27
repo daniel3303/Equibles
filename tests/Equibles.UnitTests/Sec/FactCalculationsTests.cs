@@ -141,6 +141,27 @@ public sealed class FactCalculationsTests : FactCalculationTestBase
         reader.Asked.Should().BeEmpty();
     }
 
+    // A host can state a copy of the very fact it replaces, whose own calculation must not come back through it.
+    [Fact]
+    public void Of_AHostsCopyOfACalculatedFact_IsFinalWhereverItIsRead()
+    {
+        var reader = new MarkReader();
+        var stated = Marked.Restamped(2024, SecFiscalPeriod.FullYear);
+        var calculations = new FactCalculations(
+            reader,
+            AnnualFactRows.Empty,
+            [new NetIncomeReading([stated], HostConcepts, new HashSet<FinancialFact>())]
+        );
+
+        foreach (var figure in new[] { stated, stated.Restamped(2024, SecFiscalPeriod.Q4) })
+        {
+            calculations.Of(figure).Should().BeNull();
+            calculations.Behind(figure).Should().BeEmpty();
+            calculations.Behind(WorkedOut(figure, Reported)).Should().BeEmpty();
+        }
+        reader.Asked.Should().NotContain(Marked);
+    }
+
     private static FinancialFact Filed(decimal value, string frame = null) =>
         new()
         {

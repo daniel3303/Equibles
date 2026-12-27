@@ -68,7 +68,8 @@ public abstract class FactCalculationTestBase : IDisposable
 
     protected FinancialStatementTools Statements(
         IAnnualFinancialFactsReader annual = null,
-        IFactCalculationReader calculations = null
+        IFactCalculationReader calculations = null,
+        bool readsAnchors = false
     ) =>
         new(
             new StatementFactRepository(Db),
@@ -78,6 +79,9 @@ public abstract class FactCalculationTestBase : IDisposable
             null,
             NullLogger<FinancialStatementTools>.Instance,
             new DocumentRepository(Db),
+            financialConceptAnchorRepository: readsAnchors
+                ? new FinancialConceptAnchorRepository(Db)
+                : null,
             annualFactsReader: annual,
             factCalculationReader: calculations
         );
@@ -338,13 +342,22 @@ public abstract class FactCalculationTestBase : IDisposable
         };
     }
 
-    private static FinancialConcept Concept(string tag) =>
+    protected static FinancialConcept Concept(
+        string tag,
+        FactTaxonomy taxonomy = FactTaxonomy.UsGaap
+    ) =>
         new()
         {
-            Taxonomy = FactTaxonomy.UsGaap,
+            Taxonomy = taxonomy,
             Tag = tag,
             Label = tag,
         };
+
+    private sealed class AnchorModule : IModuleConfiguration
+    {
+        public void ConfigureEntities(ModelBuilder builder) =>
+            builder.Entity<FinancialConceptAnchor>();
+    }
 
     private static EquiblesFinancialDbContext NewDb()
     {
@@ -357,6 +370,7 @@ public abstract class FactCalculationTestBase : IDisposable
                 new CommonStocksModuleConfiguration(),
                 new CorporateActionsModuleConfiguration(),
                 new FinancialFactsTestModuleConfiguration(),
+                new AnchorModule(),
             }
         );
         db.Database.EnsureCreated();

@@ -14,6 +14,7 @@ namespace Equibles.UnitTests.Sec;
 /// <summary>
 /// A host builds and takes apart these types by position. The calls below are the ones it could write before figures
 /// carried a calculation: a member added to a parameter list, or to a record's positional part, stops them compiling.
+/// What a compiled host finds is <see cref="FactCalculationConstructionTests"/>'s to check.
 /// </summary>
 public class FactCalculationShapeTests
 {

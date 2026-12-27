@@ -27,6 +27,7 @@ using Equibles.Sec.FinancialFacts.Mcp.Helpers;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 
@@ -62,6 +63,7 @@ public class FinancialStatementTools
     // Optional: without it, every stored figure is a reported one.
     private readonly IFactCalculationReader _factCalculationReader;
 
+    [ActivatorUtilitiesConstructor]
     public FinancialStatementTools(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
@@ -102,6 +104,49 @@ public class FinancialStatementTools
         _logger = logger;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
+
+    // The signature without the calculation reader, for a host compiled against it: to a compiled caller an added
+    // optional parameter is another signature. It has no defaults, so a call that leaves arguments out binds to the
+    // constructor above, which is also the one a container builds.
+    public FinancialStatementTools(
+        StatementFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        EquityIssuerRepository commonStockRepository,
+        StockSplitRepository stockSplitRepository,
+        ErrorManager errorManager,
+        ILogger<FinancialStatementTools> logger,
+        DocumentRepository documentRepository,
+        ReleaseStatementFigureRepository releaseFigureRepository,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository,
+        IEnumerable<IStandInFactSource> standInSources,
+        ReportedFinancialStatementRepository reportedStatementRepository,
+        FinancialConceptCalculationRepository financialConceptCalculationRepository,
+        IAnnualFinancialFactsReader annualFactsReader,
+        RevenueTotalsOptIn revenueTotalsOptIn,
+        InterimReportForms interimReportForms,
+        AsFirstFiledRevenueQuarterOptIn asFirstFiledRevenueOptIn,
+        ReleaseStatedRevenueRepository statedRevenueRepository
+    )
+        : this(
+            financialFactRepository,
+            financialConceptRepository,
+            commonStockRepository,
+            stockSplitRepository,
+            errorManager,
+            logger,
+            documentRepository,
+            releaseFigureRepository,
+            financialConceptAnchorRepository,
+            standInSources,
+            reportedStatementRepository,
+            financialConceptCalculationRepository,
+            annualFactsReader,
+            revenueTotalsOptIn,
+            interimReportForms,
+            asFirstFiledRevenueOptIn,
+            statedRevenueRepository,
+            factCalculationReader: null
+        ) { }
 
     [McpServerTool(Name = "GetFinancialStatement", Title = "Financial Statements", ReadOnly = true)]
     [Description(
@@ -1140,9 +1185,13 @@ public class FinancialStatementTools
                     ? fact.FiscalPeriod == SecFiscalPeriod.H2 ? "Derived half-year"
                         : fact.AsFirstFiled ? AsFirstFiledBasis
                         : "Derived quarter"
-                : calculation != null ? calculation.Basis
                 : statedWithoutFiling ? ""
                 : "Reported";
+            // A stand-in keeps its own qualification beside the calculation: each says something the other does not.
+            if (calculation != null)
+                basis = basis is "Reported" or ""
+                    ? calculation.Basis
+                    : $"{calculation.Basis}; {basis}";
             if (line.IsOffStatement)
             {
                 offStatementShown = true;

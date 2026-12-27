@@ -5,6 +5,7 @@ using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Calculations;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Mcp.Captures;
 
 namespace Equibles.UnitTests.Sec;
@@ -150,7 +151,7 @@ public sealed class FactCalculationReadersTests : FactCalculationTestBase
             asOriginallyReported: true
         );
 
-        both.Should().Contain("— as originally reported, except rows marked calculated:");
+        both.Should().Contain("— as originally reported, except rows marked (calculated):");
         both.Should().Contain("| 2024 | FY | $55,000,000 (calculated) |");
         reportedOnly.Should().Contain("— as originally reported:").And.NotContain("alculated");
     }
@@ -399,6 +400,130 @@ public sealed class FactCalculationReadersTests : FactCalculationTestBase
         (await facts.GetFinancialFact("ACME", "net-income"))
             .Should()
             .Contain("$54,000,000 (calculated)", "the history shows a withheld figure either way");
+    }
+
+    [Theory]
+    [InlineData(false, "(estimated)")]
+    [InlineData(true, "(estimated), (calculated)")]
+    public async Task History_AsOriginallyReported_NamesTheMarksItsRowsCarry(
+        bool both,
+        string marks
+    )
+    {
+        QuarterlyCompany("ACME", both ? ["2024 FullYear", "2023 FullYear"] : ["2024 FullYear"]);
+        await Db.SaveChangesAsync();
+        // The newest year carries a mark of the host's own.
+        var reader = new OwnMarkReader(2024);
+
+        var answer = await Facts(calculations: reader)
+            .GetFinancialFact("ACME", "net-income", asOriginallyReported: true);
+
+        answer.Should().Contain($"— as originally reported, except rows marked {marks}:");
+        answer.Should().Contain("| 2024 | FY | $55,000,000 (estimated) |");
+    }
+
+    private sealed class OwnMarkReader(int year) : IFactCalculationReader
+    {
+        public FactCalculation Of(FinancialFact fact) =>
+            fact.Frame != Mark ? null
+            : fact.FiscalYear == year ? Calculated with { Marker = "(estimated)" }
+            : Calculated;
+    }
+
+    // Net interest of 100 beside fees of zero makes revenue of 100, which is still a sum and not the net interest.
+    [Fact]
+    public async Task BankRevenue_ASumEqualToItsCalculatedPart_DoesNotTakeItsCalculation()
+    {
+        var issuer = Issuer("BANK");
+        Year(issuer, Concept("InterestIncomeExpenseNet"), 100m, Mark);
+        Year(issuer, Concept("NoninterestIncome"), 0m);
+        // Known from other companies: this one tags no revenue.
+        Db.Add(Revenue);
+        await Db.SaveChangesAsync();
+
+        using var captured = McpResultCapture.Begin();
+        await Statements(calculations: _marks).GetFinancialStatement("BANK", "income", 2024, "FY");
+        var history = await Facts(calculations: _marks).GetFinancialFact("BANK", "revenue");
+        var comparison = await Facts(calculations: _marks)
+            .CompareFinancialFact(["BANK"], "revenue", 2024);
+
+        var lines = captured.Get<FinancialStatementCapture>().Lines;
+        var revenue = lines.Single(line => line.Concept == "revenue");
+        (revenue.Fact.Value, revenue.Basis).Should().Be((100_000_000m, "Reported"));
+        revenue.Fact.Calculation.Should().BeNull();
+        lines.Single(line => line.Concept == "net-interest-income").Basis.Should().Be("Calculated");
+        foreach (var answer in new[] { history, comparison })
+            answer.Should().Contain("$100,000,000").And.NotContain("alculated");
+    }
+
+    [Theory]
+    [InlineData(
+        "capital-expenditures",
+        "PurchaseOfPropertyPlantAndEquipmentIntangibleAssetsOtherThanGoodwillInvestmentPropertyAndOtherNoncurrentAssets",
+        "Includes intangibles"
+    )]
+    [InlineData(
+        "depreciation-and-amortization",
+        "DepreciationAmortisationAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss",
+        "Includes impairment"
+    )]
+    public async Task Statement_ACalculatedStandIn_SaysBothInItsBasis(
+        string alias,
+        string tag,
+        string qualification
+    )
+    {
+        var issuer = Issuer("WIDE");
+        Year(issuer, Concept(tag, FactTaxonomy.IfrsFull), 30m, Mark);
+        Year(issuer, Concept("NetCashProvidedByUsedInOperatingActivities"), 90m);
+        await Db.SaveChangesAsync();
+
+        foreach (var marks in new MarkReader[] { null, _marks })
+        {
+            using var captured = McpResultCapture.Begin();
+            var answer = await Statements(calculations: marks, readsAnchors: true)
+                .GetFinancialStatement("WIDE", "cashflow", 2024, "FY");
+
+            var basis = marks == null ? qualification : $"Calculated; {qualification}";
+            captured
+                .Get<FinancialStatementCapture>()
+                .Lines.Single(line => line.Concept == alias)
+                .Basis.Should()
+                .Be(basis);
+            answer.Should().Contain($"| $30,000,000 | USD | {basis} |");
+        }
+    }
+
+    // The host's year is a copy of the calculated fact it replaces, stated as reported.
+    [Fact]
+    public async Task NetIncomeHost_AReportedCopyOfACalculatedFact_GainsNoNote()
+    {
+        var issuer = HalfYearlyCompany("HALF", yearMark: Mark);
+        await Db.SaveChangesAsync();
+        var stored = Db.Set<FinancialFact>().Local.Single(fact => fact.Frame == Mark);
+        var facts = Facts(
+            netIncome: new NetIncomeHost(
+                new NetIncomeReading(
+                    [stored.Restamped(2024, SecFiscalPeriod.FullYear)],
+                    new Dictionary<Guid, FinancialConceptAliases.ConceptRef>
+                    {
+                        [NetIncome.Id] = new(FactTaxonomy.UsGaap, NetIncome.Tag),
+                    },
+                    new HashSet<FinancialFact>()
+                )
+            ),
+            calculations: _marks
+        );
+
+        var history = await facts.GetFinancialFact("HALF", "net-income");
+        var comparison = await facts.CompareFinancialFact(["HALF"], "net-income", 2024);
+
+        history
+            .Should()
+            .Contain("| 2024 | FY | $100,000,000 | USD |")
+            .And.Contain("| 2024 | H2 | $55,000,000 (derived) |")
+            .And.NotContain("alculated");
+        comparison.Should().Contain("| $100,000,000 | USD |").And.NotContain("alculated");
     }
 
     private FinancialFact Year(
