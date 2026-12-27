@@ -71,20 +71,18 @@ internal static partial class PrintedPerShareUnitReader
     private static readonly Regex PenceMark = Pattern(@"^\)?\s?p\b(?!\.)");
     private static readonly Regex Letters = Pattern(@"\p{L}{2,}");
 
-    public static IReadOnlyCollection<string> ReadCurrency(IElement figure)
+    private static readonly Regex MinorPrint = Pattern("cent|¢|pence|öre|øre|grosz");
+
+    /// <summary>The currency codes the print can mean, and whether it counts in a hundredth of them.</summary>
+    public static (IReadOnlyCollection<string> Codes, bool IsMinor) ReadCurrency(IElement figure)
     {
-        // Several numbers of one row print the unit once, so a closing bracket or note mark may stand between.
-        var after = JoinedFollowing(figure);
-        if (
-            CurrencyPrint.Match(after) is { Success: true } next
-            && after[..next.Index].All(c => !char.IsLetterOrDigit(c) && c is not (',' or ';'))
-        )
-            return Means(next);
-        if (PenceMark.IsMatch(after))
-            return ["GBP"];
+        var (after, nextCell) = JoinedFollowing(figure);
+        if (Suffix(after) is { } suffix)
+            return suffix;
 
         // The first words above a row of numbers are its label.
         var label = true;
+        var ownLine = true;
         foreach (var (line, isOwn) in Lines(figure).Take(MaxCurrencyLines))
         {
             var matches = CurrencyPrint.Matches(line);
@@ -94,10 +92,14 @@ internal static partial class PrintedPerShareUnitReader
                     matches.LastOrDefault() is { } last
                     && line[(last.Index + last.Length)..].All(c => !char.IsLetterOrDigit(c))
                 )
-                    return Means(last);
+                    return Agreed([last]);
                 if (line.Length <= MaxLabelLength && matches.Count > 0)
                     return Agreed(matches);
             }
+            // What the figure's own line says comes before the unit in the cell after it, and that before any heading.
+            if (ownLine && Suffix(nextCell) is { } cell)
+                return cell;
+            ownLine = false;
             var isText = Letters.IsMatch(line);
             if (matches.Count > 0 && !isOwn)
             {
@@ -113,8 +115,16 @@ internal static partial class PrintedPerShareUnitReader
             if (isText)
                 label = false;
         }
-        return [];
+        return ownLine && Suffix(nextCell) is { } only ? only : ([], false);
     }
+
+    // Several numbers of one row print the unit once, so a closing bracket or note mark may stand between.
+    private static (IReadOnlyCollection<string> Codes, bool IsMinor)? Suffix(string after) =>
+        CurrencyPrint.Match(after) is { Success: true } next
+        && after[..next.Index].All(c => !char.IsLetterOrDigit(c) && c is not (',' or ';'))
+            ? Agreed([next])
+        : PenceMark.IsMatch(after) ? (["GBP"], true)
+        : null;
 
     private static bool StatesUnit(string line, MatchCollection matches) =>
         !Letters.IsMatch(CurrencyPrint.Replace(line, " "))
@@ -124,12 +134,14 @@ internal static partial class PrintedPerShareUnitReader
             || match.Groups["krone"].Success && "tm".Contains(char.ToLowerInvariant(match.Value[0]))
         );
 
-    private static IReadOnlyCollection<string> Agreed(MatchCollection matches)
+    private static (IReadOnlyCollection<string> Codes, bool IsMinor) Agreed(
+        IReadOnlyCollection<Match> matches
+    )
     {
-        var agreed = Means(matches[0]).ToHashSet(StringComparer.Ordinal);
+        var agreed = Means(matches.First()).ToHashSet(StringComparer.Ordinal);
         foreach (var match in matches.Skip(1))
             agreed.IntersectWith(Means(match));
-        return agreed;
+        return (agreed, matches.Any(match => MinorPrint.IsMatch(match.Value)));
     }
 
     private static IReadOnlyCollection<string> Means(Match match) =>
@@ -146,19 +158,23 @@ internal static partial class PrintedPerShareUnitReader
         : match.Groups["dollar"].Success ? Dollars
         : [.. Dollars, "EUR", "ZAR"];
 
-    // The first printed words after the figure, up to the next figure.
-    private static string JoinedFollowing(IElement figure)
+    // The printed words after the figure, up to the next figure: those of its own block, and those of the next cell of
+    // its row. What another paragraph says is not said of this figure.
+    private static (string Own, string NextCell) JoinedFollowing(IElement figure)
     {
-        var text = new StringBuilder();
+        var own = new StringBuilder();
+        var cell = new StringBuilder();
+        var home = Block(figure);
+        var row = figure.Closest("tr");
         INode node = figure;
-        INode block = null;
+        INode block = home;
         for (var visited = 0; visited < MaxCurrencyNodes; visited++)
         {
             while (node.NextSibling == null)
             {
                 node = node.Parent;
                 if (node == null)
-                    return Joined(text);
+                    return (Joined(own), Joined(cell));
             }
             node = node.NextSibling;
             while (!IsFact(node) && !IsUnprinted(node) && node.FirstChild != null)
@@ -167,17 +183,16 @@ internal static partial class PrintedPerShareUnitReader
                 break;
             if (node is not IText { Data: var data })
                 continue;
-            var own = Block(node);
-            if (block != null && own != block)
-            {
-                if (!string.IsNullOrWhiteSpace(text.ToString()))
-                    break;
-                text.Append(' ');
-            }
-            block = own;
-            text.Append(data);
+            var parent = Block(node);
+            // A blank between two blocks belongs to neither; one inside a block parts two words.
+            if (string.IsNullOrWhiteSpace(data) && parent != block)
+                continue;
+            if (parent != block && (row?.Contains(node) != true || block != home))
+                break;
+            block = parent;
+            (parent == home ? own : cell).Append(data);
         }
-        return Joined(text);
+        return (Joined(own), Joined(cell));
     }
 
     // The printed lines before the figure, nearest first. The first is what stands before it on its own line.

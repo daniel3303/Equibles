@@ -108,11 +108,11 @@ public static class PerShareCurrency
             if (unit != null && taken.Contains((slot, unit)))
             {
                 foreach (var fact in figure)
-                    restated.Add(fact, WithUnit(fact, unit));
+                    restated.Add(fact, WithUnit(fact, unit, IsInMinorUnit(fact, figure)));
                 superseded.AddRange(figure);
             }
             if (!stated.Contains((slot, target)) && !taken.Contains((slot, target)))
-                superseded.Add(WithUnit(figure.First(), target));
+                superseded.Add(WithUnit(figure.First(), target, false));
         }
         return (facts.Select(f => restated.GetValueOrDefault(f, f)).ToList(), superseded);
     }
@@ -126,6 +126,11 @@ public static class PerShareCurrency
             .Select(f => f.PrintedCurrencies)
             .Where(codes => codes.Count > 0 && !(codes.Contains(currency) && codes.Contains(filed)))
             .ToList();
+        // The scale gate withholds a consolidated IFRS figure whose page counts in pence or cents while its tag does not
+        // say so. It judges no other figure, so one of those stays as filed rather than take a currency at a hundred
+        // times its amount.
+        if (figure.Any(PerShareScale.IsPrintedInMinorUnit) && !PerShareScale.Judges(figure.First()))
+            return null;
         if (prints.Count == 0)
             return IsEarningsPerShare(figure.First()) ? currency : null;
         if (prints.All(codes => codes.Contains(currency)))
@@ -168,7 +173,15 @@ public static class PerShareCurrency
         && fact.Tag != null
         && fact.Tag.Contains("EarningsLossPerShare", StringComparison.Ordinal);
 
-    private static ParsedXbrlFact WithUnit(ParsedXbrlFact fact, string unit) =>
+    // Whichever place of a figure is stored speaks for all of them: one that prints 12p leaves the amount open for each,
+    // unless another's tag turned the same amount into the main unit.
+    private static bool IsInMinorUnit(ParsedXbrlFact fact, IEnumerable<ParsedXbrlFact> figure)
+    {
+        var prints = figure.Where(f => f.Value == fact.Value && f.PrintsMinorUnit).ToList();
+        return prints.Count > 0 && prints.All(PerShareScale.IsPrintedInMinorUnit);
+    }
+
+    private static ParsedXbrlFact WithUnit(ParsedXbrlFact fact, string unit, bool minorUnit) =>
         new()
         {
             ConsolidatedCik = fact.ConsolidatedCik,
@@ -191,6 +204,7 @@ public static class PerShareCurrency
             LoneGroup = fact.LoneGroup,
             PrintedUnit = fact.PrintedUnit,
             PrintedCurrencies = fact.PrintedCurrencies,
+            PrintsMinorUnit = minorUnit,
             EarlierReadValue = fact.EarlierReadValue,
         };
 }

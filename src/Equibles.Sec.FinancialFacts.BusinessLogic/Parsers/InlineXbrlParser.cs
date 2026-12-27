@@ -151,7 +151,8 @@ public partial class InlineXbrlParser
             var money = PerShareCurrency.MoneyCurrencies(facts);
             foreach (var (fact, element) in perShare)
                 if (money.Any(currency => currency != PerShareCurrency.Of(fact)))
-                    fact.PrintedCurrencies = PrintedPerShareUnitReader.ReadCurrency(element);
+                    (fact.PrintedCurrencies, fact.PrintsMinorUnit) =
+                        PrintedPerShareUnitReader.ReadCurrency(element);
         }
         var registrants = ReadCoverRegistrants(document, contexts, namespaces);
         return new InlineXbrlParseResult

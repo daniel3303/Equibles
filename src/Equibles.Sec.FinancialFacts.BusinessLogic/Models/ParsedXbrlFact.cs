@@ -108,6 +108,12 @@ public class ParsedXbrlFact
     public IReadOnlyCollection<string> PrintedCurrencies { get; set; } = [];
 
     /// <summary>
+    /// True when that print counts in a hundredth of the currency (12p, 40 cents), whatever <see cref="FiledScale"/>
+    /// already made of it.
+    /// </summary>
+    public bool PrintsMinorUnit { get; set; }
+
+    /// <summary>
     /// What an earlier read made of a text whose decimal separator its declared format does not have (<c>1,16</c>
     /// filed as dot-decimal read 116). Null when the text fits its format. Rows stored by such a read still hold it.
     /// </summary>

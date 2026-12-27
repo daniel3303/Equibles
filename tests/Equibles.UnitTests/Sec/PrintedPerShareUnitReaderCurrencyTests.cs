@@ -1,5 +1,5 @@
-using AngleSharp.Html.Parser;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
+using Equibles.TestSupport;
 
 namespace Equibles.UnitTests.Sec;
 
@@ -17,6 +17,8 @@ public class PrintedPerShareUnitReaderCurrencyTests
     [InlineData("<p>motsvarande 2,65 (FIGURE) SEK per aktie</p>", "SEK")]
     // CIE Automotive 2024: the word is split over elements.
     [InlineData("<p>de FIGURE<span> </span>eu<span></span>r<span></span>os brutos</p>", "EUR")]
+    // Agora 2025: each word is an element of its own.
+    [InlineData("<p>FIGURE<span>zł</span> <span>na</span> <span>jedną akcję</span></p>", "PLN")]
     // Hiscox 2023: a dividend in US cents under sterling tags.
     [InlineData(
         "<p>31 December 2022 of FIGURE¢ (net) per share</p>",
@@ -73,18 +75,40 @@ public class PrintedPerShareUnitReaderCurrencyTests
         Read(page).Should().BeEmpty();
     }
 
+    // Another paragraph states another line's unit, however close it stands. The cell after a figure is its own row's.
+    [Theory]
+    [InlineData("<p>Dividend US$FIGURE</p><p>EUR million</p>", "USD")]
+    [InlineData("<p>Basic</p><p>FIGURE</p><p>EUR million</p>", "")]
+    [InlineData("<table><tr><td>Dividend</td><td>FIGURE</td><td>zł</td></tr></table>", "PLN")]
+    [InlineData(
+        "<table><tr><td>Dividend (US$)</td><td>FIGURE</td><td>EUR</td></tr></table>",
+        "USD"
+    )]
+    public void ReadCurrency_PrintAfterTheFigure_CountsOnlyInItsOwnLine(
+        string page,
+        string expected
+    )
+    {
+        Read(page).Should().Be(expected);
+    }
+
+    // Through the report's parser, which asks for the print of a figure its money does not share a currency with.
     private static string Read(string page)
     {
         const string figure =
-            "<ix:nonFraction name='ifrs-full:BasicEarningsLossPerShare' contextRef='y' unitRef='eps'>0,29</ix:nonFraction>";
-        using var document = new HtmlParser().ParseDocument(
-            page.Replace("FIGURE", figure, StringComparison.Ordinal)
-        );
+            "<ix:nonFraction name=\"ifrs-full:BasicEarningsLossPerShare\" contextRef=\"y2025\" unitRef=\"eps\" "
+            + "decimals=\"2\" format=\"ixt:num-comma-decimal\">0,29</ix:nonFraction>";
+        var report = new EsefPerShareReport()
+            .Text("PAGE")
+            .Money("Revenue", 2025, "6")
+            .Build("549300JUGBT2EH17X827", "CHF", "AED")
+            .Replace("<p>PAGE</p>", page.Replace("FIGURE", figure, StringComparison.Ordinal));
         return string.Join(
             ' ',
-            PrintedPerShareUnitReader
-                .ReadCurrency(document.QuerySelector("[unitref]"))
-                .Order(StringComparer.Ordinal)
+            EsefInlineXbrlParser
+                .Parse(report)
+                .Single(fact => fact.Unit == "AED/shares")
+                .PrintedCurrencies.Order(StringComparer.Ordinal)
         );
     }
 }

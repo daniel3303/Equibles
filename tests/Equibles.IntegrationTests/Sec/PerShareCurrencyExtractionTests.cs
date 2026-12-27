@@ -285,6 +285,53 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
             );
     }
 
+    // "12p" tagged as 12: a hundred times too large in pounds. The scale gate keeps it back until the amount is settled.
+    [Theory]
+    [InlineData(null, false, "")]
+    [InlineData(-2, false, "0.12 GBP/shares")]
+    [InlineData(null, true, "0.12 GBP/shares")]
+    public async Task Extract_RestatedFigurePrintedInPence_IsStoredOnlyOnceItsAmountIsSettled(
+        int? scale,
+        bool witness,
+        string stored
+    )
+    {
+        var report = await Seed(
+            2025,
+            new EsefPerShareReport()
+                .Money("Revenue", 2025, "6")
+                .Text("Dividend per share, pence")
+                .PerShare(Paid, 2025, "12", scale)
+                .Build(Lei, "GBP", "AED")
+        );
+        if (witness)
+            await Extract(
+                await Seed(
+                    2026,
+                    new EsefPerShareReport()
+                        .Money("Revenue", 2026, "6")
+                        .PerShare(Paid, 2025, "0,12")
+                        .Build(Lei, "GBP")
+                )
+            );
+
+        await ExtractTwice(report);
+
+        (await Stored(report))
+            .Should()
+            .Equal(stored == "" ? [] : new[] { $"{Paid} 2025 {stored}" });
+        (
+            await DbContext
+                .Set<FinancialFactRefusal>()
+                .AsNoTracking()
+                .Where(row => row.DocumentId == report.Id)
+                .Select(row => row.Value)
+                .ToListAsync()
+        )
+            .Should()
+            .Equal(scale == null ? [12m] : Array.Empty<decimal>());
+    }
+
     // Basic earnings of 0.79 per share, printed without a currency.
     private static EsefPerShareReport Report() =>
         new EsefPerShareReport()
