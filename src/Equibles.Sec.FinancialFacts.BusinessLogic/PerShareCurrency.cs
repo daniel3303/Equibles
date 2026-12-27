@@ -8,8 +8,8 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 /// FY2025 report: EPS of 5.64 as AED per share beside euro statements), so a reader shows the wrong
 /// currency. When a report states its money in exactly one currency, a per-share figure in another one takes the
 /// currency the page prints it in. An IFRS earnings-per-share figure takes the report's without a print too, because
-/// IAS 33 states EPS in the presentation currency, unless the page prints another currency. A dividend or a par value
-/// can be set in any currency, so without a print it stays as filed.
+/// IAS 33 states EPS in the presentation currency. A dividend or a par value can be set in any currency, so without a
+/// print it stays as filed.
 /// </summary>
 /// <remarks>
 /// A filed currency that a report for another period states its money in is never replaced: a report can tag its money
@@ -73,33 +73,48 @@ public static class PerShareCurrency
     )
     {
         var target = currency + PerShareSuffix;
-        var stated = facts.Where(f => Of(f) != null).Select(f => (Slot(f), f.Unit)).ToHashSet();
-        var restated = new Dictionary<ParsedXbrlFact, string>(ReferenceEqualityComparer.Instance);
-        var superseded = new List<ParsedXbrlFact>();
+        var stated = facts
+            .Where(f => Of(f) != null)
+            .Select(f => (Slot: Slot(f), f.Unit))
+            .ToHashSet();
         // One figure is printed in several places; they are judged together, so its renderings never part ways.
-        foreach (var figure in Foreign(facts, currency).GroupBy(f => (Slot: Slot(f), f.Unit)))
-        {
-            var unit = figure.Key.Unit;
-            if (
-                !otherReportCurrencies.Contains(Of(figure.First()))
-                && Evidenced(figure.ToList(), currency) is { } taken
-                && !stated.Contains((figure.Key.Slot, taken + PerShareSuffix))
+        var proposals = Foreign(facts, currency)
+            .GroupBy(f => (Slot: Slot(f), f.Unit))
+            .Select(figure =>
+                (
+                    Figure: figure,
+                    Unit: otherReportCurrencies.Contains(Of(figure.First()))
+                    || Evidenced(figure.ToList(), currency) is not { } code
+                        ? null
+                        : code + PerShareSuffix
+                )
             )
+            .ToList();
+        // Two figures of one slot filed in two currencies never end up in one: equal amounts would merge and different
+        // ones cancel each other out, so both stay as filed.
+        var taken = proposals
+            .Where(proposal => proposal.Unit != null)
+            .GroupBy(proposal => (proposal.Figure.Key.Slot, proposal.Unit))
+            .Where(claims => claims.Count() == 1 && !stated.Contains(claims.Key))
+            .Select(claims => claims.Key)
+            .ToHashSet();
+        var restated = new Dictionary<ParsedXbrlFact, ParsedXbrlFact>(
+            ReferenceEqualityComparer.Instance
+        );
+        var superseded = new List<ParsedXbrlFact>();
+        foreach (var (figure, unit) in proposals)
+        {
+            var slot = figure.Key.Slot;
+            if (unit != null && taken.Contains((slot, unit)))
             {
-                unit = taken + PerShareSuffix;
                 foreach (var fact in figure)
-                    restated.Add(fact, unit);
+                    restated.Add(fact, WithUnit(fact, unit));
                 superseded.AddRange(figure);
             }
-            if (unit != target && !stated.Contains((figure.Key.Slot, target)))
+            if (!stated.Contains((slot, target)) && !taken.Contains((slot, target)))
                 superseded.Add(WithUnit(figure.First(), target));
         }
-        return (
-            facts
-                .Select(f => restated.TryGetValue(f, out var unit) ? WithUnit(f, unit) : f)
-                .ToList(),
-            superseded
-        );
+        return (facts.Select(f => restated.GetValueOrDefault(f, f)).ToList(), superseded);
     }
 
     // The currency a figure takes instead of its filed one, or null when nothing shows the filed one to be wrong.
@@ -115,10 +130,9 @@ public static class PerShareCurrency
             return IsEarningsPerShare(figure.First()) ? currency : null;
         if (prints.All(codes => codes.Contains(currency)))
             return currency;
-        // A dividend set in a third currency (Pharos Energy's FY2023 one, in pence beside dollar statements).
+        // A third currency (Pharos Energy's FY2023 dividend, in pence beside dollar statements).
         return
-            !IsEarningsPerShare(figure.First())
-            && prints.All(codes => codes.Count == 1)
+            prints.All(codes => codes.Count == 1)
             && prints.Select(codes => codes.Single()).Distinct().Take(2).ToList() is [var printed]
             && printed != filed
             ? printed

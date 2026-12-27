@@ -253,6 +253,38 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
         (await Due()).Should().BeEquivalentTo([leftover.Id, restated.Id, kroner.Id]);
     }
 
+    // Two currencies filed for one line, both printed in a third. Restating both would leave one figure of two.
+    [Theory]
+    [InlineData("0,29", "0,29")]
+    [InlineData("0,29", "0,31")]
+    public async Task Extract_TwoFiledCurrenciesWithOnePrint_KeepsBoth(string first, string second)
+    {
+        const string unit =
+            "<xbrli:unit id=\"usd\"><xbrli:divide><xbrli:unitNumerator><xbrli:measure>iso4217:USD</xbrli:measure>"
+            + "</xbrli:unitNumerator><xbrli:unitDenominator><xbrli:measure>xbrli:shares</xbrli:measure>"
+            + "</xbrli:unitDenominator></xbrli:divide></xbrli:unit></ix:resources>";
+        var envelope = new EsefPerShareReport()
+            .Money("Revenue", 2025, "6")
+            .Text("Dividend per share, £")
+            .PerShare(Paid, 2025, first)
+            .Text("Dividend per share, £")
+            .PerShare(Paid, 2025, second)
+            .Build(Lei, "EUR", "AED")
+            .Replace("</ix:resources>", unit);
+        var last = envelope.LastIndexOf("unitRef=\"eps\"", StringComparison.Ordinal);
+        envelope = envelope[..last] + "unitRef=\"usd\"" + envelope[(last + 13)..];
+        var report = await Seed(2025, envelope);
+
+        await ExtractTwice(report);
+
+        (await Stored(report))
+            .Should()
+            .Equal(
+                $"{Paid} 2025 {first.Replace(',', '.')} AED/shares",
+                $"{Paid} 2025 {second.Replace(',', '.')} USD/shares"
+            );
+    }
+
     // Basic earnings of 0.79 per share, printed without a currency.
     private static EsefPerShareReport Report() =>
         new EsefPerShareReport()
@@ -289,9 +321,19 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
     {
         await DbContext.Entry(document).ReloadAsync();
         await using var context = Fixture.CreateDbContext();
+        await Service(context).Extract(document, CancellationToken.None);
+        if (document.XbrlType != XbrlType.JsonXbrl)
+        {
+            document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+            await DbContext.SaveChangesAsync();
+        }
+    }
+
+    private static XbrlFactExtractionService Service(EquiblesFinancialDbContext context)
+    {
         var fileManager = Substitute.For<IFileManager>();
         fileManager.GetContent(Arg.Any<File>()).Returns(ci => ((File)ci[0]).FileContent.Bytes);
-        var service = new XbrlFactExtractionService(
+        return new XbrlFactExtractionService(
             ServiceScopeSubstitute.Create(
                 (typeof(EquiblesFinancialDbContext), context),
                 (typeof(FinancialConceptRepository), new FinancialConceptRepository(context))
@@ -301,12 +343,6 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
             fileManager,
             NullLogger<XbrlFactExtractionService>()
         );
-        await service.Extract(document, CancellationToken.None);
-        if (document.XbrlType != XbrlType.JsonXbrl)
-        {
-            document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
-            await DbContext.SaveChangesAsync();
-        }
     }
 
     private async Task<Document> Seed(

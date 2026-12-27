@@ -49,13 +49,13 @@ public class PerShareCurrencyTests
         superseded.Should().BeEmpty();
     }
 
-    // IAS 33 has earnings per share stated in the report's currency, so only a contrary print keeps the filed one. Any
-    // other figure can be set in any currency and takes the report's only where the page prints it.
+    // A figure takes the one currency its page prints. IAS 33 has earnings per share stated in the report's currency, so
+    // they take it without a print too; any other figure can be set in any currency and then stays as filed.
     [Theory]
     [InlineData("BasicEarningsLossPerShare", "AED", "", "EUR")]
     [InlineData("BasicEarningsLossPerShare", "AED", "EUR", "EUR")]
     [InlineData("BasicEarningsLossPerShare", "DKK", "DKK", "DKK")]
-    [InlineData("BasicEarningsLossPerShare", "AED", "USD", "AED")]
+    [InlineData("BasicEarningsLossPerShare", "AED", "USD", "USD")]
     [InlineData("DividendsRecognisedAsDistributionsToOwnersPerShare", "AED", "", "AED")]
     [InlineData("DividendsRecognisedAsDistributionsToOwnersPerShare", "AED", "EUR", "EUR")]
     [InlineData("DividendsRecognisedAsDistributionsToOwnersPerShare", "USD", "USD", "USD")]
@@ -125,6 +125,30 @@ public class PerShareCurrencyTests
         var (corrected, _) = PerShareCurrency.Correct(facts, "EUR", NoOtherReports);
 
         corrected.Skip(1).Should().OnlyContain(fact => fact.Unit == expected);
+    }
+
+    // Equal amounts would merge into one figure and different ones cancel each other out.
+    [Theory]
+    [InlineData(0.5, "GBP")]
+    [InlineData(0.6, "GBP")]
+    [InlineData(0.6, "EUR")]
+    public void Correct_TwoFiledCurrenciesWithOnePrint_KeepsBothAsFiled(
+        double other,
+        string printed
+    )
+    {
+        const string tag = "DividendsRecognisedAsDistributionsToOwnersPerShare";
+        var facts = new List<ParsedXbrlFact>
+        {
+            Fact("Revenue", "EUR", 100m),
+            Fact(tag, "AED/shares", 0.5m, [printed]),
+            Fact(tag, "USD/shares", (decimal)other, [printed]),
+        };
+
+        var (corrected, superseded) = PerShareCurrency.Correct(facts, "EUR", NoOtherReports);
+
+        corrected.Select(fact => fact.Unit).Should().Equal("EUR", "AED/shares", "USD/shares");
+        superseded.Should().OnlyContain(fact => fact.Unit == "EUR/shares");
     }
 
     // The report tags its money in euros and its per-share figures in the kroner its other reports use.
