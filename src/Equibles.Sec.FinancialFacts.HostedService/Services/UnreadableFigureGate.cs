@@ -69,27 +69,24 @@ public class UnreadableFigureGate
     internal async Task Withdraw(
         Document document,
         IReadOnlyCollection<UnreadableXbrlFigure> figures,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        EquiblesFinancialDbContext publication = null
     )
     {
-        using var scope = _scopeFactory.CreateScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        var withdrawn = await dbContext
-            .Database.CreateExecutionStrategy()
-            .ExecuteAsync(async () =>
+        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        var withdrawn = 0;
+        await FinancialFactPublication.InTransaction(
+            dbContext,
+            async () =>
             {
-                // A retried attempt starts from nothing the failed one tracked.
                 dbContext.ChangeTracker.Clear();
-                await using var transaction = await dbContext.Database.BeginTransactionAsync(
-                    cancellationToken
-                );
-                var count = 0;
+                withdrawn = 0;
                 foreach (var figure in figures)
-                    count += await Withdraw(dbContext, document, figure, cancellationToken);
+                    withdrawn += await Withdraw(dbContext, document, figure, cancellationToken);
                 await dbContext.SaveChangesAsync(cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
-                return count;
-            });
+            },
+            cancellationToken
+        );
         if (withdrawn > 0)
             _logger.LogWarning(
                 "Withdrew {Count} stored figure(s) of document {DocumentId} ({Accession}): an earlier read took them from "

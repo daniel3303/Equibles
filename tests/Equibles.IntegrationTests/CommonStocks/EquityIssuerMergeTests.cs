@@ -443,6 +443,68 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         ).LoadCandidateIssuers(CancellationToken.None);
 
     [Fact]
+    public async Task Merge_LocksBothOwnersBeforeRowsAndReconcilesOnlyAnExecutedMerge()
+    {
+        await using var services = Services();
+        var (retired, survivor, _) = await SeedDuplicate(services);
+        var concept = new FinancialConcept { Taxonomy = FactTaxonomy.IfrsFull, Tag = "ProfitLoss" };
+        DbContext.Add(concept);
+        await DbContext.SaveChangesAsync();
+        DbContext.AddRange(Fact(retired, concept, "VENUE-1"), Fact(retired, concept, "FILING-1"));
+        await DbContext.SaveChangesAsync();
+        var evidence = await Evidence();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = limit.Token;
+        var fail = true;
+        var observer = new FactWriteObserver(async (db, ct) =>
+        {
+            db.Should().BeSameAs(DbContext);
+            (await db.Set<FinancialFact>().SingleAsync(ct)).EquityIssuerId.Should().Be(survivor.Id);
+            (await db.Set<EquityIssuer>().AnyAsync(i => i.Id == retired, ct)).Should().BeFalse();
+            await db.Set<EquityIssuer>()
+                .Where(i => i.Id == survivor.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(i => i.Name, "Reconciled"), ct);
+            if (fail)
+                throw new InvalidOperationException("Reconciliation failed");
+        });
+        var manager = new EquityIssuerMergeManager(
+            DbContext,
+            new EquityIssuerRepository(DbContext),
+            [],
+            factPolicy: observer
+        );
+        var request = Request(retired, survivor.Id, evidence.Id);
+        var ordered = new[] { survivor.Id, retired }.Order().ToArray();
+        await using var other = Fixture.CreateDbContext();
+        await using var binding = await other.Database.BeginTransactionAsync(token);
+        await FactWriteObserver.Lock(other, ordered[1], token);
+        var merge = manager.Merge(request, token);
+        await observer.Waiting.Task.WaitAsync(token);
+        await other.Database.ExecuteSqlInterpolatedAsync(
+            $"""SELECT 1 FROM "EquityIssuer" WHERE "Id" IN ({retired}, {survivor.Id}) FOR UPDATE NOWAIT""",
+            token
+        );
+        await binding.CommitAsync(token);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => merge.WaitAsync(token));
+        observer.Locks.Should().Equal(ordered);
+        (await other.Set<FinancialFact>().CountAsync(f => f.EquityIssuerId == retired, token))
+            .Should().Be(2);
+        (await other.Set<EquityIssuerMerge>().AnyAsync(token)).Should().BeFalse();
+        (await other.Set<EquityIssuer>().SingleAsync(i => i.Id == survivor.Id, token))
+            .Name.Should().Be(survivor.Name);
+
+        fail = false;
+        (await manager.Merge(Request(retired, survivor.Id, evidence.Id, false), token))
+            .Executed.Should().BeFalse();
+        (await manager.Merge(Request(retired, retired, evidence.Id), token)).IsClean.Should().BeFalse();
+        observer.Publications.Should().Be(1);
+        (await manager.Merge(request, token)).Executed.Should().BeTrue();
+        observer.Publications.Should().Be(2);
+        (await other.Set<EquityIssuer>().AsNoTracking().SingleAsync(i => i.Id == survivor.Id, token))
+            .Name.Should().Be("Reconciled");
+    }
+
+    [Fact]
     public async Task PreviewReportsTheMergeAndWritesNothing()
     {
         await using var services = Services();

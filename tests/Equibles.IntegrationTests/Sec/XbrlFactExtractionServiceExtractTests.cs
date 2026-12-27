@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Reflection;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
@@ -17,6 +18,8 @@ using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using Xunit;
@@ -308,14 +311,207 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         document.Issuer.FiscalYearEndMonth.Should().Be(6);
     }
 
+    private ServiceProvider Writers(
+        IFinancialFactWritePolicy observer,
+        params IInterceptor[] interceptors
+    ) =>
+        new ServiceCollection()
+            .AddSingleton(observer)
+            .AddScoped(_ =>
+                Fixture.CreateDbContext(
+                    options => options.AddInterceptors(interceptors),
+                    npgsql => npgsql.EnableRetryOnFailure(1, TimeSpan.Zero, null)
+                )
+            )
+            .AddScoped<FinancialConceptRepository>()
+            .BuildServiceProvider(validateScopes: true);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Extract_ObserverFailure_RollsBackCapturedProfit(bool cancel)
+    {
+        var document = await SeedEuropeanReport(false, true);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var observer = new FactWriteObserver(async (db, token) =>
+        {
+            var profit = await db.Set<FinancialFact>()
+                .SingleAsync(f => f.FinancialConcept.Tag == "ProfitLoss", token);
+            profit.Value.Should().Be(1_054_000_000m);
+            await db.Set<EquityIssuer>()
+                .Where(i => i.Id == document.EquityIssuerId)
+                .ExecuteUpdateAsync(set => set.SetProperty(i => i.Name, "Dependent"), token);
+            if (cancel)
+                limit.Cancel();
+            else
+                throw new InvalidOperationException("Reconciliation failed");
+        });
+        await using var services = Writers(observer);
+        var service = BuildSut(factory: services.GetRequiredService<IServiceScopeFactory>());
+        if (cancel)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                service.Extract(document, limit.Token)
+            );
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                service.Extract(document, limit.Token)
+            );
+
+        observer.Publications.Should().Be(1);
+        observer.Locks.Should().Equal(document.EquityIssuerId);
+        (await DbContext.Set<FinancialFact>().AnyAsync()).Should().BeFalse();
+        (await DbContext.Set<EquityIssuer>().AsNoTracking().SingleAsync()).Name.Should().Be(document.Issuer.Name);
+    }
+
+    [Fact]
+    public async Task Extract_WaitsForFirstBindingBeforeLockingTheCheckedReportAndRetriesAsAUnit()
+    {
+        var document = await SeedEuropeanReport(false, true);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = limit.Token;
+        var attempts = new List<EquiblesFinancialDbContext>();
+        var observer = new FactWriteObserver(async (db, ct) =>
+        {
+            attempts.Add(db);
+            var issuer = await db.Set<EquityIssuer>().SingleAsync(ct);
+            issuer.Name.Should().Be("First binding");
+            (await db.Set<FinancialFact>().CountAsync(f => f.FinancialConcept.Tag == "ProfitLoss", ct))
+                .Should().Be(1);
+            issuer.Name = "Reconciled";
+            await db.SaveChangesAsync(ct);
+            if (attempts.Count == 1)
+                throw new TimeoutException();
+        });
+        await using var services = Writers(observer);
+        var service = BuildSut(factory: services.GetRequiredService<IServiceScopeFactory>());
+        await using var other = Fixture.CreateDbContext();
+        await using var binding = await other.Database.BeginTransactionAsync(token);
+        await FactWriteObserver.Lock(other, document.EquityIssuerId, token);
+        var extraction = service.Extract(document, token);
+        await observer.Waiting.Task.WaitAsync(token);
+        // A separate FOR SHARE taken before waiting for this lock would block the binding.
+        await other.Database.ExecuteSqlInterpolatedAsync(
+            $"""SELECT 1 FROM "Document" WHERE "Id" = {document.Id} FOR UPDATE NOWAIT""",
+            token
+        );
+        await other.Set<EquityIssuer>()
+            .Where(i => i.Id == document.EquityIssuerId)
+            .ExecuteUpdateAsync(set => set.SetProperty(i => i.Name, "First binding"), token);
+        await binding.CommitAsync(token);
+        await extraction.WaitAsync(token);
+
+        attempts.Should().HaveCount(2);
+        attempts[0].Should().NotBeSameAs(attempts[1]);
+        (await DbContext.Set<EquityIssuer>().AsNoTracking().SingleAsync(token)).Name.Should().Be("Reconciled");
+        (await DbContext.Set<FinancialFact>().CountAsync(f => f.FinancialConcept.Tag == "ProfitLoss", token))
+            .Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData("1,234,56", true)]
+    [InlineData("1234,56", false)]
+    public async Task Extract_UnreadableOrCorrectedProfitRollsBackWithTheFiling(
+        string printed,
+        bool withdrawn
+    )
+    {
+        var document = await SeedEuropeanReport(false, true, printed);
+        var profit = new FinancialConcept { Taxonomy = FactTaxonomy.IfrsFull, Tag = "ProfitLoss" };
+        DbContext.Add(new FinancialFact
+        {
+            FinancialConcept = profit,
+            EquityIssuerId = document.EquityIssuerId,
+            DocumentId = document.Id,
+            Form = document.DocumentType,
+            AccessionNumber = document.AccessionNumber,
+            FiledDate = document.ReportingDate,
+            Unit = "GBP",
+            PeriodType = FactPeriodType.Duration,
+            PeriodStart = new DateOnly(2022, 1, 1),
+            PeriodEnd = new DateOnly(2022, 12, 31),
+            Value = 123_456_000_000m,
+        });
+        await DbContext.SaveChangesAsync();
+        var observer = new FactWriteObserver(async (db, token) =>
+        {
+            var row = await db.Set<FinancialFact>()
+                .SingleOrDefaultAsync(f => f.FinancialConceptId == profit.Id, token);
+            if (withdrawn)
+                row.Should().BeNull();
+            else
+                row.Value.Should().Be(1_234_560_000m);
+            var refused = await db.Set<FinancialFactRefusal>()
+                .AnyAsync(f => f.FinancialConceptId == profit.Id, token);
+            refused.Should().Be(withdrawn);
+            throw new InvalidOperationException("Reconciliation failed");
+        });
+        await using var services = Writers(observer);
+        var service = BuildSut(factory: services.GetRequiredService<IServiceScopeFactory>());
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.Extract(document, CancellationToken.None)
+        );
+        observer.Publications.Should().Be(1);
+        (await DbContext.Set<FinancialFact>().AsNoTracking().SingleAsync())
+            .Value.Should().Be(123_456_000_000m);
+        (await DbContext.Set<FinancialFactRefusal>().AnyAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Extract_FailedCommitRollsBackCoveredPrecisionAndSegmentTogether()
+    {
+        var document = await SeedSyntheticCoveredQuarter();
+        var total = await SeedCompanyFactsTotal(document, "NetIncomeLoss", 12_000_000m);
+        var observer = new FactWriteObserver(async (db, token) =>
+        {
+            (await db.Set<FinancialFact>().SingleAsync(f => f.Id == total.Id, token))
+                .Decimals.Should().Be(-6);
+            (await db.Set<FinancialFact>().AnyAsync(f => f.DimensionsKey != "", token))
+                .Should().BeTrue();
+        });
+        await using var services = Writers(observer, new FailedCommit());
+        var service = BuildSut(factory: services.GetRequiredService<IServiceScopeFactory>());
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.Extract(document, CancellationToken.None)
+        );
+        error.Message.Should().Be("Commit refused");
+        observer.Publications.Should().Be(1);
+        await DbContext.Entry(total).ReloadAsync();
+        total.Decimals.Should().BeNull();
+        (await DbContext.Set<FinancialFact>().AnyAsync(f => f.DimensionsKey != ""))
+            .Should().BeFalse();
+    }
+
+    private sealed class FailedCommit : DbTransactionInterceptor
+    {
+        public override ValueTask<InterceptionResult> TransactionCommittingAsync(
+            DbTransaction transaction,
+            TransactionEventData eventData,
+            InterceptionResult result,
+            CancellationToken cancellationToken = default
+        ) => throw new InvalidOperationException("Commit refused");
+    }
+
+    [Fact]
+    public async Task Extract_UnrelatedConsolidatedFigures_KeepTheirOrdinaryWrites()
+    {
+        var document = await SeedEuropeanReport(true, false);
+        var observer = new FactWriteObserver((_, _) => throw new InvalidOperationException());
+        await using var services = Writers(observer);
+        await BuildSut(factory: services.GetRequiredService<IServiceScopeFactory>())
+            .Extract(document, CancellationToken.None);
+        observer.Locks.Should().BeEmpty();
+        (await DbContext.Set<FinancialFact>().AnyAsync()).Should().BeTrue();
+    }
+
     private XbrlFactExtractionService BuildSut(
         bool historicalCalendar = false,
         IOptions<FinancialFactsPersistenceOptions> persistenceOptions = null,
-        EquiblesFinancialDbContext context = null
+        EquiblesFinancialDbContext context = null,
+        IServiceScopeFactory factory = null
     )
     {
         context ??= DbContext;
-        var scopeFactory = ServiceScopeSubstitute.Create(
+        var scopeFactory = factory ?? ServiceScopeSubstitute.Create(
             (typeof(EquiblesFinancialDbContext), context),
             (typeof(FinancialConceptRepository), new FinancialConceptRepository(context)),
             (typeof(EquityListingRepository), new EquityListingRepository(context))
@@ -733,7 +929,11 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         current.XbrlCalendarEvidenceFingerprint.Should().Be("current");
     }
 
-    private async Task<Document> SeedEuropeanReport(bool json, bool proof)
+    private async Task<Document> SeedEuropeanReport(
+        bool json,
+        bool proof,
+        string profit = "1,054"
+    )
     {
         const string lei = "YF0Y5B0IB8SM0ZFG9G81";
         var flow = proof ? "ProfitLoss" : "Revenue";
@@ -757,6 +957,7 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                     )
                 )
             )
+                .Replace("1,054", profit)
                 .Replace("2025-", "2022-")
                 .Replace("2026-03-02", "2032-12-31")
                 .Replace("ifrs-full:ProfitLoss", $"ifrs-full:{flow}")

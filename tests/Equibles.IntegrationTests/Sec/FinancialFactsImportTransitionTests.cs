@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models.Responses;
@@ -32,14 +33,16 @@ public class FinancialFactsImportTransitionTests(ParadeDbFixture fixture) : IAsy
         Cik: "0000929351"
     );
     private readonly ISecEdgarClient _client = Substitute.For<ISecEdgarClient>();
-    private readonly ServiceProvider _services = new ServiceCollection()
-        .AddScoped(_ => fixture.CreateDbContext())
-        .AddScoped<FinancialConceptRepository>()
-        .AddScoped<FinancialFactsSyncStatusRepository>()
-        .AddScoped<EquityIssuerRepository>()
-        .AddScoped<DocumentRepository>()
-        .AddSingleton(Substitute.For<ISharesOutstandingProvider>())
-        .BuildServiceProvider();
+    private readonly ServiceProvider _services = Services(fixture).BuildServiceProvider();
+
+    private static IServiceCollection Services(ParadeDbFixture fixture) =>
+        new ServiceCollection()
+            .AddScoped(_ => fixture.CreateDbContext())
+            .AddScoped<FinancialConceptRepository>()
+            .AddScoped<FinancialFactsSyncStatusRepository>()
+            .AddScoped<EquityIssuerRepository>()
+            .AddScoped<DocumentRepository>()
+            .AddSingleton(Substitute.For<ISharesOutstandingProvider>());
 
     public async Task InitializeAsync()
     {
@@ -106,6 +109,40 @@ public class FinancialFactsImportTransitionTests(ParadeDbFixture fixture) : IAsy
             .PickBestFact(rows, new Dictionary<Guid, int>(), corroborationContext: rows)
             .Should()
             .BeNull("none of these short spans establishes an annual figure");
+    }
+
+    [Fact]
+    public async Task Import_UnchangedWatermark_RollsBackTransitionRepairOnReconciliationFailure()
+    {
+        await Import(Recording());
+        await using var db = fixture.CreateDbContext();
+        foreach (var row in await db.Set<FinancialFact>().ToListAsync())
+            row.Form = DocumentType.Other;
+        await db.SaveChangesAsync();
+
+        var observed = new List<DocumentType>();
+        var observer = new FactWriteObserver(async (writer, token) =>
+        {
+            observed.AddRange(await writer.Set<FinancialFact>().Select(f => f.Form).ToListAsync(token));
+            throw new InvalidOperationException("Reconciliation failed");
+        });
+        await using var services = Services(fixture)
+            .AddSingleton<IFinancialFactWritePolicy>(observer)
+            .BuildServiceProvider();
+        var scopes = services.GetRequiredService<IServiceScopeFactory>();
+        await new FinancialFactsImportService(
+            scopes,
+            _client,
+            NullLogger<FinancialFactsImportService>.Instance,
+            new ErrorReporter(scopes, NullLogger<ErrorReporter>.Instance)
+        ).Import(_issuer, CancellationToken.None);
+
+        observer.Locks.Should().Equal(_issuer.Id);
+        observer.Publications.Should().Be(1);
+        observed.Select(form => form.Value).Should().Equal("TenKT", "TenKT", "TenKT");
+        (await db.Set<FinancialFact>().AsNoTracking().ToListAsync())
+            .Should().OnlyContain(f => f.Form == DocumentType.Other);
+        (await db.Set<FinancialFactsSyncStatus>().SingleAsync()).ImportAttempts.Should().Be(1);
     }
 
     [Fact]

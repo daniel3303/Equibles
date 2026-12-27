@@ -149,6 +149,30 @@ Workers that fetch from a paginated / batched feed maintain a dedup ledger so re
 
 Each queue keeps its own creation-time floor and last completed walk in `BackfillState`. The first walk initializes a missing floor one hour behind its start. Older finds leave that floor alone. An interrupted walk restarts from the beginning. A failed step waits 30 minutes and a second failure at the same position defers that batch to the next walk.
 
+### Keeping dependent figures consistent
+
+A host can register one scoped [`IFinancialFactWritePolicy`](../../src/Equibles.Data/IFinancialFactWritePolicy.cs)
+to update related data in the transaction that changes a filing's figures. Without it, writers keep their existing
+batches, transactions and locks.
+
+- `Includes` tests the `FactTaxonomy` enum name and stored tag of an undimensioned candidate using in-memory rules only.
+  An accession-wide withdrawal can remove a figure absent from the incoming filing. Company Facts imports that reach
+  persistence, possible periodic fill withdrawals and issuer merges therefore participate regardless of the incoming tags.
+  A repair of a transition form or filing link at an unchanged watermark uses the transition concepts. An idempotent
+  replay can also participate.
+- `LockIssuer` takes a transaction lock even for an issuer with no dependent records yet. Use the same key and order
+  for the host's own writers. Both ids of a merge are locked in ascending order before issuer rows. Filing writers
+  keep the balance-sheet lease outside the transaction. A participating European report locks and rechecks the document
+  on the writing connection after the policy lock, including on retry.
+- `Reconcile` runs after the batches and withdrawals, before commit. Reread the affected issuers, including the old
+  owner on a move. A unit, date or period that disappeared may need work too. Use only the supplied financial context,
+  save the dependent rows there and let the caller commit. Direct writes through the context do not invoke the policy.
+  Keep both callbacks safe to retry and avoid external side effects. A preview or refused merge never reconciles.
+- The boundary covers publication of financial facts. Capture, import reservations, concept metadata, worker checkpoints
+  and independent balance-sheet maintenance retain their own lifetimes. Detaching a secondary CIK retains existing facts.
+  Manual SQL, migrations and other host writers must arrange their own coordination. Deleting a concept cascades to its
+  facts, so coordinate affected issuers before any such maintenance.
+
 ### SEC Financial Facts — per-stock filing watermark + per-document version stamp
 
 The two SEC Financial Facts workers each keep their own ledger.

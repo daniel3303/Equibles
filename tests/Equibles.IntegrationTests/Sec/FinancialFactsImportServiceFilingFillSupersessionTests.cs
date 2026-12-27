@@ -8,12 +8,14 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 using Xunit;
 
@@ -46,6 +48,61 @@ public class FinancialFactsImportServiceFilingFillSupersessionTests : IAsyncLife
         foreach (var context in _contexts)
             context.Dispose();
         return Task.CompletedTask;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Import_MultipleBatchesAndAnUnstatedProfitWithdrawalPublishTogether(bool fail)
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "CHEF",
+            Name: "Chefs",
+            Cik: Cik
+        );
+        var profit = new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = "NetIncomeLoss" };
+        var revenue = new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = "Revenues" };
+        await using var seed = _fixture.CreateDbContext();
+        var unstated = Fill(issuer, profit, EmittedAccession, DocumentType.TenQ, 42m);
+        var matched = Fill(issuer, revenue, EmittedAccession, DocumentType.TenQ, 98m);
+        matched.FiledDate = new DateOnly(2026, 7, 28);
+        seed.AddRange(issuer, profit, revenue, unstated, matched);
+        await seed.SaveChangesAsync();
+        var client = Substitute.For<ISecEdgarClient>();
+        client
+            .GetCompanyFacts(Cik)
+            .Returns(
+                Response(
+                    ("Revenues", "USD", EmittedAccession, 100m),
+                    ("Revenues", "EUR", ForeignAccession, 90m)
+                )
+            );
+        var observed = new List<FinancialFact>();
+        var observer = new FactWriteObserver(async (db, token) =>
+        {
+            observed.AddRange(await db.Set<FinancialFact>().AsNoTracking().ToListAsync(token));
+            var dependent = new FinancialConcept
+            {
+                Taxonomy = FactTaxonomy.Custom,
+                Tag = "example:Dependent",
+            };
+            db.Add(Fill(issuer, dependent, "DEPENDENT", DocumentType.TenQ, 10m));
+            await db.SaveChangesAsync(token);
+            if (fail)
+                throw new InvalidOperationException("Reconciliation failed");
+        });
+        await Sut(client, observer).Import(issuer, CancellationToken.None);
+
+        observer.Locks.Should().Equal(issuer.Id);
+        observer.Publications.Should().Be(1);
+        observed.Should().HaveCount(2);
+        observed.Single(f => f.Id == matched.Id).FiledDate.Should().Be(new DateOnly(2026, 7, 29));
+        observed.Single(f => f.Unit == "EUR").Value.Should().Be(90m);
+        var rows = await seed.Set<FinancialFact>().AsNoTracking().ToListAsync();
+        rows.Single(f => f.Id == matched.Id).Value.Should().Be(fail ? 98m : 100m);
+        rows.Any(f => f.Id == unstated.Id).Should().Be(fail);
+        rows.Any(f => f.AccessionNumber == "DEPENDENT").Should().Be(!fail);
+        rows.Count.Should().Be(fail ? 2 : 3);
     }
 
     [Fact]
@@ -263,15 +320,21 @@ public class FinancialFactsImportServiceFilingFillSupersessionTests : IAsyncLife
 
     private static readonly DateOnly CoverDay = new(2026, 7, 24);
 
-    private FinancialFactsImportService Sut(ISecEdgarClient client) =>
+    private FinancialFactsImportService Sut(
+        ISecEdgarClient client,
+        IFinancialFactWritePolicy policy = null
+    ) =>
         new(
-            ScopeFactory(),
+            ScopeFactory(policy),
             client,
             Substitute.For<ILogger<FinancialFactsImportService>>(),
             Substitute.For<ErrorReporter>(
                 Substitute.For<IServiceScopeFactory>(),
                 Substitute.For<ILogger<ErrorReporter>>()
-            )
+            ),
+            persistenceOptions: policy == null
+                ? null
+                : Options.Create(new FinancialFactsPersistenceOptions { InsertBatchSize = 1 })
         );
 
     private static FinancialFact Fill(
@@ -341,7 +404,7 @@ public class FinancialFactsImportServiceFilingFillSupersessionTests : IAsyncLife
             },
         };
 
-    private IServiceScopeFactory ScopeFactory()
+    private IServiceScopeFactory ScopeFactory(IFinancialFactWritePolicy policy = null)
     {
         var scopeFactory = Substitute.For<IServiceScopeFactory>();
         scopeFactory
@@ -352,6 +415,7 @@ public class FinancialFactsImportServiceFilingFillSupersessionTests : IAsyncLife
                 _contexts.Add(context);
                 var provider = Substitute.For<IServiceProvider>();
                 provider.GetService(typeof(EquiblesFinancialDbContext)).Returns(context);
+                provider.GetService(typeof(IFinancialFactWritePolicy)).Returns(policy);
                 provider
                     .GetService(typeof(ISharesOutstandingProvider))
                     .Returns(Substitute.For<ISharesOutstandingProvider>());

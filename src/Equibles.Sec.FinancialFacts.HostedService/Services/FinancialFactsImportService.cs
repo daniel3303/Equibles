@@ -467,7 +467,6 @@ public class FinancialFactsImportService
             return;
 
         using var scope = _scopeFactory.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         var accessions = transitions.Select(p => p.Accession).Distinct().ToList();
         var documents = await LoadDocumentsByAccession(stock, cancellationToken, accessions);
         var conceptIds = await ReadConceptIds(
@@ -492,54 +491,71 @@ public class FinancialFactsImportService
             .Select(group => group.Key.AccessionNumber)
             .Distinct()
             .ToList();
-        await using var lease = await _refusalGate.Hold(stock.Id, cancellationToken);
-        var stored = await db.Set<FinancialFact>()
-            .Where(f =>
-                f.EquityIssuerId == stock.Id
-                && f.Source == FinancialFactSource.CompanyFacts
-                && f.DimensionsKey == ""
-                && concepts.Contains(f.FinancialConceptId)
-                && units.Contains(f.Unit)
-                && starts.Contains(f.PeriodStart)
-                && ends.Contains(f.PeriodEnd)
-                && accessions.Contains(f.AccessionNumber)
-                && (
-                    f.Form == DocumentType.Other
-                    || (f.DocumentId == null && linked.Contains(f.AccessionNumber))
-                )
-            )
-            .ToListAsync(cancellationToken);
-        static bool CanRefresh(FinancialFact row, FinancialFact fact) =>
-            row.Form == DocumentType.Other
-            || (row.Form == fact.Form && row.DocumentId == null && fact.DocumentId != null);
-        if (!stored.Any(row => incoming[NaturalKey(row)].Any(f => CanRefresh(row, f))))
-            return;
-
-        // A periodic filing, a balance-sheet refusal or a later observation on this
-        // key can disqualify an apparent match. Judge the entire incoming set first.
-        var built = parsed
-            .Select(p => BuildFact(stock, p, conceptIds, documents))
-            .Where(f => f != null)
-            .ToList();
-        var quality = await _refusalGate.JudgeCompanyFacts(
+        await using var writer = new FinancialFactPublication(_scopeFactory);
+        await writer.Run(
+            _refusalGate,
             stock.Id,
-            built,
-            conceptIds,
-            cancellationToken,
-            recordDecisions: false
+            policy => transitions.Any(f => policy.Includes(f.Taxonomy.ToString(), f.Tag)),
+            Refresh,
+            cancellationToken
         );
-        var accepted = CollapseToNaturalKey(quality.Accepted.ToList())
-            .Where(f => IsTransition(f.Form))
-            .ToDictionary(NaturalKey);
-        foreach (var row in stored)
+
+        async Task<int> Refresh(EquiblesFinancialDbContext publication)
         {
-            if (accepted.TryGetValue(NaturalKey(row), out var fact) && CanRefresh(row, fact))
+            var db =
+                publication ?? scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+            await using var lease = publication == null
+                ? await _refusalGate.Hold(stock.Id, cancellationToken)
+                : null;
+            var stored = await db.Set<FinancialFact>()
+                .Where(f =>
+                    f.EquityIssuerId == stock.Id
+                    && f.Source == FinancialFactSource.CompanyFacts
+                    && f.DimensionsKey == ""
+                    && concepts.Contains(f.FinancialConceptId)
+                    && units.Contains(f.Unit)
+                    && starts.Contains(f.PeriodStart)
+                    && ends.Contains(f.PeriodEnd)
+                    && accessions.Contains(f.AccessionNumber)
+                    && (
+                        f.Form == DocumentType.Other
+                        || (f.DocumentId == null && linked.Contains(f.AccessionNumber))
+                    )
+                )
+                .ToListAsync(cancellationToken);
+            static bool CanRefresh(FinancialFact row, FinancialFact fact) =>
+                row.Form == DocumentType.Other
+                || (row.Form == fact.Form && row.DocumentId == null && fact.DocumentId != null);
+            if (!stored.Any(row => incoming[NaturalKey(row)].Any(f => CanRefresh(row, f))))
+                return 0;
+
+            // A periodic filing, a balance-sheet refusal or a later observation on this
+            // key can disqualify an apparent match. Judge the entire incoming set first.
+            var built = parsed
+                .Select(p => BuildFact(stock, p, conceptIds, documents))
+                .Where(f => f != null)
+                .ToList();
+            var quality = await _refusalGate.JudgeCompanyFacts(
+                stock.Id,
+                built,
+                conceptIds,
+                cancellationToken,
+                recordDecisions: false,
+                publication: publication
+            );
+            var accepted = CollapseToNaturalKey(quality.Accepted.ToList())
+                .Where(f => IsTransition(f.Form))
+                .ToDictionary(NaturalKey);
+            foreach (var row in stored)
             {
-                row.Form = fact.Form;
-                row.DocumentId = fact.DocumentId;
+                if (accepted.TryGetValue(NaturalKey(row), out var fact) && CanRefresh(row, fact))
+                {
+                    row.Form = fact.Form;
+                    row.DocumentId = fact.DocumentId;
+                }
             }
+            return await db.SaveChangesAsync(cancellationToken);
         }
-        await db.SaveChangesAsync(cancellationToken);
     }
 
     private async Task PersistFacts(
@@ -569,19 +585,38 @@ public class FinancialFactsImportService
             );
         }
 
-        // Held from the judgement to the last write, so the fill lane never judges this issuer half-written.
-        List<FinancialFact> facts;
-        await using (await _refusalGate.Hold(stock.Id, cancellationToken))
+        // A payload containing only revenue can still withdraw a profit fill under an
+        // emitted accession. The predicate cannot be narrowed to the incoming concepts.
+        await using var writer = new FinancialFactPublication(_scopeFactory);
+        var count = await writer.Run(
+            _refusalGate,
+            stock.Id,
+            _ => true,
+            Publish,
+            cancellationToken
+        );
+        _logger.LogInformation(
+            "Imported {Count} financial facts for {Ticker} (CIK {Cik})",
+            count,
+            stock.Presentation?.Listing?.Ticker,
+            stock.Cik
+        );
+
+        async Task<int> Publish(EquiblesFinancialDbContext publication)
         {
+            await using var hold = publication == null
+                ? await _refusalGate.Hold(stock.Id, cancellationToken)
+                : null;
             var quality = await _refusalGate.JudgeCompanyFacts(
                 stock.Id,
                 built,
                 conceptIds,
-                cancellationToken
+                cancellationToken,
+                publication: publication
             );
             if (quality.Rejected.Count > 0)
             {
-                await DeleteRejectedFacts(stock, quality.Rejected, cancellationToken);
+                await DeleteRejectedFacts(stock, quality.Rejected, cancellationToken, publication);
                 _logger.LogWarning(
                     "Rejected {Count} lower-quality Company Facts rows for {Ticker} (CIK {Cik})",
                     quality.Rejected.Count,
@@ -590,21 +625,15 @@ public class FinancialFactsImportService
                 );
             }
 
-            facts = CollapseToNaturalKey(quality.Accepted.ToList());
+            var facts = CollapseToNaturalKey(quality.Accepted.ToList());
             await BatchPersister.Persist(
                 facts,
                 _insertBatchSize,
-                items => FlushFacts(items, cancellationToken)
+                items => FlushFacts(items, cancellationToken, publication)
             );
-            await DeleteSupersededFilingFills(stock, parsed, cancellationToken);
+            await DeleteSupersededFilingFills(stock, parsed, cancellationToken, publication);
+            return facts.Count;
         }
-
-        _logger.LogInformation(
-            "Imported {Count} financial facts for {Ticker} (CIK {Cik})",
-            facts.Count,
-            stock.Presentation?.Listing?.Ticker,
-            stock.Cik
-        );
     }
 
     private IEnumerable<ParsedFact> ParseFacts(
@@ -937,10 +966,13 @@ public class FinancialFactsImportService
             .AnyAsync(s => s.Id == stock.Id, cancellationToken);
     }
 
-    private async Task FlushFacts(List<FinancialFact> items, CancellationToken cancellationToken)
+    private async Task FlushFacts(
+        List<FinancialFact> items,
+        CancellationToken cancellationToken,
+        EquiblesFinancialDbContext publication
+    )
     {
-        using var scope = _scopeFactory.CreateScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
 
         await dbContext
             .Set<FinancialFact>()
@@ -1010,15 +1042,15 @@ public class FinancialFactsImportService
     private async Task DeleteRejectedFacts(
         EquityIssuer stock,
         IReadOnlyCollection<FinancialFact> rejected,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        EquiblesFinancialDbContext publication
     )
     {
         var keys = rejected.Select(NaturalKey).ToHashSet();
         var accessions = rejected.Select(f => f.AccessionNumber).Distinct().ToList();
         var conceptIds = rejected.Select(f => f.FinancialConceptId).Distinct().ToList();
 
-        using var scope = _scopeFactory.CreateScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
         var candidates = await dbContext
             .Set<FinancialFact>()
             .Where(f =>
@@ -1095,11 +1127,11 @@ public class FinancialFactsImportService
     private async Task DeleteSupersededFilingFills(
         EquityIssuer stock,
         List<ParsedFact> emitted,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        EquiblesFinancialDbContext publication
     )
     {
-        using var scope = _scopeFactory.CreateScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
         var deleted = await PeriodicFilingFills(dbContext, stock, emitted)
             .ExecuteDeleteAsync(cancellationToken);
         if (deleted > 0)

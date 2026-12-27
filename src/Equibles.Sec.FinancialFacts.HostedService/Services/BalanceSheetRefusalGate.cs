@@ -86,14 +86,26 @@ public class BalanceSheetRefusalGate
         }
     }
 
-    // Publication uses independent transactions. Hold both locks on a separate connection
-    // through the last write. FOR SHARE blocks corrections but allows the facts' foreign keys.
+    // Independent batches need a separate connection to guard the checked document.
+    // With a policy, the issuer lease and transaction locks are already held. Taking
+    // FOR SHARE on the writer itself keeps the check valid through reconciliation.
     internal async Task<IAsyncDisposable> HoldEsef(
         Document document,
         EquiblesFinancialDbContext trackingContext,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        EquiblesFinancialDbContext publication = null
     )
     {
+        if (publication != null)
+        {
+            await publication.Database.ExecuteSqlInterpolatedAsync(
+                $"""SELECT "Id" FROM "Document" WHERE "Id" = {document.Id} FOR SHARE""",
+                cancellationToken
+            );
+            await RequireUnchanged(publication);
+            return null;
+        }
+
         await using var scope = _scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         var source = (NpgsqlConnection)db.Database.GetDbConnection();
@@ -112,14 +124,7 @@ public class BalanceSheetRefusalGate
             command.Parameters.AddWithValue("issuer", document.EquityIssuerId.ToString());
             command.Parameters.AddWithValue("id", document.Id);
             await command.ExecuteNonQueryAsync(cancellationToken);
-            if (
-                !await EsefExtractionAttempt
-                    .Unchanged(db, document, trackingContext)
-                    .AnyAsync(cancellationToken)
-            )
-                throw new DbUpdateConcurrencyException(
-                    "European report changed during extraction."
-                );
+            await RequireUnchanged(db);
             // The connection owns the read-only transaction. Closing it releases both locks.
             return connection;
         }
@@ -127,6 +132,18 @@ public class BalanceSheetRefusalGate
         {
             await connection.DisposeAsync();
             throw;
+        }
+
+        async Task RequireUnchanged(EquiblesFinancialDbContext context)
+        {
+            if (
+                !await EsefExtractionAttempt
+                    .Unchanged(context, document, trackingContext)
+                    .AnyAsync(cancellationToken)
+            )
+                throw new DbUpdateConcurrencyException(
+                    "European report changed during extraction."
+                );
         }
     }
 
@@ -140,11 +157,11 @@ public class BalanceSheetRefusalGate
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIds,
         CancellationToken cancellationToken,
-        bool recordDecisions = true
+        bool recordDecisions = true,
+        EquiblesFinancialDbContext publication = null
     )
     {
-        using var scope = _scopeFactory.CreateScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
         var known = await Load(dbContext, issuerId, cancellationToken);
 
         // Company Facts states a filing's figures anew on every import, and stands in for a 10-Q or 10-K fill from the
@@ -242,14 +259,20 @@ public class BalanceSheetRefusalGate
     /// refusal or suspicion, its next Company Facts import is a full replay, which counts the vote again and judges
     /// them beside the raw figures only that import sees.
     /// </summary>
-    public async Task<BalanceSheetGateVerdict> JudgeFills(
+    public Task<BalanceSheetGateVerdict> JudgeFills(
         Guid issuerId,
         IReadOnlyCollection<FinancialFact> fills,
         CancellationToken cancellationToken
+    ) => JudgeFills(issuerId, fills, cancellationToken, null);
+
+    internal async Task<BalanceSheetGateVerdict> JudgeFills(
+        Guid issuerId,
+        IReadOnlyCollection<FinancialFact> fills,
+        CancellationToken cancellationToken,
+        EquiblesFinancialDbContext publication
     )
     {
-        using var scope = _scopeFactory.CreateScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
         var known = await Load(dbContext, issuerId, cancellationToken);
         var incoming = fills
             .Where(fact => IsBalance(fact) && known.Concepts.ContainsKey(fact.FinancialConceptId))
@@ -486,21 +509,19 @@ public class BalanceSheetRefusalGate
         state.EvaluatorVersion = BalanceSheetEvaluator.Version;
         state.Suspected = suspected;
         state.JudgedAt = now;
-        await dbContext
-            .Database.CreateExecutionStrategy()
-            .ExecuteAsync(async () =>
+        await FinancialFactPublication.InTransaction(
+            dbContext,
+            async () =>
             {
-                await using var transaction = await dbContext.Database.BeginTransactionAsync(
-                    cancellationToken
-                );
                 await dbContext.SaveChangesAsync(
                     acceptAllChangesOnSuccess: false,
                     cancellationToken
                 );
                 if (reopenCompanyFacts)
                     await ReopenCompanyFacts(dbContext, issuerId, cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
-            });
+            },
+            cancellationToken
+        );
         dbContext.ChangeTracker.AcceptAllChanges();
 
         if (added > 0 || lifted > 0)

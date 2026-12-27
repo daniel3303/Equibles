@@ -61,14 +61,14 @@ public class PerShareScaleGate
         IReadOnlyCollection<ParsedXbrlFact> filing,
         IReadOnlyList<(FinancialFact Fact, ParsedXbrlFact Filed)> fills,
         IReadOnlyDictionary<Slot, decimal> storedBefore,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        EquiblesFinancialDbContext publication = null
     )
     {
         var facts = fills.Select(fill => fill.Fact).ToList();
         if (document.DocumentType?.IsEsef() != true)
             return facts;
-        using var scope = _scopeFactory.CreateScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
         var issuerId = document.EquityIssuerId;
         var judged = fills.Where(fill => PerShareScale.Judges(fill.Filed)).ToList();
         var recorded = await Recorded(dbContext, issuerId, cancellationToken);
@@ -222,13 +222,13 @@ public class PerShareScaleGate
     internal async Task LiftProven(
         Document document,
         IReadOnlyDictionary<Slot, decimal> storedBefore,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        EquiblesFinancialDbContext publication = null
     )
     {
         if (document.DocumentType?.IsEsef() != true)
             return;
-        using var scope = _scopeFactory.CreateScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
         var issuerId = document.EquityIssuerId;
         // An indirect settlement can erase the sole replay trigger before a restart. Leave the
         // whole JSON document for its own read, including a change to following an inline copy.
@@ -506,13 +506,13 @@ public class PerShareScaleGate
     /// <summary>The document's per-share figures as stored before a read, for the gate to tell what the read adds.</summary>
     internal async Task<IReadOnlyDictionary<Slot, decimal>> StoredFigures(
         Document document,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        EquiblesFinancialDbContext publication = null
     )
     {
         if (document.DocumentType?.IsEsef() != true)
             return new Dictionary<Slot, decimal>();
-        using var scope = _scopeFactory.CreateScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
         var concepts = await PerShareScaleReplay.PerShareConcepts(dbContext, cancellationToken);
         return (await StoredFigures(dbContext, document, concepts, cancellationToken)).ToDictionary(
             Slot.Of,
@@ -892,15 +892,11 @@ public class PerShareScaleGate
                 corrections.ContainsKey(Slot.Of(fact)) && !refused.Contains(Slot.Of(fact))
             )
             .ToList();
-        await dbContext
-            .Database.CreateExecutionStrategy()
-            .ExecuteAsync(async () =>
+        await FinancialFactPublication.InTransaction(
+            dbContext,
+            async () =>
             {
-                // A retried attempt starts from nothing the failed one tracked.
                 dbContext.ChangeTracker.Clear();
-                await using var transaction = await dbContext.Database.BeginTransactionAsync(
-                    cancellationToken
-                );
                 if (restore)
                     await SendBackLarger(
                         dbContext,
@@ -953,8 +949,9 @@ public class PerShareScaleGate
                         await Restore(dbContext, fact, fact.Value, cancellationToken);
                 }
                 await dbContext.SaveChangesAsync(cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
-            });
+            },
+            cancellationToken
+        );
     }
 
     private static IQueryable<FinancialFact> SlotOf(

@@ -30,6 +30,7 @@ public class EquityIssuerMergeManager
 
     private readonly EquiblesFinancialDbContext _context;
     private readonly EquityIssuerRepository _issuers;
+    private readonly IFinancialFactWritePolicy _factPolicy;
     private readonly IEnumerable<IEquityReferenceRules> _rules;
     private readonly IEnumerable<IEquityListingFoldGuard> _foldGuards;
 
@@ -37,11 +38,13 @@ public class EquityIssuerMergeManager
         EquiblesFinancialDbContext context,
         EquityIssuerRepository issuers,
         IEnumerable<IEquityReferenceRules> rules,
-        IEnumerable<IEquityListingFoldGuard> foldGuards = null
+        IEnumerable<IEquityListingFoldGuard> foldGuards = null,
+        IFinancialFactWritePolicy factPolicy = null
     )
     {
         _context = context;
         _issuers = issuers;
+        _factPolicy = factPolicy;
         _rules = rules;
         _foldGuards = foldGuards ?? [];
     }
@@ -87,32 +90,49 @@ public class EquityIssuerMergeManager
                     IsolationLevel.ReadCommitted,
                     cancellationToken
                 );
+                var issuerIds = new[] { request.RetiredIssuerId, request.SurvivingIssuerId }
+                    .Distinct()
+                    .Order()
+                    .ToArray();
                 try
                 {
-                    await MergeCore(request, report, cancellationToken);
+                    try
+                    {
+                        await MergeCore(request, report, issuerIds, cancellationToken);
+                    }
+                    catch (DbException exception)
+                    {
+                        report.Refusals.Add("The database refused the merge: " + exception.Message);
+                    }
+                    if (request.Execute && report.IsClean)
+                    {
+                        if (_factPolicy != null)
+                        {
+                            _context.ChangeTracker.Clear();
+                            await _factPolicy.Reconcile(_context, issuerIds, cancellationToken);
+                            cancellationToken.ThrowIfCancellationRequested();
+                        }
+                        await transaction.CommitAsync(cancellationToken);
+                        report.Executed = true;
+                    }
+                    else
+                    {
+                        await transaction.RollbackAsync(cancellationToken);
+                        report.Executed = false;
+                    }
+                    return report;
                 }
-                catch (DbException exception)
+                finally
                 {
-                    report.Refusals.Add("The database refused the merge: " + exception.Message);
+                    _context.ChangeTracker.Clear();
                 }
-                if (request.Execute && report.IsClean)
-                {
-                    await transaction.CommitAsync(cancellationToken);
-                    report.Executed = true;
-                }
-                else
-                {
-                    await transaction.RollbackAsync(cancellationToken);
-                    report.Executed = false;
-                }
-                _context.ChangeTracker.Clear();
-                return report;
             });
     }
 
     private async Task MergeCore(
         EquityIssuerMergeRequest request,
         EquityIssuerMergeReport report,
+        Guid[] issuerIds,
         CancellationToken cancellationToken
     )
     {
@@ -122,12 +142,18 @@ public class EquityIssuerMergeManager
             "SET LOCAL lock_timeout = '15s'",
             cancellationToken
         );
+        // A withdrawal and a rekey are one publication. Lock even an empty survivor
+        // before any row locks or checks for existing figures.
+        if (_factPolicy != null)
+            foreach (var id in issuerIds)
+                await _factPolicy.LockIssuer(_context, id, cancellationToken);
+
         // Directory identity first, then CUSIP identity: the order every other writer that takes both follows.
         await _issuers.BeginDirectoryIdentityWrite(cancellationToken);
         await _issuers.BeginCusipIdentityWrite(cancellationToken);
         // The retired row is locked against new references, the survivor only against concurrent rewrites,
         // both in id order like every other writer that locks several issuers.
-        foreach (var id in new[] { retiredId, survivorId }.Distinct().Order())
+        foreach (var id in issuerIds)
         {
             if (id == retiredId)
                 await _context.Database.ExecuteSqlInterpolatedAsync(
