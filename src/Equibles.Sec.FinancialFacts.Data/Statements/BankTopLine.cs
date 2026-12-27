@@ -48,7 +48,8 @@ public static class BankTopLine
     /// them. A sum pairs the two components one filing states for one exact period. When the newest
     /// revenue period differs from the sum without being a broader line, revenue is a slice of the
     /// top line or states it on another basis, and the sums replace it in every fiscal year they
-    /// reach; otherwise they only fill fiscal years with no revenue. A line above the sum is another
+    /// reach except those with a confirmed annual total. Otherwise they only fill fiscal years
+    /// with no revenue. A line above the sum is another
     /// basis only while none of its periods sits further above than that margin, so one filer keeps
     /// one basis through low and high rates; a caller holding a slice of the filer's history passes
     /// <paramref name="interestExpense"/>, which proves revenue before interest expense in the
@@ -79,7 +80,26 @@ public static class BankTopLine
         if (SumIsTopLineAtNewest(revenue, sums, revenuePriority, interestExpense ?? []))
         {
             var sumYears = sums.Select(f => f.FiscalYear).ToHashSet();
-            return ([.. revenue.Where(f => !sumYears.Contains(f.FiscalYear)), .. sums], priority);
+            // A newer slice cannot erase a different year's own confirmed total. In
+            // particular, a before-interest year must never acquire net-interest quarters.
+            var basis = new BankAnnualBasis(
+                netInterestIncome,
+                noninterestIncome,
+                interestExpense ?? []
+            );
+            foreach (var year in revenue.GroupBy(f => f.FiscalYear))
+                if (
+                    FinancialFactSeriesShaper.SelectAnnual(year, priority).Winner is { } annual
+                    && basis.IsAnnualTotal(annual)
+                )
+                    sumYears.Remove(year.Key);
+            return (
+                [
+                    .. revenue.Where(f => !sumYears.Contains(f.FiscalYear)),
+                    .. sums.Where(f => sumYears.Contains(f.FiscalYear)),
+                ],
+                priority
+            );
         }
         return (FillYears([.. revenue], sums), priority);
     }
@@ -136,11 +156,11 @@ public static class BankTopLine
     {
         var noninterestByFiling = noninterestIncome
             .Where(IsConsolidatedDuration)
-            .GroupBy(f => (f.AccessionNumber, f.PeriodStart, f.PeriodEnd, f.Unit))
+            .GroupBy(f => new BankSumEvidence.Column(f))
             .ToDictionary(g => g.Key, g => g.OrderByDescending(f => f.FiledDate).First());
         return netInterestIncome
             .Where(IsConsolidatedDuration)
-            .GroupBy(f => (f.AccessionNumber, f.PeriodStart, f.PeriodEnd, f.Unit))
+            .GroupBy(f => new BankSumEvidence.Column(f))
             .Select(g =>
                 noninterestByFiling.TryGetValue(g.Key, out var noninterest)
                     ? Sum(g.OrderByDescending(f => f.FiledDate).First(), noninterest)

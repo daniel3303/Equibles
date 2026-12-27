@@ -12,7 +12,8 @@ public static class BankFeeYears
     /// <summary>
     /// The folded facts with those years replaced. Every fee such a year shows has to be proven inside noninterest
     /// income and every total beside it has to be the sum, so the year keeps one measure. The years shown as a fee
-    /// change together or not at all, and none does where a filing states a year's total on a basis of its own.
+    /// change together or not at all. A year with its own verified total keeps that line and
+    /// can independently fill missing quarters on the same basis.
     /// </summary>
     public static List<FinancialFact> Replace(
         List<FinancialFact> facts,
@@ -25,7 +26,7 @@ public static class BankFeeYears
     {
         var fees = new BankFeeLines(concepts, netInterestIncome, noninterestIncome);
         var filed = facts.FindAll(FiledBankRevenue.IsFiled);
-        if (!filed.Exists(fees.IsLine))
+        if (!filed.Exists(f => !IsBankSum(f)))
             return facts;
         var sums = BankTopLine.Sums(netInterestIncome, noninterestIncome);
         if (sums.Count == 0)
@@ -35,24 +36,42 @@ public static class BankFeeYears
         var expenseOf = interestExpense
             .Where(FiledBankRevenue.IsFiled)
             .ToLookup(Filing, f => f.Value);
-        if (filed.Exists(HasItsOwnBasis))
-            return facts;
+        var basis = new BankAnnualBasis(netInterestIncome, noninterestIncome, interestExpense);
+        var hasOtherBasis = filed.Exists(HasItsOwnBasis);
+        var byYear = sums.ToLookup(f => f.FiscalYear);
+        var reports = filed.ToLookup(f => f.FiscalYear);
 
         var years = FlowFactRows
             .Pick(facts, priority, false, null)
             .Where(FiledBankRevenue.IsFiled)
             .GroupBy(f => f.FiscalYear)
-            .Where(year => year.Any(fees.IsLine))
+            .Where(year => byYear.Contains(year.Key) && !year.Any(IsBankSum))
             .Select(year =>
             {
                 var annual = FinancialFactSeriesShaper.SelectAnnual(
                     facts.Where(f => f.FiscalYear == year.Key),
                     priority
                 );
+                var shownAsFee = annual.EquallyRanked.Any(fees.IsLine);
+                // A verified annual can keep its own interims independently of the fee-only
+                // years. An unrelated year's total cannot settle this year's basis.
+                var supported = annual.Winner is { } total
+                    && !shownAsFee
+                    && basis.Supports(
+                        total,
+                        reports[year.Key].Where(f => !fees.IsLine(f)),
+                        byYear[year.Key]
+                    );
                 return (
                     FiscalYear: year.Key,
-                    IsShownAsFee: annual.EquallyRanked.Any(fees.IsLine),
+                    IsShownAsFee: shownAsFee,
                     IsProven: !annual.IsWithheld
+                        && (
+                            supported
+                            || !hasOtherBasis
+                                && (shownAsFee || annual.Winner == null)
+                                && year.Any(fees.IsLine)
+                        )
                         && year.All(row =>
                             fees.IsLine(row) ? fees.AreInside(filed, row) : IsSum(row)
                         )
@@ -71,6 +90,8 @@ public static class BankFeeYears
                 .. facts.Where(f => !replaced.Contains(f.FiscalYear) || !fees.IsLine(f)),
                 .. sums.Where(f => replaced.Contains(f.FiscalYear)),
             ];
+
+        static bool IsBankSum(FinancialFact row) => row.FinancialConceptId == BankTopLine.ConceptId;
 
         bool IsSum(FinancialFact row) =>
             row.FinancialConceptId == BankTopLine.ConceptId

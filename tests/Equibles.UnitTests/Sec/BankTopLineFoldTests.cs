@@ -114,6 +114,97 @@ public class BankTopLineFoldTests
             .ToDictionary(f => f.FiscalPeriod, f => f.Value / 1_000_000m);
     }
 
+    [Theory]
+    [InlineData(0, 0, true)]
+    [InlineData(1, 0, true)]
+    [InlineData(1, 1, false)]
+    [InlineData(100, 100, false)]
+    public void Read_AnnualOnlyTag_KeepsInterimsOnItsOwnBasis(
+        int excessThousands,
+        int expenseThousands,
+        bool supported
+    )
+    {
+        var annual = Year(Revenues, 4_331.201m + excessThousands / 1_000m);
+        var bank = new BankTopLineFacts.Components(
+            [Year(NetInterest, 1_005.501m), PriorFirst(NetInterest, 245.7m)],
+            [Year(Noninterest, 3_325.7m), PriorFirst(Noninterest, 794.8m)],
+            [Year(Guid.NewGuid(), expenseThousands / 1_000m)]
+        );
+        // A later year starts reporting only a revenue slice.
+        bank.NetInterestIncome.Add(Q1(NetInterest, 662m));
+        bank.NoninterestIncome.Add(Q1(Noninterest, 187m));
+        var (facts, priority, _) = bank.Read(
+            [annual, Q1(Revenues, 172m)],
+            RevenuePriority,
+            FeeConcepts,
+            RevenueTotals.None
+        );
+        var shown = FlowFactRows.Pick(facts, priority, false, null);
+        shown.Should().Contain(annual);
+        shown.Single(f => f.FiscalYear == 2026).Value.Should().Be(849_000_000m);
+        var prior = shown.SingleOrDefault(f =>
+            f.FiscalYear == 2025 && f.FiscalPeriod == SecFiscalPeriod.Q1
+        );
+        (prior?.Value).Should().Be(supported ? 1_040_500_000m : null);
+    }
+
+    private static FinancialFact PriorFirst(Guid concept, decimal millions)
+    {
+        var fact = Q1(concept, millions);
+        fact.PeriodStart = fact.PeriodStart.AddYears(-1);
+        fact.PeriodEnd = fact.PeriodEnd.AddYears(-1);
+        fact.FiledDate = fact.FiledDate.AddYears(-1);
+        fact.FiscalYear--;
+        return fact;
+    }
+
+    [Theory]
+    [InlineData("accession")]
+    [InlineData("date")]
+    [InlineData("span")]
+    [InlineData("conflict")]
+    [InlineData("currency")]
+    [InlineData("interim")]
+    public void Read_AnnualProofNeedsOneUncontestedFiling(string mismatch)
+    {
+        var annual = Year(Revenues, 4_331.2m);
+        var other = Year(Noninterest, 3_325.7m);
+        var bank = new BankTopLineFacts.Components(
+            [Year(NetInterest, 1_005.5m), PriorFirst(NetInterest, 245.7m)],
+            [other, PriorFirst(Noninterest, 794.8m)],
+            []
+        );
+        switch (mismatch)
+        {
+            case "accession":
+                other.AccessionNumber = Q2Filing;
+                break;
+            case "date":
+                other.FiledDate = other.FiledDate.AddDays(1);
+                break;
+            case "span":
+                other.PeriodEnd = other.PeriodEnd.AddDays(-1);
+                break;
+            case "conflict":
+                bank.NoninterestIncome.Add(Year(Noninterest, 3_300m));
+                break;
+            case "currency":
+                other.Unit = "CAD";
+                break;
+            case "interim":
+                var shifted = PriorFirst(NetInterest, 250m);
+                shifted.PeriodEnd = shifted.PeriodEnd.AddDays(-1);
+                var paired = PriorFirst(Noninterest, 794.8m);
+                paired.PeriodEnd = shifted.PeriodEnd;
+                bank.NetInterestIncome.Add(shifted);
+                bank.NoninterestIncome.Add(paired);
+                break;
+        }
+        var (facts, _, _) = bank.Read([annual], RevenuePriority, FeeConcepts, RevenueTotals.None);
+        facts.Should().Equal(annual);
+    }
+
     [Fact]
     public void WithheldFee_DoesNotReturnAsADerivedQuarterOrAnOlderComparative()
     {

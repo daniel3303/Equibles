@@ -403,6 +403,35 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         statement.Should().Contain($"| Revenue | {shown}");
     }
 
+    [Fact]
+    public async Task AnnualOnlyRevenue_QuartersSurviveTheFilingAndFollowTheAmendment()
+    {
+        const string rows = """
+            0000000001-15-000001 10-Q 2014-04-28 2014-01-01 2014-03-31 2014 Q1 NII=245700 NONII=794800
+            0000000001-15-000002 10-K 2015-02-26 2014-01-01 2014-12-31 2014 FY REV=4331200 NII=1005500 NONII=3325700
+            0000000001-15-000003 10-Q/A 2015-03-06 2014-01-01 2014-03-31 2014 Q1 NII=245700 NONII=794900
+            """;
+        await SeedRecorded("BANK", rows);
+        foreach (var day in new[] { "2015-02-25", "2015-02-26", "2015-03-05", "2015-03-06" })
+        {
+            var value = day == "2015-03-06" ? "$1,040,600,000" : "$1,040,500,000";
+            var statement = await StatementSut().GetFinancialStatement(
+                "BANK",
+                "income",
+                2014,
+                "Q1",
+                day
+            );
+            statement.Should().Contain($"| Revenue | {value} |");
+        }
+        var shown = await Series("BANK", 2014);
+        shown["FY"].Should().Be("$4,331,200,000");
+        shown["Q1"].Should().Be("$1,040,600,000");
+        (await FactsSut().CompareFinancialFact(["BANK"], "revenue", 2014, "Q1"))
+            .Should()
+            .Contain("$1,040,600,000");
+    }
+
     private async Task SeedRecorded(string ticker, string rows)
     {
         var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
