@@ -136,8 +136,24 @@ public class LatePositionService(
                     || db.Set<CommonStocks.Data.Models.LateCusipSeries>().Any(s =>
                         s.EquityIssuerId == p.EquityIssuerId && s.Cusip == p.Cusip && s.IsConverted
                         && s.IsActive && (s.Id != p.SeriesId || s.DecisionVersion != p.DecisionVersion)))
+                // A pending replay may predate a breach. Withdraw the active observation
+                // immediately, then let its absence prevent repeated resets of the same retry.
                 && (!enforce || !db.Set<HoldingsLateRecoveryFiling>().Any(link =>
-                    link.EquityIssuerId == p.EquityIssuerId && link.AccessionNumber == p.AccessionNumber)))
+                    link.EquityIssuerId == p.EquityIssuerId && link.AccessionNumber == p.AccessionNumber)
+                    || ((!p.IsApplied || p.PublishedShares > 0)
+                        && db.Set<InstitutionalHolding>().Any(h =>
+                            h.AccessionNumber == p.AccessionNumber && h.EquityIssuerId == p.EquityIssuerId
+                            && h.FilingType == FilingType.Form13F && h.ShareType == ShareType.Shares
+                            && h.OptionType == null && h.ReportDate == p.ReportDate
+                            && (h.Cusip.ToUpper() == p.Cusip || h.Cusip.ToUpper() == p.StoredCusip
+                                || h.Cusip.ToUpper() == p.LiveCusip))
+                        && db.Set<CommonStocks.Data.Models.LateCusipSeries>().Any(s =>
+                            s.IsActive && s.IsConverted && s.EquityIssuerId == p.EquityIssuerId
+                            && s.Cusip == p.Cusip && db.Set<Sec.Data.Models.LateCusipQuarter>()
+                                .Where(q => q.SeriesId == s.Id && q.ReportDate <= p.ReportDate
+                                    && (s.StopsBefore == null || q.ReportDate < s.StopsBefore))
+                                .OrderByDescending(q => q.ReportDate)
+                                .Select(q => q.NearestIsHeld).FirstOrDefault()))))
             .OrderBy(p => p.CheckedAt).ThenBy(p => p.ReportDate).ThenBy(p => p.FilingDate)
             .ThenBy(p => p.AccessionNumber).Take(BatchSize)
             .Select(p => new { p.Id, p.EquityIssuerId }).ToListAsync(token);
