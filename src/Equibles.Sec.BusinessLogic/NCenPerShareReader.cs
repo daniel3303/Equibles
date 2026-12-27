@@ -192,9 +192,10 @@ public class NCenPerShareReader(
 
             var rows = bySymbol[symbol];
             var bare = savedBare || rows.Any(row => BareCommonTitle.Is(row.Title));
-            var shared = symbols[symbol].Any(other =>
-                other.EquitySecurityId != line.EquitySecurityId && (other.Active || bare)
-            );
+            var shared = symbols[symbol]
+                .Any(other =>
+                    other.EquitySecurityId != line.EquitySecurityId && (other.Active || bare)
+                );
             // "Other" can be the old classification of the saved fragment. It still vetoes
             // this line, but cannot rule out a competing class while its title is unresolved.
             if (bare && (staleType || shared || rows.Count() != 1 || !rows.Single().ReadInFull))
