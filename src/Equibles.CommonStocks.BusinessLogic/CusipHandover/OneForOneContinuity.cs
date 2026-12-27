@@ -44,6 +44,8 @@ public sealed record OneForOneContinuity
 
     public int ContraryFilings { get; init; }
 
+    public int UnreadableFilings { get; init; }
+
     /// <summary>The CIKs whose filing list is not read far enough for a test.</summary>
     public IReadOnlySet<string> FilingListsNeeded { get; init; } = new HashSet<string>();
 

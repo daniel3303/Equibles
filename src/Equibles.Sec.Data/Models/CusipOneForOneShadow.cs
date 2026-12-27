@@ -97,6 +97,9 @@ public class CusipOneForOneShadow
     /// <summary>The filings that state something else, or that two readings disagree on.</summary>
     public int ContraryFilings { get; set; }
 
+    /// <summary>The filings nobody could read, which can hide a contrary one.</summary>
+    public int UnreadableFilings { get; set; }
+
     public OneForOneOutcome Outcome { get; set; }
 
     public int RuleVersion { get; set; }

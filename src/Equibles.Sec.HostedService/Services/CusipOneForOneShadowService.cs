@@ -2,9 +2,11 @@ using Equibles.CommonStocks.BusinessLogic.CusipHandover;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
+using Equibles.Core.Configuration;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Equibles.Sec.HostedService.Services;
 
@@ -18,10 +20,13 @@ public class CusipOneForOneShadowService(
     CusipReorgExchangeEvidenceRepository exchanges,
     LateCusipSeriesRepository series,
     LateCusipQuarterRepository quarters,
+    IOptions<WorkerOptions> workerOptions,
     TimeProvider timeProvider,
     ILogger<CusipOneForOneShadowService> logger
 )
 {
+    private readonly int _readerFloor = workerOptions.Value.ReorgExchangeReaderFloor;
+
     /// <param name="readLists">
     /// Reads filing lists into the evidence; false when some were left for a later pass.
     /// </param>
@@ -74,7 +79,7 @@ public class CusipOneForOneShadowService(
             "CUSIP one-for-one shadow: {Judged} numbers of another registrant, {Admitted} would be admitted, {Wanted} wait for a filing, {Changed} changed, {Removed} no longer refused",
             results.Count,
             results.Count(result => result.Outcome == OneForOneOutcome.Admit),
-            await shadows.GetEvidenceWanted().CountAsync(cancellationToken),
+            await shadows.GetEvidenceWanted(_readerFloor).CountAsync(cancellationToken),
             changed,
             removed
         );
@@ -124,7 +129,7 @@ public class CusipOneForOneShadowService(
         );
     }
 
-    private async Task<ILookup<(Guid IssuerId, string Cusip), ReorgExchangeStatus>> LoadExchanges(
+    private async Task<ILookup<(Guid IssuerId, string Cusip), ReorgExchangeFiling>> LoadExchanges(
         IReadOnlyCollection<(Guid IssuerId, string Cusip)> refused,
         CancellationToken cancellationToken
     )
@@ -132,15 +137,21 @@ public class CusipOneForOneShadowService(
         var issuerIds = refused.Select(key => key.IssuerId).Distinct().ToList();
         var rows = await exchanges
             .GetAll()
-            .Where(row => issuerIds.Contains(row.EquityIssuerId))
+            .Where(row =>
+                issuerIds.Contains(row.EquityIssuerId) && row.ReaderVersion >= _readerFloor
+            )
             .Select(row => new
             {
                 row.EquityIssuerId,
                 row.Cusip,
+                row.PredecessorCik,
                 row.Status,
             })
             .ToListAsync(cancellationToken);
-        return rows.ToLookup(row => (row.EquityIssuerId, row.Cusip), row => row.Status);
+        return rows.ToLookup(
+            row => (row.EquityIssuerId, row.Cusip),
+            row => new ReorgExchangeFiling(row.PredecessorCik, row.Status)
+        );
     }
 
     // One save, so a pass that stops leaves the rows of the pass before it whole.
@@ -214,6 +225,7 @@ public class CusipOneForOneShadowService(
         row.Exchange = result.Exchange;
         row.VerifiedFilings = result.VerifiedFilings;
         row.ContraryFilings = result.ContraryFilings;
+        row.UnreadableFilings = result.UnreadableFilings;
         row.Outcome = result.Outcome;
         row.RuleVersion = OneForOneContinuityRule.Version;
     }

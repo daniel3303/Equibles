@@ -20,8 +20,77 @@ public class CusipReorgExchangeEvidenceManager(CusipReorgExchangeEvidenceReposit
         CancellationToken cancellationToken = default
     )
     {
-        var cusip = reading.Cusip?.Trim().ToUpperInvariant();
-        var cik = reading.PredecessorCik?.Trim().TrimStart('0');
+        var key = Validate(reading);
+        var row = await evidence
+            .GetAll()
+            .FirstOrDefaultAsync(
+                stored =>
+                    stored.EquityIssuerId == reading.EquityIssuerId
+                    && stored.Cusip == key.Cusip
+                    && stored.AccessionNumber == key.Accession,
+                cancellationToken
+            );
+        row = Write(row, reading, key);
+        await evidence.SaveChanges();
+        return row;
+    }
+
+    /// <summary>
+    /// Makes the readings all that is stored of a pair of issuer and number: rows of other filings go,
+    /// whatever registrant they are about. No readings remove every row of the pair. Either all of it
+    /// is stored or nothing.
+    /// </summary>
+    public async Task ReplaceForPair(
+        Guid equityIssuerId,
+        string cusip,
+        string predecessorCik,
+        IReadOnlyCollection<CusipReorgExchangeEvidence> readings,
+        CancellationToken cancellationToken = default
+    )
+    {
+        cusip = NormalizeCusip(cusip);
+        predecessorCik = NormalizeCik(predecessorCik);
+        if (
+            equityIssuerId == Guid.Empty
+            || cusip is not { Length: 9 }
+            || string.IsNullOrEmpty(predecessorCik)
+        )
+            throw new DomainValidationException(
+                "A pair names an issuer, a CUSIP and the earlier registrant."
+            );
+        // Everything is checked before a row is touched, and one save writes the rest.
+        var next = new Dictionary<string, (CusipReorgExchangeEvidence Reading, Key Key)>(
+            StringComparer.Ordinal
+        );
+        foreach (var reading in readings)
+        {
+            var key = Validate(reading);
+            if (
+                reading.EquityIssuerId != equityIssuerId
+                || key.Cusip != cusip
+                || key.PredecessorCik != predecessorCik
+            )
+                throw new DomainValidationException(
+                    "Every reading names the issuer, the CUSIP and the registrant of its pair."
+                );
+            if (!next.TryAdd(key.Accession, (reading, key)))
+                throw new DomainValidationException("A pair has one reading for each filing.");
+        }
+
+        var stored = await evidence
+            .GetAll()
+            .Where(row => row.EquityIssuerId == equityIssuerId && row.Cusip == cusip)
+            .ToDictionaryAsync(row => row.AccessionNumber, cancellationToken);
+        evidence.Delete(stored.Values.Where(row => !next.ContainsKey(row.AccessionNumber)));
+        foreach (var (accession, (reading, key)) in next)
+            Write(stored.GetValueOrDefault(accession), reading, key);
+        await evidence.SaveChanges();
+    }
+
+    private static Key Validate(CusipReorgExchangeEvidence reading)
+    {
+        var cusip = NormalizeCusip(reading.Cusip);
+        var cik = NormalizeCik(reading.PredecessorCik);
         var accession = reading.AccessionNumber?.Trim();
         if (reading.EquityIssuerId == Guid.Empty || cusip is not { Length: 9 })
             throw new DomainValidationException("A reading names an issuer and a CUSIP.");
@@ -53,26 +122,25 @@ public class CusipReorgExchangeEvidenceManager(CusipReorgExchangeEvidenceReposit
             throw new DomainValidationException(
                 "A verified exchange needs its excerpt, its effective date and the time it was validated."
             );
+        return new Key(cusip, cik, accession);
+    }
 
-        var row = await evidence
-            .GetAll()
-            .FirstOrDefaultAsync(
-                stored =>
-                    stored.EquityIssuerId == reading.EquityIssuerId
-                    && stored.Cusip == cusip
-                    && stored.AccessionNumber == accession,
-                cancellationToken
-            );
+    private CusipReorgExchangeEvidence Write(
+        CusipReorgExchangeEvidence row,
+        CusipReorgExchangeEvidence reading,
+        Key key
+    )
+    {
         if (row == null)
             evidence.Add(
                 row = new CusipReorgExchangeEvidence
                 {
                     EquityIssuerId = reading.EquityIssuerId,
-                    Cusip = cusip,
-                    AccessionNumber = accession,
+                    Cusip = key.Cusip,
+                    AccessionNumber = key.Accession,
                 }
             );
-        row.PredecessorCik = cik;
+        row.PredecessorCik = key.PredecessorCik;
         row.Form = reading.Form.Trim();
         row.FiledDate = reading.FiledDate;
         row.Excerpt = reading.Excerpt;
@@ -82,7 +150,12 @@ public class CusipReorgExchangeEvidenceManager(CusipReorgExchangeEvidenceReposit
         row.Status = reading.Status;
         row.ReaderVersion = reading.ReaderVersion;
         row.ValidatedAt = reading.ValidatedAt;
-        await evidence.SaveChanges();
         return row;
     }
+
+    private static string NormalizeCusip(string cusip) => cusip?.Trim().ToUpperInvariant();
+
+    private static string NormalizeCik(string cik) => cik?.Trim().TrimStart('0');
+
+    private sealed record Key(string Cusip, string PredecessorCik, string Accession);
 }

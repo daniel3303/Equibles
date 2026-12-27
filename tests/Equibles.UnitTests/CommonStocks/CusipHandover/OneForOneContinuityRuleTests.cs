@@ -38,6 +38,7 @@ public class OneForOneContinuityRuleTests
     private UnrecordedHolders _holders = new(new(25, 25, 20, 5, 0, null));
     private LateCusipSequence _late = new(LateCusipSequenceState.Clean);
     private ReorgExchangeStatus[] _exchanges = [ReorgExchangeStatus.VerifiedOneForOne];
+    private string _exchangeCik = OldCik;
 
     [Fact]
     public void Judge_EveryTestPassesAndAFilingStatesTheExchange_WouldAdmit()
@@ -65,6 +66,11 @@ public class OneForOneContinuityRuleTests
         ReorgExchangeStatus.Distribution
     )]
     [InlineData(
+        OneForOneTestResult.Failed,
+        ReorgExchangeStatus.VerifiedOneForOne,
+        ReorgExchangeStatus.Unreadable
+    )]
+    [InlineData(
         OneForOneTestResult.Passed,
         ReorgExchangeStatus.Proposed,
         ReorgExchangeStatus.VerifiedOneForOne
@@ -87,6 +93,21 @@ public class OneForOneContinuityRuleTests
                     ? OneForOneOutcome.Admit
                     : OneForOneOutcome.KeepGap
             );
+    }
+
+    [Theory]
+    [InlineData("0000000002", ReorgExchangeStatus.VerifiedOneForOne, OneForOneTestResult.Passed)]
+    [InlineData("3", ReorgExchangeStatus.VerifiedOneForOne, OneForOneTestResult.Unread)]
+    [InlineData("3", ReorgExchangeStatus.Distribution, OneForOneTestResult.Unread)]
+    public void Judge_Filing_CountsOnlyForTheRegistrantItIsAbout(
+        string cik,
+        ReorgExchangeStatus status,
+        OneForOneTestResult expected
+    )
+    {
+        (_exchangeCik, _exchanges) = (cik, [status]);
+
+        Judge().Exchange.Should().Be(expected);
     }
 
     [Fact]
@@ -341,7 +362,7 @@ public class OneForOneContinuityRuleTests
             verdicts.Single(),
             verdicts,
             _late,
-            _exchanges
+            _exchanges.Select(status => new ReorgExchangeFiling(_exchangeCik, status)).ToList()
         );
     }
 

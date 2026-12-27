@@ -11,21 +11,21 @@ namespace Equibles.CommonStocks.BusinessLogic.CusipHandover;
 public static class OneForOneContinuityRule
 {
     /// <summary>Raise it with any change that can move a result.</summary>
-    public const int Version = 1;
+    public const int Version = 2;
 
     private const int MinimumCommonFilers = 20;
     private const int WindowDays = CusipHandoverRule.WindowDays;
 
     /// <param name="judged">The number as <see cref="UnrecordedVerdictRule"/> judged it.</param>
     /// <param name="verdicts">Every verdict of the same pass, which say what else is the issuer's.</param>
-    /// <param name="filings">What the filings read for the number state.</param>
+    /// <param name="filings">What the filings read for the number state, about any registrant.</param>
     public static OneForOneContinuity Judge(
         UnrecordedVerdictEvidence evidence,
         UnrecordedVerdictCase judged,
         UnrecordedVerdict verdict,
         IEnumerable<UnrecordedVerdict> verdicts,
         LateCusipSequence late,
-        IReadOnlyCollection<ReorgExchangeStatus> filings
+        IReadOnlyCollection<ReorgExchangeFiling> filings
     )
     {
         var last = verdict.LastSettledOn;
@@ -80,13 +80,20 @@ public static class OneForOneContinuityRule
             company,
             verdict
         );
-        var verified = filings.Count(status => status == ReorgExchangeStatus.VerifiedOneForOne);
-        var contrary = filings.Count(status =>
+        // A filing about another registrant's shares says nothing for or against this one's.
+        var stated = filings
+            .Where(filing => company != null && filing.PredecessorCik.TrimStart('0') == company)
+            .Select(filing => filing.Status)
+            .ToList();
+        var verified = stated.Count(status => status == ReorgExchangeStatus.VerifiedOneForOne);
+        var contrary = stated.Count(status =>
             status
                 is ReorgExchangeStatus.Distribution
                     or ReorgExchangeStatus.NotOneForOne
                     or ReorgExchangeStatus.Disputed
         );
+        // The one nobody could read may be the one that states a distribution.
+        var unreadable = stated.Count(status => status == ReorgExchangeStatus.Unreadable);
         return new OneForOneContinuity
         {
             Baseline = verdict,
@@ -106,9 +113,12 @@ public static class OneForOneContinuityRule
             Late = late,
             LatePositions = Of(late.State == LateCusipSequenceState.Clean),
             Exchange =
-                filings.Count == 0 ? OneForOneTestResult.Unread : Of(verified > 0 && contrary == 0),
+                stated.Count == 0
+                    ? OneForOneTestResult.Unread
+                    : Of(verified > 0 && contrary == 0 && unreadable == 0),
             VerifiedFilings = verified,
             ContraryFilings = contrary,
+            UnreadableFilings = unreadable,
             FilingListsNeeded = exitUnread.Concat(solvencyUnread).ToHashSet(StringComparer.Ordinal),
         };
     }

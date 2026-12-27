@@ -19,7 +19,6 @@ namespace Equibles.Holdings.BusinessLogic;
 public class RegistrantGapReader(
     CusipCandidateVerdictRepository candidateVerdicts,
     CusipHandoverVerdictRepository recordedVerdicts,
-    CusipReorgExchangeEvidenceRepository exchanges,
     BeneficialOwnershipFilingDetailRepository ownershipFilings,
     CusipSubjectFilingRepository subjectFilings,
     CusipSubjectReadRepository subjectReads,
@@ -105,25 +104,10 @@ public class RegistrantGapReader(
         var affected = await archiveFilings
             .GetAll()
             .Where(row => confirmed.Contains(row.Cusip) && row.ReportDate < first)
-            .Select(row => new { row.Cusip, row.ReportDate })
-            .Distinct()
-            .ToListAsync(cancellationToken);
-        if (affected.Count == 0)
-            return null;
-
-        var named = affected.Select(row => row.Cusip).Distinct().ToList();
-        var read = await exchanges
-            .GetAll()
-            .Where(row => row.EquityIssuerId == equityIssuerId && named.Contains(row.Cusip))
-            .Select(row => row.Cusip)
+            .Select(row => row.ReportDate)
             .Distinct()
             .CountAsync(cancellationToken);
-        return new RegistrantGapNotice(
-            line.Ticker,
-            first,
-            affected.Select(row => row.ReportDate).Distinct().Count(),
-            read < named.Count
-        );
+        return affected == 0 ? null : new RegistrantGapNotice(line.Ticker, first, affected);
     }
 
     // The numbers whose other registrant enough filers name, and no other company claims.

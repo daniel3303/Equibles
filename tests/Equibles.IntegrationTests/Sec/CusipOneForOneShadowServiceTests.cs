@@ -1,6 +1,7 @@
 using Equibles.CommonStocks.BusinessLogic.CusipHandover;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.Core.Configuration;
 using Equibles.Core.Exceptions;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
@@ -23,6 +24,7 @@ using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 
@@ -48,6 +50,7 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
     private Guid _issuerId;
     private Guid _candidateId;
     private bool _isShadowFailing;
+    private readonly WorkerOptions _worker = new();
 
     public async Task InitializeAsync()
     {
@@ -92,6 +95,7 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
         services.AddScoped<RegistrantGapReader>();
         services.AddSingleton<CusipHandoverFilingLists>();
         services.AddSingleton<TimeProvider>(_clock);
+        services.AddSingleton(Options.Create(_worker));
         services.AddSingleton(_edgar);
         _services = services.BuildServiceProvider();
         await Seed();
@@ -403,6 +407,162 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
             .Be(("00000110A", "1000002", ReorgExchangeStatus.VerifiedOneForOne));
     }
 
+    [Theory]
+    [InlineData(ReorgExchangeStatus.VerifiedOneForOne)]
+    [InlineData(ReorgExchangeStatus.Distribution)]
+    public async Task Refresh_FilingIsAboutAnotherRegistrant_LeavesThePairUnreadAndWanted(
+        ReorgExchangeStatus status
+    )
+    {
+        var reading = Reading(status);
+        reading.PredecessorCik = "0001000003";
+        await Store(reading);
+
+        await Refresh();
+
+        var row = await Shadow();
+        (row.Exchange, row.VerifiedFilings, row.ContraryFilings)
+            .Should()
+            .Be((OneForOneTestResult.Unread, 0, 0));
+        (await Wanted()).Should().Equal(_candidateId);
+    }
+
+    [Fact]
+    public async Task Refresh_ContraryFilingIsAboutAnotherRegistrant_DoesNotFailAVerifiedPair()
+    {
+        await Store(Reading(ReorgExchangeStatus.VerifiedOneForOne));
+        var other = Reading(ReorgExchangeStatus.Distribution);
+        (other.PredecessorCik, other.AccessionNumber) = ("1000003", "0001000001-22-000010");
+        await Store(other);
+
+        await Refresh();
+
+        (await Shadow()).Outcome.Should().Be(OneForOneOutcome.Admit);
+        (await Wanted()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Refresh_OneFilingOfAVerifiedPairIsUnreadable_FailsTheExchangeAlone()
+    {
+        await Store(Reading(ReorgExchangeStatus.VerifiedOneForOne));
+        var unreadable = Reading(ReorgExchangeStatus.Unreadable);
+        unreadable.AccessionNumber = "0001000001-22-000010";
+        await Store(unreadable);
+
+        await Refresh();
+
+        var row = await Shadow();
+        Tests(row).Count(test => test != OneForOneTestResult.Passed).Should().Be(1);
+        (row.Exchange, row.Outcome)
+            .Should()
+            .Be((OneForOneTestResult.Failed, OneForOneOutcome.KeepGap));
+        (row.VerifiedFilings, row.ContraryFilings, row.UnreadableFilings).Should().Be((1, 0, 1));
+    }
+
+    [Theory]
+    [InlineData(2, OneForOneTestResult.Unread, true)]
+    [InlineData(1, OneForOneTestResult.Passed, false)]
+    public async Task Refresh_ReaderIsOlderThanTheFloor_CountsAsUnreadAndKeepsTheRow(
+        int floor,
+        OneForOneTestResult expected,
+        bool isWanted
+    )
+    {
+        await Store(Reading(ReorgExchangeStatus.VerifiedOneForOne));
+        _worker.ReorgExchangeReaderFloor = floor;
+
+        await Refresh();
+
+        (await Shadow()).Exchange.Should().Be(expected);
+        (await Wanted()).Any().Should().Be(isWanted);
+        (await Accessions()).Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task ReplaceForPair_NewReadings_AreAllThatIsStoredOfThePair()
+    {
+        var kept = await Store(Reading(ReorgExchangeStatus.Proposed));
+        var gone = Reading(ReorgExchangeStatus.Distribution);
+        gone.AccessionNumber = "0001000001-22-000010";
+        await Store(gone);
+        var ofAnotherNumber = Reading(ReorgExchangeStatus.Proposed);
+        ofAnotherNumber.Cusip = Main;
+        await Store(ofAnotherNumber);
+        var added = Reading(ReorgExchangeStatus.NotOneForOne);
+        added.AccessionNumber = "0001000001-22-000011";
+
+        await Replace(Reading(ReorgExchangeStatus.VerifiedOneForOne), added);
+
+        await using (var context = fixture.CreateDbContext())
+        {
+            var rows = await context
+                .Set<CusipReorgExchangeEvidence>()
+                .AsNoTracking()
+                .Where(row => row.Cusip == Old)
+                .OrderBy(row => row.AccessionNumber)
+                .ToListAsync();
+            rows.Select(row => (row.AccessionNumber, row.Status))
+                .Should()
+                .Equal(
+                    (kept.AccessionNumber, ReorgExchangeStatus.VerifiedOneForOne),
+                    (added.AccessionNumber, ReorgExchangeStatus.NotOneForOne)
+                );
+            rows[0].Id.Should().Be(kept.Id);
+        }
+
+        await Replace();
+
+        await using var after = fixture.CreateDbContext();
+        (await after.Set<CusipReorgExchangeEvidence>().AsNoTracking().SingleAsync())
+            .Cusip.Should()
+            .Be(Main);
+    }
+
+    [Theory]
+    [InlineData("incomplete")]
+    [InlineData("another issuer")]
+    [InlineData("another number")]
+    [InlineData("another registrant")]
+    [InlineData("the same filing twice")]
+    public async Task ReplaceForPair_OneReadingIsInvalid_ChangesNothing(string fault)
+    {
+        await Store(Reading(ReorgExchangeStatus.Proposed));
+        var valid = Reading(ReorgExchangeStatus.VerifiedOneForOne);
+        valid.AccessionNumber = "0001000001-22-000010";
+        var invalid = Reading(ReorgExchangeStatus.VerifiedOneForOne);
+        invalid.AccessionNumber = "0001000001-22-000011";
+        if (fault == "incomplete")
+            invalid.Excerpt = null;
+        else if (fault == "another issuer")
+            invalid.EquityIssuerId = Guid.NewGuid();
+        else if (fault == "another number")
+            invalid.Cusip = Main;
+        else if (fault == "another registrant")
+            invalid.PredecessorCik = "1000003";
+        else
+            invalid.AccessionNumber = valid.AccessionNumber;
+
+        var act = () => Replace(valid, invalid);
+
+        await act.Should().ThrowAsync<DomainValidationException>();
+        await AssertUnchanged();
+    }
+
+    [Fact]
+    public async Task ReplaceForPair_TheDatabaseRefusesOneRow_KeepsTheRowsBefore()
+    {
+        await Store(Reading(ReorgExchangeStatus.Proposed));
+        var added = Reading(ReorgExchangeStatus.VerifiedOneForOne);
+        added.AccessionNumber = "0001000001-22-000010";
+        // Longer than its column, which only the database checks.
+        added.Form = new string('a', 33);
+
+        var act = () => Replace(added);
+
+        await act.Should().ThrowAsync<DbUpdateException>();
+        await AssertUnchanged();
+    }
+
     // The notice
 
     [Fact]
@@ -410,10 +570,7 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
     {
         await Refresh();
 
-        (await Notice()).Should().Be(new RegistrantGapNotice("CO", OwnFirst, 2, true));
-
-        await Store(Reading(ReorgExchangeStatus.Distribution));
-        (await Notice()).Should().Be(new RegistrantGapNotice("CO", OwnFirst, 2, false));
+        (await Notice()).Should().Be(new RegistrantGapNotice("CO", OwnFirst, 2));
     }
 
     [Theory]
@@ -670,12 +827,40 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
             manager.Store(reading)
         );
 
+    private Task Replace(params CusipReorgExchangeEvidence[] readings) =>
+        Scoped<CusipReorgExchangeEvidenceManager, bool>(async manager =>
+        {
+            await manager.ReplaceForPair(_issuerId, Old, OldCik, readings);
+            return true;
+        });
+
+    private async Task AssertUnchanged()
+    {
+        await using var context = fixture.CreateDbContext();
+        var row = await context.Set<CusipReorgExchangeEvidence>().AsNoTracking().SingleAsync();
+        (row.AccessionNumber, row.Status)
+            .Should()
+            .Be(("0001000001-22-000009", ReorgExchangeStatus.Proposed));
+    }
+
+    private async Task<List<string>> Accessions()
+    {
+        await using var context = fixture.CreateDbContext();
+        return await context
+            .Set<CusipReorgExchangeEvidence>()
+            .Select(row => row.AccessionNumber)
+            .ToListAsync();
+    }
+
     private Task<RegistrantGapNotice> Notice() =>
         Scoped<RegistrantGapReader, RegistrantGapNotice>(reader => reader.GetNotice(_issuerId));
 
     private Task<List<Guid>> Wanted() =>
         Scoped<CusipOneForOneShadowRepository, List<Guid>>(repository =>
-            repository.GetEvidenceWanted().Select(row => row.CandidateId).ToListAsync()
+            repository
+                .GetEvidenceWanted(_worker.ReorgExchangeReaderFloor)
+                .Select(row => row.CandidateId)
+                .ToListAsync()
         );
 
     private async Task<TResult> Scoped<T, TResult>(Func<T, Task<TResult>> run)

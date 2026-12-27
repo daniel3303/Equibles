@@ -10,9 +10,10 @@ public class CusipOneForOneShadowRepository(EquiblesFinancialDbContext dbContext
 {
     /// <summary>
     /// The pairs that only a filing can still admit: every other test passes, and no filing read so far
-    /// states a completed exchange of one share for one.
+    /// states a completed exchange of the named registrant's shares, one for one.
     /// </summary>
-    public IQueryable<CusipOneForOneShadow> GetEvidenceWanted() =>
+    /// <param name="readerFloor">Readings of an older reader count as unread.</param>
+    public IQueryable<CusipOneForOneShadow> GetEvidenceWanted(int readerFloor) =>
         GetAll()
             .Where(row =>
                 row.Candidate.ClosedOn == null
@@ -27,6 +28,8 @@ public class CusipOneForOneShadowRepository(EquiblesFinancialDbContext dbContext
                     .Any(evidence =>
                         evidence.EquityIssuerId == row.Candidate.EquityIssuerId
                         && evidence.Cusip == row.Candidate.Cusip
+                        && evidence.PredecessorCik.TrimStart('0') == row.PredecessorCik
+                        && evidence.ReaderVersion >= readerFloor
                         && evidence.Status == ReorgExchangeStatus.VerifiedOneForOne
                     )
             );
