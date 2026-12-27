@@ -175,7 +175,8 @@ public class NCenPerShareReader(
             if (
                 line.SecurityType == EquitySecurityKind.ClosedEndFund
                 || line.SecurityType
-                    is EquitySecurityKind.OrdinaryShare or EquitySecurityKind.Unknown
+                    is EquitySecurityKind.OrdinaryShare
+                        or EquitySecurityKind.Unknown
                     && type == ListedSecurityType.CommonShares
             )
             {
