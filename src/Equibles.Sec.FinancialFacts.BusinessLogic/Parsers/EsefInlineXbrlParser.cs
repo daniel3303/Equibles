@@ -6,33 +6,46 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 // so only this entry point can establish faithful European namespace evidence.
 public static class EsefInlineXbrlParser
 {
-    public static List<ParsedXbrlFact> Parse(string html) => Required(Read(html, false)).Facts;
+    public static List<ParsedXbrlFact> Parse(string html) => ParseEnvelope(html).Facts;
 
-    /// <summary>
-    /// The report's facts, the figures it states unreadably and what its printed units say about the money tags.
-    /// </summary>
-    public static InlineXbrlParseResult ParseEnvelope(string html) => Required(Read(html, true));
-
-    private static InlineXbrlParseResult Required(InlineXbrlParseResult result) =>
-        result
+    /// <summary>The report's facts and the figures it states unreadably.</summary>
+    public static InlineXbrlParseResult ParseEnvelope(string html) =>
+        Read(html)
         ?? throw new InvalidDataException(
             "ESEF inline namespace bindings cannot be represented faithfully by the parser."
         );
 
     public static bool TryParse(string html, out List<ParsedXbrlFact> facts)
     {
-        var result = Read(html, false);
+        var result = Read(html);
         facts = result?.Facts ?? [];
         return result != null;
     }
 
-    private static InlineXbrlParseResult Read(string html, bool judgesPrintedMoneyScale)
+    /// <summary>
+    /// What the report's printed units say about the scale of its money tags. Reading its facts does not judge them.
+    /// </summary>
+    public static PrintedMoneyScaleReading JudgePrintedMoneyScale(
+        string html,
+        CancellationToken cancellationToken
+    )
+    {
+        if (html?.StartsWith('\uFEFF') == true)
+            html = html[1..];
+        if (string.IsNullOrWhiteSpace(html) || !EsefInlineNamespaces.AreUnambiguous(html))
+            throw new InvalidDataException(
+                "The report is empty or its namespace bindings are ambiguous."
+            );
+        return new InlineXbrlParser().JudgePrintedMoneyScale(html, cancellationToken);
+    }
+
+    private static InlineXbrlParseResult Read(string html)
     {
         // UTF-8 byte decoders preserve the signature; StringReader expects XML text.
         if (html?.StartsWith('\uFEFF') == true)
             html = html[1..];
         if (string.IsNullOrWhiteSpace(html) || !EsefInlineNamespaces.AreUnambiguous(html))
             return null;
-        return new InlineXbrlParser().ParseEnvelope(html, judgesPrintedMoneyScale);
+        return new InlineXbrlParser().ParseEnvelope(html);
     }
 }

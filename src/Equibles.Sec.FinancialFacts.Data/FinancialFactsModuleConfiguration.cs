@@ -99,6 +99,16 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
             .HasForeignKey(read => read.DocumentId)
             .OnDelete(DeleteBehavior.Cascade);
 
+        builder.Entity<PrintedMoneyScaleCheck>(b =>
+        {
+            b.Property(check => check.Verdict).HasConversion<string>().HasMaxLength(16);
+            b.Property(check => check.Reason).HasConversion<string>().HasMaxLength(16);
+            b.HasOne(check => check.Document)
+                .WithOne()
+                .HasForeignKey<PrintedMoneyScaleCheck>(check => check.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         builder.Entity<ReportedFinancialStatement>(b =>
         {
             b.HasOne(row => row.Issuer)

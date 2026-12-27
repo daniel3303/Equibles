@@ -33,6 +33,9 @@ internal sealed class PrintedMoneyUnitReader
     private const int PerShareReach = 160;
     private const int SplitReach = 40;
 
+    // A pattern this slow has met a text it backtracks on without end; the report is then not judged.
+    internal static readonly TimeSpan PatternTimeout = TimeSpan.FromSeconds(2);
+
     // Stands where a space, a line or a new element did.
     private const char Mark = '\u0001';
     private const string Gap = "\u0001?";
@@ -129,9 +132,9 @@ internal sealed class PrintedMoneyUnitReader
     private static readonly Regex Date = Pattern(@"\d{1,2}[./-]\d{1,2}[./-]\d{2,4}");
 
     // "loans in EUR and GBP", "a profit in euro 5.2": a heading ends after its unit, or a date or a capital follows.
-    private static readonly Regex Continues = new(
+    private static readonly Regex Continues = Pattern(
         @"\G\u0001?(?:\p{Ll}|(?!(?:19|20)\d\d|\d{1,2}\u0001?[./-]\u0001?(?:\d{1,2}[./-]|\p{L}))\d)",
-        RegexOptions.CultureInvariant
+        RegexOptions.None
     );
 
     // They hold the report's own currencies, so each reader has its own.
@@ -191,7 +194,8 @@ internal sealed class PrintedMoneyUnitReader
     /// </summary>
     public static List<PrintedMoneyFigure> Read(
         IDocument report,
-        IReadOnlyDictionary<IElement, ParsedXbrlFact> facts
+        IReadOnlyDictionary<IElement, ParsedXbrlFact> facts,
+        CancellationToken cancellationToken
     )
     {
         var currencies = facts
@@ -201,12 +205,16 @@ internal sealed class PrintedMoneyUnitReader
         if (currencies.Count == 0)
             return [];
         var reader = new PrintedMoneyUnitReader(currencies);
-        reader.Walk(report.DocumentElement, facts);
+        reader.Walk(report.DocumentElement, facts, cancellationToken);
         return reader._figures;
     }
 
     // A loop over child lists: these documents nest deeply, and asking a node for its next sibling searches its parent.
-    private void Walk(IElement root, IReadOnlyDictionary<IElement, ParsedXbrlFact> facts)
+    private void Walk(
+        IElement root,
+        IReadOnlyDictionary<IElement, ParsedXbrlFact> facts,
+        CancellationToken cancellationToken
+    )
     {
         var open = new Stack<(INodeList Children, int Next)>();
         open.Push((root.ChildNodes, 0));
@@ -218,6 +226,7 @@ internal sealed class PrintedMoneyUnitReader
             var node = level.Children[level.Next];
             if (PrintedPerShareUnitReader.IsFact(node))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var figure = (IElement)node;
                 Add(figure, facts);
                 // One number can carry several tags, one inside the other.
@@ -230,12 +239,17 @@ internal sealed class PrintedMoneyUnitReader
             }
             else if (node is IText text)
                 Add(text.Data);
-            else if (node is IElement element && !PrintedPerShareUnitReader.IsNotShown(element))
+            else if (node is IElement element && !IsNotShown(element))
                 open.Push((element.ChildNodes, 0));
         }
         if (_awaitsScale)
             SettleOwnScale();
     }
+
+    // The text of ix:exclude is left out of a tag that goes around it, but the page prints it.
+    private static bool IsNotShown(IElement element) =>
+        PrintedPerShareUnitReader.Hidden(element)
+        && !PrintedPerShareUnitReader.IsNamed(element, "ix:exclude");
 
     private void Add(string text)
     {
@@ -424,6 +438,6 @@ internal sealed class PrintedMoneyUnitReader
                 )
         );
 
-    private static Regex Pattern(string pattern) =>
-        new(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static Regex Pattern(string pattern, RegexOptions options = RegexOptions.IgnoreCase) =>
+        new(pattern, options | RegexOptions.CultureInvariant, PatternTimeout);
 }

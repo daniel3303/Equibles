@@ -1,3 +1,5 @@
+using Equibles.Sec.FinancialFacts.Data.Models;
+
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 
 /// <summary>
@@ -8,8 +10,8 @@ public sealed record PrintedMoneyScaleReading
 {
     public PrintedMoneyScaleVerdict Verdict { get; init; }
 
-    /// <summary>Why the verdict is silent; none for the other two.</summary>
-    public PrintedMoneyScaleSilence Silence { get; init; }
+    /// <summary>Why the verdict is silent; null for the others.</summary>
+    public PrintedMoneyScaleReason? Reason { get; init; }
 
     /// <summary>
     /// The power of ten by which the page states more than the tags, 3 for a page in millions tagged as thousands and
@@ -26,43 +28,17 @@ public sealed record PrintedMoneyScaleReading
     /// <summary>Those whose digits times that unit are the tagged value.</summary>
     public int Agreeing { get; init; }
 
-    /// <summary>Those off by the most common factor of a thousand or a million.</summary>
+    /// <summary>Those off by the most common factor of a thousand, a million or a billion.</summary>
     public int Contradicting { get; init; }
 
     /// <summary>The separate unit statements above the contradicting figures.</summary>
     public int ContradictingStatements { get; init; }
 
+    /// <summary>The contradicting figures at a date; the others are over a period.</summary>
+    public int ContradictingInstants { get; init; }
+
     /// <summary>For contradicted tags, the first figure under each of the first few statements.</summary>
     public IReadOnlyList<PrintedMoneyFigure> Examples { get; init; } = [];
-}
-
-public enum PrintedMoneyScaleVerdict
-{
-    /// <summary>The page does not say enough to judge the tags.</summary>
-    Silent,
-
-    /// <summary>Nearly every figure is tagged at the scale its table prints.</summary>
-    Agrees,
-
-    /// <summary>Nearly every figure is tagged off its table's unit by one same factor of a thousand or a million.</summary>
-    Contradicted,
-}
-
-public enum PrintedMoneyScaleSilence
-{
-    None,
-
-    /// <summary>The report shows too few money figures.</summary>
-    FewFigures,
-
-    /// <summary>Too many figures stand under no unit, or under two.</summary>
-    FewBound,
-
-    /// <summary>The figures under a unit neither nearly all agree nor nearly all differ by one factor.</summary>
-    Mixed,
-
-    /// <summary>One statement alone contradicts the tags, and a single heading can be a misprint.</summary>
-    OneStatement,
 }
 
 /// <summary>A tagged money figure, as the page shows it, with the unit its table states.</summary>

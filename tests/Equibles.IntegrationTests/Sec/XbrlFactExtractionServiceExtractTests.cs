@@ -11,7 +11,6 @@ using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
-using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
@@ -612,16 +611,9 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         facts.Should().HaveCount(json ? 2 : 3);
         facts.Should().OnlyContain(f => f.PeriodEnd == yearEnd && f.FiscalYear == 2022);
         facts.Where(f => f.DimensionsKey != "").Should().HaveCount(json ? 0 : 1);
-        // An inline copy also leaves a verdict on its printed units, which refuses nothing.
-        (
-            await verify
-                .Set<FinancialFactRefusal>()
-                .Where(r => r.DocumentId == document.Id)
-                .Select(r => r.Rule)
-                .ToListAsync()
-        )
+        (await verify.Set<FinancialFactRefusal>().AnyAsync(r => r.DocumentId == document.Id))
             .Should()
-            .Equal(json ? [] : [nameof(PrintedMoneyScaleRule.PrintedMoneyScale)]);
+            .BeFalse();
     }
 
     [Theory]

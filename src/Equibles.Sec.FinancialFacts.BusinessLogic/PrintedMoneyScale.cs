@@ -1,4 +1,5 @@
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
+using Equibles.Sec.FinancialFacts.Data.Models;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 
@@ -13,6 +14,12 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 /// </remarks>
 public static class PrintedMoneyScale
 {
+    /// <summary>
+    /// Recorded with each verdict; raise it when a verdict can change on the same report, the unit words and the limits
+    /// of <see cref="Parsers.PrintedMoneyUnitReader"/> included. Every report is then judged again.
+    /// </summary>
+    public const int Version = 1;
+
     // Twenty-two European annual and interim reports and 120 SEC filings show where these can stand. The European ones hold
     // 105 to 516 money figures each. Fifteen have nearly all of them bound, seven under half; within a report all bound ones
     // say the same. Every SEC filing is tagged at its printed scale; those where most bound figures seem to disagree have
@@ -34,7 +41,7 @@ public static class PrintedMoneyScale
         var agreeing = bound.Count(figure => Off(figure) == 0);
         var contradicting =
             bound
-                .Where(figure => Math.Abs(Off(figure)) is 3 or 6)
+                .Where(figure => Math.Abs(Off(figure)) is 3 or 6 or 9)
                 .GroupBy(Off)
                 .MaxBy(factor => factor.Count())
                 ?.ToList()
@@ -47,17 +54,30 @@ public static class PrintedMoneyScale
             Agreeing = agreeing,
             Contradicting = contradicting.Count,
             ContradictingStatements = statements.Count,
+            ContradictingInstants = contradicting.Count(figure => figure.Fact.IsInstant),
         };
         if (shown.Count < MinFigures)
-            return reading with { Silence = PrintedMoneyScaleSilence.FewFigures };
+            return reading with
+            {
+                Verdict = PrintedMoneyScaleVerdict.Silent,
+                Reason = PrintedMoneyScaleReason.FewFigures,
+            };
         if (bound.Count < MinBoundShare * shown.Count)
-            return reading with { Silence = PrintedMoneyScaleSilence.FewBound };
+            return reading with
+            {
+                Verdict = PrintedMoneyScaleVerdict.Silent,
+                Reason = PrintedMoneyScaleReason.FewBound,
+            };
         if (agreeing >= MinSameShare * bound.Count)
             return reading with { Verdict = PrintedMoneyScaleVerdict.Agrees };
         if (contradicting.Count < MinSameShare * bound.Count)
-            return reading with { Silence = PrintedMoneyScaleSilence.Mixed };
+            return reading with { Verdict = PrintedMoneyScaleVerdict.Mixed };
         if (statements.Count < MinStatements)
-            return reading with { Silence = PrintedMoneyScaleSilence.OneStatement };
+            return reading with
+            {
+                Verdict = PrintedMoneyScaleVerdict.Silent,
+                Reason = PrintedMoneyScaleReason.OneStatement,
+            };
         return reading with
         {
             Verdict = PrintedMoneyScaleVerdict.Contradicted,

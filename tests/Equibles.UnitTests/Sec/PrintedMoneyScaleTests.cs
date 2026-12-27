@@ -1,6 +1,9 @@
 using System.Globalization;
+using System.Reflection;
+using System.Text.RegularExpressions;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.TestSupport;
 
 namespace Equibles.UnitTests.Sec;
@@ -39,7 +42,11 @@ public class PrintedMoneyScaleTests
     [InlineData("Amounts in DKK", 3, PrintedMoneyScaleVerdict.Contradicted, -3)]
     [InlineData("Amounts in DKK", null, PrintedMoneyScaleVerdict.Agrees, 0)]
     // A hundred is no factor a unit statement and a scale differ by.
-    [InlineData("DKK million", 4, PrintedMoneyScaleVerdict.Silent, 0)]
+    [InlineData("DKK million", 4, PrintedMoneyScaleVerdict.Mixed, 0)]
+    [InlineData("DKK billion", null, PrintedMoneyScaleVerdict.Contradicted, 9)]
+    [InlineData("DKK billion", 9, PrintedMoneyScaleVerdict.Agrees, 0)]
+    [InlineData("Amounts in DKK", 6, PrintedMoneyScaleVerdict.Contradicted, -6)]
+    [InlineData("Amounts in DKK", 9, PrintedMoneyScaleVerdict.Contradicted, -9)]
     public void Judge_HeadingAgainstScale_NamesTheFactor(
         string heading,
         int? scale,
@@ -69,7 +76,7 @@ public class PrintedMoneyScaleTests
             )
             .Replace("xmlns:iso4217", "xmlns:xbrldi=\"http://xbrl.org/2006/xbrldi\" xmlns:iso4217");
 
-        var reading = EsefInlineXbrlParser.ParseEnvelope(html).PrintedMoneyScale;
+        var reading = Judge(html);
 
         reading.Verdict.Should().Be(PrintedMoneyScaleVerdict.Agrees);
         reading.Agreeing.Should().Be(reading.Figures);
@@ -95,30 +102,30 @@ public class PrintedMoneyScaleTests
 
     [Theory]
     // No unit anywhere.
-    [InlineData("Income statement", "Balance sheet", PrintedMoneyScaleSilence.FewBound)]
+    [InlineData("Income statement", "Balance sheet", PrintedMoneyScaleReason.FewBound)]
     // Two units over one table.
-    [InlineData("DKK million|DKK’000", "DKK million|DKK’000", PrintedMoneyScaleSilence.FewBound)]
+    [InlineData("DKK million|DKK’000", "DKK million|DKK’000", PrintedMoneyScaleReason.FewBound)]
     // "in DKK" and "thousands" with a word between them may be halves of one heading or units of two columns.
-    [InlineData(
-        "in DKK|Note|thousands",
-        "in DKK|Note|thousands",
-        PrintedMoneyScaleSilence.FewBound
-    )]
+    [InlineData("in DKK|Note|thousands", "in DKK|Note|thousands", PrintedMoneyScaleReason.FewBound)]
     // The unit of another currency's columns.
-    [InlineData("EUR million", "EUR million", PrintedMoneyScaleSilence.FewBound)]
+    [InlineData("EUR million", "EUR million", PrintedMoneyScaleReason.FewBound)]
     // One heading alone can be a misprint, whether it governs half the report or all of it.
-    [InlineData("DKK million", "DKK’000", PrintedMoneyScaleSilence.Mixed)]
-    [InlineData("DKK million", "", PrintedMoneyScaleSilence.OneStatement)]
+    [InlineData("DKK million", "DKK’000", null)]
+    [InlineData("DKK million", "", PrintedMoneyScaleReason.OneStatement)]
     public void Judge_UncertainUnit_IsSilent(
         string first,
         string second,
-        PrintedMoneyScaleSilence expected
+        PrintedMoneyScaleReason? expected
     )
     {
         var reading = Read("DKK", report => report.Table(first, 3).Table(second, 3));
 
-        reading.Verdict.Should().Be(PrintedMoneyScaleVerdict.Silent);
-        reading.Silence.Should().Be(expected);
+        reading
+            .Verdict.Should()
+            .Be(
+                expected == null ? PrintedMoneyScaleVerdict.Mixed : PrintedMoneyScaleVerdict.Silent
+            );
+        reading.Reason.Should().Be(expected);
         reading.Factor.Should().Be(0);
         reading.Examples.Should().BeEmpty();
     }
@@ -153,7 +160,7 @@ public class PrintedMoneyScaleTests
                     .Money(EsefPerShareReport.OwnersProfit, 2025, "5.100", 3)
         );
 
-        reading.Silence.Should().Be(PrintedMoneyScaleSilence.FewFigures);
+        reading.Reason.Should().Be(PrintedMoneyScaleReason.FewFigures);
         reading.Contradicting.Should().Be(2);
     }
 
@@ -255,7 +262,7 @@ public class PrintedMoneyScaleTests
 
         var reading = Read("EUR", report => report.Table(Untagged, 3).Table(Untagged, 3));
 
-        reading.Silence.Should().Be(PrintedMoneyScaleSilence.FewBound);
+        reading.Reason.Should().Be(PrintedMoneyScaleReason.FewBound);
         reading.Bound.Should().Be(0);
     }
 
@@ -267,7 +274,7 @@ public class PrintedMoneyScaleTests
         var reading = Read("EUR", report => report.Table("EUR million", 6).Table(prose, 6));
 
         reading.Bound.Should().Be(2 * Rows);
-        reading.Silence.Should().Be(PrintedMoneyScaleSilence.FewBound);
+        reading.Reason.Should().Be(PrintedMoneyScaleReason.FewBound);
     }
 
     // "8 million" beside a table in thousands is right as tagged and says nothing about the table.
@@ -296,16 +303,66 @@ public class PrintedMoneyScaleTests
         var html = Build("EUR", report => report.Table("EUR million", 3).Table("EUR million", 3))
             .Replace("<p>EUR million</p>", "<p style=\"display: none\">EUR million</p>");
 
-        EsefInlineXbrlParser
-            .ParseEnvelope(html)
-            .PrintedMoneyScale.Silence.Should()
-            .Be(PrintedMoneyScaleSilence.FewBound);
+        Judge(html).Reason.Should().Be(PrintedMoneyScaleReason.FewBound);
+    }
+
+    // Balance sheet and income figures are counted apart: a report can be wrong in one of them only.
+    [Fact]
+    public void Judge_ContradictedFigures_AreCountedByDateAndByPeriod()
+    {
+        var html = Build("DKK", report => report.Table("DKK million", 3).Table("DKK million", 3))
+            .Replace(
+                "<xbrli:startDate>2025-01-01</xbrli:startDate><xbrli:endDate>2025-12-31</xbrli:endDate>",
+                "<xbrli:instant>2025-12-31</xbrli:instant>"
+            );
+
+        var reading = Judge(html);
+
+        reading.Contradicting.Should().Be(4 * Rows);
+        reading.ContradictingInstants.Should().Be(2 * Rows);
+    }
+
+    [Fact]
+    public void Judge_PastItsTime_StopsBeforeTheNextFigure()
+    {
+        var html = Build("DKK", report => report.Table("DKK million", 3));
+
+        var act = () =>
+            EsefInlineXbrlParser.JudgePrintedMoneyScale(html, new CancellationToken(true));
+
+        act.Should().Throw<OperationCanceledException>();
+    }
+
+    // One pattern without a limit is enough to hold the worker on one report.
+    [Fact]
+    public void Patterns_AllHaveATimeLimit()
+    {
+        const BindingFlags Fields =
+            BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+        var reader = typeof(PrintedMoneyUnitReader)
+            .GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)
+            .Single()
+            .Invoke([new[] { "EUR" }]);
+
+        var patterns = typeof(PrintedMoneyUnitReader)
+            .GetFields(Fields)
+            .Select(field => field.GetValue(reader))
+            .SelectMany(value => value is Regex pattern ? [pattern] : value as Regex[] ?? [])
+            .ToList();
+
+        patterns.Should().HaveCountGreaterThan(6);
+        patterns
+            .Should()
+            .OnlyContain(pattern => pattern.MatchTimeout == PrintedMoneyUnitReader.PatternTimeout);
     }
 
     private static PrintedMoneyScaleReading Read(
         string currency,
         Func<EsefPerShareReport, EsefPerShareReport> pages
-    ) => EsefInlineXbrlParser.ParseEnvelope(Build(currency, pages)).PrintedMoneyScale;
+    ) => Judge(Build(currency, pages));
+
+    private static PrintedMoneyScaleReading Judge(string html) =>
+        EsefInlineXbrlParser.JudgePrintedMoneyScale(html, CancellationToken.None);
 
     private static string Build(
         string currency,

@@ -148,8 +148,6 @@ public class UnreadableFigureGate
                 && row.DimensionsKey == ""
                 && row.Value == earlier
                 && row.Rule != nameof(UnreadableFigureRule.UnreadableFigure)
-                // A report's verdict holds nothing back.
-                && row.Rule != nameof(PrintedMoneyScaleRule.PrintedMoneyScale)
             )
             .ToListAsync(cancellationToken);
         var refusedIds = refused.Select(row => row.Id).ToList();

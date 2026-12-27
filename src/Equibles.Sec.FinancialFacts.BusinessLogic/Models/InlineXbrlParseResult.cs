@@ -18,7 +18,4 @@ public class InlineXbrlParseResult
     public CoverRegistrantSet CoverRegistrants { get; set; } = new();
     public List<ParsedRegistrantCover> RegistrantCovers { get; set; } = [];
     public List<ParsedCoverNameChange> CoverNameChanges { get; set; } = [];
-
-    /// <summary>Whether the units the pages print agree with the money tags; null when that was not asked for.</summary>
-    public PrintedMoneyScaleReading PrintedMoneyScale { get; set; }
 }

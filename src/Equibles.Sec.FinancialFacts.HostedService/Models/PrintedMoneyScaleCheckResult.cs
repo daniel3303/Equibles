@@ -1,0 +1,14 @@
+namespace Equibles.Sec.FinancialFacts.HostedService.Models;
+
+public class PrintedMoneyScaleCheckResult
+{
+    /// <summary>The reports that got a verdict.</summary>
+    public int Judged { get; set; }
+
+    public int Contradicted { get; set; }
+
+    /// <summary>The reports that were too large, took too long or could not be read.</summary>
+    public int NotJudged { get; set; }
+
+    public int Checked => Judged + NotJudged;
+}
