@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
@@ -312,13 +313,12 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             .Contain($"| {shown} |");
     }
 
-    // Northern Trust's fiscal 2021: the year's own Revenues equals the bank sum, so the series keeps the bank's
-    // tags. Its contract fees cannot stand for a quarter of that total. The statement can still show
-    // both the first quarter's sum and the fourth quarter derived from the components.
+    // Northern Trust's fiscal 2021: the year's own Revenues equals the bank sum and keeps the bank's tag, while its
+    // quarters tag only contract fees. The series and the statement both show the sum the year adds up to.
     [Theory]
     [InlineData("Q1", "$1,583,400,000 | USD |")]
     [InlineData("Q4", "$1,667,000,000 | USD | Derived quarter |")]
-    public async Task GetFinancialStatement_TheSeriesShowsNoBankSum_KeepsItsOwnComponents(
+    public async Task Tools_OnlyTheYearStatesTheTotal_BothShowTheQuartersSum(
         string period,
         string shown
     )
@@ -392,10 +392,265 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         var statement = await StatementSut()
             .GetFinancialStatement("NTRS", statement: "income", year: 2021, period: period);
 
-        var row = series.Split('\n').SingleOrDefault(line => line.Contains($"| 2021 | {period} |"));
-        row.Should().BeNull();
+        series
+            .Split('\n')
+            .Single(line => line.Contains($"| 2021 | {period} |"))
+            .Should()
+            .Contain($"| {shown.Split(' ')[0]} ");
         series.Should().Contain("$6,464,500,000");
         statement.Should().Contain($"| Revenue | {shown}");
+    }
+
+    // Recorded rows of SEC company facts, amounts in thousands: accession, form, filed, start, end, fiscal year,
+    // fiscal period, then each tag the filing states for that exact span.
+    private static readonly Dictionary<string, string> RecordedTags = new()
+    {
+        ["NII"] = "InterestIncomeExpenseNet",
+        ["NONII"] = "NoninterestIncome",
+        ["IE"] = "InterestExpense",
+        ["IEO"] = "InterestExpenseOperating",
+        ["REV"] = "Revenues",
+        ["FEE"] = "RevenueFromContractWithCustomerExcludingAssessedTax",
+    };
+
+    private async Task SeedRecorded(string ticker, string rows)
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: ticker,
+            Name: $"{ticker} Bancorp"
+        );
+        DbContext.Set<EquityIssuer>().Add(stock);
+        var concepts = RecordedTags.ToDictionary(tag => tag.Key, tag => Concept(tag.Value));
+        foreach (var row in rows.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var cells = row.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            foreach (var figure in cells[7..].Select(cell => cell.Split('=')))
+                DbContext
+                    .Set<FinancialFact>()
+                    .Add(
+                        new FinancialFact
+                        {
+                            Id = Guid.NewGuid(),
+                            EquityIssuerId = stock.Id,
+                            FinancialConceptId = concepts[figure[0]].Id,
+                            Unit = "USD",
+                            PeriodType = FactPeriodType.Duration,
+                            PeriodStart = DateOnly.Parse(cells[3]),
+                            PeriodEnd = DateOnly.Parse(cells[4]),
+                            Value = decimal.Parse(figure[1]) * 1_000m,
+                            FiscalYear = int.Parse(cells[5]),
+                            FiscalPeriod =
+                                cells[6] == "FY"
+                                    ? SecFiscalPeriod.FullYear
+                                    : Enum.Parse<SecFiscalPeriod>(cells[6]),
+                            Form = DocumentType.FromDisplayName(cells[1]),
+                            FiledDate = DateOnly.Parse(cells[2]),
+                            AccessionNumber = cells[0],
+                        }
+                    );
+        }
+        await DbContext.SaveChangesAsync();
+    }
+
+    // The rows of one fiscal year, by the period and the figure each shows.
+    private async Task<Dictionary<string, string>> Series(string ticker, int year) =>
+        (await FactsSut().GetFinancialFact(ticker, "revenue", maxResults: 200))
+            .Split('\n')
+            .Select(line => line.Split('|', StringSplitOptions.TrimEntries))
+            .Where(cells => cells.Length > 5 && cells[3] == year.ToString())
+            .ToDictionary(cells => cells[4], cells => cells[5].Split(' ')[0]);
+
+    private async Task<string> StatementRevenue(string ticker, int year, string period) =>
+        (await StatementSut().GetFinancialStatement(ticker, "income", year, period))
+            .Split('\n')
+            .SingleOrDefault(line => line.StartsWith("| Revenue |"));
+
+    // A later report repeats one part in coarser figures (F.N.B.) or a thousand apart (S&T, Wilson Bank). The report
+    // that states both parts still gives the quarter. A restatement beyond rounding leaves it empty.
+    [Theory]
+    [InlineData(
+        2017,
+        "Q1",
+        "$227,868,000",
+        """
+        0001193125-17-162835 10-Q 2017-05-08 2017-01-01 2017-03-31 2017 Q1 NII=172752 NONII=55116 IE=21941
+        0000037808-18-000005 10-K 2018-02-28 2017-01-01 2017-03-31 2017 Q1 NII=172752 IE=21941
+        0000037808-18-000012 10-Q 2018-05-10 2017-01-01 2017-03-31 2017 Q1 NII=172752 NONII=55116 IE=21941
+        0000037808-19-000005 10-K 2019-02-26 2017-01-01 2017-03-31 2017 Q1 NII=173000 IE=22000
+        """
+    )]
+    [InlineData(
+        2014,
+        "Q1",
+        "$47,007,000",
+        """
+        0000719220-14-000005 10-Q 2014-05-07 2014-01-01 2014-03-31 2014 Q1 NII=35591 NONII=11416 IE=3074
+        0000719220-15-000003 10-K 2015-02-23 2014-01-01 2014-03-31 2014 Q1 NONII=11415 IE=3074
+        0000719220-15-000007 10-Q 2015-05-06 2014-01-01 2014-03-31 2014 Q1 NII=35591 NONII=11416 IE=3074
+        0000719220-16-000019 10-K 2016-02-23 2014-01-01 2014-03-31 2014 Q1 NONII=11415 IE=3074
+        """
+    )]
+    [InlineData(
+        2021,
+        "Q3",
+        "$40,226,000",
+        """
+        0001437749-21-025885 10-Q 2021-11-09 2021-07-01 2021-09-30 2021 Q3 NII=31133 NONII=9348 IE=2586
+        0001437749-22-006238 10-K 2022-03-15 2021-07-01 2021-09-30 2021 Q3 NII=31133 IE=2586
+        0001437749-22-026485 10-Q 2022-11-09 2021-07-01 2021-09-30 2021 Q3 NII=30878 NONII=9348 IE=2841
+        0001437749-23-005518 10-K 2023-03-06 2021-07-01 2021-09-30 2021 Q3 NII=30879 IE=2840
+        """
+    )]
+    [InlineData(
+        2020,
+        "Q1",
+        null,
+        """
+        0001437749-20-009959 10-Q 2020-05-08 2020-01-01 2020-03-31 2020 Q1 NII=25093 NONII=6435 IE=4994
+        0001437749-21-011239 10-Q 2021-05-07 2020-01-01 2020-03-31 2020 Q1 NII=25093 NONII=6435 IE=4994
+        0001437749-23-005518 10-K 2023-03-06 2020-01-01 2020-03-31 2020 Q1 NII=24891 IE=5196
+        """
+    )]
+    public async Task Tools_ALaterReportRepeatsOnePart_OnlyARestatementEmptiesTheQuarter(
+        int year,
+        string period,
+        string shown,
+        string rows
+    )
+    {
+        await SeedRecorded("BANK", rows);
+
+        var series = await Series("BANK", year);
+        var compared = await FactsSut().CompareFinancialFact(["BANK"], "revenue", year, period);
+        var statement = await StatementRevenue("BANK", year, period);
+
+        if (shown == null)
+        {
+            series.Should().BeEmpty();
+            compared.Should().NotContain("$31,");
+            (statement ?? "").Should().NotContain("$");
+            return;
+        }
+        series.Should().ContainKey(period).WhoseValue.Should().Be(shown);
+        compared.Should().Contain(shown);
+        statement.Should().Contain($"| {shown} | USD | Reported |").And.Contain("| 10-Q |");
+    }
+
+    // Washington Federal's 10-Q of 2011-08-09 restates the quarter's net interest income to 167,371 and its nine
+    // months with it; the 10-K repeats 99,285. The nine months less the half-year must not give the quarter back.
+    [Fact]
+    public async Task GetFinancialFact_AContradictedQuarter_IsNotWorkedOutFromTheFiguresAroundIt()
+    {
+        await SeedRecorded(
+            "WAFD",
+            """
+            0001193125-11-028730 10-Q 2011-02-09 2009-10-01 2009-12-31 2010 Q1 NII=97765 NONII=24238
+            0000936528-11-000005 10-Q 2011-05-10 2010-01-01 2010-03-31 2010 Q2 NII=97040 NONII=91054
+            0000936528-11-000005 10-Q 2011-05-10 2009-10-01 2010-03-31 2010 Q2 NII=194806 NONII=115291
+            0001193125-10-179911 10-Q 2010-08-06 2010-04-01 2010-06-30 2010 Q3 NII=99285 NONII=5154
+            0000936528-11-000016 10-Q 2011-08-09 2010-04-01 2010-06-30 2010 Q3 NII=167371 NONII=5154
+            0001200836-11-000020 10-K 2011-11-18 2010-04-01 2010-06-30 2010 Q3 NII=99285
+            0001193125-10-179911 10-Q 2010-08-06 2009-10-01 2010-06-30 2010 Q3 NII=294091 NONII=120445
+            0000936528-11-000016 10-Q 2011-08-09 2009-10-01 2010-06-30 2010 Q3 NII=498076 NONII=120445
+            """
+        );
+
+        (await Series("WAFD", 2010)).Keys.Should().BeEquivalentTo("Q1", "Q2");
+    }
+
+    // Webster tags contract revenue inside its noninterest income for 2016 to 2021 and a total equal to the sum from
+    // 2022; its 10-K for 2019 also dates its full-year columns January to September. Every period reads the sum.
+    [Fact]
+    public async Task Tools_AFeeIsTheYearsOnlyRevenueTag_ShowTheSumInEveryPeriod()
+    {
+        await SeedRecorded(
+            "WBS",
+            """
+            0000801337-18-000066 10-Q 2018-05-07 2018-01-01 2018-03-31 2018 Q1 NII=214168 NONII=68747 IE=31753 FEE=49671
+            0000801337-19-000018 10-Q 2019-05-07 2018-01-01 2018-03-31 2018 Q1 NII=214168 NONII=68747 IE=31753 FEE=49671
+            0000801337-20-000014 10-K 2020-02-28 2018-01-01 2018-03-31 2018 Q1 NII=214168 IE=31753
+            0000801337-19-000034 10-Q 2019-11-01 2018-01-01 2018-09-30 2018 Q3 NII=669550 NONII=209405 IE=105225 FEE=150732
+            0000801337-20-000014 10-K 2020-02-28 2018-01-01 2018-09-30 2018 Q3 NONII=282568 FEE=200673
+            0000801337-21-000011 10-K 2021-02-26 2018-01-01 2018-09-30 2018 Q3 NONII=285315 FEE=208293
+            0000801337-19-000011 10-K 2019-03-01 2018-01-01 2018-12-31 2018 FY NII=906681 NONII=282568 IE=148486 FEE=200673
+            0000801337-20-000014 10-K 2020-02-28 2018-01-01 2018-12-31 2018 FY NII=906681 NONII=282568 IE=148486
+            0000801337-21-000011 10-K 2021-02-26 2018-01-01 2018-12-31 2018 FY NII=906681 NONII=282568 IE=148486 FEE=200673
+            0000801337-23-000020 10-Q 2023-05-08 2022-01-01 2022-03-31 2022 Q1 NII=394248 NONII=104035 IE=15580 FEE=65131
+            0000801337-24-000007 10-K 2024-02-27 2022-01-01 2022-12-31 2022 FY NII=2034286 NONII=440783 IE=250451 FEE=268672
+            0000801337-25-000004 10-K 2025-03-03 2022-01-01 2022-12-31 2022 FY NII=2034286 NONII=440783 IE=250451 REV=2475069 FEE=268672
+            """
+        );
+
+        (await Series("WBS", 2018)).Should().Equal(
+            new Dictionary<string, string> { ["FY"] = "$1,189,249,000", ["Q1"] = "$282,915,000" }
+        );
+        (await Series("WBS", 2022)).Should().Equal(
+            new Dictionary<string, string> { ["FY"] = "$2,475,069,000", ["Q1"] = "$498,283,000" }
+        );
+        (await StatementRevenue("WBS", 2018, "FY")).Should().Contain("| $1,189,249,000 |");
+        (await StatementRevenue("WBS", 2022, "Q1")).Should().Contain("| $498,283,000 |");
+        (await FactsSut().CompareFinancialFact(["WBS"], "revenue", 2018, "FY"))
+            .Should()
+            .Contain("$1,189,249,000");
+    }
+
+    // The quarters tag only fees, so the series fills the year with sums, and a later annual report restates that year
+    // without its quarters: the fourth quarter it can show as first filed has to be looked up in the releases.
+    [Fact]
+    public async Task FirstFiledRevenueYears_AYearFilledWithBankSums_IsLookedUp()
+    {
+        await SeedRecorded(
+            "BANK",
+            """
+            0000000009-21-000001 10-Q 2021-05-07 2021-01-01 2021-03-31 2021 Q1 NII=27709 NONII=9581 FEE=2529
+            0000000009-21-000002 10-Q 2021-08-06 2021-04-01 2021-06-30 2021 Q2 NII=28790 NONII=8993 FEE=3353
+            0000000009-21-000003 10-Q 2021-11-09 2021-07-01 2021-09-30 2021 Q3 NII=31133 NONII=9348 FEE=3012
+            0000000009-22-000001 10-K 2022-03-15 2021-01-01 2021-12-31 2021 FY NII=119193 NONII=37096
+            0000000009-23-000001 10-K 2023-03-06 2021-01-01 2021-12-31 2021 FY NII=119193 NONII=36850
+            0000000009-23-000001 10-K 2023-03-06 2022-01-01 2022-12-31 2022 FY NII=141407 NONII=27281 REV=168688
+            """
+        );
+        var bank = DbContext.Set<EquityIssuer>().Local.Single();
+
+        var years = await FirstFiledRevenueYears.Load(
+            new StatementFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            bank.Id
+        );
+
+        years.Should().Equal((new DateOnly(2021, 12, 31), "USD"));
+    }
+
+    // Northrim's Revenues from 2022 is above the sum by its interest expense, as its own filings show, which says
+    // nothing against the sum in 2018. A total nothing explains leaves the filer as it tags itself.
+    [Theory]
+    [InlineData(42_769, "$93,375,000", "$21,725,000")]
+    [InlineData(0, "$5,911,000", "$1,342,000")]
+    public async Task GetFinancialFact_AnotherYearsTotalOnItsOwnBasis_BlocksTheSumOnlyWithoutItsInterestExpense(
+        int interestExpense,
+        string year,
+        string quarter
+    )
+    {
+        await SeedRecorded(
+            "NRIM",
+            $"""
+            0001163370-18-000013 10-Q 2018-05-07 2018-01-01 2018-03-31 2018 Q1 NII=14263 NONII=7462 IE=532 FEE=1342
+            0001163370-19-000019 10-Q 2019-05-07 2018-01-01 2018-03-31 2018 Q1 NII=14263 NONII=7462 IE=532 FEE=1342
+            0001163370-21-000012 10-K 2021-03-05 2018-01-01 2018-03-31 2018 Q1 NII=14263 NONII=7462 IE=532
+            0001163370-19-000009 10-K 2019-03-13 2018-01-01 2018-12-31 2018 FY NII=61208 NONII=32167 IE=2969 FEE=5911
+            0001163370-21-000012 10-K 2021-03-05 2018-01-01 2018-12-31 2018 FY NII=61208 NONII=32167 IE=2969
+            0001163370-26-000007 10-K 2026-03-06 2025-01-01 2025-12-31 2025 FY NII=135609 NONII=77203 IEO={interestExpense} REV=255581
+            """
+        );
+
+        (await Series("NRIM", 2018)).Should().Equal(
+            new Dictionary<string, string> { ["FY"] = year, ["Q1"] = quarter }
+        );
+        (await Series("NRIM", 2025)).Should().Equal(
+            new Dictionary<string, string> { ["FY"] = "$255,581,000" }
+        );
     }
 
     // A report that states the parts in rand and, as a convenience, in dollars ties the two sums, and the series

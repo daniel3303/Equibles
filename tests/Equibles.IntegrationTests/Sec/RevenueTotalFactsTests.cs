@@ -169,7 +169,15 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             .GetFinancialStatement("WBHC", year: 2022, period: "Q1");
 
         if (yearBeforeInterestExpense)
-            fact.Should().Contain("| FY | $184,821,000 |").And.NotContain("| 2022 | Q1 |");
+        {
+            const string reason =
+                "No revenue is shown for FY2022 Q1: the year and this quarter are reported on different bases.";
+            fact.Should().Contain("| FY | $184,821,000 |").And.NotContain("| 2022 | Q1 |").And.Contain(reason);
+            (await Sut(Host.Bare).GetFinancialFact("WBHC", "revenue", fiscalPeriod: "Q1"))
+                .Should()
+                .Contain("No 'revenue' data found")
+                .And.Contain(reason);
+        }
         else
             fact.Should().Contain("| FY | $168,688,000 |").And.Contain(
                 $"| 2022 | Q1 | $39,490,000 | USD | 10-Q | 2023-05-09 | {report.AccessionNumber} | {report.Id} |"
@@ -733,9 +741,9 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                 (2023, 70_000_000m, ChangeRefusal.YearRestatedByLaterReport),
                 (2022, 110_000_000m, null)
             );
-        // As many as the same answer took before it named the reason. Two of them, the concepts and the history, are
-        // the check for a filing's own total that every read of the revenue alias makes.
-        queries.Count.Should().Be(12);
+        // As many as the same answer took before it named the reason. One of them, the concepts, is the check for a
+        // filing's own total that every read of the revenue alias makes on the rows it already holds.
+        queries.Count.Should().Be(11);
     }
 
     // Lichen's 2024 report adds up to the same tag that names a part a year later.

@@ -33,9 +33,10 @@ public static class BankTopLineFacts
                 );
 
         /// <summary>
-        /// The revenue series' own selection, shared by every reader of it: the fold, less the fee lines that cannot
-        /// stand for a period, with the sums in a year that leaves empty. A year the filer totals on another basis
-        /// keeps that one measure, so its quarters stay empty rather than show a sum the year does not add up to.
+        /// The revenue series' own selection, shared by every reader of it: the fold, with the sums in the years that
+        /// would show a fee (<see cref="BankFeeYears"/>), less the fee lines still left that cannot stand for a
+        /// period. A year the filer totals on another basis keeps that one measure, so its quarters stay empty rather
+        /// than show a sum the year does not add up to.
         /// </summary>
         public (
             List<FinancialFact> Facts,
@@ -48,7 +49,15 @@ public static class BankTopLineFacts
             RevenueTotals totals
         )
         {
-            var (facts, priority) = Fold(revenue, revenuePriority, totals);
+            var (folded, priority) = Fold(revenue, revenuePriority, totals);
+            var facts = BankFeeYears.Replace(
+                folded,
+                priority,
+                conceptsById,
+                NetInterestIncome,
+                NoninterestIncome,
+                InterestExpense
+            );
             var withheld = WithheldBankRevenue.Of(
                 facts,
                 priority,
@@ -56,28 +65,58 @@ public static class BankTopLineFacts
                 NetInterestIncome,
                 NoninterestIncome
             );
-            if (withheld != WithheldBankRevenue.None)
-                facts = BankTopLine.FillEmptyYears(
-                    withheld.Without(facts),
-                    NetInterestIncome,
-                    NoninterestIncome
-                );
-            return (facts, priority, withheld);
+            return (withheld.Without(facts), priority, withheld);
         }
 
         /// <summary>
-        /// A history without the sums of a period whose newest filing a later component contradicts. Where the
-        /// newest holds, the versions before it stay: a restated year is still read as first filed.
+        /// A history without the sums of a period whose newest filing a later component contradicts, each held back
+        /// from derivation too: the figures around it still add up to the superseded amount. Where the newest holds,
+        /// the versions before it stay: a restated year is still read as first filed.
         /// </summary>
-        public List<FinancialFact> WithoutContradicted(List<FinancialFact> facts)
+        public (List<FinancialFact> Facts, WithheldBankRevenue Withheld) WithoutContradicted(
+            List<FinancialFact> facts,
+            WithheldBankRevenue withheld
+        )
         {
             var contradicted = facts
                 .Where(f => f.FinancialConceptId == BankTopLine.ConceptId)
                 .GroupBy(f => (f.EquityIssuerId, f.Unit, f.PeriodStart, f.PeriodEnd))
-                .Where(period => period.All(sum => Confirm(sum) == null))
+                .Where(period => Confirm(period.First()) == null)
                 .SelectMany(period => period)
-                .ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
-            return contradicted.Count == 0 ? facts : facts.FindAll(f => !contradicted.Contains(f));
+                .ToList();
+            if (contradicted.Count == 0)
+                return (facts, withheld);
+            withheld = withheld.And(contradicted);
+            return (withheld.Without(facts), withheld);
+        }
+
+        /// <summary>
+        /// The quarters a year's own total leaves empty in the series though one filing states the bank sum for
+        /// them, which a statement of that quarter alone shows.
+        /// </summary>
+        /// <param name="rows">The series' rows, whose years are the totals.</param>
+        public List<FinancialFact> OnAnotherBasis(
+            WithheldBankRevenue withheld,
+            List<FinancialFact> facts,
+            IReadOnlyCollection<FinancialFact> rows
+        )
+        {
+            var shown = rows.Select(row => (row.FiscalYear, row.FiscalPeriod)).ToHashSet();
+            return withheld
+                .Quarters(facts)
+                .Where(quarter =>
+                    quarter.FinancialConceptId != BankTopLine.ConceptId
+                    && shown.Contains((quarter.FiscalYear, SecFiscalPeriod.FullYear))
+                    && !shown.Contains((quarter.FiscalYear, quarter.FiscalPeriod))
+                )
+                .DistinctBy(quarter => (quarter.FiscalYear, quarter.FiscalPeriod))
+                .Where(quarter =>
+                {
+                    var sum = quarter.Restamped(quarter.FiscalYear, quarter.FiscalPeriod);
+                    sum.FinancialConceptId = BankTopLine.ConceptId;
+                    return Confirm(sum) != null;
+                })
+                .ToList();
         }
 
         /// <summary><see cref="BankTopLine.Fold"/> over the revenue alias's facts of the same history.</summary>

@@ -112,7 +112,9 @@ public class FinancialFactComparisonReader
                 InterestExpense: new HashSet<Guid>()
             );
         // A total proven against a part tagged above it is judged on each issuer's whole history, so the
-        // period compared shows the figure GetFinancialFact shows (RevenueTotalProof).
+        // period compared shows the figure GetFinancialFact shows (RevenueTotalProof). A bank's quarter can
+        // differ: one period compared alone shows the sum one filing states for it, as its statement does,
+        // where the series leaves it empty beside a year on another basis (WithheldBankRevenue).
         var filedTotals = foldsRevenue && _revenueTotalsOptIn == null
             ? await FiledRevenueTotals.Load(_financialFactRepository, _financialConceptRepository, stockIds)
             : null;

@@ -6,8 +6,9 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 public static class FiledBankRevenue
 {
     /// <summary>
-    /// A later report may repeat just one component. Cite the newest authoritative report
-    /// that states both, unless a higher-ranked filing changes either amount.
+    /// The sum of the newest authoritative report that states both components, or null when a report ranked above
+    /// it changes either one beyond rounding. A later report may repeat just one component, rounded more coarsely,
+    /// so <paramref name="selected"/> names the period and never the amount.
     /// </summary>
     public static FinancialFact Confirm(
         FinancialFact selected,
@@ -50,15 +51,37 @@ public static class FiledBankRevenue
             latestOther ??= other.FirstOrDefault()?.Value;
             if (interest is not [var net] || other is not [var fees])
                 continue;
-            if (net.Value != latestInterest || fees.Value != latestOther)
+            if (
+                !SameWithinRounding(net.Value, latestInterest.Value)
+                || !SameWithinRounding(fees.Value, latestOther.Value)
+            )
                 return null;
-            var sum = BankTopLine.PickForPeriod(null, net, fees);
-            return sum?.Value == selected.Value
-                ? sum.Restamped(selected.FiscalYear, selected.FiscalPeriod)
-                : null;
+            return BankTopLine
+                .PickForPeriod(null, net, fees)
+                ?.Restamped(selected.FiscalYear, selected.FiscalPeriod);
         }
         return null;
     }
+
+    /// <summary>
+    /// Two reports' figures for one line that rounding alone sets apart: one is the other rounded more coarsely
+    /// (F.N.B. repeats 172,752,000 as 173,000,000), or both are rounded alike and differ by one unit, as
+    /// subtractions of rounded figures do (S&amp;T Bancorp, 11,416,000 and 11,415,000).
+    /// </summary>
+    internal static bool SameWithinRounding(decimal left, decimal right) =>
+        left == right
+        || (
+            left != 0m
+            && right != 0m
+            && (
+                GrossProfitMistag.SameFigure(left, right)
+                || Math.Abs(left - right)
+                    <= Math.Min(
+                        GrossProfitMistag.RoundingUnit(left),
+                        GrossProfitMistag.RoundingUnit(right)
+                    )
+            )
+        );
 
     // Every form counts: a span only an earnings release states so far is still filed. Periodic
     // reports are ranked first above, never made a condition.

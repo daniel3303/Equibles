@@ -70,15 +70,17 @@ public static class RevenueTotalFacts
     /// Revenue aliases always take a total proven inside the selected filing. Only a host opting
     /// into the broader reading lets another filing replace a figure or supply the proof.
     /// </summary>
+    /// <param name="held">The issuers' whole filed revenue, from a caller that already read it.</param>
     public static async Task<ComparableRevenueTotals> LoadAlias(
         RevenueTotalsOptIn optIn,
         FinancialFactRepository facts,
         FinancialConceptRepository concepts,
         IReadOnlyCollection<Guid> issuerIds,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<FinancialFact> held = null
     ) =>
         optIn == null
-            ? (await FiledRevenueTotals.Load(facts, concepts, issuerIds, cancellationToken)).Verdict
+            ? (await FiledRevenueTotals.Load(facts, concepts, issuerIds, cancellationToken, held)).Verdict
             : await LoadComparable(optIn, facts, concepts, issuerIds, cancellationToken);
 
     // A statement that names another total outweighs the filing's sums, so it is asked wherever it can.

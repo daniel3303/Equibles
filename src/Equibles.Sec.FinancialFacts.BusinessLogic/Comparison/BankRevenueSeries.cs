@@ -49,9 +49,10 @@ public static class BankRevenueSeries
             lines.ToDictionary(c => c.Id, c => new FinancialConceptAliases.ConceptRef(c.Taxonomy, c.Tag)),
             totals
         );
+        (facts, withheld) = bank.WithoutContradicted(facts, withheld);
         return FlowFactRows
             .PickWithDerivedQuarters(
-                bank.WithoutContradicted(facts),
+                facts,
                 priority,
                 StatementQuarterDerivation.IsNonNegative(BankTopLine.RevenueAlias),
                 totals,

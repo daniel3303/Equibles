@@ -1,4 +1,5 @@
 using Equibles.Sec.FinancialFacts.Data;
+using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 
@@ -46,7 +47,8 @@ public sealed record FiledRevenueTotals(
         FinancialFactRepository facts,
         FinancialConceptRepository concepts,
         IReadOnlyCollection<Guid> issuerIds,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<FinancialFact> held = null
     )
     {
         if (issuerIds.Count == 0)
@@ -57,7 +59,11 @@ public sealed record FiledRevenueTotals(
         );
         if (revenueIds.Count < 2)
             return None;
-        var history = await RevenueTotalFacts.LoadHistory(facts, issuerIds, revenueIds, cancellationToken);
+        var history = held == null
+            ? await RevenueTotalFacts.LoadHistory(facts, issuerIds, revenueIds, cancellationToken)
+            : held.Where(f =>
+                f.PeriodType == FactPeriodType.Duration && revenueIds.Contains(f.FinancialConceptId)
+            ).ToList();
         // A joint filing has one statement per issuer. An accession with conflicting
         // form or filing date cannot establish which report supplied the arithmetic.
         var sources = history.Where(f => RevenueFiling.TryOf(f, out _))
