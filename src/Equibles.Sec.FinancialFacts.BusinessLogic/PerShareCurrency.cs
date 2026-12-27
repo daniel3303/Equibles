@@ -108,7 +108,9 @@ public static class PerShareCurrency
             if (unit != null && taken.Contains((slot, unit)))
             {
                 foreach (var fact in figure)
+                {
                     restated.Add(fact, WithUnit(fact, unit, IsInMinorUnit(fact, figure)));
+                }
                 superseded.AddRange(figure);
             }
             if (!stated.Contains((slot, target)) && !taken.Contains((slot, target)))
