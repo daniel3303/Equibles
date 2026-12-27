@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
@@ -10,6 +11,7 @@ using Equibles.Mcp;
 using Equibles.Mcp.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
+using Equibles.Sec.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -44,7 +46,7 @@ public class NCenTools
         ReadOnly = true
     )]
     [Description(
-        "Get operational data for a registered investment company from its SEC Form N-CEN annual reports: the registrant's classification, Investment Company Act file number, reporting period, first/last-filing flags, latest service providers, and provider history by exact filed name. N-CEN is filed at registrant level, and a series inside an untracked multi-series trust can resolve yet have no report on record here. Only registered funds file N-CEN; operating companies return no data."
+        "Get operational data for a registered investment company from its SEC Form N-CEN annual reports: the registrant's classification, Investment Company Act file number, reporting period, first/last-filing flags, latest service providers, provider history by exact filed name, and the net asset value and market price per share a closed-end fund states for its fiscal year end, with the premium or discount they imply. N-CEN is filed at registrant level, and a series inside an untracked multi-series trust can resolve yet have no report on record here. Only registered funds file N-CEN; operating companies return no data."
     )]
     public Task<string> GetFundNcenReports(
         [Description(
@@ -104,18 +106,24 @@ public class NCenTools
                 if (filings.Count == 0)
                     return $"No Form N-CEN annual reports found for {MarkdownText(series?.SeriesName ?? issuerName)} ({MarkdownText(displayTicker)}). Form N-CEN is registrant-level and this dataset currently ingests it through tracked issuer feeds. This is a coverage result, not evidence that the fund has no N-CEN filing.";
 
+                var perShare = await _nCenRepository.GetPerShareValues(
+                    filings.Select(f => f.AccessionNumber).ToList(),
+                    series?.SeriesId
+                );
+
                 var result = MarkdownTable.Start(
                     $"Form N-CEN annual reports for {MarkdownText(issuerName)} ({safeFund}) — showing {filings.Count} most recent:",
-                    "| Filed | Period End | Type | File Number | Amendment | First Filing | Last Filing |",
-                    "|-------|------------|------|-------------|-----------|--------------|-------------|"
+                    "| Filed | Period End | Type | File Number | Amendment | First Filing | Last Filing | NAV per Share | Market Price per Share | Premium/Discount to NAV |",
+                    "|-------|------------|------|-------------|-----------|--------------|-------------|---------------|------------------------|-------------------------|"
                 );
 
                 result.AppendRows(
                     filings,
                     f =>
-                        $"| {f.FilingDate:yyyy-MM-dd} | {f.ReportEndingPeriod:yyyy-MM-dd} | {MarkdownText(FundCodes.RegistrationType(f.InvestmentCompanyType))} | {MarkdownText(f.InvestmentCompanyFileNumber) ?? "-"} | {(f.IsAmendment ? "Yes" : "No")} | {(f.IsFirstFiling ? "Yes" : "No")} | {(f.IsLastFiling ? "Yes" : "No")} |"
+                        $"| {f.FilingDate:yyyy-MM-dd} | {f.ReportEndingPeriod:yyyy-MM-dd} | {MarkdownText(FundCodes.RegistrationType(f.InvestmentCompanyType))} | {MarkdownText(f.InvestmentCompanyFileNumber) ?? "-"} | {(f.IsAmendment ? "Yes" : "No")} | {(f.IsFirstFiling ? "Yes" : "No")} | {(f.IsLastFiling ? "Yes" : "No")} | {PerShareCells(perShare.GetValueOrDefault(f.AccessionNumber ?? ""))} |"
                 );
 
+                AppendPerShareNote(result, filings.Count > perShare.Count);
                 AppendServiceProviders(result, filings[0]);
                 AppendServiceProviderHistory(result, filings);
 
@@ -123,6 +131,35 @@ public class NCenTools
             },
             "GetFundNcenReports",
             $"fund: {fund}"
+        );
+    }
+
+    // Absence stays in words: a blank or a zero would read as a value.
+    private static string PerShareCells(NCenPerShareValues values)
+    {
+        if (values == null)
+            return "not available | not available | not available";
+        return string.Join(
+            " | ",
+            PerShareCell(values.NavPerShare, "$0.00####"),
+            PerShareCell(values.MarketPricePerShare, "$0.00####"),
+            PerShareCell(values.PremiumOrDiscountPercent, "+0.00'%';-0.00'%';0.00'%'")
+        );
+    }
+
+    private static string PerShareCell(decimal? value, string format) =>
+        value?.ToString(format, CultureInfo.InvariantCulture) ?? "not stated";
+
+    private static void AppendPerShareNote(System.Text.StringBuilder result, bool anyUnavailable)
+    {
+        result.AppendLine();
+        result.AppendLine(
+            "NAV and market price per share are as stated at the fund's fiscal year end in its annual SEC report (Form N-CEN); closed-end funds state them. Premium or discount = (market price - NAV) / NAV of the same report; negative is a discount."
+                + (
+                    anyUnavailable
+                        ? " Not available: the report covers several funds or has no fund section, or its fund figures are not published in SEC's quarterly data yet."
+                        : ""
+                )
         );
     }
 

@@ -148,6 +148,116 @@ public class NCenDataSetParserTests
     }
 
     [Fact]
+    public void Parse_ClosedEndFundFilingZero_StoresNoNavAndCountsTheRefusal()
+    {
+        // Pioneer Municipal High Income Opportunities files NAV_PER_SHARE 0 and no market price.
+        var fund = ClosedEndFund();
+
+        fund.NavPerShare.Should().BeNull();
+        fund.MarketPricePerShare.Should().BeNull();
+        fund.RefusedPerShareValues.Should().Be(1);
+    }
+
+    [Fact]
+    public void Parse_ClosedEndFundStatingBothValues_KeepsThemAsFiled()
+    {
+        var fund = ClosedEndFund(nav: "12.3456", price: "11.05");
+
+        fund.NavPerShare.Should().Be(12.3456m);
+        fund.MarketPricePerShare.Should().Be(11.05m);
+        fund.RefusedPerShareValues.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("-4.10", 1)]
+    [InlineData("0.00", 1)]
+    [InlineData("twelve", 1)]
+    [InlineData("N/A", 0)]
+    [InlineData("", 0)]
+    public void Parse_PerShareValueNotAboveZero_IsNullAndOnlyAFiledOneIsRefused(
+        string price,
+        int refused
+    )
+    {
+        var fund = ClosedEndFund(nav: "12.34", price: price);
+
+        fund.NavPerShare.Should().Be(12.34m);
+        fund.MarketPricePerShare.Should().BeNull();
+        fund.RefusedPerShareValues.Should().Be(refused);
+    }
+
+    [Fact]
+    public void Parse_DataSetWithoutThePerShareColumns_ImportsWithNulls()
+    {
+        using var zip = BuildArchive("2026q3");
+        using (var edit = new ZipArchive(zip, ZipArchiveMode.Update, leaveOpen: true))
+        {
+            var entry = edit.GetEntry("FUND_REPORTED_INFO.tsv");
+            string[] lines;
+            using (var reader = new StreamReader(entry.Open()))
+                lines = reader.ReadToEnd().TrimEnd('\n').Split('\n');
+            entry.Delete();
+            var header = lines[0].Split('\t');
+            var kept = Enumerable
+                .Range(0, header.Length)
+                .Where(i => header[i] is not ("NAV_PER_SHARE" or "MARKET_PRICE_PER_SHARE"))
+                .ToList();
+            kept.Should().HaveCount(header.Length - 2);
+            using var writer = new StreamWriter(edit.CreateEntry("FUND_REPORTED_INFO.tsv").Open());
+            foreach (var fields in lines.Select(line => line.Split('\t')))
+                writer.Write(string.Join('\t', kept.Select(i => fields[i])) + "\n");
+        }
+        using var archive = new ZipArchive(zip, ZipArchiveMode.Read);
+
+        var funds = NCenDataSetParser.Parse(archive).SelectMany(r => r.Funds).ToList();
+
+        funds.Should().HaveCount(8);
+        funds
+            .Should()
+            .OnlyContain(f =>
+                f.NavPerShare == null
+                && f.MarketPricePerShare == null
+                && f.RefusedPerShareValues == 0
+            );
+        funds
+            .Single(f => f.SeriesId == "S000035998")
+            .MonthlyAverageNetAssets.Should()
+            .Be(53387539.92m);
+    }
+
+    private static NCenFundData ClosedEndFund(string nav = null, string price = null) =>
+        Parse(
+                "2026q3",
+                rewrite: (table, header, fields) =>
+                {
+                    const string fund = "0001864290";
+                    if (nav != null)
+                        fields = Set(
+                            table,
+                            header,
+                            fields,
+                            "FUND_REPORTED_INFO",
+                            fund,
+                            "NAV_PER_SHARE",
+                            nav
+                        );
+                    return price == null
+                        ? fields
+                        : Set(
+                            table,
+                            header,
+                            fields,
+                            "FUND_REPORTED_INFO",
+                            fund,
+                            "MARKET_PRICE_PER_SHARE",
+                            price
+                        );
+                }
+            )
+            .Single(r => r.AccessionNumber == "0000940400-26-026182")
+            .Funds.Single();
+
+    [Fact]
     public void Parse_LateFilingNotice_IsSkipped()
     {
         var reports = Parse(

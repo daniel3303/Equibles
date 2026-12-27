@@ -93,7 +93,7 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 
 `NCenTools`:
 
-- `GetFundNcenReports` — operational data for a fund, ETF or closed-end fund from SEC Form N-CEN annual reports: registrant classification, Investment Company Act file number, reporting period, first/last-filing flags, the latest filing's named service providers, and an exact filed-name provider timeline. Uses the same exact fund identifiers and verified aliases as the directory. N-CEN is registrant-level and currently ingested through tracked issuer feeds, so a series in an untracked multi-series trust can resolve but still have no N-CEN report on record.
+- `GetFundNcenReports` — operational data for a fund, ETF or closed-end fund from SEC Form N-CEN annual reports: registrant classification, Investment Company Act file number, reporting period, first/last-filing flags, the latest filing's named service providers, an exact filed-name provider timeline, and the net asset value and market price per share a closed-end fund states for its fiscal year end with the premium or discount they imply. Uses the same exact fund identifiers and verified aliases as the directory. N-CEN is registrant-level and currently ingested through tracked issuer feeds, so a series in an untracked multi-series trust can resolve but still have no N-CEN report on record.
 
 `InvestmentAdviserTools`:
 
