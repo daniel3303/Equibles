@@ -266,12 +266,14 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 // cycle going for the rest of the batch.
                 catch (Exception ex)
                 {
-                    document.XbrlFactsAttempts++;
+                    // A refusal is reported once: the report is not read again until the parser changes.
+                    var refused = XbrlFactExtractionService.FailAttempt(document, ex);
                     Logger.LogWarning(
                         ex,
-                        "Dimensional-fact extraction failed for document {DocumentId} ({Accession}); will retry.",
+                        "Dimensional-fact extraction failed for document {DocumentId} ({Accession}); {Outcome}.",
                         document.Id,
-                        document.AccessionNumber
+                        document.AccessionNumber,
+                        refused ? "refused until the parser changes" : "will retry"
                     );
                     await ErrorReporter.Report(
                         ErrorSource,
@@ -490,6 +492,18 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     || d.XbrlFactsAttemptVersion
                         < XbrlFactExtractionService.PerShareScaleReplayVersion
                 )
+                && (d.XbrlType == null || d.XbrlType == XbrlType.InlineIxbrl)
+                && (
+                    d.DocumentType == DocumentType.EsefAnnualReport
+                    || d.DocumentType == DocumentType.EsefReport
+                )
+            )
+            // A European inline report an earlier version of the refusal rules gave up on, once: a refused report spends
+            // its tries at its first reading, whichever version it was last read at.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.EsefRefusalReplayVersion
+                && d.XbrlFactsAttempts >= Document.MaxXbrlFactsAttempts
+                && d.XbrlFactsAttemptVersion < XbrlFactExtractionService.EsefRefusalReplayVersion
                 && (d.XbrlType == null || d.XbrlType == XbrlType.InlineIxbrl)
                 && (
                     d.DocumentType == DocumentType.EsefAnnualReport
