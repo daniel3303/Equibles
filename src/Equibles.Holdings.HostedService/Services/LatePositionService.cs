@@ -16,11 +16,13 @@ public class LatePositionService(
     HoldingsDataSetClient archives,
     Realtime13FIngestionService realtime,
     HoldingsRealtimeReplaySignal signal,
-    ILogger<LatePositionService> logger
+    ILogger<LatePositionService> logger,
+    LateSourceProgress progress = null
 )
 {
     internal const int BatchSize = 100;
     private const int RealtimeBatch = 10;
+    private readonly LateSourceProgress _progress = progress ?? new();
 
     public async Task<bool> Refresh(DateTime oldest, CancellationToken token)
     {
@@ -48,8 +50,11 @@ public class LatePositionService(
     )
     {
         var old = watches.Keys.ToArray();
+        var candidates = db.Set<CusipArchiveFiling>().AsNoTracking();
+        if (_progress.ArchiveThrough is { } through)
+            candidates = candidates.Where(f => f.FilingDate > through);
         var due = await (
-            from filing in db.Set<CusipArchiveFiling>()
+            from filing in candidates
             join alias in db.Set<CommonStocks.Data.Models.EquityIssuerCusipAlias>()
                 on filing.Cusip equals alias.Cusip
             join active in db.Set<CommonStocks.Data.Models.LateCusipSeries>()
@@ -67,21 +72,42 @@ public class LatePositionService(
             select new { filing.AccessionNumber, filing.FilingDate, filing.Cusip, filing.ReportDate }
         ).Take(BatchSize).ToListAsync(token);
         if (due.Count == 0)
+        {
+            _progress.ArchiveThrough = null;
             return false;
+        }
         var periods = HoldingsDataSetClient.GetDataSetFileNames(oldest.Year > 2013 ? oldest.AddYears(-1) : oldest)
             .Select(name => (Name: name, End: Holdings13FRealtimeWorker.ParseDataSetEndDate(name)))
             .OrderBy(x => x.End).ToList();
         var next = periods.FirstOrDefault(x => x.End >= due[0].FilingDate);
         if (next.Name == null)
+        {
+            _progress.ArchiveThrough = null;
             return false;
+        }
         var requested = due.Where(f => f.FilingDate <= next.End)
             .Select(f => f.AccessionNumber).ToHashSet();
-        using var archive = await archives.DownloadDataSet(next.Name, token);
-        var count = await importer.RecordLate(archive, requested, min, token);
+        int count;
+        try
+        {
+            using var archive = await archives.DownloadDataSet(next.Name, token);
+            count = await importer.RecordLate(archive, requested, min, token);
+            if (count == 0)
+                logger.LogWarning("Late 13F archive returned no matching evidence; retrying next sweep");
+        }
+        catch (Exception error) when (!token.IsCancellationRequested)
+        {
+            // A source outage must not delay withdrawals based on evidence already stored.
+            logger.LogWarning("Late 13F archive deferred until the next sweep ({Failure})",
+                error.GetType().Name);
+            count = 0;
+        }
+        if (count == 0)
+            _progress.ArchiveThrough = next.End;
         logger.LogInformation(
             "Late 13F backfill: {Recorded} source legs, {BeforeSettlement} filed before settlement",
             count, due.Count(f => f.FilingDate < watches[f.Cusip].Last));
-        return count > 0 && (due.Count == BatchSize || due.Any(f => f.FilingDate > next.End));
+        return due.Count == BatchSize || due.Any(f => f.FilingDate > next.End);
     }
 
     // A surviving live CUSIP can hide the old component of a merged realtime position.
@@ -99,7 +125,11 @@ public class LatePositionService(
             .Where(r => r.ReportDate == null && old.Contains(r.Cusip))
             .Select(r => r.ReadThrough).ToListAsync(token);
         var since = through.Count == old.Length ? through.Min() : min;
-        var rows = await db.Set<InstitutionalHolding>()
+        var candidates = db.Set<InstitutionalHolding>().AsNoTracking();
+        if (_progress.RealtimeAfter is { } after)
+            candidates = candidates.Where(h => h.FilingDate > after.Filed
+                || (h.FilingDate == after.Filed && string.Compare(h.AccessionNumber, after.Accession) > 0));
+        var rows = await candidates
             .Where(h => h.FilingType == FilingType.Form13F && h.ShareType == ShareType.Shares
                 && h.OptionType == null && h.FilingDate > since && h.ReportDate >= min
                 && ids.Contains(h.EquityIssuerId) && numbers.Contains(h.Cusip.ToUpper())
@@ -109,18 +139,37 @@ public class LatePositionService(
             .Select(h => new { h.AccessionNumber, h.InstitutionalHolder.Cik, h.FilingDate, h.ReportDate })
             .Distinct().OrderBy(f => f.FilingDate).ThenBy(f => f.AccessionNumber)
             .Take(RealtimeBatch).ToListAsync(token);
-        var recorded = 0;
+        var deferred = false;
         foreach (var book in rows.GroupBy(row => (row.Cik, row.ReportDate)))
         {
-            var filings = await realtime.ReadLateBook(
-                book.Key.Cik, book.Key.ReportDate, book.Max(row => row.FilingDate), token);
-            if (filings.Count == 0)
-                continue;
-            using var archive = new Realtime13FArchiveBuilder().Build(filings);
-            recorded += await importer.RecordLate(archive,
-                filings.Select(f => f.AccessionNumber).ToHashSet(), min, token);
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var filings = await realtime.ReadLateBook(
+                    book.Key.Cik, book.Key.ReportDate, book.Max(row => row.FilingDate), token);
+                if (filings.Count != 0)
+                {
+                    using var archive = new Realtime13FArchiveBuilder().Build(filings);
+                    if (await importer.RecordLate(archive,
+                        filings.Select(f => f.AccessionNumber).ToHashSet(), min, token) > 0)
+                        continue;
+                }
+                deferred = true;
+                logger.LogWarning("Late 13F book returned no matching evidence; retrying next sweep");
+            }
+            catch (Exception error) when (!token.IsCancellationRequested)
+            {
+                deferred = true;
+                logger.LogWarning("Late 13F book deferred until the next sweep ({Failure})",
+                    error.GetType().Name);
+            }
         }
-        return recorded > 0 && rows.Count == RealtimeBatch;
+        // Advance over attempts, including an entirely empty or unreadable page. The next
+        // sweep starts from the beginning and finds every source still missing evidence.
+        token.ThrowIfCancellationRequested();
+        _progress.RealtimeAfter = deferred || rows.Count == RealtimeBatch
+            ? (rows[^1].FilingDate, rows[^1].AccessionNumber) : null;
+        return rows.Count == RealtimeBatch;
     }
 
     internal async Task<bool> Reconcile(CancellationToken token)
