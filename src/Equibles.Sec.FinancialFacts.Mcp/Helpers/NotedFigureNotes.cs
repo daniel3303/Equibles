@@ -16,19 +16,19 @@ internal static class NotedFigureNotes
         Func<NotedFigure, string> mark
     )
     {
-        var noted = rows.GroupBy(row => (Mark: mark(row.Figure), row.Figure.Note)).ToList();
+        var printed = rows.ToList();
         return (
             string.Concat(
-                noted.Select(group =>
-                    $"\n_{group.Key.Mark} {string.Join(", ", group.Select(row => row.Name).Distinct())}: {group.Key.Note}_\n"
-                )
+                printed
+                    .GroupBy(row => (Mark: mark(row.Figure), row.Figure.Note))
+                    .Select(group =>
+                        $"\n_{group.Key.Mark} {string.Join(", ", group.Select(row => row.Name).Distinct())}: {group.Key.Note}_\n"
+                    )
             ),
+            // Figures that share a note can carry different short ones.
             string.Join(
                 " ",
-                noted
-                    .Select(group => group.First().Figure)
-                    .Select(figure => figure.CardNote ?? figure.Note)
-                    .Distinct()
+                printed.Select(row => row.Figure.CardNote ?? row.Figure.Note).Distinct()
             )
         );
     }

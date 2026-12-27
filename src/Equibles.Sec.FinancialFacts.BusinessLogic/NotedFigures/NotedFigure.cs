@@ -27,12 +27,20 @@ public sealed record NotedFigure
 
     /// <summary>
     /// The period it is shown for, whose length the dates must have: a half-year is <see cref="SecFiscalPeriod.H1"/>
-    /// or <see cref="SecFiscalPeriod.H2"/>, and a running total (six months of a company with quarters) has none, so
-    /// the tools leave it out.
+    /// or <see cref="SecFiscalPeriod.H2"/>, and a running total (six months of a company with quarters) has none. A
+    /// figure whose dates do not fit it is left out with a logged warning, since its cell cannot be known.
     /// </summary>
     public required SecFiscalPeriod FiscalPeriod { get; init; }
 
+    /// <summary>The figure as the host wants it read: printed unchanged unless <see cref="ShareBasisDate"/> is set.</summary>
     public required decimal Value { get; init; }
+
+    /// <summary>
+    /// The date whose share count a per-share figure or a share count is stated on, its filing's date for one taken
+    /// from there as it stands. The tools then restate it for the splits after that date, as they do the rows beside
+    /// it. Null, the default, leaves <see cref="Value"/> alone: the tools cannot know a split is not in it already.
+    /// </summary>
+    public DateOnly? ShareBasisDate { get; init; }
 
     public required string Unit { get; init; }
 

@@ -8,7 +8,9 @@ using Equibles.Sec.FinancialFacts.BusinessLogic.NotedFigures;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Mcp.Captures;
+using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace Equibles.UnitTests.Sec;
 
@@ -468,9 +470,27 @@ public sealed class NotedFigureToolsTests : NotedFigureTestBase
         history.Capture.NotedRows.Should().ContainSingle();
     }
 
-    // Like every per-share row beside it, it is printed on today's share basis.
-    [Fact]
-    public async Task ASplit_MovesANotedPerShareFigureAsItMovesItsLine()
+    // The host can have the split in its figure already, so only a basis date it states is restated from.
+    [Theory]
+    [InlineData("EarningsPerShareDiluted", "eps-diluted", "USD/shares", 2.5, null, "$2.50")]
+    [InlineData("EarningsPerShareDiluted", "eps-diluted", "USD/shares", 5, "2025-02-14", "$2.50")]
+    [InlineData("EarningsPerShareDiluted", "eps-diluted", "USD/shares", 2.5, "2025-07-01", "$2.50")]
+    [InlineData(
+        "WeightedAverageNumberOfDilutedSharesOutstanding",
+        "weighted-average-shares-diluted",
+        "shares",
+        100,
+        "2025-02-14",
+        "200"
+    )]
+    public async Task ASplit_MovesANotedFigureOnlyFromTheBasisTheHostStates(
+        string tag,
+        string alias,
+        string unit,
+        double value,
+        string basis,
+        string shown
+    )
     {
         var issuer = YearlyCompany();
         Db.Add(
@@ -487,18 +507,16 @@ public sealed class NotedFigureToolsTests : NotedFigureTestBase
         );
         await Db.SaveChangesAsync();
         var noted = new NotedHost(
-            Noted(Concept("EarningsPerShareDiluted")) with
+            Noted(Concept(tag)) with
             {
-                Value = 5m,
-                Unit = "USD/shares",
+                Value = (decimal)value,
+                Unit = unit,
+                ShareBasisDate = basis == null ? null : DateOnly.Parse(basis),
             }
         );
 
-        (await Statement(noted))
-            .Text.Should()
-            .Contain($"| EPS (Diluted) | $2.50 | USD/shares | {Basis} |")
-            .And.Contain("split-adjusted to today's share basis");
-        (await History(noted, "eps-diluted")).Text.Should().Contain($"| $2.50 {Marker} |");
+        (await Statement(noted)).Text.Should().Contain($"| {shown} | {unit} | {Basis} |");
+        (await History(noted, alias)).Text.Should().Contain($"| {shown} {Marker} |");
     }
 
     // The issuer's operating costs continue its total costs, so that line shows them and their own stays empty.
@@ -564,6 +582,198 @@ public sealed class NotedFigureToolsTests : NotedFigureTestBase
         statement.Capture.Notes[0].Should().Be($"The page is hard to read. {CardNote}");
     }
 
+    // The table prints the shared note once, but a card's reader sees only the short ones.
+    [Fact]
+    public async Task Cards_TwoFiguresUnderOneNote_KeepBothShortNotes()
+    {
+        YearlyCompany();
+        await Db.SaveChangesAsync();
+        var noted = new NotedHost(
+            Noted(NetIncome) with
+            {
+                CardNote = "Net income is not settled.",
+            },
+            Noted(Concept("IncomeTaxExpenseBenefit")) with
+            {
+                CardNote = "Tax is not settled.",
+            }
+        );
+
+        var statement = await Statement(noted);
+        statement.Text.Split(Note).Should().HaveCount(2);
+        statement.Capture.Notes[0].Should().Be("Tax is not settled. Net income is not settled.");
+    }
+
+    // No flow and no fourth-quarter balance is stored, only the year's own, which ends on the same day.
+    [Theory]
+    [InlineData("Q4", SecFiscalPeriod.Q4)]
+    [InlineData("H2", SecFiscalPeriod.H2)]
+    public async Task Statement_ABalanceStoredUnderAnotherPeriod_ComesBeforeTheNotedOne(
+        string asked,
+        SecFiscalPeriod period
+    )
+    {
+        var issuer = Issuer("ACME");
+        Balance(issuer, Assets, 2024, 100m);
+        await Db.SaveChangesAsync();
+        var noted = new NotedHost(
+            Noted(Assets, 77m, period, start: "2024-12-31"),
+            Noted(Liabilities, 33m, period, start: "2024-12-31")
+        );
+
+        var statement = await Statement(noted, "balance", period: asked);
+        statement
+            .Text.Should()
+            .Contain("| Total Assets | $100,000,000 | USD | Reported |")
+            .And.Contain($"| Total Liabilities | $33,000,000 | USD | {Basis} |")
+            .And.NotContain("$77,000,000");
+        (await History(noted, "total-assets")).Text.Should().NotContain(Marker);
+    }
+
+    // A flow stored under a label of another year is not on the statement either, and a figure not confirmed must not
+    // stand where a stored one is.
+    [Fact]
+    public async Task AFlowStoredUnderAnotherLabel_ComesBeforeTheNotedOne()
+    {
+        var issuer = YearlyCompany();
+        YearOf(issuer, NetIncome, 2024, 55m).FiscalYear = 2025;
+        await Db.SaveChangesAsync();
+        var noted = new NotedHost(Noted(NetIncome));
+
+        (await Statement(noted)).Text.Should().Be((await Statement(null)).Text);
+        (await History(noted)).Text.Should().Be((await History(null)).Text);
+        // The filter leaves the stored figure out; it is on record all the same.
+        (
+            await History(
+                new NotedHost(Noted(NetIncome) with { Form = DocumentType.TenQ }),
+                form: "10-Q"
+            )
+        )
+            .Text.Should()
+            .NotContain(Marker);
+    }
+
+    [Theory]
+    [InlineData("H1", "2024-06-30", SecFiscalPeriod.H1)]
+    [InlineData("H1", "2024-06-30", SecFiscalPeriod.Q2)]
+    [InlineData("H2", "2024-12-31", SecFiscalPeriod.H2)]
+    [InlineData("H2", "2024-12-31", SecFiscalPeriod.FullYear)]
+    public async Task History_ANotedBalanceLabelledByHalfYear_AnswersForThatHalf(
+        string asked,
+        string day,
+        SecFiscalPeriod label
+    )
+    {
+        YearlyCompany();
+        await Db.SaveChangesAsync();
+        var noted = new NotedHost(Noted(Liabilities, 77m, label, day, day));
+
+        (await History(noted, "total-liabilities", fiscalPeriod: asked))
+            .Text.Should()
+            .Contain($"| 2024 | {asked} | $77,000,000 {Marker} |");
+    }
+
+    [Fact]
+    public async Task TwoEndsOfOneFiscalYear_AreOneRowInBothTools()
+    {
+        YearlyCompany();
+        Drop(Revenue, SecFiscalPeriod.FullYear);
+        await Db.SaveChangesAsync();
+        // The earlier end is the later filing's: the end is settled before the filing is.
+        var noted = new NotedHost(
+            Noted(Revenue, 100m),
+            Noted(Revenue, 99m, end: "2024-12-28") with
+            {
+                FiledDate = new DateOnly(2025, 3, 1),
+                AccessionNumber = "ACME-2025-03-01",
+            }
+        );
+
+        var history = await History(noted, "revenue");
+        history.Capture.NotedRows.Should().ContainSingle().Which.Value.Should().Be(100_000_000m);
+        (await Statement(noted))
+            .Text.Should()
+            .Contain($"| Revenue | $100,000,000 | USD | {Basis} |")
+            .And.NotContain("$99,000,000");
+    }
+
+    [Fact]
+    public async Task TwoBalancesOfOneFiscalYear_KeepTheirOwnDates()
+    {
+        YearlyCompany();
+        await Db.SaveChangesAsync();
+        var noted = new NotedHost(
+            Noted(Liabilities, 77m, start: "2024-12-31"),
+            Noted(Liabilities, 78m, start: "2024-12-28", end: "2024-12-28")
+        );
+
+        (await History(noted, "total-liabilities")).Capture.NotedRows.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task TheFilingAFigureIsTakenFrom_IsChosenAsAStoredFactsIs()
+    {
+        YearlyCompany();
+        await Db.SaveChangesAsync();
+        var original = Noted(NetIncome, 100m) with { AccessionNumber = "ACME-25-000001" };
+        // Filed the same day, after it.
+        var amendment = Noted(NetIncome, 101m) with
+        {
+            Form = DocumentType.TenKa,
+            AccessionNumber = "ACME-25-000002",
+        };
+        var proxy = Noted(NetIncome, 99m) with
+        {
+            Form = DocumentType.Def14A,
+            FiledDate = new DateOnly(2025, 4, 1),
+            AccessionNumber = "ACME-25-000009",
+        };
+
+        var beside = new NotedHost(proxy, original);
+        (await Statement(beside)).Text.Should().Contain("| Net Income | $100,000,000 |");
+        (await History(beside)).Text.Should().Contain($"$100,000,000 {Marker}");
+        var amended = new NotedHost(original, amendment);
+        (await History(amended)).Text.Should().Contain($"$101,000,000 {Marker}");
+        (await History(amended, asOriginallyReported: true))
+            .Text.Should()
+            .Contain($"$100,000,000 {Marker}");
+    }
+
+    // A figure the host chose to show must not go missing without a word.
+    [Theory]
+    [InlineData("2024-01-01", "2024-06-30", SecFiscalPeriod.Q2, true)]
+    [InlineData("2024-07-01", "2024-12-31", SecFiscalPeriod.H2, false)]
+    [InlineData("2024-04-01", "2024-06-30", SecFiscalPeriod.H1, true)]
+    public async Task AFigureItsLabelDoesNotFit_IsLeftOutWithAWarning(
+        string start,
+        string end,
+        SecFiscalPeriod label,
+        bool warns
+    )
+    {
+        YearlyCompany();
+        await Db.SaveChangesAsync();
+        var noted = new NotedHost(Noted(NetIncome, 77m, label, start, end));
+        var facts = new Warnings<FinancialFactsTools>();
+        var statements = new Warnings<FinancialStatementTools>();
+
+        var history = await Facts(noted: noted, logger: facts)
+            .GetFinancialFact("ACME", "net-income");
+        await Statements(noted: noted, logger: statements)
+            .GetFinancialStatement("ACME", "income", 2024, "FY");
+
+        history.Contains(Marker).Should().Be(!warns);
+        foreach (var said in new[] { facts.Said, statements.Said })
+        {
+            said.Should().HaveCount(warns ? 1 : 0);
+            if (warns)
+                said[0]
+                    .Should()
+                    .ContainAll("NetIncomeLoss", label.ToString(), "2024", "ACME-2025-02-14")
+                    .And.NotContain(Note);
+        }
+    }
+
     [Fact]
     public void NotedFigure_WithoutItsNote_CannotBeMade()
     {
@@ -588,5 +798,27 @@ public sealed class NotedFigureToolsTests : NotedFigureTestBase
                 .ToList()
         )
             entry.State = EntityState.Detached;
+    }
+
+    private sealed class Warnings<T> : ILogger<T>
+    {
+        public List<string> Said { get; } = [];
+
+        public IDisposable BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception exception,
+            Func<TState, Exception, string> formatter
+        )
+        {
+            if (logLevel == LogLevel.Warning)
+                Said.Add(formatter(state, exception));
+        }
     }
 }

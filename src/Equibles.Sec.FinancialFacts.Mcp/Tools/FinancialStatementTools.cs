@@ -272,6 +272,7 @@ public class FinancialStatementTools
                     stock,
                     statementLines.SelectMany(line => line.Concepts),
                     areBalances: statementType == FinancialStatementType.BalanceSheet,
+                    _logger,
                     knownOn
                 );
                 // Whether the operating costs continue another cost line only the issuer's whole
@@ -549,6 +550,22 @@ public class FinancialStatementTools
                 SecFiscalPeriod.FullYear
             );
 
+        // With no flow and no stored balance of the period to date it, a noted balance does, and the sheet then shows
+        // every balance stored for that day, whatever period it is stamped with.
+        if (
+            balanceSheetDate == null
+            && statementType == FinancialStatementType.BalanceSheet
+            && noted.EndOf(selectedYear, selectedPeriod) is { } notedDate
+            && !await knownFacts
+                .GetConsolidatedByIssuerId(stock.Id)
+                .AnyAsync(f =>
+                    f.FiscalYear == selectedYear
+                    && f.FiscalPeriod == selectedPeriod
+                    && conceptIds.Contains(f.FinancialConceptId)
+                )
+        )
+            balanceSheetDate = notedDate;
+
         var allEvidence = balanceSheetDate is { } statedAt
             ? await knownFacts
                 .GetByIssuerId(stock.Id)
@@ -800,6 +817,19 @@ public class FinancialStatementTools
         );
         // Anchored, every fact left ends on one day.
         var periodEnd = facts.Count > 0 ? facts[0].PeriodEnd : notedEnd.Value;
+        // A fact stored for the line and period comes before a noted figure even where the statement shows none, because
+        // it is stamped with another period or a rule left it out.
+        var stored = noted.IsEmpty
+            ? []
+            : await knownFacts
+                .GetConsolidatedByIssuerId(stock.Id)
+                .Where(f => f.PeriodEnd == periodEnd && conceptIds.Contains(f.FinancialConceptId))
+                .ToListAsync();
+        FinancialFact NotedFor(StatementLine line) =>
+            noted.For(line, selectedPeriod, periodEnd) is { } figure
+            && !noted.IsStored(figure, line, stored, conceptIdByKey)
+                ? figure
+                : null;
         // A cash flow statement is its cash flow lines. An issuer whose facts hold only an income
         // statement and a balance sheet still fills this template's Net Income line, and that
         // lone row read as the whole statement.
@@ -820,7 +850,7 @@ public class FinancialStatementTools
                     .Fact
                     is { } own
                     && !DepreciationTotal.IsStandIn(own)
-                || noted.For(line, selectedPeriod, periodEnd) != null
+                || NotedFor(line) != null
             );
             if (!statesOwnLine)
             {
@@ -954,18 +984,9 @@ public class FinancialStatementTools
                 annual,
                 statementEnd
             );
-        // Every line is chosen and worked out by here, so a noted figure can only be printed. Operating costs that
-        // continue another line leave their own empty, though a fact states them.
+        // Every line is chosen and worked out by here, so a noted figure can only be printed.
         selected = selected.ConvertAll(row =>
-            row.Fact == null
-            && !(
-                operatingCostsClaimant != null
-                && row.Line.Alias == OperatingCostsContinuation.OperatingCostsAlias
-                && OperatingCostsContinuation
-                    .ConceptIds(OperatingCostsContinuation.OperatingCostsAlias, conceptIdByKey)
-                    .Any(latestByConcept.ContainsKey)
-            )
-            && noted.For(row.Line, selectedPeriod, periodEnd) is { } figure
+            row.Fact == null && NotedFor(row.Line) is { } figure
                 ? (row.Line, noted.Of(figure).Concept, figure)
                 : row
         );
@@ -1218,12 +1239,13 @@ public class FinancialStatementTools
                 continue;
             }
 
-            var restated = annual.Restate(
-                fact,
-                annual.SplitKind(fact, reportedConcept),
-                splits,
-                UsEquityDirectory.MainLine(stock).Id
-            );
+            var notedFigure = noted.Of(fact);
+            var splitKind = annual.SplitKind(fact, reportedConcept);
+            var listingId = UsEquityDirectory.MainLine(stock).Id;
+            var restated =
+                notedFigure == null
+                    ? annual.Restate(fact, splitKind, splits, listingId)
+                    : NotedFigureRows.Restate(notedFigure, splitKind, splits, listingId);
             var value = restated.Value;
             var unresolved = restated.Unresolved;
             unresolvedBasis |= unresolved;
@@ -1271,7 +1293,6 @@ public class FinancialStatementTools
                 annual.FigureOf(fact) != null
                 && fact.Form == null
                 && string.IsNullOrEmpty(fact.AccessionNumber);
-            var notedFigure = noted.Of(fact);
             var calculation = derivedQuarter || notedFigure != null ? null : calculations.Of(fact);
             var basis =
                 notedFigure != null ? notedFigure.Basis

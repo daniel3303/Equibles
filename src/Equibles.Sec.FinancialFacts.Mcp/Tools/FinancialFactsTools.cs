@@ -360,7 +360,8 @@ public class FinancialFactsTools
                     _notedFigureSource,
                     stock,
                     conceptRefs,
-                    areBalances: FinancialConceptAliases.IsInstant(concept)
+                    areBalances: FinancialConceptAliases.IsInstant(concept),
+                    _logger
                 );
                 // An alias read past its own concepts, as depreciation's sums and the stand-ins are, reads them where
                 // no concept of its own was ingested, as the statement does: a database holding only a company that
@@ -631,9 +632,11 @@ public class FinancialFactsTools
                 var halfYears = HalfYearRows(picked, asOriginallyReported, formFilter);
                 derived.UnionWith(halfYears.Where(f => f.WorkedOutFrom != null));
                 // Every row is chosen and worked out by here. The noted rows keep to a list of their own, which only
-                // the table and its notes read.
+                // the table and its notes read. A stored fact comes first even where this reading shows none for its
+                // period, because a form filter or a rule left it out.
                 var notedRows = noted.Beside(
                     [.. picked, .. halfYears],
+                    filedFacts,
                     conceptRefs,
                     formFilter,
                     earliestFiled: asOriginallyReported
@@ -776,7 +779,13 @@ public class FinancialFactsTools
                     onRecord =
                     [
                         .. onRecord,
-                        .. noted.Beside(onRecord, conceptRefs, form: null, earliestFiled: false),
+                        .. noted.Beside(
+                            onRecord,
+                            filedFacts,
+                            conceptRefs,
+                            form: null,
+                            earliestFiled: false
+                        ),
                     ];
                     return $"No '{concept}' data found for {EquityListingSymbol.Display(stock)} with the given filters."
                         + await EmptyAnswerReason(
@@ -1124,9 +1133,13 @@ public class FinancialFactsTools
     ) =>
         balances
             .Where(f =>
-                halfYear == SecFiscalPeriod.H1
-                    ? f.FiscalPeriod == SecFiscalPeriod.Q2
-                    : f.FiscalPeriod is SecFiscalPeriod.FullYear or SecFiscalPeriod.Q4
+                // A stored balance never carries a half-year's label; a noted one can.
+                f.FiscalPeriod == halfYear
+                || (
+                    halfYear == SecFiscalPeriod.H1
+                        ? f.FiscalPeriod == SecFiscalPeriod.Q2
+                        : f.FiscalPeriod is SecFiscalPeriod.FullYear or SecFiscalPeriod.Q4
+                )
             )
             .Select(f => f.Restamped(f.FiscalYear, halfYear))
             .ToList();
@@ -1614,18 +1627,18 @@ public class FinancialFactsTools
             perPeriod,
             f =>
             {
-                var restated = annual.Restate(
-                    f,
-                    SplitKind(f, conceptsById, annual, noted),
-                    splits,
-                    UsEquityDirectory.MainLine(stock).Id
-                );
+                var figure = noted.Of(f);
+                var kind = SplitKind(f, conceptsById, annual, noted);
+                var listingId = UsEquityDirectory.MainLine(stock).Id;
+                var restated =
+                    figure == null
+                        ? annual.Restate(f, kind, splits, listingId)
+                        : NotedFigureRows.Restate(figure, kind, splits, listingId);
                 var value = restated.Value;
                 issuedCount |= restated.Kind == FactSplitKind.IssuedShareCount;
                 unresolvedBasis |= restated.Unresolved;
                 splitAdjusted |= restated.Adjusted;
                 var isDerived = derived?.Contains(f) == true;
-                var figure = noted.Of(f);
                 var calculation = isDerived || figure != null ? null : calculations.Of(f);
                 var documentId = sources.IdFor(f);
                 var row = CaptureRow(
