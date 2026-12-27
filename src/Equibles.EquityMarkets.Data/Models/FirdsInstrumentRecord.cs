@@ -46,6 +46,10 @@ public class FirdsInstrumentRecord
     [MaxLength(4)]
     public string RelevantTradingVenue { get; set; }
 
+    // When the register's statement of this line was first stored or last changed, not when it was last read: a read that
+    // repeats it writes nothing. FirdsImportRun.ImportedAt says when the register was last read.
     public DateTime ObservedAt { get; set; }
+
+    // When the line was found missing from a full set of its category, or ended without a date of its own; null while live.
     public DateTime? RemovedAt { get; set; }
 }

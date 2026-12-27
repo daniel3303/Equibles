@@ -45,18 +45,9 @@ public class DocumentManager
         _clock = clock ?? TimeProvider.System;
     }
 
-    // The chunk loader reads the partial pending index. Existing installations initially have a
-    // null marker on every document, so a bounded compatibility update marks legacy rows that
-    // already have chunks while holding their document row locks. This drains the corpus without
-    // an unbounded anti-join and makes concurrent reset/replacement authoritative.
-
-    public async Task<bool> ChunkDocumentBatch(CancellationToken cancellationToken)
-    {
-        if (await BackfillChunkedAtBatch(cancellationToken) > 0)
-            return true;
-
-        return await ChunkBatch(archive: false, _loadSize, cancellationToken);
-    }
+    // The chunk loader reads the partial pending index.
+    public Task<bool> ChunkDocumentBatch(CancellationToken cancellationToken) =>
+        ChunkBatch(archive: false, _loadSize, cancellationToken);
 
     private async Task<bool> ChunkBatch(
         bool archive,
@@ -72,10 +63,24 @@ public class DocumentManager
         if (pendingDocumentIds.Count == 0)
             return false;
 
-        _logger.LogInformation("Chunking {Count} documents", pendingDocumentIds.Count);
+        // Documents chunked before the completion marker existed are marked without loading their
+        // text. Only this batch is probed for chunks: probing the whole queue costs one lookup per
+        // pending document whenever no such document is left, which keeps chunking from starting.
+        var markedIds = archive
+            ? []
+            : await _documentRepository.BackfillLegacyChunked(
+                pendingDocumentIds,
+                UtcNow,
+                cancellationToken
+            );
+        var chunklessIds = pendingDocumentIds.Except(markedIds).ToList();
+        if (chunklessIds.Count == 0)
+            return true;
+
+        _logger.LogInformation("Chunking {Count} documents", chunklessIds.Count);
         var attempted = 0;
         var progressed = 0;
-        foreach (var documentId in pendingDocumentIds)
+        foreach (var documentId in chunklessIds)
         {
             if (cancellationToken.IsCancellationRequested)
                 break;
@@ -125,11 +130,8 @@ public class DocumentManager
             );
         }
 
-        return progressed > 0;
+        return progressed > 0 || markedIds.Count > 0;
     }
-
-    private Task<int> BackfillChunkedAtBatch(CancellationToken cancellationToken) =>
-        _documentRepository.BackfillLegacyChunked(_loadSize, UtcNow, cancellationToken);
 
     // The failed transaction rolled back every tracked change, so the retry bookkeeping is
     // persisted separately, exactly like the normalization lane's attempt counter. A document

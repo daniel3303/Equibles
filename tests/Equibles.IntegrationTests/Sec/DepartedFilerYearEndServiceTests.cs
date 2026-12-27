@@ -164,6 +164,24 @@ public class DepartedFilerYearEndServiceTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task AnnualReportStatingNoPeriod_LeavesTheNewestStatedPeriodToDecide()
+    {
+        var current = await SeedIssuer("0000001103", active: false, month: 6, day: 30);
+        await SeedAnnualReports(current, LastDecember);
+        await SeedUnstatedAnnualReport(current);
+        var unstatedOnly = await SeedIssuer("0000001104", active: false, month: 6, day: 30);
+        await SeedUnstatedAnnualReport(unstatedOnly);
+        _edgar
+            .GetCompanyMetadata("0000001103")
+            .Returns(Index("0000001103", LastDecember, LastDecember.AddYears(-1)));
+
+        (await Sut().Run(CancellationToken.None)).Should().BeTrue();
+
+        (await Stored(current.Id)).FiscalYearEndMonth.Should().Be(12);
+        await _edgar.DidNotReceive().GetCompanyMetadata("0000001104");
+    }
+
+    [Fact]
     public async Task FollowedIssuer_AndDepartedFilerWithoutCurrentReports_AreNeverRead()
     {
         var followed = await SeedIssuer("0000001201", active: true, month: 6, day: 30);
@@ -354,6 +372,9 @@ public class DepartedFilerYearEndServiceTests : ParadeDbMcpTestBase
         await DbContext.SaveChangesAsync();
         return issuer;
     }
+
+    private Task SeedUnstatedAnnualReport(EquityIssuer issuer) =>
+        SeedAnnualReports(issuer, DateOnly.MinValue);
 
     private async Task SeedAnnualReports(EquityIssuer issuer, params DateOnly[] periodEnds)
     {
