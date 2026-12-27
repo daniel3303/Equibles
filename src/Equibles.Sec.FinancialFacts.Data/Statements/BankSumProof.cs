@@ -39,16 +39,19 @@ public sealed class BankSumProof
     ];
 
     private readonly IReadOnlySet<Column> _gross;
+    private readonly Dictionary<Column, decimal> _partial;
 
     private BankSumProof(
         List<FinancialFact> sums,
         List<FinancialFact> refused,
-        IReadOnlySet<Column> gross
+        IReadOnlySet<Column> gross,
+        Dictionary<Column, decimal> partial = null
     )
     {
         Sums = sums;
         Refused = refused;
         _gross = gross;
+        _partial = partial;
     }
 
     /// <summary>
@@ -62,6 +65,15 @@ public sealed class BankSumProof
         _gross.Count > 0
         && FiledBankRevenue.IsFiled(netInterest)
         && _gross.Contains(new(netInterest));
+
+    /// <summary>A contract fee smaller than one bank component is no substitute for the missing total.</summary>
+    public bool WithholdsFee(FinancialFact selected, FinancialConceptAliases.ConceptRef concept) =>
+        _partial != null
+        && selected is { Value: > 0m }
+        && BankTopLine.IsFee(concept)
+        && FiledBankRevenue.IsFiled(selected)
+        && _partial.TryGetValue(new Column(selected), out var part)
+        && selected.Value < part;
 
     public bool Refuses(FinancialFact selected) =>
         Refused.Any(f => RevenuePeriod.Of(f).IsSamePeriodAs(RevenuePeriod.Of(selected)));
@@ -114,12 +126,23 @@ public sealed class BankSumProof
         // A split-tag quarter proves only its own span, never a fourth quarter in the
         // corroborating report's block.
         proven.AddRange(BankSplitQuarter.Prove(evidence));
-        return proven.Count == 0 && evidence.GrossColumns.Count == 0
+        // Ordinary issuers also report interest. Require the bank's own after-provision
+        // line and noninterest costs before treating an unpaired component as bank evidence.
+        var partial = evidence.Columns
+            .Where(c =>
+                evidence.Amount(c, AfterProvision) != null
+                && evidence.Amount(c, Costs) != null
+                && !IsPair(evidence, c)
+                && evidence.Amount(c, NetInterest, Noninterest) > 0m
+            )
+            .ToDictionary(c => c, c => evidence.Amount(c, NetInterest, Noninterest).Value);
+        return proven.Count == 0 && evidence.GrossColumns.Count == 0 && partial.Count == 0
             ? None
             : new(
                 proven.ConvertAll(proof => Stated(evidence, proof.Column, proof.Total)),
                 refused,
-                evidence.GrossColumns
+                evidence.GrossColumns,
+                partial
             );
     }
 

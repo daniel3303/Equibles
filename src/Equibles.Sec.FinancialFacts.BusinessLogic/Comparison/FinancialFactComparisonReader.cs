@@ -399,17 +399,19 @@ public class FinancialFactComparisonReader
             // The two parts can be tagged in separate reports. Such an issuer has no
             // initial pick at all, but its filings can still prove the exact quarter.
             var banks = facts
-                .Where(f => bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId))
-                .Select(f => f.EquityIssuerId)
-                .Intersect(
-                    facts
-                        .Where(f => bankComponentIds.NoninterestIncome.Contains(f.FinancialConceptId))
-                        .Select(f => f.EquityIssuerId)
+                .Where(f =>
+                    bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId)
+                    || bankComponentIds.NoninterestIncome.Contains(f.FinancialConceptId)
                 )
-                .Where(id =>
-                    !best.TryGetValue(id, out var fact)
-                    || fact.FinancialConceptId == BankTopLine.ConceptId
+                .GroupBy(f => f.EquityIssuerId)
+                .Where(g =>
+                    best.TryGetValue(g.Key, out var selected)
+                        ? selected.FinancialConceptId == BankTopLine.ConceptId
+                            || BankTopLine.IsFee(conceptsById.GetValueOrDefault(selected.FinancialConceptId))
+                        : g.Any(f => bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId))
+                            && g.Any(f => bankComponentIds.NoninterestIncome.Contains(f.FinancialConceptId))
                 )
+                .Select(g => g.Key)
                 .ToList();
             if (banks.Count > 0)
             {
@@ -432,7 +434,10 @@ public class FinancialFactComparisonReader
                             conceptPriority,
                             units: unitsByIssuer.GetValueOrDefault(stockId)
                         );
-                    if (bank.Confirm(candidate) is { } confirmed)
+                    var concept = candidate == null
+                        ? null
+                        : conceptsById.GetValueOrDefault(candidate.FinancialConceptId);
+                    if (bank.Confirm(candidate, concept) is { } confirmed)
                         best[stockId] = confirmed;
                     else
                         best.Remove(stockId);

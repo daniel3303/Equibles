@@ -814,7 +814,7 @@ public class FinancialStatementTools
         if (bank != null)
             selected = selected.ConvertAll(row =>
                 BankTopLine.IsRevenue(row.Line.Concepts)
-                    ? (row.Line, row.Concept, bank.Confirm(row.Fact))
+                    ? (row.Line, row.Concept, bank.Confirm(row.Fact, row.Concept))
                     : row
             );
         // Whichever way the line came to its fourth quarter, a release that states another figure takes it away.

@@ -43,6 +43,15 @@ public static class BankTopLine
         FinancialConceptAliases.TryResolve(RevenueAlias, out var revenue)
         && ReferenceEquals(revenue, concepts);
 
+    /// <summary>A revenue tag that can be a fee inside noninterest income.</summary>
+    public static bool IsFee(FinancialConceptAliases.ConceptRef concept) =>
+        concept is {
+            Taxonomy: FactTaxonomy.UsGaap,
+            Tag: "RevenueFromContractWithCustomerExcludingAssessedTax"
+                or "RevenueFromContractWithCustomerIncludingAssessedTax"
+                or "RealEstateRevenueNet"
+        };
+
     /// <summary>
     /// The revenue alias's facts with the bank sum folded in, and the pick priority that goes with
     /// them. A sum pairs the two components one filing states for one exact period. When the newest

@@ -36,6 +36,11 @@ public static class BankTopLineFacts
             };
 
         /// <summary>Confirm a sum against the component filings behind the series, or by what else they prove.</summary>
+        public FinancialFact Confirm(
+            FinancialFact selected,
+            FinancialConceptAliases.ConceptRef concept
+        ) => Proof.WithholdsFee(selected, concept) ? Proof.For(selected) : Confirm(selected);
+
         public FinancialFact Confirm(FinancialFact selected) =>
             selected?.FinancialConceptId != BankTopLine.ConceptId ? selected
             : Proof.Refuses(selected) ? null
@@ -82,6 +87,11 @@ public static class BankTopLineFacts
                 NetInterestIncome,
                 NoninterestIncome
             );
+            var partial = facts.FindAll(f =>
+                Proof.WithholdsFee(f, conceptsById.GetValueOrDefault(f.FinancialConceptId))
+            );
+            if (partial.Count > 0)
+                withheld = withheld.And(partial);
             return (withheld.Without(facts), priority, withheld);
         }
 
@@ -219,8 +229,8 @@ public static class BankTopLineFacts
                     )
                     .ToListAsync(cancellationToken);
         var components = new Components(Of(parts[0]), Of(parts[1]), Of(parts[2]));
-        // Only a bank states both parts, so no other filer pays for the read of its other lines.
-        if (!components.StatesBothParts)
+        // Even a single part can rule out a contract fee in the same bank statement.
+        if (components.NetInterestIncome.Count == 0 && components.NoninterestIncome.Count == 0)
             return components;
         var proofs = await LoadProofs(financialFactRepository, [issuerId], cancellationToken);
         return components.With(proofs.GetValueOrDefault(issuerId, BankSumProof.None));

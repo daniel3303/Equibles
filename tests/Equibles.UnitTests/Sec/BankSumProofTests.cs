@@ -45,6 +45,23 @@ public class BankSumProofTests
             .Confirm(selected);
     }
 
+    [Theory]
+    [InlineData("AFTER=137810 COST=92624", true)]
+    [InlineData("AFTER=137810", false)]
+    [InlineData("COST=92624", false)]
+    public void FeeOnly_RequiresTheSameStatementsBankLines(string support, bool withheld)
+    {
+        var facts = RecordedBankQuarters.Read(
+            $"0000000001-22-000001 10-Q 2022-08-04 2021-04-01 2021-06-30 2021 Q2 NII=127554 FEE=9758 {support}"
+        );
+        var fee = facts.Single(f => f.Tag == RecordedBankQuarters.Tags["FEE"]);
+        var proof = BankSumProof.Of(facts);
+        var concept = new FinancialConceptAliases.ConceptRef(FactTaxonomy.UsGaap, fee.Tag);
+        proof.WithholdsFee(fee.Fact, concept).Should().Be(withheld);
+        fee.Fact.AccessionNumber = "0000000001-22-000002";
+        proof.WithholdsFee(fee.Fact, concept).Should().BeFalse();
+    }
+
     [Fact]
     public void SplitQuarter_RequiresIndependentSupportAndCitesTheClosingReport()
     {

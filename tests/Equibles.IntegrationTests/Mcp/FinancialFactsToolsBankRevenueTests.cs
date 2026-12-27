@@ -457,6 +457,22 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             .NotContain(shown);
     }
 
+    [Theory]
+    [InlineData("NII=127554")]
+    [InlineData("NONII=14530")]
+    public async Task OneBankLineAndAContractFee_NoReaderTreatsTheFeeAsRevenue(string part)
+    {
+        await SeedRecorded(
+            "BANK",
+            $"0000000001-22-000001 10-Q 2022-08-04 2021-04-01 2021-06-30 2021 Q2 {part} FEE=9758 AFTER=137810 COST=92624"
+        );
+        (await Series("BANK", 2021)).Should().NotContainKey("Q2");
+        (await StatementRevenue("BANK", 2021, "Q2")).Should().BeNull();
+        (await FactsSut().CompareFinancialFact(["BANK"], "revenue", 2021, "Q2"))
+            .Should()
+            .NotContain("$9,758,000");
+    }
+
     private async Task SeedRecorded(string ticker, string rows, bool hasRevenueTag = true)
     {
         var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
