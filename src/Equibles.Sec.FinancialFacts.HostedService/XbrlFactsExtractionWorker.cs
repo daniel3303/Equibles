@@ -498,8 +498,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     || d.DocumentType == DocumentType.EsefReport
                 )
             )
-            // A European inline report an earlier version of the refusal rules gave up on, once: a refused report spends
-            // its tries at its first reading, whichever version it was last read at.
+            // A European inline report an earlier version of the refusal rules left without tries, once: a refusal
+            // spends them all at the first reading.
             || (
                 d.XbrlFactsVersion < XbrlFactExtractionService.EsefRefusalReplayVersion
                 && d.XbrlFactsAttempts >= Document.MaxXbrlFactsAttempts

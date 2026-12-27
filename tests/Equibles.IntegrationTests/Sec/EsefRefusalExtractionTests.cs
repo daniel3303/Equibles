@@ -108,7 +108,7 @@ public class EsefRefusalExtractionTests : ParadeDbMcpTestBase
     public async Task Sweep_FailureThatPasses_IsRetried()
     {
         var document = await Seed("xmlns:REF=\"https://issuer.example\"");
-        var files = Files();
+        var files = Substitute.For<IFileManager>();
         var reads = 0;
         files
             .GetContent(Arg.Any<File>())
