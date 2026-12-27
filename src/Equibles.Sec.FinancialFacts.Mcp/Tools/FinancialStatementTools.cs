@@ -1034,6 +1034,7 @@ public class FinancialStatementTools
         var costNegated = false;
         var netIncomeWithheld = false;
         var offStatementShown = false;
+        var esefLinesShown = false;
         DateOnly? earliestFiled = null;
         DateOnly? latestFiled = null;
         foreach (var (line, reportedConcept, fact) in selected)
@@ -1134,9 +1135,11 @@ public class FinancialStatementTools
                     : $"{basis}, {OffStatementFigures.Basis.ToLowerInvariant()}";
             }
             var documentId = sources.IdFor(fact);
+            var label = EsefLineLabels.For(line, fact, conceptIdByKey);
+            esefLinesShown |= fact.Form?.IsEsef() == true && FilerStatementLines.IsFilerLine(line);
             lines.Add(
                 new FinancialStatementCaptureLine(
-                    line.Label,
+                    label,
                     // A filer line has no alias GetFinancialFact reads, so its card row has no drill.
                     FilerStatementLines.IsFilerLine(line)
                         ? null
@@ -1161,7 +1164,7 @@ public class FinancialStatementTools
                 )
             );
             result.AppendLine(
-                $"| {FactMarkdown.Cell(line.Label)} | "
+                $"| {FactMarkdown.Cell(label)} | "
                     + $"{FactMarkdown.Value(value, fact.Unit)}{(unresolved ? " (as filed)" : "")} | "
                     + $"{FactMarkdown.Cell(fact.Unit)} | "
                     + $"{basis} | "
@@ -1195,6 +1198,11 @@ public class FinancialStatementTools
                 "\n_Line items the filer did not report for this period are omitted._"
             );
 
+        if (esefLinesShown)
+            Note(
+                "Includes disclosed profit or loss lines in filing order, with signed XBRL amounts. The available lines may not form a complete statement.",
+                "Includes disclosed profit or loss lines. Coverage may be partial."
+            );
         if (splitAdjusted)
             Note(
                 FinancialFactSplitAdjustment.NoteOn(knownOn),

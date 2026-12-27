@@ -128,11 +128,15 @@ public class XbrlFactExtractionService
     // of the issuer states (PerShareScaleReplay).
     // Version 24: Polish EPS rows can prove cents. Only inline reports still holding an
     // exact hundredfold discrepancy on the affected lines and units need another read.
-    // Version 25: a filing several companies make together gives each its own figures (RegistrantOwnership): the
+    // Version 25: judge all periods of a disputed JSON per-share line from the retained report.
+    // Version 26: a filing several companies make together gives each its own figures (RegistrantOwnership): the
     // filer keeps the untagged facts, a co-registrant only the ones under its own legal-entity member, and what an
     // earlier read or Company Facts stored of another company's goes. The replay is every periodic report another
     // issuer also stores (RegistrantReplayVersion).
-    public const int CurrentVersion = 25;
+    public const int CurrentVersion = 26;
+
+    /// <summary>The first read covering other periods of a disputed JSON line.</summary>
+    internal const int JsonPerShareReplayVersion = 25;
 
     /// <summary>Reports below this version still need the original replay, including JSON.</summary>
     internal const int FirstMinorUnitReplayVersion = 23;
@@ -189,7 +193,7 @@ public class XbrlFactExtractionService
     public const int CoRegistrantReplayVersion = 15;
 
     /// <summary>The version the periodic reports several issuers store were last re-read at for whose figures they are.</summary>
-    public const int RegistrantReplayVersion = 25;
+    public const int RegistrantReplayVersion = 26;
 
     /// <summary>The version every xBRL-JSON document was last re-read at.</summary>
     public const int JsonReplayVersion = 13;

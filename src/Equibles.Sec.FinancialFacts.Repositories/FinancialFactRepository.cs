@@ -62,6 +62,9 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
         return _knownOn is { } day ? statements.Where(s => s.FiledDate <= day) : statements;
     }
 
+    internal IQueryable<EsefTaxonomyRead> GetEsefTaxonomyReads() =>
+        DbContext.Set<EsefTaxonomyRead>();
+
     public IQueryable<FinancialFact> GetByIssuerId(Guid issuerId)
     {
         return GetAll().Where(f => f.EquityIssuerId == issuerId);
@@ -117,8 +120,8 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
         return Withheld(GetByIssuerIds(issuerIds).Where(f => f.DimensionsKey == ""), lines);
     }
 
-    // The consolidated read gates: an IFRS cost of sales a by-nature statement states, and an
-    // operating income a filing tagged with its own expense total (OperatingIncomeMistag). Each
+    // The consolidated read gates check presentation of IFRS cost of sales, mis-tagged operating
+    // income and source evidence for balances reported to a regulator. Each
     // is a hashed subplan over the issuers' candidate rows. The operating-income verdict is asked
     // only of an operating-income row (a CASE, which Postgres evaluates lazily), so a batch
     // reading P/E never builds it (41 to 45 ms on prod, 44 ms ungated), and a 500-issuer batch
@@ -154,6 +157,14 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
                 incomeIds.Contains(f.FinancialConceptId) ? !mistagged.Contains(f.Id) : true
             );
         }
+        if (Concerns(lines, RegulatorBalances.IsReserved))
+        {
+            var reserved = RegulatorBalances.ConceptIds(GetConcepts());
+            var admitted = RegulatorBalances.AdmittedIds(consolidated, GetConcepts());
+            facts = facts.Where(f =>
+                reserved.Contains(f.FinancialConceptId) ? admitted.Contains(f.Id) : true
+            );
+        }
         return facts;
     }
 
@@ -163,9 +174,18 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
         Func<FactTaxonomy, string, bool> canWithhold
     ) => lines is not { Count: > 0 } || lines.Any(line => canWithhold(line.Taxonomy, line.Tag));
 
-    private IQueryable<Guid> WithheldIds(IQueryable<FinancialFact> consolidated) =>
-        ByNatureCostOfSalesIds(consolidated)
-            .Concat(OperatingIncomeMistag.Ids(consolidated, GetAll(), GetConcepts()));
+    private IQueryable<Guid> WithheldIds(IQueryable<FinancialFact> consolidated)
+    {
+        var reserved = RegulatorBalances.ConceptIds(GetConcepts());
+        return ByNatureCostOfSalesIds(consolidated)
+            .Concat(OperatingIncomeMistag.Ids(consolidated, GetAll(), GetConcepts()))
+            .Concat(
+                consolidated
+                    .Where(f => reserved.Contains(f.FinancialConceptId))
+                    .Select(f => f.Id)
+                    .Except(RegulatorBalances.AdmittedIds(consolidated, GetConcepts()))
+            );
+    }
 
     // Sheet dating reads spans, not a cost line, so it skips the cost-of-sales gate and keeps
     // its index-friendly predicate.

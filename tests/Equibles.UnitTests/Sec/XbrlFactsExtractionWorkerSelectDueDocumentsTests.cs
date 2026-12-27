@@ -362,6 +362,38 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         due.Should().BeEmpty();
     }
 
+    [Fact]
+    public void SelectDueDocuments_AfterJsonReplay_ReopensOnlyTheSharedCopyExhaustedAt25()
+    {
+        var copy = Filing(25, "TenQ", "2026-10-27");
+        copy.AccessionNumber = "0000811156-26-000032";
+        copy.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        copy.XbrlFactsAttemptVersion = 25;
+        var stopped = Filing(25, "TenQ", "2026-10-27");
+        stopped.AccessionNumber = copy.AccessionNumber;
+        stopped.EquityIssuerId = Guid.NewGuid();
+        stopped.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        stopped.XbrlFactsAttemptVersion = 26;
+        var unshared = Filing(25, "TenK", "2026-03-01");
+        var json = Filing(24, "EsefAnnualReport", "2026-03-31");
+        json.AccessionNumber = "european";
+        json.XbrlType = XbrlType.JsonXbrl;
+
+        var due = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new[] { copy, stopped, unshared, json }.AsQueryable(),
+            Checkpoints(),
+            Array.Empty<IssuerSecurityRegistration>().AsQueryable(),
+            NoCoverCounts,
+            jsonPerShareReplay: new[] { json.Id }.AsQueryable()
+        );
+
+        due.Should().Equal(copy, json);
+        XbrlFactExtractionService.BeginAttempt(copy, copy.XbrlCalendarEvidenceFingerprint);
+        copy.XbrlFactsAttempts.Should().Be(0);
+        copy.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        due.Should().Equal(json);
+    }
+
     // Recent inline Form 8-K / 8-K/A filings replay once for cover-page rename extraction; older
     // 8-Ks and other forms stay out of the bounded window.
     [Theory]

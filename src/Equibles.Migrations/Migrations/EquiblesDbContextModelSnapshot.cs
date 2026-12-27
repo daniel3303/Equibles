@@ -2023,6 +2023,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateOnly>("ExDate")
                         .HasColumnType("date");
 
+                    b.Property<decimal?>("InKindPerShare")
+                        .HasColumnType("numeric");
+
                     b.Property<int>("Kinds")
                         .HasColumnType("integer");
 
@@ -2094,6 +2097,9 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<DateOnly>("ExDate")
                         .HasColumnType("date");
+
+                    b.Property<decimal?>("InKindPerShare")
+                        .HasColumnType("numeric");
 
                     b.Property<int>("Kinds")
                         .HasColumnType("integer");
@@ -7777,6 +7783,74 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("Document");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.Data.Models.DocumentFundSection", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("EndPosition")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SeriesId")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<int>("StartPosition")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DocumentId", "StartPosition")
+                        .IsUnique();
+
+                    b.HasIndex("SeriesId", "DocumentId");
+
+                    b.ToTable("DocumentFundSection");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.Data.Models.DocumentFundSeries", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.PrimitiveCollection<List<string>>("ClassIds")
+                        .HasColumnType("text[]");
+
+                    b.PrimitiveCollection<List<string>>("ClassNames")
+                        .HasColumnType("text[]");
+
+                    b.PrimitiveCollection<List<string>>("ClassTickers")
+                        .HasColumnType("text[]");
+
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("SeriesId")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SeriesId");
+
+                    b.HasIndex("DocumentId", "SeriesId")
+                        .IsUnique();
+
+                    b.ToTable("DocumentFundSeries");
+                });
+
             modelBuilder.Entity("Equibles.Sec.Data.Models.DocumentImage", b =>
                 {
                     b.Property<Guid>("Id")
@@ -8947,7 +9021,13 @@ namespace Equibles.Migrations.Migrations
                     b.Property<bool>("IsSuperseded")
                         .HasColumnType("boolean");
 
+                    b.Property<decimal?>("MarketPricePerShare")
+                        .HasColumnType("numeric");
+
                     b.Property<decimal?>("MonthlyAverageNetAssets")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("NavPerShare")
                         .HasColumnType("numeric");
 
                     b.Property<string>("RegistrantCik")
@@ -9881,6 +9961,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<string>("Failure")
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)");
+
+                    b.Property<string>("IncomePresentation")
+                        .HasColumnType("jsonb");
 
                     b.Property<DateTime?>("NextAttemptAt")
                         .HasColumnType("timestamp with time zone");
@@ -11760,6 +11843,28 @@ namespace Equibles.Migrations.Migrations
                     b.Navigation("XbrlContent");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.Data.Models.DocumentFundSection", b =>
+                {
+                    b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
+                        .WithMany("FundSections")
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Document");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.Data.Models.DocumentFundSeries", b =>
+                {
+                    b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
+                        .WithMany("FundSeries")
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Document");
+                });
+
             modelBuilder.Entity("Equibles.Sec.Data.Models.DocumentImage", b =>
                 {
                     b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
@@ -12365,6 +12470,10 @@ namespace Equibles.Migrations.Migrations
                     b.Navigation("Artifacts");
 
                     b.Navigation("Chunks");
+
+                    b.Navigation("FundSections");
+
+                    b.Navigation("FundSeries");
 
                     b.Navigation("Images");
                 });

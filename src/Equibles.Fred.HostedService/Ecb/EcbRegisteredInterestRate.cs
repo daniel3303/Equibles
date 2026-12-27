@@ -13,7 +13,7 @@ public sealed record EcbRegisteredInterestRate(
     string Title
 )
 {
-    public string SeriesId => EuroExchangeRates.SeriesIdPrefix + SourceKey;
+    public string SeriesId => EcbInterestRates.SeriesId(SourceKey);
 
     public string SourceUrl => EcbDataPortal.DatasetUrl(Dataflow, SourceKey);
 }

@@ -19,13 +19,14 @@ namespace Equibles.IntegrationTests.Sec;
 public class FinancialFactRepositoryNamedLinesTests(ParadeDbFixture fixture)
     : ParadeDbMcpTestBase(fixture)
 {
-    // One figure on every line makes each operating income equal to an expense total.
+    // One figure on every standard line makes each operating income equal to an expense total.
+    // These are SEC filings, so no regulator-specific line is admissible in any of them.
     private const string OneFigure = "one-figure";
 
     // The same without the lines that show expenses by function, so its IFRS cost of sales is no whole cost either.
     private const string ByNature = "by-nature";
 
-    // Operating incomes of their own, filed last: nothing here is refused.
+    // Operating incomes of their own, filed last: all standard lines stand.
     private const string Sound = "sound";
 
     private static readonly DateOnly BeforeSound = new(2025, 12, 31);
@@ -50,7 +51,13 @@ public class FinancialFactRepositoryNamedLinesTests(ParadeDbFixture fixture)
         var stored = await Read(repository.GetByIssuerId(issuerId));
         var whole = await Read(repository.GetConsolidatedByIssuerId(issuerId));
 
+        var regulatorLines = lines
+            .Where(line => RegulatorBalances.IsReserved(line.Taxonomy, line.Tag))
+            .Select(line => line.Id)
+            .ToHashSet();
+        whole.Should().NotContain(fact => regulatorLines.Contains(fact.Line));
         stored
+            .Where(fact => !regulatorLines.Contains(fact.Line))
             .Except(whole)
             .Select(fact => (fact.Filing, tagById[fact.Line]))
             .Should()
