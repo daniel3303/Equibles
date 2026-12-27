@@ -12,4 +12,8 @@ public sealed record FinancialStatementCapture(
     SecFiscalPeriod Period,
     IReadOnlyList<FinancialStatementCaptureLine> Lines,
     IReadOnlyList<string> Notes
-);
+)
+{
+    // The card line for the calculated figures shown, on its way to the front of the notes; empty where there are none.
+    internal string CalculationNote { get; init; } = "";
+}

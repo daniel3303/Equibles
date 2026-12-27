@@ -211,4 +211,21 @@ public class FinancialFact
         copy.AliasPlaceConceptId = conceptId;
         return copy;
     }
+
+    /// <summary>
+    /// The figure this read-model copy was made from, through every copy that keeps its amount (a proven sign
+    /// aside); the fact itself where it is no copy. Null where a copy holds another amount, as a sum does: no one
+    /// stored figure states it.
+    /// </summary>
+    public FinancialFact Unmodified()
+    {
+        var fact = this;
+        while (fact.RestampedFrom is { } origin)
+        {
+            if (Math.Abs(origin.Value) != Math.Abs(fact.Value))
+                return null;
+            fact = origin;
+        }
+        return fact;
+    }
 }

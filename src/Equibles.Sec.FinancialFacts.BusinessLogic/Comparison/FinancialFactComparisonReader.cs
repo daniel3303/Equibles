@@ -1,6 +1,7 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Calculations;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
@@ -26,12 +27,14 @@ public class FinancialFactComparisonReader
     private readonly IAnnualFinancialFactsReader _annualFactsReader;
     private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
     private readonly RevenueTotalsOptIn _revenueTotalsOptIn;
+    private readonly IFactCalculationReader _factCalculationReader;
 
     // The net income reader is optional: a host without one reads every issuer's filed net income. The anchor
     // repository is optional too: without it, capital expenditures read only the lines the alias names. Without a host
     // source, a stand-in that reads no anchors gives nothing. Without an annual facts reader, every issuer's annual
     // figures are its facts', where the statement repository proves the years later reports restated. Without the
-    // opt-in, only a part proven within the selected filing gives way to its total.
+    // opt-in, only a part proven within the selected filing gives way to its total. Without a calculation reader,
+    // every stored figure is a reported one.
     public FinancialFactComparisonReader(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
@@ -41,9 +44,11 @@ public class FinancialFactComparisonReader
         FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
         IAnnualFinancialFactsReader annualFactsReader = null,
         ReportedFinancialStatementRepository reportedStatementRepository = null,
-        RevenueTotalsOptIn revenueTotalsOptIn = null
+        RevenueTotalsOptIn revenueTotalsOptIn = null,
+        IFactCalculationReader factCalculationReader = null
     )
     {
+        _factCalculationReader = factCalculationReader;
         _revenueTotalsOptIn = revenueTotalsOptIn;
         _reportedStatementRepository = reportedStatementRepository;
         _annualFactsReader = annualFactsReader;
@@ -301,10 +306,10 @@ public class FinancialFactComparisonReader
                 facts =
                 [
                     .. facts.Where(f => !hostNetIncome.ContainsKey(f.EquityIssuerId)),
-                    // Filed figures only, as for every other issuer compared.
+                    // No quarter the host worked out, as for every other issuer compared, and none it withholds.
                     .. hostNetIncome.Values.SelectMany(reading =>
                         reading.Facts.Where(f =>
-                            !reading.Derived.Contains(f)
+                            reading.Compares(f)
                             && f.FiscalYear == year
                             && (
                                 f.FiscalPeriod == period
@@ -491,6 +496,11 @@ public class FinancialFactComparisonReader
         return new FinancialFactComparison(bestByStock, mistaggedStockIds, conceptsById)
         {
             Annual = annual,
+            Calculations = new FactCalculations(
+                _factCalculationReader,
+                annual,
+                hostNetIncome.Values
+            ),
         };
     }
 

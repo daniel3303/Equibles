@@ -14,6 +14,7 @@ using Equibles.Errors.Data.Models;
 using Equibles.Mcp;
 using Equibles.Mcp.Helpers;
 using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Calculations;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 using Equibles.Sec.FinancialFacts.BusinessLogic.ReleaseStatements;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
@@ -58,6 +59,9 @@ public class FinancialStatementTools
     private readonly ReleaseStatedRevenueRepository _statedRevenueRepository;
     private readonly ILogger<FinancialStatementTools> _logger;
 
+    // Optional: without it, every stored figure is a reported one.
+    private readonly IFactCalculationReader _factCalculationReader;
+
     public FinancialStatementTools(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
@@ -75,9 +79,11 @@ public class FinancialStatementTools
         RevenueTotalsOptIn revenueTotalsOptIn = null,
         InterimReportForms interimReportForms = null,
         AsFirstFiledRevenueQuarterOptIn asFirstFiledRevenueOptIn = null,
-        ReleaseStatedRevenueRepository statedRevenueRepository = null
+        ReleaseStatedRevenueRepository statedRevenueRepository = null,
+        IFactCalculationReader factCalculationReader = null
     )
     {
+        _factCalculationReader = factCalculationReader;
         _statedRevenueRepository = statedRevenueRepository;
         _asFirstFiledRevenueOptIn = asFirstFiledRevenueOptIn;
         _interimReportForms = interimReportForms ?? InterimReportForms.SixKOnly;
@@ -99,7 +105,7 @@ public class FinancialStatementTools
 
     [McpServerTool(Name = "GetFinancialStatement", Title = "Financial Statements", ReadOnly = true)]
     [Description(
-        "Get a company's income statement, balance sheet or cash-flow statement for one fiscal year and period, from SEC Company Facts (structured XBRL) or, outside the US, the issuer's regulatory filings: the standard line items plus lines the company states itself, latest restated, for one exact period end. Quarterly income and cash-flow lines cover one discrete quarter; H1 and H2 cover a half-year the company reported. Lines marked 'Derived' are computed: Q2 and Q3 from consecutive year-to-date figures, a requested Q4 from the fiscal year less its first three quarters, a requested H2 from the fiscal year less H1. Lines without sufficient compatible figures are omitted. A Q4 balance sheet shows reported year-end balances. Adds a newer earnings release's figures as preliminary, or names that 8-K. Segment and geographic revenue are not included: use GetRevenueBreakdown, and GetFinancialFact or CompareFinancialFact for one line item across periods or companies."
+        "Get a company's income statement, balance sheet or cash-flow statement for one fiscal year and period, from SEC Company Facts (structured XBRL) or, outside the US, the issuer's regulatory filings: the standard lines plus those the company states itself, latest restated, for one exact period end. Quarterly income and cash-flow lines cover one discrete quarter; H1 and H2 cover a half-year the company reported. Lines marked 'Derived' are computed: Q2 and Q3 from consecutive year-to-date figures, a requested Q4 from the fiscal year less its first three quarters, a requested H2 from the fiscal year less H1. 'Calculated' lines are computed figures no filing states. Lines without sufficient compatible figures are omitted. A Q4 balance sheet shows reported year-end balances. Adds a newer earnings release's figures as preliminary, or names that 8-K. For segment and geographic revenue use GetRevenueBreakdown; for one line across periods or companies, GetFinancialFact or CompareFinancialFact."
     )]
     public Task<string> GetFinancialStatement(
         [Description(
@@ -346,6 +352,7 @@ public class FinancialStatementTools
                                 [
                                     .. new[]
                                     {
+                                        capture.CalculationNote,
                                         preliminary.Length > 0 ? PreliminaryReleaseFigures.CardLead
                                         : newerRelease != null && releaseNote.Length > 0
                                             ? newerRelease.CardNote
@@ -847,7 +854,8 @@ public class FinancialStatementTools
             ownersProfitSign,
             costSign,
             knownOn,
-            annual
+            annual,
+            new FactCalculations(_factCalculationReader, annual, [])
         );
         // Counts how often half-years are asked for: the tool's own log line names no company.
         if (table != null && selectedPeriod is SecFiscalPeriod.H1 or SecFiscalPeriod.H2)
@@ -1009,9 +1017,11 @@ public class FinancialStatementTools
         OwnersProfitSign.Reading ownersProfitSign = null,
         CostSign.Reading costSign = null,
         DateOnly? knownOn = null,
-        AnnualFactRows annual = null
+        AnnualFactRows annual = null,
+        FactCalculations calculations = null
     )
     {
+        calculations ??= FactCalculations.None;
         annual ??= AnnualFactRows.Empty;
         var result = MarkdownTable.Start(
             $"{statementType.NameForHumans()} for {EquityListingSymbol.Display(stock)} "
@@ -1024,6 +1034,7 @@ public class FinancialStatementTools
         );
 
         var lines = new List<FinancialStatementCaptureLine>();
+        var printed = new List<(string Name, FinancialFact Fact, bool WorkedOut)>();
         var notes = new List<string>();
         var rendered = 0;
         var omitted = 0;
@@ -1118,6 +1129,7 @@ public class FinancialStatementTools
                 annual.FigureOf(fact) != null
                 && fact.Form == null
                 && string.IsNullOrEmpty(fact.AccessionNumber);
+            var calculation = derivedQuarter ? null : calculations.Of(fact);
             var basis =
                 replaced ? "Derived"
                 : summed && withImpairment ? "Sum of reported parts, incl. impairment"
@@ -1128,6 +1140,7 @@ public class FinancialStatementTools
                     ? fact.FiscalPeriod == SecFiscalPeriod.H2 ? "Derived half-year"
                         : fact.AsFirstFiled ? AsFirstFiledBasis
                         : "Derived quarter"
+                : calculation != null ? calculation.Basis
                 : statedWithoutFiling ? ""
                 : "Reported";
             if (line.IsOffStatement)
@@ -1164,13 +1177,17 @@ public class FinancialStatementTools
                         DocumentId: documentId,
                         AsFirstFiled: fact.AsFirstFiled
                     )
+                    {
+                        Calculation = calculation,
+                    }
                 )
             );
+            printed.Add((FactMarkdown.Cell(label), fact, derivedQuarter));
             result.AppendLine(
                 $"| {FactMarkdown.Cell(label)} | "
                     + $"{FactMarkdown.Value(value, fact.Unit)}{(unresolved ? " (as filed)" : "")} | "
                     + $"{FactMarkdown.Cell(fact.Unit)} | "
-                    + $"{basis} | "
+                    + $"{FactMarkdown.Cell(basis)} | "
                     + $"{fact.PeriodStart:yyyy-MM-dd} | "
                     + $"{fact.PeriodEnd:yyyy-MM-dd} | "
                     + $"{FactMarkdown.Cell(fact.Form?.DisplayName)} | "
@@ -1293,6 +1310,13 @@ public class FinancialStatementTools
             );
         if (omitted > 0)
             notes.Add("Lines the company did not report are left out.");
+        var calculated = CalculationNotes.For(
+            printed,
+            calculations,
+            calculation => calculation.Basis,
+            namesRows: true
+        );
+        result.Append(calculated.Table);
 
         return (
             result.ToString(),
@@ -1304,6 +1328,9 @@ public class FinancialStatementTools
                 lines,
                 notes
             )
+            {
+                CalculationNote = calculated.Card,
+            }
         );
     }
 
