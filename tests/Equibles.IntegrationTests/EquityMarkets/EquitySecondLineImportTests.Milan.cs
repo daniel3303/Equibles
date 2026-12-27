@@ -148,7 +148,12 @@ public partial class EquitySecondLineImportTests
                     Name = row.Name,
                     SourceUrl = row.SourceUrl,
                     ReportedCurrency = row.ReportedCurrency,
-                    Evidence = new { row.Isin, row.Symbol, row.MarketIdentifierCode },
+                    Evidence = new
+                    {
+                        row.Isin,
+                        row.Symbol,
+                        row.MarketIdentifierCode,
+                    },
                 }
             );
     }
