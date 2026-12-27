@@ -292,6 +292,16 @@ public sealed class StatementPartialRevenueTests : IDisposable
         (await RevenueLine()).Value.Should().Be(7_125_000m);
     }
 
+    // Every report states the year's zero beside two parts that add up to billions. A later one moves one part of two
+    // quarters, so their sums are contradicted: that says nothing for the zero.
+    [Fact]
+    public async Task RevenueLine_AZeroTagBesideABankSumWithContradictedQuarters_IsEmpty()
+    {
+        await SeedRecorded(RecordedBankQuarters.SantanderHoldings);
+
+        (await RevenueLine()).Should().BeNull();
+    }
+
     // The tag is a part of revenue and the whole of the line that is named after it.
     [Fact]
     public async Task AnotherLine_NamesThePartAsItsOwn_KeepsItsQuarter()
@@ -711,6 +721,32 @@ public sealed class StatementPartialRevenueTests : IDisposable
         await _db.SaveChangesAsync();
 
         static DateOnly Date(string text) => DateOnly.Parse(text, CultureInfo.InvariantCulture);
+    }
+
+    private async Task SeedRecorded(string rows)
+    {
+        _db.Add(_issuer);
+        var facts = RecordedBankQuarters.Read(rows);
+        _yearEnd = facts.Max(row => row.Fact.PeriodEnd);
+        var concepts = facts
+            .Select(row => row.Tag)
+            .Distinct()
+            .ToDictionary(
+                tag => tag,
+                tag => new FinancialConcept
+                {
+                    Taxonomy = FactTaxonomy.UsGaap,
+                    Tag = tag,
+                    Label = tag,
+                }
+            );
+        foreach (var (tag, fact) in facts)
+        {
+            fact.EquityIssuerId = _issuer.Id;
+            fact.FinancialConcept = concepts[tag];
+            _db.Add(fact);
+        }
+        await _db.SaveChangesAsync();
     }
 
     private Task<FinancialFactCaptureRow> RevenueLine(
