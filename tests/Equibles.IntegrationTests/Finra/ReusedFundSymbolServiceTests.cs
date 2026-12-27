@@ -4,6 +4,8 @@ using Equibles.Finra.HostedService.Services;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using NSubstitute;
 using Xunit;
 using static Equibles.IntegrationTests.Finra.FundSymbolSeed;
 
@@ -244,17 +246,19 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
     }
 
     [Fact]
-    public async Task Refresh_ANumberSettledOnBothSidesOfTheStart_LeavesTheListingAlone()
+    public async Task Refresh_ANumberSettledOnBothSidesOfTheStart_TakesNoRow()
     {
         await Seed();
         Settled(DbContext, StartsOn.AddDays(-200), StartsOn, "987654109");
         Row(DbContext, Table.ShortInterest, _fund.Id, InSpan);
         await Save();
-        var before = await Fingerprint(DbContext);
 
-        await Run(times: 3);
+        await Run(times: 2);
+        var returned = await Fingerprint(DbContext);
+        await Run();
 
-        (await Fingerprint(DbContext)).Should().Be(before);
+        (await Rows(DbContext, Table.ShortInterest)).Should().Equal((_fund.Id, Ticker, InSpan, 5L));
+        (await Fingerprint(DbContext)).Should().Be(returned);
     }
 
     [Fact]
@@ -434,23 +438,7 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
         await Save();
         await Run(times: 2);
         var partitions = new[] { InSpan, new DateOnly(2023, 3, 6), new DateOnly(2024, 5, 6) };
-        foreach (
-            var dataset in new[]
-            {
-                ShortVolumeImportService.Dataset,
-                OffExchangeVolumeImportService.Dataset,
-            }
-        )
-        foreach (var date in partitions)
-            DbContext.Add(
-                new FinraImportPartition
-                {
-                    Dataset = dataset,
-                    ScopeKey = FinraImportScope.ListingUniversePrefix + "test",
-                    PartitionDate = date,
-                    ImportedAt = DateTime.UtcNow,
-                }
-            );
+        ReadPartitions(partitions);
         // The new start is 1 January 2023.
         Price(DbContext, _fund.Id, new DateOnly(2023, 1, 31));
         await Save();
@@ -472,6 +460,124 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
         (await Rows(DbContext, Table.DailyShortVolume))
             .Should()
             .OnlyContain(row => row.Listing == _earlier.Id, "a moved row stays where it is");
+    }
+
+    // Every daily and weekly file of the dates is read and complete.
+    private void ReadPartitions(params DateOnly[] dates)
+    {
+        foreach (
+            var dataset in new[]
+            {
+                ShortVolumeImportService.Dataset,
+                OffExchangeVolumeImportService.Dataset,
+            }
+        )
+        foreach (var date in dates)
+            DbContext.Add(
+                new FinraImportPartition
+                {
+                    Dataset = dataset,
+                    ScopeKey = FinraImportScope.ListingUniversePrefix + "test",
+                    PartitionDate = date,
+                    ImportedAt = DateTime.UtcNow,
+                }
+            );
+    }
+
+    [Fact]
+    public async Task Refresh_StartContradictedAfterItActed_ReopensEachStretchOnce()
+    {
+        await Seed();
+        Row(DbContext, Table.DailyShortVolume, _fund.Id, InSpan);
+        await Save();
+        await Run(times: 2);
+        DateOnly early = new(2023, 11, 1);
+        DateOnly later = new(2024, 1, 15);
+        DateOnly own = new(2024, 5, 6);
+        ReadPartitions(early, later, StartsOn.AddDays(-1), own);
+        Settled(DbContext, new(2024, 1, 31), OwnDate, "987654109");
+        await Save();
+        var before = await Fingerprint(DbContext);
+
+        await Run(acts: false, times: 2);
+
+        (await Fingerprint(DbContext)).Should().Be(before);
+        (await Start()).ReturnedFrom.Should().BeNull("nothing is reopened with the setting off");
+
+        await Run();
+
+        (await Partitions()).Should().Equal(early, early, own, own);
+        (await ReplayFrom()).Should().Be(new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        var returned = await Start();
+        returned.ReturnedFrom.Should().Be(new DateOnly(2024, 1, 1));
+        (await Rows(DbContext, Table.DailyShortVolume))
+            .Should()
+            .OnlyContain(row => row.Listing == _earlier.Id, "a moved row stays where it is");
+
+        ReadPartitions(later);
+        await Save();
+        var after = await Fingerprint(DbContext);
+        await Run();
+
+        (await Fingerprint(DbContext)).Should().Be(after, "a repeated pass has nothing to return");
+        (await Start())
+            .Should()
+            .BeEquivalentTo(returned, options => options.Excluding(row => row.Listing));
+
+        Settled(DbContext, new(2023, 10, 15), OwnDate, "876543218");
+        await Save();
+        await Run();
+
+        (await Partitions()).Should().Equal(later, later, own, own);
+        (await Start()).ReturnedFrom.Should().Be(new DateOnly(2023, 9, 15));
+
+        Price(DbContext, _fund.Id, FirstTradedOn.AddDays(-3));
+        await Save();
+        await Run();
+        (await Start()).ReturnedFrom.Should().BeNull("another start returns its own dates");
+    }
+
+    [Fact]
+    public async Task Refresh_ShortInterestAnotherWriterOwns_StaysAndIsExcluded()
+    {
+        await Seed();
+        DbContext.Add(
+            new ShortInterest
+            {
+                EquityListingId = _fund.Id,
+                ListedTicker = Ticker,
+                SettlementDate = InSpan,
+                CurrentShortPosition = 7,
+                OtcExtensionId = Guid.NewGuid(),
+            }
+        );
+        await Save();
+        await Run();
+        var alone = await Fingerprint(DbContext);
+        await Run();
+        (await Fingerprint(DbContext)).Should().Be(alone, "it is no early row by itself");
+
+        Row(DbContext, Table.ShortInterest, _fund.Id, InSpan.AddDays(1), 8);
+        await Save();
+        var logger = Substitute.For<ILogger<ReusedFundSymbolService>>();
+        await using (var db = Fixture.CreateDbContext())
+            await Service(db, logger: logger).Refresh(CancellationToken.None);
+
+        (await Rows(DbContext, Table.ShortInterest))
+            .Should()
+            .BeEquivalentTo([
+                (_fund.Id, Ticker, InSpan, 7L),
+                (_earlier.Id, Ticker, InSpan.AddDays(1), 8L),
+            ]);
+        logger
+            .ReceivedCalls()
+            .Select(call => call.GetArguments().ElementAtOrDefault(2)?.ToString())
+            .Should()
+            .Contain(line =>
+                line != null
+                && line.Contains("short-interest: 1 early rows, 1 moved")
+                && line.Contains("1 excluded")
+            );
     }
 
     private Task<List<DateOnly>> Partitions() =>

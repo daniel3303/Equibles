@@ -22,6 +22,7 @@ namespace Equibles.Migrations.Migrations
                     RecordedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
                     ConfirmedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                     WithdrawnFrom = table.Column<DateOnly>(type: "date", nullable: true),
+                    ReturnedFrom = table.Column<DateOnly>(type: "date", nullable: true),
                     MovedRows = table.Column<int>(type: "integer", nullable: false),
                     WithdrawnRows = table.Column<int>(type: "integer", nullable: false),
                     IdenticalCollisions = table.Column<int>(type: "integer", nullable: false),

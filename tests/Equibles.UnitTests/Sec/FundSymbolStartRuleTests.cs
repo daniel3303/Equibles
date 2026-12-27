@@ -69,6 +69,23 @@ public class FundSymbolStartRuleTests
             .Be(contradicted);
 
     [Fact]
+    public void ContradictedFrom_TakesTheEarliestCrossingSpanLessTheGrace()
+    {
+        FundSymbolStartRule
+            .ContradictedFrom(
+                StartsOn,
+                [
+                    First,
+                    Span("333333334", new(2024, 3, 31), new(2024, 9, 1)),
+                    Span("444444442", new(2024, 4, 20), StartsOn),
+                ]
+            )
+            .Should()
+            .Be(new DateOnly(2024, 3, 1));
+        FundSymbolStartRule.ContradictedFrom(StartsOn, [First]).Should().BeNull();
+    }
+
+    [Fact]
     public void EarlierSpans_KeepsOnlyThoseThatEndedBeforeTheStart() =>
         FundSymbolStartRule
             .EarlierSpans(

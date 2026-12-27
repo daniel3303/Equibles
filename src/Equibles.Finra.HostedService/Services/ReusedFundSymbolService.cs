@@ -79,7 +79,10 @@ public class ReusedFundSymbolService
                         left.SplitInCycle == null
                         || right.SplitInCycle == null
                         || left.SplitInCycle == right.SplitInCycle
-                    )
+                    ),
+                // The import leaves a row with an extension to the writer that owns its dated evidence,
+                // and could not file it again.
+                row => row.OtcExtensionId == null
             ),
             new EarlySymbolRows<OffExchangeVolume>(
                 dbContext,
@@ -166,10 +169,12 @@ public class ReusedFundSymbolService
         var stored = await _dbContext
             .Set<EquityListingFundSymbolStart>()
             .ToListAsync(cancellationToken);
+        var lifted = new HashSet<EquityListingFundSymbolStart>();
         foreach (var start in stored)
         {
             if (!found.Remove(Key(start), out var firstTradedOn))
             {
+                lifted.Add(start);
                 if (await ReturnDates(start, null, cancellationToken))
                     _dbContext.Remove(start);
                 continue;
@@ -186,7 +191,13 @@ public class ReusedFundSymbolService
             start.StartsOn = startsOn;
             start.RecordedAt = now;
             start.ConfirmedAt = null;
+            start.ReturnedFrom = null;
         }
+        if (_acts)
+            await ReturnContradictedDates(
+                [.. stored.Where(start => start.ConfirmedAt != null && !lifted.Contains(start))],
+                cancellationToken
+            );
         foreach (var ((listingId, ticker), firstTradedOn) in found)
             _dbContext.Add(
                 new EquityListingFundSymbolStart
@@ -203,8 +214,10 @@ public class ReusedFundSymbolService
         _dbContext.ChangeTracker.Clear();
     }
 
-    // The dates from the new start, or from the first withdrawn one when the start goes, are the
-    // fund's own again, but sit under complete import markers. Rows already moved stay where they are.
+    // Dates that are the fund's own again sit under complete import markers. A start that moves earlier
+    // returns every date between the two, since the imports refused them all. One that goes returns
+    // those from the first withdrawn one: dates only the guard refused, which never had a stored row,
+    // stay unread. Rows already moved stay where they are.
     // False while the setting is off and there are dates to reopen: the start then keeps its old value
     // until it can be done, since the old value alone says which dates those are.
     private async Task<bool> ReturnDates(
@@ -213,16 +226,52 @@ public class ReusedFundSymbolService
         CancellationToken cancellationToken
     )
     {
-        if (start.WithdrawnFrom is not { } from)
+        // An unconfirmed start that never acted refused nothing.
+        var acted = start.ConfirmedAt != null || start.WithdrawnFrom != null;
+        if ((newStartsOn ?? start.WithdrawnFrom) is not { } from || !acted)
             return true;
-        if (newStartsOn > from)
-            from = newStartsOn.Value;
-        var through = start.StartsOn.AddDays(-1);
-        if (from > through)
+        if (from >= start.StartsOn)
             return true;
         if (!_acts)
             return false;
 
+        await Reopen(start, from, start.StartsOn.AddDays(-1), cancellationToken);
+        return true;
+    }
+
+    // A contradicted start stops guarding, so the dates the contradicting numbers settled on are read
+    // again: once, and once more for the further stretch alone when an earlier span appears.
+    private async Task ReturnContradictedDates(
+        IReadOnlyCollection<EquityListingFundSymbolStart> starts,
+        CancellationToken cancellationToken
+    )
+    {
+        var spans = await FundSymbolStarts.LoadSpans(_dbContext, starts, cancellationToken);
+        foreach (var start in starts)
+        {
+            var from = FundSymbolStartRule.ContradictedFrom(
+                start.StartsOn,
+                spans[TickerNormalizer.ArchiveSymbol(start.Ticker)]
+            );
+            if (from is not { } first || start.ReturnedFrom <= first)
+                continue;
+            await Reopen(
+                start,
+                first,
+                (start.ReturnedFrom ?? start.StartsOn).AddDays(-1),
+                cancellationToken
+            );
+            start.ReturnedFrom = first;
+        }
+    }
+
+    private async Task Reopen(
+        EquityListingFundSymbolStart start,
+        DateOnly from,
+        DateOnly through,
+        CancellationToken cancellationToken
+    )
+    {
         var reopened = await SymbolStartPartitions.Reopen(
             _partitions,
             from,
@@ -235,14 +284,14 @@ public class ReusedFundSymbolService
             cancellationToken
         );
         _logger.LogInformation(
-            "Fund start {StartsOn} of {Ticker} on listing {ListingId} moved or lifted; reopened {Count} daily and weekly partitions and the fails archive from {From}",
+            "Fund start {StartsOn} of {Ticker} on listing {ListingId} moved, lifted or is contradicted; reopened {Count} daily and weekly partitions from {From} through {Through} and the fails archive from the first",
             start.StartsOn,
             start.Ticker,
             start.EquityListingId,
             reopened,
-            from
+            from,
+            through
         );
-        return true;
     }
 
     private async Task<int> ReconcileRows(CancellationToken cancellationToken)

@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Finra.Data.Models;
 using Equibles.Finra.HostedService.Contracts;
@@ -10,12 +11,14 @@ namespace Equibles.Finra.HostedService.Services;
 /// <param name="dateColumn">The column a row is dated by.</param>
 /// <param name="daysCovered">How many days from its date a row covers.</param>
 /// <param name="sameFigures">Whether two rows of one date state the same figures.</param>
+/// <param name="filedByImport">The rows this pass may take; one another writer owns is left alone.</param>
 internal sealed class EarlySymbolRows<TRow>(
     DbContext dbContext,
     string dataset,
     string dateColumn,
     int daysCovered,
-    Func<TRow, TRow, bool> sameFigures
+    Func<TRow, TRow, bool> sameFigures,
+    Expression<Func<TRow, bool>> filedByImport = null
 ) : IEarlySymbolRows
     where TRow : class
 {
@@ -30,17 +33,16 @@ internal sealed class EarlySymbolRows<TRow>(
     {
         // FundSymbolStartRule.FirstOwnDate, in a form the database can evaluate per start.
         var offset = 1 - daysCovered;
+        var rows = FiledByImport(dbContext.Set<TRow>());
         var starts = await dbContext
             .Set<EquityListingFundSymbolStart>()
             .Where(start =>
                 start.ConfirmedAt != null
-                && dbContext
-                    .Set<TRow>()
-                    .Any(row =>
-                        EF.Property<Guid>(row, ListingId) == start.EquityListingId
-                        && EF.Property<string>(row, ListedTicker) == start.Ticker
-                        && EF.Property<DateOnly>(row, dateColumn) < start.StartsOn.AddDays(offset)
-                    )
+                && rows.Any(row =>
+                    EF.Property<Guid>(row, ListingId) == start.EquityListingId
+                    && EF.Property<string>(row, ListedTicker) == start.Ticker
+                    && EF.Property<DateOnly>(row, dateColumn) < start.StartsOn.AddDays(offset)
+                )
             )
             .Select(start => new { start.EquityListingId, start.Ticker })
             .ToListAsync(cancellationToken);
@@ -55,14 +57,12 @@ internal sealed class EarlySymbolRows<TRow>(
     {
         var firstOwnDate = FundSymbolStartRule.FirstOwnDate(plan.StartsOn, daysCovered);
         var before = Before(plan.FundListingId, firstOwnDate);
-        var excluded = await before.CountAsync(
-            row => EF.Property<string>(row, ListedTicker) != plan.Ticker,
-            cancellationToken
-        );
         var early = await Dated(
-                before.Where(row => EF.Property<string>(row, ListedTicker) == plan.Ticker)
+                FiledByImport(before)
+                    .Where(row => EF.Property<string>(row, ListedTicker) == plan.Ticker)
             )
             .ToListAsync(cancellationToken);
+        var excluded = await before.CountAsync(cancellationToken) - early.Count;
         if (early.Count == 0)
             return new EarlySymbolRowCounts { Dataset = dataset, Excluded = excluded };
 
@@ -126,6 +126,9 @@ internal sealed class EarlySymbolRows<TRow>(
                 EF.Property<Guid>(row, ListingId) == listingId
                 && EF.Property<DateOnly>(row, dateColumn) < date
             );
+
+    private IQueryable<TRow> FiledByImport(IQueryable<TRow> rows) =>
+        filedByImport == null ? rows : rows.Where(filedByImport);
 
     private IQueryable<DatedRow> Dated(IQueryable<TRow> rows) =>
         rows.Select(row => new DatedRow

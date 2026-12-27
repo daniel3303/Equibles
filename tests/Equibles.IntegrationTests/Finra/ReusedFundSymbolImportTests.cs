@@ -134,7 +134,7 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
             new TickerMapService(scopes, workerOptions: Options.Create(options)),
             Errors(),
             Options.Create(options),
-            Options.Create(new FinraScraperOptions { ShortVolumeBackfillDatesPerCycle = 100 }),
+            Options.Create(new FinraScraperOptions { ShortVolumeBackfillDatesPerCycle = 1000 }),
             new FinraImportPartitionTracker(new FinraImportPartitionRepository(db)),
             TimeProvider.System
         ).Import(CancellationToken.None);
@@ -442,21 +442,28 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
         (await Filed(Table.FailToDeliver)).Should().Equal(startsOn);
     }
 
+    // withdrawnDay: the day of the month the first withdrawn row had. The new start is on the tenth.
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
+    [InlineData(true, 2)]
+    [InlineData(false, 2)]
+    [InlineData(false, 15)]
+    [InlineData(false, null)]
     public async Task ReopenedDates_StartMovedEarlierOrLifted_AreFiledAgainByEveryImport(
-        bool lifted
+        bool lifted,
+        int? withdrawnDay
     )
     {
         var month = new DateOnly(Today.Year, Today.Month, 1).AddMonths(-4);
         var startsOn = month.AddDays(20);
         var again = month.AddDays(9);
         var from = month.AddDays(1);
-        await SeedFund(startsOn, withdrawnFrom: from);
+        await SeedFund(
+            startsOn,
+            withdrawnFrom: withdrawnDay is { } day ? month.AddDays(day - 1) : null
+        );
         (DateOnly, string)[] fails = [(from, OwnCusip), (again, OwnCusip), (startsOn, OwnCusip)];
         await ReplayedThrough(month.AddDays(-1));
-        await ImportEverything();
+        await ImportEverything(from, fails, from, again, startsOn);
         foreach (var table in Enum.GetValues<Table>())
             (await Filed(table)).Should().OnlyContain(date => date.AddDays(6) >= startsOn);
 
@@ -474,7 +481,7 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
         await using (var db = Fixture.CreateDbContext())
             await Service(db).Refresh(CancellationToken.None);
 
-        await ImportEverything();
+        await ImportEverything(from, fails, from, again, startsOn);
 
         (await Filed(Table.DailyShortVolume))
             .Should()
@@ -482,13 +489,47 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
         (await Filed(Table.ShortInterest)).Should().Contain(again);
         (await Filed(Table.OffExchangeVolume)).Should().Contain(WeekStart(again));
         (await Filed(Table.FailToDeliver)).Should().Contain(again);
+    }
 
-        async Task ImportEverything()
-        {
-            await ImportShortVolume(true, from);
-            await ImportShortInterest(true, from, again, startsOn);
-            await ImportOffExchangeVolume(true, from);
-            await Fails(true, fails).BackfillListedRecords(CancellationToken.None);
-        }
+    private async Task ImportEverything(
+        DateOnly from,
+        (DateOnly, string)[] fails,
+        params DateOnly[] settlements
+    )
+    {
+        await ImportShortVolume(true, from);
+        await ImportShortInterest(true, settlements);
+        await ImportOffExchangeVolume(true, from);
+        await Fails(true, fails).BackfillListedRecords(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task ReopenedDates_StartContradicted_AreFiledAgainFromTheCrossingSpanLessTheGrace()
+    {
+        var month = new DateOnly(Today.Year, Today.Month, 1).AddMonths(-4);
+        var startsOn = month.AddDays(20);
+        var returnedFrom = month.AddDays(-15);
+        var from = returnedFrom.AddDays(-14);
+        await SeedFund(startsOn, withdrawnFrom: from);
+        (DateOnly, string)[] fails = [(returnedFrom, OwnCusip), (startsOn, OwnCusip)];
+        await ReplayedThrough(from.AddMonths(-1));
+        await ImportEverything(from, fails, returnedFrom, startsOn);
+        foreach (var table in Enum.GetValues<Table>())
+            (await Filed(table)).Should().OnlyContain(date => date.AddDays(6) >= startsOn);
+
+        Settled(DbContext, returnedFrom.AddDays(FundSymbolStartRule.GraceDays), startsOn, OwnCusip);
+        await DbContext.SaveChangesAsync();
+        await using (var db = Fixture.CreateDbContext())
+            await Service(db).Refresh(CancellationToken.None);
+
+        await ImportEverything(from, fails, returnedFrom, startsOn);
+
+        (await Filed(Table.DailyShortVolume)).Should().Equal(TradingDays(returnedFrom));
+        (await Filed(Table.ShortInterest)).Should().Equal(returnedFrom, startsOn);
+        (await Filed(Table.OffExchangeVolume))
+            .Should()
+            .Contain(WeekStart(returnedFrom))
+            .And.NotContain(WeekStart(from));
+        (await Filed(Table.FailToDeliver)).Should().Equal(returnedFrom, startsOn);
     }
 }

@@ -26,7 +26,20 @@ public static class FundSymbolStartRule
     public static bool IsContradicted(
         DateOnly startsOn,
         IEnumerable<FailToDeliverCusipSpan> spans
-    ) => spans.Any(span => span.FirstSettledOn < startsOn && span.LastSettledOn >= startsOn);
+    ) => ContradictedFrom(startsOn, spans) != null;
+
+    /// <summary>
+    /// The first date the numbers that contradict the start may have traded on, grace included, or
+    /// null when none does.
+    /// </summary>
+    public static DateOnly? ContradictedFrom(
+        DateOnly startsOn,
+        IEnumerable<FailToDeliverCusipSpan> spans
+    ) =>
+        spans
+            .Where(span => span.FirstSettledOn < startsOn && span.LastSettledOn >= startsOn)
+            .Min(span => (DateOnly?)span.FirstSettledOn)
+            ?.AddDays(-GraceDays);
 
     public static List<FailToDeliverCusipSpan> EarlierSpans(
         DateOnly startsOn,

@@ -33,6 +33,10 @@ public class EquityListingFundSymbolStart
     // earlier or goes can have the dates after it read again.
     public DateOnly? WithdrawnFrom { get; set; }
 
+    // The first date reopened because a number's settlement dates contradict this start, only ever
+    // earlier, so each stretch is read again once. Cleared when FirstTradedOn changes.
+    public DateOnly? ReturnedFrom { get; set; }
+
     // The rows the last pass that changed any moved to the earlier company, withdrew, and dropped
     // because the earlier company already had one for the date, with the same or other figures.
     public int MovedRows { get; set; }

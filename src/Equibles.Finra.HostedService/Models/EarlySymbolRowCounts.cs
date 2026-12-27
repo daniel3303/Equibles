@@ -16,7 +16,10 @@ public sealed record EarlySymbolRowCounts
     /// <summary>Rows dropped because the earlier company's row for the date, which stands, differs.</summary>
     public int ConflictingCollisions { get; init; }
 
-    /// <summary>Early rows under another symbol: the listing's own former name, left alone.</summary>
+    /// <summary>
+    /// Earlier rows left alone: under another symbol, the listing's own former name, or owned by
+    /// another writer.
+    /// </summary>
     public int Excluded { get; init; }
 
     /// <summary>Withdrawn rows a single stretch over all the earlier company's spans would have moved.</summary>

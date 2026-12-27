@@ -19,19 +19,7 @@ public static class FundSymbolStarts
             .AsNoTracking()
             .Where(start => start.ConfirmedAt != null)
             .ToListAsync(cancellationToken);
-        if (confirmed.Count == 0)
-            return confirmed;
-        var symbols = confirmed
-            .Select(start => TickerNormalizer.ArchiveSymbol(start.Ticker))
-            .Distinct()
-            .ToList();
-        var spans = (
-            await dbContext
-                .Set<FailToDeliverCusipSpan>()
-                .AsNoTracking()
-                .Where(span => symbols.Contains(span.Symbol))
-                .ToListAsync(cancellationToken)
-        ).ToLookup(span => span.Symbol, StringComparer.Ordinal);
+        var spans = await LoadSpans(dbContext, confirmed, cancellationToken);
         return confirmed
             .Where(start =>
                 !FundSymbolStartRule.IsContradicted(
@@ -40,5 +28,25 @@ public static class FundSymbolStarts
                 )
             )
             .ToList();
+    }
+
+    /// <summary>Every span of the starts' symbols, keyed as <see cref="FailToDeliverCusipSpan.Symbol"/>.</summary>
+    public static async Task<ILookup<string, FailToDeliverCusipSpan>> LoadSpans(
+        DbContext dbContext,
+        IEnumerable<EquityListingFundSymbolStart> starts,
+        CancellationToken cancellationToken
+    )
+    {
+        var symbols = starts
+            .Select(start => TickerNormalizer.ArchiveSymbol(start.Ticker))
+            .Distinct()
+            .ToList();
+        return (
+            await dbContext
+                .Set<FailToDeliverCusipSpan>()
+                .AsNoTracking()
+                .Where(span => symbols.Contains(span.Symbol))
+                .ToListAsync(cancellationToken)
+        ).ToLookup(span => span.Symbol, StringComparer.Ordinal);
     }
 }
