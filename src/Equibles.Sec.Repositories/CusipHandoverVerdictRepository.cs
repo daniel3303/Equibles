@@ -14,10 +14,11 @@ public class CusipHandoverVerdictRepository : BaseRepository<CusipHandoverVerdic
 
     /// <summary>A converted number needs a surviving documentary verdict for its own issuer.</summary>
     public IQueryable<CusipHandoverVerdict> GetDocumentedHandovers() =>
-        GetAll().Where(row =>
-            row.Verdict == CusipHandoverOutcome.Proven
-            && row.WithdrawalProof == null
-            && row.ProofKind != null
-            && row.ProofKind != CusipHandoverProof.SameNumber
-        );
+        GetAll()
+            .Where(row =>
+                row.Verdict == CusipHandoverOutcome.Proven
+                && row.WithdrawalProof == null
+                && row.ProofKind != null
+                && row.ProofKind != CusipHandoverProof.SameNumber
+            );
 }

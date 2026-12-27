@@ -1271,7 +1271,9 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             SELECT "Cusip" AS "Value" FROM "CusipHandoverVerdict"
             WHERE "EquityIssuerId" = {issuerId}
               AND "Verdict" = {nameof(CusipHandoverOutcome.Proven)}
-              AND "WithdrawalProof" IS NULL AND "ProofKind" <> {nameof(CusipHandoverProof.SameNumber)}
+              AND "WithdrawalProof" IS NULL AND "ProofKind" <> {nameof(
+                CusipHandoverProof.SameNumber
+            )}
             """
         );
 
