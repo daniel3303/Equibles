@@ -446,7 +446,8 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
 
         await ReadAll();
 
-        (await Reads()).Select(row => (row.Cusip, row.ReportDate))
+        (await Reads())
+            .Select(row => (row.Cusip, row.ReportDate))
             .Should()
             .Equal((Old, (DateOnly?)null));
     }
