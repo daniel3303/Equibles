@@ -12,6 +12,12 @@ namespace Equibles.Migrations.Migrations
         protected override void Up(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.AddColumn<DateTime>(
+                name: "ChunkReplayAwaitingEmbeddingAt",
+                table: "Document",
+                type: "timestamp with time zone",
+                nullable: true);
+
+            migrationBuilder.AddColumn<DateTime>(
                 name: "ChunkReplayFailedAt",
                 table: "Document",
                 type: "timestamp with time zone",
@@ -28,6 +34,10 @@ namespace Equibles.Migrations.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.DropColumn(
+                name: "ChunkReplayAwaitingEmbeddingAt",
+                table: "Document");
+
             migrationBuilder.DropColumn(
                 name: "ChunkReplayFailedAt",
                 table: "Document");

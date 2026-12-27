@@ -157,6 +157,12 @@ public class Document
     public DateTime? ChunkReplayFailedAt { get; set; }
 
     /// <summary>
+    /// When a replay replaced this document's chunks, while any of the new ones still lacks its
+    /// embedding; null otherwise. The replay counts these documents before it takes more.
+    /// </summary>
+    public DateTime? ChunkReplayAwaitingEmbeddingAt { get; set; }
+
+    /// <summary>
     /// Version of the HTML-normalization and Markdown-conversion pipeline that produced
     /// <see cref="Content"/>. Existing rows default to 0; the backfill re-fetches their EDGAR
     /// submission and replaces the stored text when this is below

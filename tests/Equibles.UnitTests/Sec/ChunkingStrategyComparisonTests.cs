@@ -71,6 +71,27 @@ public class ChunkingStrategyComparisonTests
             .BeFalse();
     }
 
+    // The escaped brackets of a converted table stay as they are; the lost line breaks tell.
+    [Fact]
+    public void HoldTheirText_FlattenedTableWithEscapedBrackets_IsDamaged()
+    {
+        const string text =
+            "| \\(In thousands\\) | 2025 | 2024 |\n"
+            + "| --- | --- | --- |\n"
+            + "| Net loss | \\(1,204\\) | \\(987\\) |\n";
+        var whole = new ChunkInfo(0, text.Length, 1, _strategy.CleanText(text));
+
+        whole.Content.Should().Contain("\\(In thousands\\)");
+        _strategy.HoldTheirText(text, [whole]).Should().BeTrue();
+        _strategy
+            .HoldTheirText(
+                text,
+                [whole with { Content = Regex.Replace(whole.Content, @"\s+", " ") }]
+            )
+            .Should()
+            .BeFalse();
+    }
+
     [Theory]
     [InlineData(0, 0, 1)]
     [InlineData(-1, 40, 1)]

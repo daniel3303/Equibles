@@ -7638,6 +7638,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<int>("ChunkAttempts")
                         .HasColumnType("integer");
 
+                    b.Property<DateTime?>("ChunkReplayAwaitingEmbeddingAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime?>("ChunkReplayFailedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -7755,6 +7758,11 @@ namespace Equibles.Migrations.Migrations
                     b.HasIndex("CreationTime");
 
                     b.HasIndex("DocumentType");
+
+                    b.HasIndex("Id")
+                        .HasDatabaseName("IX_Document_ChunkReplayAwaitingEmbedding")
+                        .HasFilter("\"ChunkReplayAwaitingEmbeddingAt\" IS NOT NULL")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
                     b.HasIndex("ReportedStatementsContentId");
 

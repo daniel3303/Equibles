@@ -32,7 +32,10 @@ public class ChunkReplayOptions
     /// </summary>
     public int MaxPassagesPerCycle { get; set; } = 17_500;
 
-    /// <summary>Replaced documents that may be without an embedding for some passage at once.</summary>
+    /// <summary>
+    /// Replaced documents that may be without an embedding for some passage at once. Without an
+    /// embedding server nothing awaits one, and this bound does not apply.
+    /// </summary>
     public int MaxDocumentsAwaitingEmbedding { get; set; } = 100;
 
     /// <summary>

@@ -65,6 +65,7 @@ public class ChunkReplayWorker : BaseScraperWorker
             "Chunk replay cycle: {Compared} compared ({PassagesCompared} passages, up to form {Form}), "
                 + "{Identical} identical, {ReplacedDamaged} replaced as damaged, "
                 + "{ReplacedOtherCuts} replaced for their cuts, {Waiting} waiting with other cuts, "
+                + "{WithoutPassages} left without passages, "
                 + "{Refused} refused by the guard, {Failed} failed, {LeftToOthers} left to other writers, "
                 + "{ChunksWritten} chunks written, {Completed} documents fully embedded; "
                 + "locked ms {LockMedian}/{LockP95}/{LockWorst}, "
@@ -77,6 +78,7 @@ public class ChunkReplayWorker : BaseScraperWorker
             cycle.ReplacedDamaged,
             cycle.ReplacedOtherCuts,
             cycle.Waiting,
+            cycle.WithoutPassages,
             cycle.Refused,
             cycle.Failed,
             cycle.LeftToOthers.Count,
@@ -88,7 +90,7 @@ public class ChunkReplayWorker : BaseScraperWorker
             Percentile(waits, 0.5),
             Percentile(waits, 0.95),
             Percentile(waits, 1),
-            _pacer.AwaitingEmbedding.Count,
+            cycle.AwaitingEmbedding,
             cycle.Hold ?? "none"
         );
     }

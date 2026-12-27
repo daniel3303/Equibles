@@ -56,8 +56,14 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
     private readonly IFileManager _files = Substitute.For<IFileManager>();
     private readonly ILogger<ChunkReplayService> _logger = NullLogger<ChunkReplayService>();
     private readonly ChunkReplayOptions _options = new();
-    private readonly EmbeddingConfig _embeddings = new() { Enabled = false };
+    private readonly EmbeddingConfig _embeddings = new()
+    {
+        Enabled = true,
+        BaseUrl = "http://localhost:11434",
+        ModelName = Model,
+    };
     private readonly List<IChunkReplayHold> _holds = [];
+    private DateTime _now = Now;
     private int _seeded;
 
     public ChunkReplayServiceTests(ParadeDbFixture fixture)
@@ -205,7 +211,6 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
     [Fact]
     public async Task Replay_BacklogAlmostAtItsBound_IsPassedByOneDocumentAtMost()
     {
-        UseEmbeddings();
         _options.MaxEmbeddingBacklog = 3;
         await Seed(
             new DateOnly(2026, 5, 1),
@@ -563,7 +568,6 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
     [Fact]
     public async Task Replay_ReplacedDocumentsWithoutEmbeddings_BoundHowManyMoreAreTaken()
     {
-        UseEmbeddings();
         _options.MaxDocumentsAwaitingEmbedding = 1;
         await Seed(reportingDate: new DateOnly(2026, 5, 1));
         await Seed(reportingDate: new DateOnly(2025, 5, 1));
@@ -583,7 +587,6 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
     [Fact]
     public async Task Replay_EmbeddingBacklogAtItsBound_TakesNothing()
     {
-        UseEmbeddings();
         _options.MaxEmbeddingBacklog = 2;
         await Seed(embedded: false, chunksCreatedAt: DateTime.UtcNow);
 
@@ -620,11 +623,302 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
         stored.ChunkerVersion.Should().Be(Document.CurrentChunkerVersion);
     }
 
-    private void UseEmbeddings()
+    // A host took the passages of a text that must no longer be found and kept ChunkedAt, so that
+    // nothing cuts it again.
+    [Fact]
+    public async Task Replay_ChunkedDocumentWithoutPassages_GetsNoneAndIsNotLookedAtAgain()
     {
-        _embeddings.Enabled = true;
-        _embeddings.BaseUrl = "http://localhost:11434";
-        _embeddings.ModelName = Model;
+        var document = await Seed(passages: []);
+        await DbContext
+            .Set<Document>()
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(row => row.ChunkReplayFailedAt, Now.AddDays(-8))
+            );
+
+        var cycle = await Service().Replay(Plenty, CancellationToken.None);
+        var next = await Service().Replay(Plenty, CancellationToken.None);
+
+        cycle.WithoutPassages.Should().Be(1);
+        cycle.Compared.Should().Be(0);
+        next.WithoutPassages.Should().Be(0);
+        (await Chunks(document.Id)).Should().BeEmpty();
+        var stored = await Reload(document.Id);
+        stored.ChunkerVersion.Should().Be(Document.CurrentChunkerVersion);
+        stored.ChunkedAt.Should().Be(FirstChunkedAt);
+        stored.ChunkReplayFailedAt.Should().BeNull();
+        stored.ChunkReplayAwaitingEmbeddingAt.Should().BeNull();
+    }
+
+    // The removal commits after the passages were read and compared, just before the claim.
+    [Fact]
+    public async Task Replay_PassagesRemovedBeforeTheClaim_AreNotGivenBack()
+    {
+        var document = await Seed();
+        var watch = new BeforeClaim(() => RemovePassages(document.Id));
+        await using var context = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(watch)
+        );
+
+        var cycle = await Service(context).Replay(Plenty, CancellationToken.None);
+
+        cycle.Compared.Should().Be(1);
+        cycle.WithoutPassages.Should().Be(1);
+        cycle.ChunksWritten.Should().Be(0);
+        (await Chunks(document.Id)).Should().BeEmpty();
+        var stored = await Reload(document.Id);
+        stored.ChunkerVersion.Should().Be(Document.CurrentChunkerVersion);
+        stored.ChunkReplayAwaitingEmbeddingAt.Should().BeNull();
+    }
+
+    // The embedding lane's walk may pass a chunk it could not embed; the document still waits.
+    [Fact]
+    public async Task Replay_EmbeddingWalkPassedAnUnembeddedPassage_StillCountsItsDocument()
+    {
+        _options.MaxDocumentsAwaitingEmbedding = 1;
+        var first = await Seed(new DateOnly(2026, 5, 1));
+        var second = await Seed(new DateOnly(2025, 5, 1));
+        await Service().Replay(Plenty, CancellationToken.None);
+        DbContext
+            .Set<BackfillState>()
+            .Add(
+                new()
+                {
+                    Name = DocumentManager.EmbeddingCursorName,
+                    Floor = DateTime.UtcNow.AddHours(1),
+                }
+            );
+        await DbContext.SaveChangesAsync();
+        var chunks = await Chunks(first.Id);
+        chunks.Should().HaveCountGreaterThan(1);
+        DbContext.Set<Embedding>().AddRange(chunks.Skip(1).Select(c => MakeEmbedding(c.Id)));
+        await DbContext.SaveChangesAsync();
+
+        var held = await Service().Replay(Plenty, CancellationToken.None);
+
+        held.Hold.Should().Be("replaced documents await embeddings");
+        held.AwaitingEmbedding.Should().Be(1);
+
+        await EmbedAll();
+        var freed = await Service().Replay(Plenty, CancellationToken.None);
+        freed.Replaced.Should().Equal(second.Id);
+        (await Reload(first.Id)).ChunkReplayAwaitingEmbeddingAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Replay_ArchiveDocument_IsCountedUntilItIsEmbedded()
+    {
+        _options.MaxDocumentsAwaitingEmbedding = 1;
+        var archived = await Seed(new DateOnly(2026, 5, 1));
+        DbContext
+            .Set<SecArchiveDocument>()
+            .Add(
+                new()
+                {
+                    DocumentId = archived.Id,
+                    AccessionNumber = "0001600620-26-000001",
+                    FilerCik = "0001600620",
+                    Form = "ARS",
+                    FilingDate = archived.ReportingDate,
+                }
+            );
+        await DbContext.SaveChangesAsync();
+        var live = await Seed(new DateOnly(2025, 5, 1));
+
+        var first = await Service().Replay(Plenty, CancellationToken.None);
+        var held = await Service().Replay(Plenty, CancellationToken.None);
+
+        first.Replaced.Should().Equal(archived.Id);
+        held.Hold.Should().Be("replaced documents await embeddings");
+
+        await EmbedAll();
+        (await Service().Replay(Plenty, CancellationToken.None)).Replaced.Should().Equal(live.Id);
+    }
+
+    [Fact]
+    public async Task Replay_AfterARestartAndManyDays_StillHonoursTheStoredCount()
+    {
+        _options.MaxDocumentsAwaitingEmbedding = 1;
+        var waiting = await Seed(new DateOnly(2026, 5, 1));
+        await Seed(new DateOnly(2025, 5, 1));
+        await Service().Replay(Plenty, CancellationToken.None);
+        _now = Now.AddDays(30);
+        await using var restarted = Fixture.CreateDbContext();
+
+        var cycle = await Service(restarted).Replay(Plenty, CancellationToken.None);
+
+        cycle.Compared.Should().Be(0);
+        cycle.Hold.Should().Be("replaced documents await embeddings");
+        (await Reload(waiting.Id)).ChunkReplayAwaitingEmbeddingAt.Should().Be(Now);
+    }
+
+    [Fact]
+    public async Task Replay_ReplacementRolledBack_LeavesNoMark()
+    {
+        var document = await Seed();
+        var old = (await Chunks(document.Id)).Select(chunk => chunk.Id).ToList();
+        await using var context = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(new CommitRefused())
+        );
+
+        var cycle = await Service(context).Replay(Plenty, CancellationToken.None);
+
+        cycle.Failed.Should().Be(1);
+        cycle.AwaitingEmbedding.Should().Be(0);
+        (await Chunks(document.Id)).Select(chunk => chunk.Id).Should().Equal(old);
+        var stored = await Reload(document.Id);
+        stored.ChunkReplayAwaitingEmbeddingAt.Should().BeNull();
+        stored.ChunkerVersion.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Replay_ReplacedDocumentResetByAnotherWriter_NoLongerCounts(bool newText)
+    {
+        var document = await Seed();
+        await Service().Replay(Plenty, CancellationToken.None);
+        (await Reload(document.Id)).ChunkReplayAwaitingEmbeddingAt.Should().Be(Now);
+        DbContext.ChangeTracker.Clear();
+        var tracked = await new DocumentRepository(DbContext).Get(document.Id);
+        _files
+            .SaveInternalFile(
+                Arg.Any<byte[]>(),
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<string>()
+            )
+            .Returns(_ =>
+            {
+                var file = MakeFile();
+                DbContext.Set<File>().Add(file);
+                return file;
+            });
+        var persistence = new DocumentPersistenceService(
+            new DocumentRepository(DbContext),
+            new ChunkRepository(DbContext),
+            _files,
+            null,
+            null
+        );
+
+        if (newText)
+            await persistence.ReplaceContent(tracked, Encoding.UTF8.GetBytes(Text));
+        else
+            await persistence.ResetChunks(tracked);
+
+        var stored = await Reload(document.Id);
+        stored.ChunkReplayAwaitingEmbeddingAt.Should().BeNull();
+        stored.ChunkedAt.Should().BeNull();
+    }
+
+    // A mark that a reset of an older release left, or a removal that knows nothing of it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Replay_MarkedDocumentThatLostItsPassagesOrWaitsToBeChunked_IsUnmarked(
+        bool pending
+    )
+    {
+        var document = await Seed();
+        await Service().Replay(Plenty, CancellationToken.None);
+        if (pending)
+            await DbContext
+                .Set<Document>()
+                .ExecuteUpdateAsync(set => set.SetProperty(row => row.ChunkedAt, (DateTime?)null));
+        else
+            await RemovePassages(document.Id);
+
+        var cycle = await Service().Replay(Plenty, CancellationToken.None);
+
+        cycle.AwaitingEmbedding.Should().Be(0);
+        (await Reload(document.Id)).ChunkReplayAwaitingEmbeddingAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Replay_NoEmbeddingServerAndNoStoredEmbedding_RunsWithoutMarksOrTheirBound()
+    {
+        _embeddings.Enabled = false;
+        _options.MaxDocumentsAwaitingEmbedding = 1;
+        var newer = await Seed(new DateOnly(2026, 5, 1), embedded: false);
+        var older = await Seed(new DateOnly(2025, 5, 1), embedded: false);
+
+        var cycle = await Service().Replay(Plenty, CancellationToken.None);
+
+        cycle.Replaced.Should().Equal(newer.Id, older.Id);
+        cycle.AwaitingEmbedding.Should().Be(0);
+        (await Reload(newer.Id)).ChunkReplayAwaitingEmbeddingAt.Should().BeNull();
+
+        var spare = await Seed(new DateOnly(2024, 5, 1), embedded: false);
+        await Seed(new DateOnly(2023, 5, 1), embedded: false);
+        (await Service().Replay(1, CancellationToken.None)).Replaced.Should().Equal(spare.Id);
+    }
+
+    [Fact]
+    public async Task Replay_NoEmbeddingServerButStoredEmbeddings_TakesNothing()
+    {
+        _embeddings.Enabled = false;
+        await Seed();
+
+        var cycle = await Service().Replay(Plenty, CancellationToken.None);
+
+        cycle.Compared.Should().Be(0);
+        cycle.Hold.Should().Be("stored embeddings could not be made again");
+    }
+
+    // The hold begins to answer while the first document is compared.
+    [Fact]
+    public async Task Replay_HostHoldsItDuringTheCycle_WritesNothingMore()
+    {
+        var document = await Seed(new DateOnly(2026, 5, 1));
+        await Seed(new DateOnly(2025, 5, 1));
+        var old = (await Chunks(document.Id)).Select(chunk => chunk.Id).ToList();
+        string reason = null;
+        var hold = Substitute.For<IChunkReplayHold>();
+        hold.Reason(Arg.Any<CancellationToken>()).Returns(_ => reason);
+        _holds.Add(hold);
+        _files
+            .GetContent(Arg.Any<File>())
+            .Returns(_ =>
+            {
+                reason = "a call waits for the card";
+                return Encoding.UTF8.GetBytes(Text);
+            });
+
+        var cycle = await Service().Replay(Plenty, CancellationToken.None);
+
+        cycle.Compared.Should().Be(1);
+        cycle.Hold.Should().Be("a call waits for the card");
+        cycle.Replaced.Should().BeEmpty();
+        (await Chunks(document.Id)).Select(chunk => chunk.Id).Should().Equal(old);
+        (await Reload(document.Id)).ChunkerVersion.Should().Be(0);
+
+        reason = null;
+        _files.GetContent(Arg.Any<File>()).Returns(Encoding.UTF8.GetBytes(Text));
+        (await Service().Replay(Plenty, CancellationToken.None)).Replaced.Should().HaveCount(2);
+    }
+
+    // It would only stamp, which takes nothing a host holds back for.
+    [Fact]
+    public async Task Replay_HostHoldsItDuringTheCycle_StillStampsAnIdenticalDocument()
+    {
+        await Seed(passages: Chunker.SplitIntoChunks(Text));
+        string reason = null;
+        var hold = Substitute.For<IChunkReplayHold>();
+        hold.Reason(Arg.Any<CancellationToken>()).Returns(_ => reason);
+        _holds.Add(hold);
+        _files
+            .GetContent(Arg.Any<File>())
+            .Returns(_ =>
+            {
+                reason = "a call waits for the card";
+                return Encoding.UTF8.GetBytes(Text);
+            });
+
+        var cycle = await Service().Replay(Plenty, CancellationToken.None);
+
+        cycle.Identical.Should().Be(1);
+        cycle.Hold.Should().BeNull();
     }
 
     private ChunkReplayService Service(
@@ -635,10 +929,11 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
         DbContext.ChangeTracker.Clear();
         context ??= DbContext;
         var clock = Substitute.For<TimeProvider>();
-        clock.GetUtcNow().Returns(new DateTimeOffset(Now));
+        clock.GetUtcNow().Returns(new DateTimeOffset(_now));
         return new(
             new DocumentRepository(context),
             new ChunkRepository(context),
+            new EmbeddingRepository(context),
             new BackfillStateRepository(context),
             processor ?? Processor(context),
             _holds,
@@ -751,6 +1046,15 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
             ),
         ];
 
+    private async Task RemovePassages(Guid documentId)
+    {
+        await using var writer = Fixture.CreateDbContext();
+        await writer
+            .Set<Chunk>()
+            .Where(chunk => chunk.DocumentId == documentId)
+            .ExecuteDeleteAsync();
+    }
+
     private async Task EmbedAll()
     {
         var chunks = await DbContext
@@ -800,6 +1104,41 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
             Size = Encoding.UTF8.GetByteCount(Text),
             FileContent = new FileContent { Bytes = Encoding.UTF8.GetBytes(Text) },
         };
+
+    // Runs once, before the statement that claims a document for its replacement is sent.
+    private sealed class BeforeClaim(Func<Task> write) : DbCommandInterceptor
+    {
+        private bool _done;
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (
+                !_done
+                && command.CommandText.Contains("\"ChunkerVersion\" <", StringComparison.Ordinal)
+                && command.CommandText.Contains("SKIP LOCKED", StringComparison.Ordinal)
+            )
+            {
+                _done = true;
+                await write();
+            }
+            return result;
+        }
+    }
+
+    private sealed class CommitRefused : DbTransactionInterceptor
+    {
+        public override ValueTask<InterceptionResult> TransactionCommittingAsync(
+            DbTransaction transaction,
+            TransactionEventData eventData,
+            InterceptionResult result,
+            CancellationToken cancellationToken = default
+        ) => throw new IOException("The connection is gone.");
+    }
 
     private sealed class AfterChunkRemoval(Func<Task> read) : DbCommandInterceptor
     {

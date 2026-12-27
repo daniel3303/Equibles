@@ -27,6 +27,15 @@ public class ChunkReplayCycle
     /// <summary>Documents whose comparison or replacement ended in an exception.</summary>
     public int Failed { get; set; }
 
+    /// <summary>
+    /// Chunked documents without any passage. They are left without: see
+    /// <see cref="Services.ChunkReplayService"/>.
+    /// </summary>
+    public int WithoutPassages { get; set; }
+
+    /// <summary>Replaced documents, of this cycle and earlier ones, that still await embeddings.</summary>
+    public int AwaitingEmbedding { get; set; }
+
     /// <summary>Documents another writer held or changed meanwhile.</summary>
     public List<Guid> LeftToOthers { get; } = [];
 

@@ -300,6 +300,51 @@ public class DocumentRepository : BaseRepository<Document>
     }
 
     /// <summary>
+    /// The replaced documents marked as awaiting embeddings, archive documents and those a query
+    /// filter hides included: each one took its place in the embedding queue.
+    /// </summary>
+    public IQueryable<Document> GetAwaitingChunkReplayEmbedding() =>
+        GetAll().IgnoreQueryFilters().Where(d => d.ChunkReplayAwaitingEmbeddingAt != null);
+
+    /// <summary>
+    /// Takes the mark off those of the given documents that wait for nothing any more: every chunk
+    /// has an embedding, no chunk is left, or the text waits to be chunked again. A document another
+    /// writer holds keeps its mark until the next call, so this never waits for, nor deadlocks with,
+    /// a writer that locks several documents.
+    /// </summary>
+    public Task<int> ClearSettledChunkReplayEmbedding(
+        List<Guid> documentIds,
+        CancellationToken cancellationToken = default
+    ) =>
+        DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            WITH settled AS MATERIALIZED (
+                SELECT d."Id"
+                FROM "Document" AS d
+                WHERE d."Id" = ANY({documentIds})
+                  AND d."ChunkReplayAwaitingEmbeddingAt" IS NOT NULL
+                  AND (
+                      d."ChunkedAt" IS NULL
+                      OR NOT EXISTS (
+                          SELECT 1
+                          FROM "Chunk" AS c
+                          WHERE c."DocumentId" = d."Id"
+                            AND NOT EXISTS (
+                                SELECT 1 FROM "Embedding" AS e WHERE e."ChunkId" = c."Id"
+                            )
+                      )
+                  )
+                FOR UPDATE OF d SKIP LOCKED
+            )
+            UPDATE "Document" AS d
+            SET "ChunkReplayAwaitingEmbeddingAt" = NULL
+            FROM settled AS s
+            WHERE d."Id" = s."Id"
+            """,
+            cancellationToken
+        );
+
+    /// <summary>
     /// Records that replaying a document's chunks failed, and answers whether it had failed before.
     /// </summary>
     public async Task<bool> PersistChunkReplayFailure(

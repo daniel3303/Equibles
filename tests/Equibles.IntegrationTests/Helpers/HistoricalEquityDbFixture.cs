@@ -69,6 +69,7 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "ALTER TABLE \"Document\" ADD COLUMN \"XbrlFactsAttemptVersion\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"ChunkerVersion\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"ChunkReplayFailedAt\" timestamp with time zone NULL;"
+        + "ALTER TABLE \"Document\" ADD COLUMN \"ChunkReplayAwaitingEmbeddingAt\" timestamp with time zone NULL;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"StatedReportingForDate\" date "
         + $"GENERATED ALWAYS AS ({Document.StatedPeriodSql}) VIRTUAL;"
         + "ALTER TABLE \"FinancialFact\" ADD COLUMN \"Decimals\" integer NULL;"
