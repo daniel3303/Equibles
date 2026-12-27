@@ -140,6 +140,15 @@ public class ConfirmedFourthQuarterTests
             """
         );
 
+    // A year in dollars beside quarters and nine months filed in thousands.
+    [Fact]
+    public void History_NineMonthsOnAnotherScale_LeavesFourthUnproved()
+    {
+        Fourth(Revised(), []).Value.Should().Be(30_000_000m);
+
+        Fourth(Revised(thousands: ""), []).Should().BeNull();
+    }
+
     // Every sum carries its component's form and accession, though no filing states the sum.
     [Fact]
     public void History_BankSums_ConfirmNoNineMonthsAndKeepTheOrdinaryFourth()

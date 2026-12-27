@@ -99,6 +99,11 @@ public static class FilingVintage
             || original.Value == 0m
             || original.Value == year.Value
             || quarters.Sum(q => q.Value) != original.Value
+            // One currency is not one scale: a report can state thousands as whole dollars.
+            || FirstFiledFourthQuarter.BreaksScale(
+                Math.Abs(year.Value - original.Value),
+                quarters.Max(q => Math.Abs(q.Value))
+            )
         )
             return null;
         var repeated = Best(versions.Where(v => SamePeriod(v, original)));
