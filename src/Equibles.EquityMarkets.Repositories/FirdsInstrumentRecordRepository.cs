@@ -1,7 +1,6 @@
 using Equibles.Data;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.EquityMarkets.Data.Models;
-using FlexLabs.EntityFrameworkCore.Upsert;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.EquityMarkets.Repositories;
@@ -255,59 +254,161 @@ public class FirdsInstrumentRecordRepository(EquiblesFinancialDbContext dbContex
                 .ToListAsync(cancellationToken)
         ).ToHashSet(StringComparer.Ordinal);
 
-    public Task UpsertRange(
-        IEnumerable<FirdsInstrumentRecord> rows,
-        CancellationToken cancellationToken = default
-    ) =>
-        GetDbSet()
-            .UpsertRange(rows)
-            .On(row => new
-            {
-                row.Authority,
-                row.Isin,
-                row.Mic,
-            })
-            .WhenMatched(
-                (existing, fresh) =>
-                    new FirdsInstrumentRecord
-                    {
-                        IssuerRequested = fresh.IssuerRequested,
-                        Lei = fresh.Lei,
-                        Cfi = fresh.Cfi,
-                        Currency = fresh.Currency,
-                        FullName = fresh.FullName,
-                        ShortName = fresh.ShortName,
-                        FirstTradeDate = fresh.FirstTradeDate,
-                        TerminationDate = fresh.TerminationDate,
-                        RelevantCompetentAuthority = fresh.RelevantCompetentAuthority,
-                        RelevantTradingVenue = fresh.RelevantTradingVenue,
-                        ObservedAt = fresh.ObservedAt,
-                        RemovedAt = fresh.RemovedAt,
-                    }
-            )
-            .RunAsync(cancellationToken);
+    private static readonly string KeyColumns = Columns(FirdsInstrumentColumns.Key);
+    private static readonly string AllColumns = Columns(FirdsInstrumentColumns.All);
 
-    // After a complete full set of one CFI category: every row of that category the set did not restate is gone.
-    // Another category's rows come from its own full set, so they are never swept here.
-    public Task<int> MarkRemovedBefore(
-        string authority,
-        char category,
-        DateTime observedBefore,
-        DateTime removedAt,
+    // The key refuses a batch that states one line twice, whose last statement no join could tell.
+    private static readonly string CreateStage = $"""
+        CREATE TEMP TABLE firds_stage (LIKE "FirdsInstrumentRecord", PRIMARY KEY ({KeyColumns}))
+        ON COMMIT DROP
+        """;
+
+    private static readonly string FillStage = $"""
+        INSERT INTO firds_stage ({AllColumns})
+        SELECT * FROM unnest({string.Join(
+            ", ",
+            FirdsInstrumentColumns.All.Select(column => column.ParameterName)
+        )})
+        """;
+
+    // Two statements, since ON CONFLICT DO UPDATE locks every conflicting row even where its WHERE is false, and that
+    // lock dirties the page the skipped update was meant to leave alone.
+    private static readonly string InsertNew = $"""
+        INSERT INTO "FirdsInstrumentRecord" ({AllColumns})
+        SELECT {AllColumns} FROM firds_stage
+        ON CONFLICT ({KeyColumns}) DO NOTHING
+        """;
+
+    // A line that ended without a date keeps the moment its end was first observed: each replay carries a later one, which
+    // is no change. A live line, and one that states its own end date, carries none, which brings a removed row back.
+    private const string RemovedAt = """
+        CASE WHEN staged."RemovedAt" IS NOT NULL THEN coalesce(stored."RemovedAt", staged."RemovedAt") END
+        """;
+
+    private static readonly string UpdateChanged = $"""
+        UPDATE "FirdsInstrumentRecord" AS stored
+        SET ({Columns(FirdsInstrumentColumns.Payload)}, "RemovedAt", "ObservedAt")
+            = ({Columns(
+            FirdsInstrumentColumns.Payload,
+            "staged."
+        )}, {RemovedAt}, staged."ObservedAt")
+        FROM firds_stage AS staged
+        WHERE ({Columns(FirdsInstrumentColumns.Key, "stored.")})
+                = ({Columns(FirdsInstrumentColumns.Key, "staged.")})
+            AND ({Columns(FirdsInstrumentColumns.Payload, "stored.")}, stored."RemovedAt")
+                IS DISTINCT FROM ({Columns(FirdsInstrumentColumns.Payload, "staged.")}, {RemovedAt})
+        """;
+
+    private static string Columns(IEnumerable<FirdsInstrumentColumn> columns, string of = "") =>
+        string.Join(", ", columns.Select(column => of + column.Quoted));
+
+    // Stores what a register states of each line, one statement per line, and returns how many rows that wrote. A line
+    // whose stored row already says the same is not written at all, so its ObservedAt keeps saying since when.
+    public Task<int> UpsertRange(
+        IEnumerable<FirdsInstrumentRecord> rows,
         CancellationToken cancellationToken = default
     )
     {
-        var prefix = category.ToString();
-        return GetAll()
-            .Where(row =>
-                row.Authority == authority
-                && row.Cfi.StartsWith(prefix)
-                && row.RemovedAt == null
-                && row.ObservedAt < observedBefore
-            )
-            .ExecuteUpdateAsync(
-                setters => setters.SetProperty(row => row.RemovedAt, removedAt),
+        var batch = rows.ToList();
+        return InOneTransaction(
+            async token =>
+            {
+                await DbContext.Database.ExecuteSqlRawAsync(CreateStage, token);
+                await DbContext.Database.ExecuteSqlRawAsync(
+                    FillStage,
+                    FirdsInstrumentColumns.All.Select(column => column.Parameter(batch)),
+                    token
+                );
+                var inserted = await DbContext.Database.ExecuteSqlRawAsync(InsertNew, token);
+                return inserted + await DbContext.Database.ExecuteSqlRawAsync(UpdateChanged, token);
+            },
+            cancellationToken
+        );
+    }
+
+    // After a complete full set of one CFI category: every live row of that category whose key the set never stated is
+    // gone. Another category's rows come from its own full set, so they are never swept here. The keys are what the
+    // caller read, never what a stamp on the rows says, and unless all of them reached the database nothing is retired.
+    // ObservedAt stays: RemovedAt alone dates the end of a line the register simply stopped stating.
+    public Task<int> RetireAbsent(
+        string authority,
+        char category,
+        IReadOnlySet<(string Isin, string Mic)> stated,
+        DateTime removedAt,
+        CancellationToken cancellationToken = default
+    ) =>
+        InOneTransaction(
+            async token =>
+            {
+                await DbContext.Database.ExecuteSqlRawAsync(
+                    """
+                    CREATE TEMP TABLE firds_stated ON COMMIT DROP AS
+                    SELECT "Isin", "Mic" FROM "FirdsInstrumentRecord" WITH NO DATA
+                    """,
+                    token
+                );
+                await DbContext.Database.ExecuteSqlAsync(
+                    $"""
+                    INSERT INTO firds_stated ("Isin", "Mic")
+                    SELECT * FROM unnest(
+                        {stated.Select(line => line.Isin).ToArray()}::text[],
+                        {stated.Select(line => line.Mic).ToArray()}::text[])
+                    """,
+                    token
+                );
+                // No statistics exist for a temporary table until it is analyzed, and a full set is half a million keys.
+                await DbContext.Database.ExecuteSqlRawAsync("ANALYZE firds_stated", token);
+                var staged = await DbContext
+                    .Database.SqlQueryRaw<int>(
+                        "SELECT count(*)::integer AS \"Value\" FROM firds_stated"
+                    )
+                    .SingleAsync(token);
+                if (staged != stated.Count)
+                    throw new InvalidOperationException(
+                        $"{staged} of the {stated.Count} lines {authority} states in category {category} were staged; no line is retired."
+                    );
+                return await DbContext.Database.ExecuteSqlAsync(
+                    $"""
+                    UPDATE "FirdsInstrumentRecord" AS stored
+                    SET "RemovedAt" = {removedAt}
+                    WHERE stored."Authority" = {authority}
+                        AND starts_with(stored."Cfi", {category.ToString()})
+                        AND stored."RemovedAt" IS NULL
+                        AND NOT EXISTS (
+                            SELECT 1 FROM firds_stated AS stated
+                            WHERE stated."Isin" = stored."Isin" AND stated."Mic" = stored."Mic")
+                    """,
+                    token
+                );
+            },
+            cancellationToken
+        );
+
+    // The context otherwise opens its connection per command, and a connection returned to the pool loses its temporary
+    // tables: the connection is held from the first statement to the commit, which drops them.
+    private Task<int> InOneTransaction(
+        Func<CancellationToken, Task<int>> work,
+        CancellationToken cancellationToken
+    ) =>
+        DbContext
+            .Database.CreateExecutionStrategy()
+            .ExecuteAsync(
+                async token =>
+                {
+                    await DbContext.Database.OpenConnectionAsync(token);
+                    try
+                    {
+                        await using var transaction =
+                            await DbContext.Database.BeginTransactionAsync(token);
+                        var written = await work(token);
+                        await transaction.CommitAsync(token);
+                        return written;
+                    }
+                    finally
+                    {
+                        await DbContext.Database.CloseConnectionAsync();
+                    }
+                },
                 cancellationToken
             );
-    }
 }

@@ -18,7 +18,8 @@ namespace Equibles.IntegrationTests.EquityMarkets;
 /// A market's home shares are the live shares homed on its venues; Xetra also needs the issuer to have sought one.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
+public partial class FirdsUniverseImporterTests(ParadeDbFixture fixture)
+    : ParadeDbMcpTestBase(fixture)
 {
     // Publication dates must stay inside the importer's initial index lookback.
     private static readonly DateOnly FirstFull = DateOnly
@@ -741,7 +742,7 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
     }
 
     [Fact]
-    public async Task ANewerFullSet_RetiresEveryLineItNoLongerStatesAndRestatesTheOnesItKeeps()
+    public async Task ANewerFullSet_RetiresEveryLineItNoLongerStatesAndLeavesTheOnesItKeeps()
     {
         var full = Fixture("FULINS_E_sample.xml");
         var index = new FakeIndex();
@@ -757,7 +758,8 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         rows.Should().HaveCount(10, "retired lines are kept as the delisted-names record");
         var kept = rows.Single(row => row.Isin == "PTSLB0AM0010");
         kept.RemovedAt.Should().BeNull();
-        kept.ObservedAt.Should().BeAfter(before);
+        kept.ObservedAt.Should()
+            .Be(before, "the newer set states the line exactly as it was stored");
         rows.Where(row => row.Isin != "PTSLB0AM0010")
             .Should()
             .AllSatisfy(row => row.RemovedAt.Should().NotBeNull());
