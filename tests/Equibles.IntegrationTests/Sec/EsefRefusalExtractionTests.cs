@@ -150,10 +150,13 @@ public class EsefRefusalExtractionTests : ParadeDbMcpTestBase
     {
         await using var context = Fixture.CreateDbContext();
         await using var errors = Fixture.CreateDbContext();
+        // The extraction writes through contexts of its own, as in production: it holds the document's row while it
+        // works, so the sweep's unsaved attempt stamp must not be flushed with the facts.
+        await using var writes = Fixture.CreateDbContext();
         var data = ServiceScopeSubstitute.Create(
-            (typeof(EquiblesFinancialDbContext), context),
-            (typeof(FinancialConceptRepository), new FinancialConceptRepository(context)),
-            (typeof(EquityListingRepository), new EquityListingRepository(context))
+            (typeof(EquiblesFinancialDbContext), writes),
+            (typeof(FinancialConceptRepository), new FinancialConceptRepository(writes)),
+            (typeof(EquityListingRepository), new EquityListingRepository(writes))
         );
         var service = new XbrlFactExtractionService(
             data,
