@@ -1,4 +1,5 @@
 using Equibles.Errors.Repositories;
+using Equibles.Web.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.EntityFrameworkCore;
@@ -9,11 +10,17 @@ public class StatusBadgeFilter : IAsyncActionFilter
 {
     private readonly ErrorRepository _errorRepository;
     private readonly IConfiguration _configuration;
+    private readonly ILogger<StatusBadgeFilter> _logger;
 
-    public StatusBadgeFilter(ErrorRepository errorRepository, IConfiguration configuration)
+    public StatusBadgeFilter(
+        ErrorRepository errorRepository,
+        IConfiguration configuration,
+        ILogger<StatusBadgeFilter> logger
+    )
     {
         _errorRepository = errorRepository;
         _configuration = configuration;
+        _logger = logger;
     }
 
     public async Task OnActionExecutionAsync(
@@ -23,7 +30,19 @@ public class StatusBadgeFilter : IAsyncActionFilter
     {
         if (context.Controller is Controller controller)
         {
-            var unseenErrors = await _errorRepository.GetAll().CountAsync(e => !e.Seen);
+            // Every page runs this, the status page included, so a slow database must only cost the
+            // badge its errors, never the page, and the count stops where the badge does.
+            var unseenErrors = await BoundedRead.OrDefault(
+                "unseen errors",
+                token =>
+                    _errorRepository
+                        .GetUnseen()
+                        .Take(StatusCountService.UnseenErrorLimit)
+                        .CountAsync(token),
+                BoundedRead.DefaultTimeout,
+                _logger,
+                context.HttpContext.RequestAborted
+            );
 
             var warnings = 0;
             if (string.IsNullOrEmpty(_configuration["Sec:ContactEmail"]))

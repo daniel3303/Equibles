@@ -2,6 +2,8 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using Equibles.Core.AutoWiring;
+using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.HostedService.Extensions;
 using Equibles.Holdings.HostedService.Models;
 
 namespace Equibles.Holdings.HostedService.Services;
@@ -20,8 +22,13 @@ public class Realtime13FArchiveBuilder
 {
     public ZipArchive Build(IReadOnlyCollection<Parsed13FFiling> filings)
     {
+        var hasStatedFilingDates = filings.Any(filing =>
+            filing.StatedFilingDate is { } stated && stated != filing.FilingDate
+        );
         var submission = new StringBuilder(
-            "SUBMISSIONTYPE\tACCESSION_NUMBER\tFILING_DATE\tPERIODOFREPORT\tCIK\n"
+            hasStatedFilingDates
+                ? "SUBMISSIONTYPE\tACCESSION_NUMBER\tFILING_DATE\tPERIODOFREPORT\tCIK\tSTATED_FILING_DATE\n"
+                : "SUBMISSIONTYPE\tACCESSION_NUMBER\tFILING_DATE\tPERIODOFREPORT\tCIK\n"
         );
         var coverPage = new StringBuilder(
             "ACCESSION_NUMBER\tISAMENDMENT\tAMENDMENTTYPE\tFILINGMANAGER_NAME\tFILINGMANAGER_CITY\t"
@@ -47,16 +54,37 @@ public class Realtime13FArchiveBuilder
 
         foreach (var filing in filings)
         {
-            var formType = filing.IsAmendment ? "13F-HR/A" : "13F-HR";
+            var formType =
+                filing.FormType.ToHoldingsFilingType() == FilingType.Form13F
+                    ? (filing.FormType.IsAmendmentFormType() ? "13F-HR/A" : "13F-HR")
+                    : (filing.IsAmendment ? "13F-HR/A" : "13F-HR");
 
-            AppendRow(
-                submission,
-                formType,
-                Clean(filing.AccessionNumber),
-                filing.FilingDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                filing.PeriodOfReport.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                Clean(filing.Cik)
-            );
+            if (hasStatedFilingDates)
+            {
+                AppendRow(
+                    submission,
+                    formType,
+                    Clean(filing.AccessionNumber),
+                    filing.FilingDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    filing.PeriodOfReport.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    Clean(filing.Cik),
+                    (filing.StatedFilingDate ?? filing.FilingDate).ToString(
+                        "yyyy-MM-dd",
+                        CultureInfo.InvariantCulture
+                    )
+                );
+            }
+            else
+            {
+                AppendRow(
+                    submission,
+                    formType,
+                    Clean(filing.AccessionNumber),
+                    filing.FilingDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    filing.PeriodOfReport.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    Clean(filing.Cik)
+                );
+            }
 
             AppendRow(
                 coverPage,

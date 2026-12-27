@@ -619,7 +619,12 @@ public static class EquityMarketCatalog
             ".VI",
             "Europe/Vienna",
             "XWBO"
-        ),
+        ) with
+        {
+            SessionOpen = new(9, 0),
+            SessionClose = new(17, 30),
+            ClosingAuctionEnd = new(17, 35),
+        },
         RegisterMarket(
             "athens",
             "Athens Exchange",
@@ -628,7 +633,12 @@ public static class EquityMarketCatalog
             "EUR",
             ".AT",
             "Europe/Athens"
-        ),
+        ) with
+        {
+            SessionOpen = new(10, 30),
+            SessionClose = new(17, 0),
+            ClosingAuctionEnd = new(17, 9),
+        },
         RegisterMarket(
             "bucharest",
             "Bucharest Stock Exchange",
@@ -637,7 +647,12 @@ public static class EquityMarketCatalog
             "RON",
             ".RO",
             "Europe/Bucharest"
-        ),
+        ) with
+        {
+            SessionOpen = new(10, 0),
+            SessionClose = new(17, 45),
+            ClosingAuctionEnd = new(17, 50),
+        },
         RegisterMarket(
             "prague",
             "Prague Stock Exchange",
@@ -646,7 +661,13 @@ public static class EquityMarketCatalog
             "CZK",
             ".PR",
             "Europe/Prague"
-        ),
+        ) with
+        {
+            SessionOpen = new(9, 0),
+            SessionClose = new(16, 45),
+            ClosingAuctionEnd = new(16, 55),
+            PreviousClosingHours = (new(2026, 12, 31), new(16, 10), new(16, 15)),
+        },
         RegisterMarket(
             "vilnius",
             "Nasdaq Vilnius",
@@ -655,7 +676,12 @@ public static class EquityMarketCatalog
             "EUR",
             ".VS",
             "Europe/Vilnius"
-        ),
+        ) with
+        {
+            SessionOpen = new(10, 0),
+            SessionClose = new(15, 55),
+            ClosingAuctionEnd = new(16, 0),
+        },
         RegisterMarket(
             "tallinn",
             "Nasdaq Tallinn",
@@ -664,8 +690,26 @@ public static class EquityMarketCatalog
             "EUR",
             ".TL",
             "Europe/Tallinn"
-        ),
-        RegisterMarket("riga", "Nasdaq Riga", "LV", ["XRIS", "FNLV"], "EUR", ".RG", "Europe/Riga"),
+        ) with
+        {
+            SessionOpen = new(10, 0),
+            SessionClose = new(15, 55),
+            ClosingAuctionEnd = new(16, 0),
+        },
+        RegisterMarket(
+            "riga",
+            "Nasdaq Riga",
+            "LV",
+            ["XRIS", "FNLV"],
+            "EUR",
+            ".RG",
+            "Europe/Riga"
+        ) with
+        {
+            SessionOpen = new(10, 0),
+            SessionClose = new(15, 55),
+            ClosingAuctionEnd = new(16, 0),
+        },
         RegisterMarket(
             "reykjavik",
             "Nasdaq Iceland",
@@ -676,6 +720,9 @@ public static class EquityMarketCatalog
             "Atlantic/Reykjavik"
         ) with
         {
+            SessionOpen = new(9, 30),
+            SessionClose = new(15, 25),
+            ClosingAuctionEnd = new(15, 30),
             FirdsVenueCodes = ["XICE", "FNIS", "DICE", "MICE"],
             HomeVenueCodes = ["XICE", "FNIS", "DICE", "MICE"],
         },
@@ -687,7 +734,12 @@ public static class EquityMarketCatalog
             "HUF",
             ".BD",
             "Europe/Budapest"
-        ),
+        ) with
+        {
+            SessionOpen = new(9, 0),
+            SessionClose = new(17, 0),
+            ClosingAuctionEnd = new(17, 15),
+        },
         // ISO 10383 venue identifiers and IANA market-city time zones.
         // Session times are set with each opening.
         // https://www.iso20022.org/market-identifier-codes
@@ -770,8 +822,9 @@ public static class EquityMarketCatalog
         ),
     ];
 
-    // Session times are filled from recorded prints in each opening. While the market is awaiting prices,
-    // none of these defaults can be used to admit or display a daily bar.
+    // Every market built here stays closed until its own entry sets AwaitsPrices to false. The hours an entry states
+    // were compared with recorded trading. While the market awaits prices, no reader can use them to admit or display
+    // a daily bar.
     private static EquityMarket RegisterMarket(
         string code,
         string name,

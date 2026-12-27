@@ -466,6 +466,7 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
         builder.Entity<Form13FNoticeReporter>();
         builder.Entity<Form13FNoticeDataSet>();
         builder.Entity<Form13FConfidentialFiling>();
+        builder.Entity<Form13FSubmission>();
         builder.Entity<ProcessedDataSet>();
         builder.Entity<ProcessedDataSetAccession>();
         builder.Entity<HoldingsCusipRescan>();
@@ -563,6 +564,19 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
                 o.ReportDate,
                 o.PeerEquityIssuerId,
                 o.PeerListedTicker,
+            })
+            .IsUnique()
+            .AreNullsDistinct(false);
+
+        // One row per ranked security and lane; the null listing is the issuer's other lines.
+        builder
+            .Entity<StockQuarterlyRankingActivity>()
+            .HasIndex(row => new
+            {
+                row.EquityIssuerId,
+                row.ReportDate,
+                row.IsCombined,
+                row.EquityListingId,
             })
             .IsUnique()
             .AreNullsDistinct(false);

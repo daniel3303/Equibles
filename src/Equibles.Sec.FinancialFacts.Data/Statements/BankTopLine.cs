@@ -81,11 +81,16 @@ public static class BankTopLine
             var sumYears = sums.Select(f => f.FiscalYear).ToHashSet();
             return ([.. revenue.Where(f => !sumYears.Contains(f.FiscalYear)), .. sums], priority);
         }
-        var revenueYears = revenue
-            .Where(IsConsolidatedDuration)
-            .Select(f => f.FiscalYear)
-            .ToHashSet();
-        return ([.. revenue, .. sums.Where(f => !revenueYears.Contains(f.FiscalYear))], priority);
+        return (FillYears([.. revenue], sums), priority);
+    }
+
+    private static List<FinancialFact> FillYears(
+        List<FinancialFact> facts,
+        List<FinancialFact> sums
+    )
+    {
+        var years = facts.Where(IsConsolidatedDuration).Select(f => f.FiscalYear).ToHashSet();
+        return [.. facts, .. sums.Where(f => !years.Contains(f.FiscalYear))];
     }
 
     /// <summary>
@@ -124,7 +129,7 @@ public static class BankTopLine
         return SumIsTopLine(revenue, sum, samePeriodInterestExpense) ? sum : revenue;
     }
 
-    private static List<FinancialFact> Sums(
+    internal static List<FinancialFact> Sums(
         IReadOnlyCollection<FinancialFact> netInterestIncome,
         IReadOnlyCollection<FinancialFact> noninterestIncome
     )
@@ -207,11 +212,17 @@ public static class BankTopLine
         var sum = stating.Restamped(netInterestIncome.FiscalYear, netInterestIncome.FiscalPeriod);
         sum.FinancialConceptId = ConceptId;
         sum.Value = value;
-        // The sum is as round as its coarser part, and says so only where both do.
-        sum.Decimals =
-            netInterestIncome.Decimals is { } interest && noninterestIncome.Decimals is { } other
-                ? Math.Min(interest, other)
-                : null;
+        SetParts(sum, netInterestIncome, noninterestIncome);
+        // A copy inherits just one component's document. Cite it only when both rows
+        // identify that same report, even outside a reader that confirms the sum.
+        if (
+            netInterestIncome.DocumentId != noninterestIncome.DocumentId
+            || netInterestIncome.EquityIssuerId != noninterestIncome.EquityIssuerId
+            || netInterestIncome.AccessionNumber != noninterestIncome.AccessionNumber
+            || netInterestIncome.Form != noninterestIncome.Form
+            || netInterestIncome.FiledDate != noninterestIncome.FiledDate
+        )
+            sum.DocumentId = null;
         if (
             StatementQuarterDerivation.IsDerived(netInterestIncome)
             || StatementQuarterDerivation.IsDerived(noninterestIncome)
@@ -222,6 +233,19 @@ public static class BankTopLine
             sum.DocumentId = null;
         }
         return sum;
+    }
+
+    // A copy of one component cannot tell how finely the other was reported.
+    internal static void SetParts(
+        FinancialFact sum,
+        FinancialFact netInterestIncome,
+        FinancialFact noninterestIncome
+    )
+    {
+        sum.Decimals =
+            netInterestIncome.Decimals is { } interest && noninterestIncome.Decimals is { } other
+                ? Math.Min(interest, other)
+                : null;
     }
 
     // An equal line is the sum itself and keeps its own tag and filing; a line above the sum by

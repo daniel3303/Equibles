@@ -361,9 +361,10 @@ public class NportFilingReprocessManager
     }
 
     // Replaces the stored schedule without ever materializing the old rows: the set-based delete
-    // and the insert save commit together, so a failure rolls the filing back whole. The in-memory
-    // provider (tests) supports neither ExecuteDelete nor transactions; its fallback removes the
-    // tiny seeded schedule through the change tracker instead.
+    // and the insert save commit together, so a failure rolls the filing back whole. The database
+    // cascades the delete to each holding's derivative rows. The in-memory provider (tests) supports
+    // neither ExecuteDelete nor transactions; its fallback removes the tiny seeded schedule through
+    // the change tracker instead.
     private async Task ReplaceSchedule(
         NportFiling filing,
         List<NportHolding> reparsedHoldings,
@@ -390,6 +391,7 @@ public class NportFilingReprocessManager
             var oldHoldings = await _dbContext
                 .Set<NportHolding>()
                 .Where(h => h.NportFilingId == filing.Id)
+                .Include(h => h.Derivatives)
                 .ToListAsync(cancellationToken);
             _dbContext.Set<NportHolding>().RemoveRange(oldHoldings);
             _dbContext.Set<NportHolding>().AddRange(reparsedHoldings);

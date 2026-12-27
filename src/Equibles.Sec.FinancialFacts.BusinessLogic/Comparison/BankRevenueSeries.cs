@@ -46,11 +46,16 @@ public static class BankRevenueSeries
                 : await financialFactRepository
                     .GetConsolidatedByIssuerId(issuerId, lines)
                     .ToListAsync(cancellationToken);
-        var (facts, priority) = bank.Fold(
+        var (facts, priority, withheld) = bank.Read(
             revenue,
             lines.ToDictionary(c => c.Id, c => rankByPair[(c.Taxonomy, c.Tag)]),
+            lines.ToDictionary(
+                c => c.Id,
+                c => new FinancialConceptAliases.ConceptRef(c.Taxonomy, c.Tag)
+            ),
             totals
         );
+        (facts, withheld) = bank.WithoutContradicted(facts, withheld);
         var today = Rows(null);
         return (today, firstFiled == null ? today : Rows(firstFiled));
 
@@ -63,7 +68,8 @@ public static class BankRevenueSeries
                     totals,
                     revenue,
                     new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
-                    checks
+                    checks,
+                    withheld
                 )
                 .Where(row => row.FinancialConceptId == BankTopLine.ConceptId)
                 .ToList();

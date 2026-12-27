@@ -265,6 +265,7 @@ public class FinancialStatementTools
                     [],
                     []
                 );
+                BankTopLineFacts.Components bank = null;
                 FirstFiledReleaseChecks firstFiled = null;
                 if (statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts)))
                 {
@@ -274,32 +275,22 @@ public class FinancialStatementTools
                         _releaseFigureRepository,
                         stock.Id
                     );
-                    var bank = await BankTopLineFacts.Load(knownFacts, concepts, stock.Id);
-                    if (bank.StatesBothParts)
-                    {
-                        var comparable = await RevenueTotalFacts.LoadComparable(
-                            _revenueTotalsOptIn,
-                            knownFacts,
-                            _financialConceptRepository,
-                            [stock.Id]
-                        );
-                        revenueTotals = comparable;
-                        bankRevenue = await BankRevenueSeries.Load(
-                            knownFacts,
-                            bank,
-                            concepts,
-                            comparable,
-                            stock.Id,
-                            firstFiled
-                        );
-                    }
-                    else
-                        revenueTotals = await RevenueTotalFacts.Load(
-                            _revenueTotalsOptIn,
-                            knownFacts,
-                            _financialConceptRepository,
-                            [stock.Id]
-                        );
+                    bank = await BankTopLineFacts.Load(knownFacts, concepts, stock.Id);
+                    var comparable = await RevenueTotalFacts.LoadAlias(
+                        _revenueTotalsOptIn,
+                        knownFacts,
+                        _financialConceptRepository,
+                        [stock.Id]
+                    );
+                    revenueTotals = comparable;
+                    bankRevenue = await BankRevenueSeries.Load(
+                        knownFacts,
+                        bank,
+                        concepts,
+                        comparable,
+                        stock.Id,
+                        firstFiled
+                    );
                 }
 
                 // An exact year and period render as asked. Otherwise the newest period that renders
@@ -324,6 +315,7 @@ public class FinancialStatementTools
                         halfYears,
                         revenueTotals,
                         bankRevenue,
+                        bank,
                         firstFiled,
                         requestedPeriod == SecFiscalPeriod.Q4,
                         annual,
@@ -409,6 +401,7 @@ public class FinancialStatementTools
         HalfYearReporting halfYears,
         RevenueTotals revenueTotals,
         (List<FinancialFact> Today, List<FinancialFact> WithFirstFiled) bankRevenue,
+        BankTopLineFacts.Components bank,
         FirstFiledReleaseChecks firstFiled,
         bool explicitFourthQuarter = false,
         AnnualFactRows annual = null,
@@ -570,6 +563,27 @@ public class FinancialStatementTools
                     .ToHashSet()
             );
             facts = ownersProfitSign.Facts;
+        }
+        // A cost of revenue tagged below zero reads the sign its own filing proves (CostSign).
+        var costSign = CostSign.Unchanged(facts);
+        var costLine = statementLines.FirstOrDefault(line =>
+            CostSign.IsCostOfRevenue(line.Concepts)
+        );
+        if (costLine != null)
+        {
+            costSign = await CostSignFacts.Read(
+                knownFacts,
+                _financialConceptRepository,
+                stock.Id,
+                facts,
+                costLine
+                    .Concepts.Where(concept =>
+                        conceptIdByKey.ContainsKey((concept.Taxonomy, concept.Tag))
+                    )
+                    .Select(concept => conceptIdByKey[(concept.Taxonomy, concept.Tag)])
+                    .ToHashSet()
+            );
+            facts = costSign.Facts;
         }
 
         // Revenue's fourth quarter as first filed, kept apart from the figures the statement shows without it.
@@ -785,27 +799,33 @@ public class FinancialStatementTools
                 operatingCostsClaimant,
                 derivedOperatingIncomeRounding
             );
-        // The bank sum the series shows for the period, in the statement's own currency. The series can hold none, and
-        // one it works out as first filed gives way to a quarter the filings state through both parts; the period's
-        // own lines then stand.
+        // A sum picked from the period alone may join two filings. Confirm it before
+        // deciding what is already shown, or it can block a valid first-filed quarter.
         (FinancialConceptAliases.ConceptRef Concept, FinancialFact Fact) PickRevenue(
             StatementLine line,
             IReadOnlyDictionary<Guid, FinancialFact> factByConceptId,
             List<FinancialFact> bankRows
-        ) =>
-            bankRows.FirstOrDefault(row =>
+        )
+        {
+            var own = Pick(line, factByConceptId);
+            if (bank == null)
+                return own;
+            own.Fact = bank.Confirm(own.Fact);
+            var series = bankRows.FirstOrDefault(row =>
                 row.FiscalYear == selectedYear
                 && row.FiscalPeriod == selectedPeriod
                 && row.PeriodEnd == statementEnd
                 && (currency == null || row.Unit == currency)
+            );
+            if (
+                series == null
+                || series.AsFirstFiled
+                    && own.Fact != null
+                    && StatementLineFacts.StatedBankSum(conceptIdByKey, latestByConcept) != null
             )
-                is { } seriesRow
-            && !(
-                seriesRow.AsFirstFiled
-                && StatementLineFacts.StatedBankSum(conceptIdByKey, latestByConcept) != null
-            )
-                ? (null, seriesRow)
-                : Pick(line, factByConceptId);
+                return own;
+            return (null, bank.Confirm(series));
+        }
         // The line is picked without the quarter as first filed, then with it: that one fills an empty line or
         // labels the figure already there, and otherwise the figure stays. Without figures of its own the statement
         // is read from the first-filed ones, and none of those is a figure it shows without them.
@@ -871,6 +891,7 @@ public class FinancialStatementTools
             await FactDocuments.Load(_documentRepository, selected.Select(row => row.Fact)),
             derivedOperatingIncomeRounding,
             ownersProfitSign,
+            costSign,
             knownOn,
             annual
         );
@@ -1032,6 +1053,7 @@ public class FinancialStatementTools
         FactDocuments sources,
         decimal derivedOperatingIncomeRounding,
         OwnersProfitSign.Reading ownersProfitSign = null,
+        CostSign.Reading costSign = null,
         DateOnly? knownOn = null,
         AnnualFactRows annual = null
     )
@@ -1058,8 +1080,10 @@ public class FinancialStatementTools
         var depreciationWithImpairment = false;
         var standInsShown = new List<AnchoredStandIn>();
         var netIncomeNegated = false;
+        var costNegated = false;
         var netIncomeWithheld = false;
         var offStatementShown = false;
+        var esefLinesShown = false;
         DateOnly? earliestFiled = null;
         DateOnly? latestFiled = null;
         foreach (var (line, reportedConcept, fact) in selected)
@@ -1130,6 +1154,10 @@ public class FinancialStatementTools
                                 )
                         )
                 );
+            costNegated |=
+                costSign != null
+                && CostSign.IsCostOfRevenue(line.Concepts)
+                && costSign.IncludesNegated(fact);
             var filed = annual.FiledDateOf(fact);
             // A figure a host states that no one filing states is not shown as reported: its basis is left empty.
             var statedWithoutFiling =
@@ -1156,9 +1184,11 @@ public class FinancialStatementTools
                     : $"{basis}, {OffStatementFigures.Basis.ToLowerInvariant()}";
             }
             var documentId = sources.IdFor(fact);
+            var label = EsefLineLabels.For(line, fact, conceptIdByKey);
+            esefLinesShown |= fact.Form?.IsEsef() == true && FilerStatementLines.IsFilerLine(line);
             lines.Add(
                 new FinancialStatementCaptureLine(
-                    line.Label,
+                    label,
                     // A filer line has no alias GetFinancialFact reads, so its card row has no drill.
                     FilerStatementLines.IsFilerLine(line)
                         ? null
@@ -1183,7 +1213,7 @@ public class FinancialStatementTools
                 )
             );
             result.AppendLine(
-                $"| {FactMarkdown.Cell(line.Label)} | "
+                $"| {FactMarkdown.Cell(label)} | "
                     + $"{FactMarkdown.Value(value, fact.Unit)}{(unresolved ? " (as filed)" : "")} | "
                     + $"{FactMarkdown.Cell(fact.Unit)} | "
                     + $"{basis} | "
@@ -1217,6 +1247,11 @@ public class FinancialStatementTools
                 "\n_Line items the filer did not report for this period are omitted._"
             );
 
+        if (esefLinesShown)
+            Note(
+                "Includes disclosed profit or loss lines in filing order, with signed XBRL amounts. The available lines may not form a complete statement.",
+                "Includes disclosed profit or loss lines. Coverage may be partial."
+            );
         if (splitAdjusted)
             Note(
                 FinancialFactSplitAdjustment.NoteOn(knownOn),
@@ -1253,6 +1288,11 @@ public class FinancialStatementTools
             Note(
                 OwnersProfitSign.NegatedNote,
                 "Net income takes the sign the filing's own totals prove."
+            );
+        if (costNegated)
+            Note(
+                CostSign.NegatedNote,
+                "Cost of revenue is tagged below zero and read as positive."
             );
         if (netIncomeWithheld)
             Note(

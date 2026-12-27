@@ -20,6 +20,10 @@ public class CapturedDividend
     public CashDividendKinds Kinds { get; set; }
     public decimal? ReturnOfCapitalPerShare { get; set; }
 
+    // Stated by a source that knows the form of payment: the part paid in shares, with its kind, or zero for all cash,
+    // which can be known before the kinds are.
+    public decimal? InKindPerShare { get; set; }
+
     // Set only where no source states the payment in Currency and the amount was converted from the declared one.
     public CashDividendConversion Conversion { get; set; }
 }
