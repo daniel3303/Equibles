@@ -8,6 +8,7 @@ namespace Equibles.Holdings.Data.Models;
 [Index(nameof(EquityIssuerId), nameof(Cusip), nameof(ReportDate))]
 [Index(nameof(FilerCik), nameof(ReportDate), nameof(FilingDate))]
 [Index(nameof(Cusip), nameof(ReportDate))]
+[Index(nameof(IsLate), nameof(CheckedAt))]
 public class LateCusipPosition
 {
     [DatabaseGenerated(DatabaseGeneratedOption.None)]
@@ -34,6 +35,7 @@ public class LateCusipPosition
     public bool IsAddition { get; set; }
     public bool IsLate { get; set; }
     public bool SourceComplete { get; set; }
+    public DateTime CheckedAt { get; set; }
     public bool IsApplied { get; set; }
 
     [MaxLength(32)]

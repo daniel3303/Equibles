@@ -1,3 +1,4 @@
+using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Data.Models;
 
 namespace Equibles.Holdings.HostedService.Models;
@@ -10,6 +11,7 @@ namespace Equibles.Holdings.HostedService.Models;
 /// </summary>
 public class BufferedHoldingRow
 {
+    internal LateSourcePart Source { get; set; }
     public InstitutionalHolding Holding { get; set; }
     public HoldingManagerEntry ManagerEntry { get; set; }
 

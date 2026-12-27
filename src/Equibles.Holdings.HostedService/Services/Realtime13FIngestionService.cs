@@ -662,7 +662,7 @@ public class Realtime13FIngestionService
         // the missing-BlackRock gap). Treat it as transient so the sweep retries
         // and holds the watermark back. Amendments legitimately remove holdings,
         // so they are exempt.
-        if (!filing.IsAmendment && importResult.InsertedHoldings == 0)
+        if (!filing.IsAmendment && importResult.InsertedHoldings == 0 && !importResult.IntentionalExclusion)
         {
             _logger.LogWarning(
                 "13F-HR {Accession} (CIK {Cik}) imported as complete but inserted no holdings; not recording so a later cycle retries",

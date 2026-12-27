@@ -18,6 +18,12 @@ public class ImportContext
     // resumes after it.
     internal DataSetCheckpoint Checkpoint { get; set; }
 
+    internal Dictionary<string, LateWatch> Watches { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    internal HashSet<Guid> WatchedIssuers { get; set; } = [];
+    internal ILookup<(Guid, string), LateWatch> LiveNumbers { get; set; }
+    internal bool RecordOnly { get; init; }
+    internal bool IntentionalExclusion { get; set; }
+
     // Populated by phases
     public Dictionary<string, SubmissionRow> Submissions { get; set; }
     public Dictionary<string, CoverPageRow> CoverPages { get; set; }

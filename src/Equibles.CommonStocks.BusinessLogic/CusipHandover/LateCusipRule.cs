@@ -346,7 +346,7 @@ public sealed class LateCusipRule
     private static bool IsWithin(decimal price, decimal? reference, decimal margin) =>
         reference is > 0 && Math.Abs(price - reference.Value) <= margin * reference.Value;
 
-    private static bool HasSameBasis(decimal price, decimal reference) =>
+    public static bool HasSameBasis(decimal price, decimal reference) =>
         reference > 0
         && price > 0
         && price <= SameBasisRatio * reference
@@ -367,7 +367,7 @@ public sealed class LateCusipRule
         return (size, Median(sorted.GetRange(from, size)));
     }
 
-    private static decimal? Median(IEnumerable<decimal> values)
+    public static decimal? Median(IEnumerable<decimal> values)
     {
         var sorted = values.Order().ToList();
         if (sorted.Count == 0)

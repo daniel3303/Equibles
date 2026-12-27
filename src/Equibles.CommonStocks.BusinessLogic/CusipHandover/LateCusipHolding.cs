@@ -26,15 +26,16 @@ public sealed record LateCusipHolding(long Shares, long FiledValue, bool? IsInDo
     /// The price a share in the unit nearer the live price, under the floor of that unit. The filing
     /// date's unit stands when both are as near, and without a live price.
     /// </summary>
-    public decimal? PriceNearest(decimal? livePrice)
+    public decimal? PriceNearest(decimal? livePrice) =>
+        (this with { IsInDollars = NearestUnit(livePrice) }).Price;
+
+    /// <summary>Choose before flooring so the importer can retain the screening unit separately.</summary>
+    public bool? NearestUnit(decimal? livePrice)
     {
-        if (UnflooredPrice is not { } byDate)
-            return null;
-        var inDollars = IsInDollars.Value;
-        var other = inDollars ? 1000m * byDate : (decimal)FiledValue / Shares;
-        if (livePrice is not { } live || !IsNearer(other, byDate, live))
-            return PassesFloor(inDollars) ? byDate : null;
-        return PassesFloor(!inDollars) ? other : null;
+        if (UnflooredPrice is not { } byDate || livePrice is not > 0)
+            return IsInDollars;
+        var other = IsInDollars.Value ? 1000m * byDate : (decimal)FiledValue / Shares;
+        return IsNearer(other, byDate, livePrice.Value) ? !IsInDollars : IsInDollars;
     }
 
     private bool PassesFloor(bool inDollars) =>

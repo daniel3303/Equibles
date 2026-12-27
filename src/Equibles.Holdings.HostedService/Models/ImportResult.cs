@@ -27,5 +27,6 @@ public record ImportResult(
     bool UntrackedPositionsOnly = false
 )
 {
+    public bool IntentionalExclusion { get; init; }
     public IReadOnlyList<string> ConflictedFilings { get; init; } = ConflictedFilings ?? [];
 }
