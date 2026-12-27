@@ -300,11 +300,10 @@ public class DocumentRepository : BaseRepository<Document>
     }
 
     /// <summary>
-    /// The replaced documents marked as awaiting embeddings, archive documents and those a query
-    /// filter hides included: each one took its place in the embedding queue.
+    /// The replaced documents marked as awaiting embeddings, archive documents included.
     /// </summary>
     public IQueryable<Document> GetAwaitingChunkReplayEmbedding() =>
-        GetAll().IgnoreQueryFilters().Where(d => d.ChunkReplayAwaitingEmbeddingAt != null);
+        GetAll().Where(d => d.ChunkReplayAwaitingEmbeddingAt != null);
 
     /// <summary>
     /// Takes the mark off those of the given documents that wait for nothing any more: every chunk
