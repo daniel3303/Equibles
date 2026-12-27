@@ -689,7 +689,7 @@ public class Schedule13DGCoverageServiceTests : IAsyncLifetime
         var cover = CoverFilingSeed.Create(
             line.Security.EquityIssuerId,
             "0001811074-23-000001",
-            25
+            27
         );
         db.AddRange(
             cover,
@@ -756,7 +756,7 @@ public class Schedule13DGCoverageServiceTests : IAsyncLifetime
         await using var db = FreshContext();
         var security = await db.Set<EquitySecurity>().SingleAsync();
         security.RegistrationTitle = "Common";
-        var cover = CoverFilingSeed.Create(security.EquityIssuerId, "0001811074-23-000001", 25);
+        var cover = CoverFilingSeed.Create(security.EquityIssuerId, "0001811074-23-000001", 27);
         var row = new IssuerSecurityRegistration
         {
             EquityIssuerId = security.EquityIssuerId,
@@ -828,7 +828,7 @@ public class Schedule13DGCoverageServiceTests : IAsyncLifetime
         if (retired)
         {
             (await db.Set<EquityListing>().SingleAsync()).Active = false;
-            var cover = CoverFilingSeed.Create(security.EquityIssuerId, "0001045810-25-000001", 25);
+            var cover = CoverFilingSeed.Create(security.EquityIssuerId, "0001045810-25-000001", 27);
             db.AddRange(
                 cover,
                 new IssuerSecurityRegistration

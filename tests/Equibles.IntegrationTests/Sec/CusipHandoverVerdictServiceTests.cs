@@ -137,9 +137,11 @@ public class CusipHandoverVerdictServiceTests : IAsyncLifetime
 
     // A listing gets a verdict even when its class is unread. Aliases only get one on a conflict.
     [Theory]
-    [InlineData(25, true, "common (12b)")]
-    [InlineData(25, false, null)]
+    [InlineData(27, true, "common (12b)")]
+    [InlineData(27, false, null)]
     [InlineData(24, true, null)]
+    [InlineData(25, true, null)]
+    [InlineData(26, true, null)]
     public async Task Refresh_CommonTitle_NamesTheClassOnlyWhenReadInFull(
         int version,
         bool read,

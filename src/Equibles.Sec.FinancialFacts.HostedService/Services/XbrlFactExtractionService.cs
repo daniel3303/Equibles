@@ -129,10 +129,14 @@ public class XbrlFactExtractionService
     // of the issuer states (PerShareScaleReplay).
     // Version 24: Polish EPS rows can prove cents. Only inline reports still holding an
     // exact hundredfold discrepancy on the affected lines and units need another read.
-    // Version 25: a cover title split over continuation fragments, or tagged at its first word only, is read to
+    // Version 25: judge all periods of a disputed JSON per-share line from the retained report.
+    // Version 27: a cover title split over continuation fragments, or tagged at its first word only, is read to
     // its end, and a broken continuation chain withdraws its truncated title instead of keeping the first fragment.
     // The replay is every filing a stored 12(b) row titled just "Common" was read from (BareCommonTitle).
-    public const int CurrentVersion = 25;
+    public const int CurrentVersion = 27;
+
+    /// <summary>The first read covering other periods of a disputed JSON line.</summary>
+    internal const int JsonPerShareReplayVersion = 25;
 
     /// <summary>Reports below this version still need the original replay, including JSON.</summary>
     internal const int FirstMinorUnitReplayVersion = 23;
@@ -162,9 +166,8 @@ public class XbrlFactExtractionService
     public const int PrecisionReplayVersion = 19;
 
     /// <summary>
-    /// Starts one reading of a document: a company calendar that changed makes it unread, and the
-    /// failures an earlier version counted, or its stop at evidence still missing for one period, do
-    /// not count against this one.
+    /// A change to the company calendar makes the document unread. A new replay for this
+    /// kind of document gives it a fresh budget, including after a stop for missing evidence.
     /// </summary>
     public static void BeginAttempt(Document document, string calendarFingerprint)
     {
@@ -174,7 +177,13 @@ public class XbrlFactExtractionService
             document.XbrlFactsVersion = 0;
         }
         document.XbrlCalendarEvidenceFingerprint = calendarFingerprint;
-        if (document.XbrlFactsAttemptVersion < CurrentVersion)
+        // A cover-only change must not replenish a partially spent JSON replay budget.
+        var jsonReplay =
+            document.XbrlType == XbrlType.JsonXbrl
+            && document.DocumentType?.IsEsef() == true
+            && document.XbrlFactsVersion < JsonPerShareReplayVersion;
+        var retryVersion = jsonReplay ? JsonPerShareReplayVersion : CurrentVersion;
+        if (document.XbrlFactsAttemptVersion < retryVersion)
             document.XbrlFactsAttempts = 0;
         document.XbrlFactsAttemptVersion = CurrentVersion;
     }

@@ -489,7 +489,9 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     [InlineData(24, "COMMON", true, true)]
     [InlineData(24, "Common Units", true, false)]
     [InlineData(24, "Common", false, false)]
-    [InlineData(25, "Common", true, false)]
+    [InlineData(25, "Common", true, true)]
+    [InlineData(26, "Common", true, true)]
+    [InlineData(27, "Common", true, false)]
     public void SelectDueDocuments_FilingBehindAStoredTitleToReadAgain_IsReplayed(
         int version,
         string title,

@@ -206,13 +206,21 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         (await due.Select(d => d.Id).ToListAsync()).Should().BeEquivalentTo([right.Id, common.Id]);
     }
 
-    // Version 24 could store just the first word of "Common Units". Running out of attempts
-    // stops the replay, but cannot turn that fragment into proof of a share.
+    // Earlier readers could store only the first word of "Common Units". Exhaustion stops
+    // the replay but cannot turn that fragment into proof of a share.
     [Theory]
     [InlineData(24, Document.MaxXbrlFactsAttempts - 1, false, true, false)]
     [InlineData(24, Document.MaxXbrlFactsAttempts, false, false, false)]
-    [InlineData(25, 0, false, false, false)]
-    [InlineData(25, 0, true, false, true)]
+    [InlineData(24, 0, true, true, false)]
+    [InlineData(25, 0, false, true, false)]
+    [InlineData(25, Document.MaxXbrlFactsAttempts - 1, true, true, false)]
+    [InlineData(25, Document.MaxXbrlFactsAttempts, true, false, false)]
+    [InlineData(26, 0, false, true, false)]
+    [InlineData(26, Document.MaxXbrlFactsAttempts - 1, true, true, false)]
+    [InlineData(26, Document.MaxXbrlFactsAttempts, true, false, false)]
+    [InlineData(27, 0, false, false, false)]
+    [InlineData(27, 0, true, false, true)]
+    [InlineData(28, 0, true, false, true)]
     public async Task SelectDueDocuments_StoredCommonTitle_RequiresAFullReadForProof(
         int version,
         int attempts,
@@ -262,8 +270,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
     )
     {
         var filing = await SeedCapturedFiling("PLAIN", "0000000011-26-000001");
-        filing.XbrlFactsVersion = 25;
-        var copy = CoverFilingSeed.Create(filing.EquityIssuerId, filing.AccessionNumber, 25);
+        filing.XbrlFactsVersion = 27;
+        var copy = CoverFilingSeed.Create(filing.EquityIssuerId, filing.AccessionNumber, 27);
         DbContext.Add(copy);
         var row = new IssuerSecurityRegistration
         {

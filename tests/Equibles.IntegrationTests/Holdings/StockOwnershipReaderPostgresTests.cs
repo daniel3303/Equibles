@@ -278,7 +278,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         sibling.RegistrationTitle = "Common";
         sibling.Listings.Single().Active = true;
         DbContext.Add(sibling);
-        var cover = CoverFilingSeed.Create(_nvda.Id, "second-class", 25);
+        var cover = CoverFilingSeed.Create(_nvda.Id, "second-class", 27);
         var row = new IssuerSecurityRegistration
         {
             EquityIssuerId = _nvda.Id,

@@ -1,0 +1,342 @@
+{
+  "source": "https://filings.xbrl.org/529900CLC3WDMGI9VH80/2025-12-31/ESEF/PT/2/529900CLC3WDMGI9VH80-2025-12-31.json",
+  "start": "2025-01-01",
+  "end": "2025-12-31",
+  "period": "FY",
+  "facts": [
+    {
+      "tag": "BasicEarningsLossPerShare",
+      "taxonomy": "IfrsFull",
+      "label": "Basic earnings (loss) per share",
+      "value": 0.28,
+      "unit": "EUR/shares",
+      "decimals": 2
+    },
+    {
+      "tag": "ComprehensiveIncome",
+      "taxonomy": "IfrsFull",
+      "label": "Comprehensive income",
+      "value": 607166000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "DepreciationAmortisationAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss",
+      "taxonomy": "IfrsFull",
+      "label": "Depreciation, amortisation and impairment loss (reversal of impairment loss) recognised in profit or loss",
+      "value": 2016473000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "edp:CostOfEnergySalesAndOther",
+      "taxonomy": "Custom",
+      "label": "Cost of energy sales and other",
+      "value": 8667300000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "edp:ExtraordinaryContributionToTheEnergySectorCESE",
+      "taxonomy": "Custom",
+      "label": "Extraordinary contribution to the energy sector (CESE)",
+      "value": 45043000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "edp:IncomeTaxExpenseAndExtraordinaryContributionToTheEnergySectorCESE",
+      "taxonomy": "Custom",
+      "label": "Income tax expense and extraordinary contribution to the energy sector (CESE)",
+      "value": 614100000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "edp:JointVenturesAndAssociates",
+      "taxonomy": "Custom",
+      "label": "Joint ventures and associates",
+      "value": 159446000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "edp:NetOfRevenueAndCostOfEnergySalesAndOther",
+      "taxonomy": "Custom",
+      "label": "Net of revenue and cost of energy sales and other",
+      "value": 6939693000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "edp:OtherIncomeSuppliesAndServicesPersonnelCostsAndEmployeeBenefitsOtherExpensesAndImpairmentLossesOnTradeReceivablesAndDebtors",
+      "taxonomy": "Custom",
+      "label": "Other income, supplies and services, personnel costs and employee benefits, other expenses and impairment losses on trade receivables and debtors",
+      "value": -2071416000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "edp:ProfitBeforeIncomeTaxAndCESE",
+      "taxonomy": "Custom",
+      "label": "Profit before income tax and CESE",
+      "value": 1966803000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "edp:ProfitLossBeforeFinancialIncomeAndFinancialExpensesIncomeTaxExpenseAndExtraordinaryContributionToTheEnergySectorCESE",
+      "taxonomy": "Custom",
+      "label": "Profit loss before financial income and financial expenses, income tax expense and extraordinary contribution to the energy sector (CESE)",
+      "value": 2999414000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "edp:ProfitLossBeforeProvisionsAmortisationAndImpairmentFinancialIncomeAndFinancialExpensesIncomeTaxExpenseAndExtraordinaryContributionToTheEnergySectorCESE",
+      "taxonomy": "Custom",
+      "label": "Profit loss before provisions, amortisation and impairment, financial income and financial expenses, income tax expense and extraordinary contribution to the energy sector (CESE)",
+      "value": 5027723000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "edp:ProvisionsExpenses",
+      "taxonomy": "Custom",
+      "label": "Provisions expenses",
+      "value": 11836000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "EmployeeBenefitsExpense",
+      "taxonomy": "IfrsFull",
+      "label": "Employee benefits expense",
+      "value": 829017000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "FinanceCosts",
+      "taxonomy": "IfrsFull",
+      "label": "Finance costs",
+      "value": 1951237000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "FinanceIncome",
+      "taxonomy": "IfrsFull",
+      "label": "Finance income",
+      "value": 918626000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "ImpairmentLossImpairmentGainAndReversalOfImpairmentLossDeterminedInAccordanceWithIFRS9",
+      "taxonomy": "IfrsFull",
+      "label": "Impairment loss (impairment gain and reversal of impairment loss) determined in accordance with IFRS 9",
+      "value": 89101000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "IncomeTaxExpenseContinuingOperations",
+      "taxonomy": "IfrsFull",
+      "label": "Income tax expense (income), income taxes",
+      "value": 569057000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "OtherExpenseByNature",
+      "taxonomy": "IfrsFull",
+      "label": "Other expenses, by nature",
+      "value": 920826000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "OtherIncome",
+      "taxonomy": "IfrsFull",
+      "label": "Other income",
+      "value": 845559000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "ProfitLoss",
+      "taxonomy": "IfrsFull",
+      "label": "Profit/(loss) for the year",
+      "value": 1352703000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "ProfitLossAttributableToNoncontrollingInterests",
+      "taxonomy": "IfrsFull",
+      "label": "Profit (loss), attributable to non-controlling interests",
+      "value": 202977000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "ProfitLossAttributableToOwnersOfParent",
+      "taxonomy": "IfrsFull",
+      "label": "Profit (loss), attributable to owners of parent",
+      "value": 1149726000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "Revenue",
+      "taxonomy": "IfrsFull",
+      "label": "Revenue",
+      "value": 15606993000.0,
+      "unit": "EUR",
+      "decimals": -3
+    },
+    {
+      "tag": "ServicesExpense",
+      "taxonomy": "IfrsFull",
+      "label": "Contract services expense",
+      "value": 1078031000.0,
+      "unit": "EUR",
+      "decimals": -3
+    }
+  ],
+  "calculations": [
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:IncomeTaxExpenseAndExtraordinaryContributionToTheEnergySectorCESE",
+      "child": "edp:ExtraordinaryContributionToTheEnergySectorCESE",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:IncomeTaxExpenseAndExtraordinaryContributionToTheEnergySectorCESE",
+      "child": "IncomeTaxExpenseContinuingOperations",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:NetOfRevenueAndCostOfEnergySalesAndOther",
+      "child": "edp:CostOfEnergySalesAndOther",
+      "weight": -1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:NetOfRevenueAndCostOfEnergySalesAndOther",
+      "child": "Revenue",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:OtherIncomeSuppliesAndServicesPersonnelCostsAndEmployeeBenefitsOtherExpensesAndImpairmentLossesOnTradeReceivablesAndDebtors",
+      "child": "EmployeeBenefitsExpense",
+      "weight": -1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:OtherIncomeSuppliesAndServicesPersonnelCostsAndEmployeeBenefitsOtherExpensesAndImpairmentLossesOnTradeReceivablesAndDebtors",
+      "child": "ImpairmentLossImpairmentGainAndReversalOfImpairmentLossDeterminedInAccordanceWithIFRS9",
+      "weight": -1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:OtherIncomeSuppliesAndServicesPersonnelCostsAndEmployeeBenefitsOtherExpensesAndImpairmentLossesOnTradeReceivablesAndDebtors",
+      "child": "OtherExpenseByNature",
+      "weight": -1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:OtherIncomeSuppliesAndServicesPersonnelCostsAndEmployeeBenefitsOtherExpensesAndImpairmentLossesOnTradeReceivablesAndDebtors",
+      "child": "OtherIncome",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:OtherIncomeSuppliesAndServicesPersonnelCostsAndEmployeeBenefitsOtherExpensesAndImpairmentLossesOnTradeReceivablesAndDebtors",
+      "child": "ServicesExpense",
+      "weight": -1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:ProfitBeforeIncomeTaxAndCESE",
+      "child": "edp:ProfitLossBeforeFinancialIncomeAndFinancialExpensesIncomeTaxExpenseAndExtraordinaryContributionToTheEnergySectorCESE",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:ProfitBeforeIncomeTaxAndCESE",
+      "child": "FinanceCosts",
+      "weight": -1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:ProfitBeforeIncomeTaxAndCESE",
+      "child": "FinanceIncome",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:ProfitLossBeforeFinancialIncomeAndFinancialExpensesIncomeTaxExpenseAndExtraordinaryContributionToTheEnergySectorCESE",
+      "child": "DepreciationAmortisationAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss",
+      "weight": -1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:ProfitLossBeforeFinancialIncomeAndFinancialExpensesIncomeTaxExpenseAndExtraordinaryContributionToTheEnergySectorCESE",
+      "child": "edp:ProfitLossBeforeProvisionsAmortisationAndImpairmentFinancialIncomeAndFinancialExpensesIncomeTaxExpenseAndExtraordinaryContributionToTheEnergySectorCESE",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:ProfitLossBeforeFinancialIncomeAndFinancialExpensesIncomeTaxExpenseAndExtraordinaryContributionToTheEnergySectorCESE",
+      "child": "edp:ProvisionsExpenses",
+      "weight": -1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:ProfitLossBeforeProvisionsAmortisationAndImpairmentFinancialIncomeAndFinancialExpensesIncomeTaxExpenseAndExtraordinaryContributionToTheEnergySectorCESE",
+      "child": "edp:JointVenturesAndAssociates",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:ProfitLossBeforeProvisionsAmortisationAndImpairmentFinancialIncomeAndFinancialExpensesIncomeTaxExpenseAndExtraordinaryContributionToTheEnergySectorCESE",
+      "child": "edp:NetOfRevenueAndCostOfEnergySalesAndOther",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "edp:ProfitLossBeforeProvisionsAmortisationAndImpairmentFinancialIncomeAndFinancialExpensesIncomeTaxExpenseAndExtraordinaryContributionToTheEnergySectorCESE",
+      "child": "edp:OtherIncomeSuppliesAndServicesPersonnelCostsAndEmployeeBenefitsOtherExpensesAndImpairmentLossesOnTradeReceivablesAndDebtors",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "ProfitLoss",
+      "child": "ProfitLossAttributableToNoncontrollingInterests",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement",
+      "parent": "ProfitLoss",
+      "child": "ProfitLossAttributableToOwnersOfParent",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement_1",
+      "parent": "ProfitLoss",
+      "child": "edp:IncomeTaxExpenseAndExtraordinaryContributionToTheEnergySectorCESE",
+      "weight": -1.0
+    },
+    {
+      "role": "http://www.edp.com/role/IncomeStatement_1",
+      "parent": "ProfitLoss",
+      "child": "edp:ProfitBeforeIncomeTaxAndCESE",
+      "weight": 1.0
+    }
+  ]
+}

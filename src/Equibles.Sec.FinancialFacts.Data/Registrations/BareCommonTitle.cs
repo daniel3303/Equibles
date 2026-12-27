@@ -14,9 +14,9 @@ public static class BareCommonTitle
 {
     /// <summary>
     /// The first extraction version that reads a cover title to its end. Keep this threshold fixed as the
-    /// extractor advances: version 24 could still store just "Common" from "Common Units".
+    /// extractor advances: earlier reads could store just "Common" from "Common Units".
     /// </summary>
-    public const int ReadInFullVersion = 25;
+    public const int ReadInFullVersion = 27;
 
     /// <summary>
     /// True when the whole title is that word, in any case. "Class A Common" or "Common (…)" leaves open what
@@ -127,26 +127,21 @@ public static class BareCommonTitle
             .ToListAsync(cancellationToken);
 
         var matches = new Dictionary<(Guid, Guid), BareCommonTitleMatch>();
-        foreach (
-            var symbol in lines.GroupBy(line =>
-                (line.EquityIssuerId, Symbol: TickerNormalizer.NormalizeIdentity(line.Ticker))
-            )
-        )
+        var symbols = lines.GroupBy(line =>
+            (line.EquityIssuerId, Symbol: TickerNormalizer.NormalizeIdentity(line.Ticker))
+        );
+        foreach (var symbol in symbols.Where(group => rows.Contains(group.Key)))
         {
-            if (!rows.Contains(symbol.Key))
-                continue;
-
-            var carriers = symbol.Select(line => line.EquitySecurityId).Distinct().ToList();
+            var carriers = symbol
+                .Select(line => (line.EquityIssuerId, line.EquitySecurityId))
+                .Distinct()
+                .ToList();
             var match =
                 carriers.Count > 1 ? BareCommonTitleMatch.SiblingVeto
                 : symbol.Any(line => line.Active) ? BareCommonTitleMatch.Active
                 : BareCommonTitleMatch.NoActiveMatch;
-            foreach (var securityId in carriers)
-            {
-                var key = (symbol.Key.EquityIssuerId, securityId);
-                if (match > matches.GetValueOrDefault(key))
-                    matches[key] = match;
-            }
+            foreach (var key in carriers.Where(key => match > matches.GetValueOrDefault(key)))
+                matches[key] = match;
         }
         return matches;
     }

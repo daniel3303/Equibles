@@ -447,7 +447,7 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
     {
         await using var services = Services();
         var (retired, survivor, _) = await SeedDuplicate(services);
-        var filing = CoverFilingSeed.Create(retired, "0001577552-26-000001", 25);
+        var filing = CoverFilingSeed.Create(retired, "0001577552-26-000001", 27);
         DbContext.Add(filing);
         DbContext.Add(
             new IssuerSecurityRegistration

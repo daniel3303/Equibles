@@ -113,7 +113,12 @@ public class StatusControllerMarkAsSeenHappyTests : IDisposable
             flashMessage,
             configuration,
             _dbContext,
-            dataCountService,
+            new StatusCountService(
+                _dbContext,
+                dataCountService,
+                errorRepository,
+                Substitute.For<ILogger<StatusCountService>>()
+            ),
             new ActivityFeedBroadcaster(),
             Microsoft.Extensions.Options.Options.Create(
                 new Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions

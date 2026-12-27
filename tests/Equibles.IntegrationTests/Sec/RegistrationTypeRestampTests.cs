@@ -123,9 +123,67 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
             .Equal(full);
     }
 
+    // Swap which alias is shared, so the result must be independent of listing order.
+    [Theory]
+    [InlineData("FIRST", "SECOND", true)]
+    [InlineData("SECOND", "FIRST", true)]
+    [InlineData("FIRST", "SECOND", false)]
+    [InlineData("SECOND", "FIRST", false)]
+    public async Task MatchSecurities_ProvenAliases_KeepTheStrongestMatch(
+        string unique,
+        string shared,
+        bool active
+    )
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "6",
+            Ticker: "FIRST",
+            SecondaryTickers: ["SIB", "UNREAD"]
+        );
+        var primary = issuer.Presentation.Listing;
+        var listings = issuer.Securities.SelectMany(s => s.Listings).ToList();
+        var sibling = listings.Single(l => l.Ticker == "SIB");
+        var unread = listings.Single(l => l.Ticker == "UNREAD");
+        primary.Active = primary.Ticker == shared || active;
+        sibling.Active = false;
+        sibling.Ticker = shared.Insert(1, "-");
+        DbContext.Add(issuer);
+        DbContext.AddRange(
+            new EquityListing
+            {
+                EquitySecurityId = primary.EquitySecurityId,
+                MarketCountryCode = "US",
+                Ticker = "SECOND",
+                Active = shared == "SECOND" || active,
+            },
+            new EquityListing
+            {
+                EquitySecurityId = primary.EquitySecurityId,
+                MarketCountryCode = "US",
+                Ticker = unique.Insert(1, "."),
+                Active = false,
+            }
+        );
+        SeedCommonCover(issuer, "FIRST", 27);
+        SeedCommonCover(issuer, "SECOND", 27);
+        SeedCommonCover(issuer, "UNREAD", 26);
+        await DbContext.SaveChangesAsync();
+
+        var matches = await BareCommonTitle.MatchSecurities(DbContext, [issuer.Id], default);
+
+        matches.Should().NotContainKey((issuer.Id, unread.EquitySecurityId));
+        matches[(issuer.Id, primary.EquitySecurityId)]
+            .Should()
+            .Be(active ? BareCommonTitleMatch.Active : BareCommonTitleMatch.NoActiveMatch);
+        matches[(issuer.Id, sibling.EquitySecurityId)].Should().Be(BareCommonTitleMatch.SiblingVeto);
+    }
+
     // A captured copy below the title threshold still blocks proof from the identified document.
-    [Fact]
-    public async Task Apply_AnotherCopyOfTheFilingNotReadInFull_KeepsTheStoredKind()
+    [Theory]
+    [InlineData(24)]
+    [InlineData(25)]
+    [InlineData(26)]
+    public async Task Apply_AnotherCopyOfTheFilingNotReadInFull_KeepsTheStoredKind(int version)
     {
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
             Cik: "5",
@@ -134,8 +192,8 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
             ListedSecurityTitle: "Common"
         );
         DbContext.Add(issuer);
-        SeedCommonCover(issuer, "TWICE", 25);
-        DbContext.Add(CoverFilingSeed.Create(issuer.Id, "5-TWICE", 24));
+        SeedCommonCover(issuer, "TWICE", 27);
+        DbContext.Add(CoverFilingSeed.Create(issuer.Id, "5-TWICE", version));
         await DbContext.SaveChangesAsync();
 
         (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);

@@ -62,6 +62,9 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
         return _knownOn is { } day ? statements.Where(s => s.FiledDate <= day) : statements;
     }
 
+    internal IQueryable<EsefTaxonomyRead> GetEsefTaxonomyReads() =>
+        DbContext.Set<EsefTaxonomyRead>();
+
     public IQueryable<FinancialFact> GetByIssuerId(Guid issuerId)
     {
         return GetAll().Where(f => f.EquityIssuerId == issuerId);

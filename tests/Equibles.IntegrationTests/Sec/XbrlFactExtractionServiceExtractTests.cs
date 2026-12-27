@@ -286,17 +286,22 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
     }
 
     [Theory]
-    [InlineData(0, 25)]
-    [InlineData(Document.MaxXbrlFactsAttempts, 24)]
+    [InlineData(24, 0, 27)]
+    [InlineData(24, Document.MaxXbrlFactsAttempts, 24)]
+    [InlineData(25, 0, 27)]
+    [InlineData(25, Document.MaxXbrlFactsAttempts, 25)]
+    [InlineData(26, 0, 27)]
+    [InlineData(26, Document.MaxXbrlFactsAttempts, 26)]
     public async Task Worker_MissingCover_CannotProveCommonEvenWithATerminalStamp(
+        int version,
         int attempts,
         int expectedVersion
     )
     {
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "PLAIN");
-        var filing = CoverFilingSeed.Create(issuer.Id, Accession, 24);
+        var filing = CoverFilingSeed.Create(issuer.Id, Accession, version);
         filing.XbrlFactsAttempts = attempts;
-        filing.XbrlFactsAttemptVersion = 24;
+        filing.XbrlFactsAttemptVersion = version;
         DbContext.AddRange(
             issuer,
             filing,

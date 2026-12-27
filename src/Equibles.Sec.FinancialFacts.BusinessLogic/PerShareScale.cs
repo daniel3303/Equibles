@@ -12,7 +12,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 public static class PerShareScale
 {
     /// <summary>Recorded with each refusal; raise it when a verdict can change on the same filings.</summary>
-    public const int Version = 3;
+    public const int Version = 4;
 
     private const string IfrsPrefix = "ifrs-full";
     private const string PerShareSuffix = "/shares";
@@ -192,10 +192,11 @@ public static class PerShareScale
         ParsedXbrlFact candidate,
         IEnumerable<ParsedXbrlFact> filing,
         int? suspectScale = null
-    ) =>
-        OwnRatio(candidate, filing) is not { } ratio ? PerShareScaleProduct.Silent
-        : IsNear(ratio, Factor(suspectScale ?? SuspectScale(candidate)))
-            ? PerShareScaleProduct.RefutesScale
+    ) => Product(OwnRatio(candidate, filing), suspectScale ?? SuspectScale(candidate));
+
+    private static PerShareScaleProduct Product(decimal? ownRatio, int scale) =>
+        ownRatio is not { } ratio ? PerShareScaleProduct.Silent
+        : IsNear(ratio, Factor(scale)) ? PerShareScaleProduct.RefutesScale
         : IsNear(ratio, 1m) ? PerShareScaleProduct.ConfirmsFigure
         : PerShareScaleProduct.Silent;
 
@@ -262,7 +263,7 @@ public static class PerShareScale
     /// <summary>
     /// Judges one filing's candidates together. Another filing stating the figure without the scale proves it, unless a
     /// share split or consolidation, stored or visible in the weighted-average counts, could explain the difference.
-    /// A line so proven for one period proves the same concept's other periods filed with the same scale. The filing's
+    /// Only an inline report states a scale that can prove the other periods of the same line. The filing's
     /// own product decides only what other filings leave open: where it holds, the shares can carry the same mistake.
     /// A figure both proven wrong and confirmed as filed is a conflict: nothing is corrected on it, and one filed with a
     /// scale is withheld. A figure whose scale is settled is then judged for its unit, basic and diluted earnings together.
@@ -272,6 +273,9 @@ public static class PerShareScale
         IReadOnlyCollection<DateOnly> splitDates
     )
     {
+        if (candidates.Any(candidate => candidate.Fault == PerShareScaleFault.UnscaledCopy))
+            return JudgeCopies(candidates, splitDates);
+
         var confirmed = candidates.Where(IsConfirmed).ToHashSet(ReferenceEqualityComparer.Instance);
         var witnessed = candidates.ToDictionary<
             PerShareScaleCandidate,
@@ -291,8 +295,6 @@ public static class PerShareScale
         {
             if (candidate.Fault == PerShareScaleFault.MinorUnit)
                 return new(candidate, PerShareScaleProof.LeftAsFiled, null);
-            if (candidate.Fault == PerShareScaleFault.UnscaledCopy)
-                return JudgeCopy(candidate, confirmed.Contains(candidate), splitDates);
             var proof =
                 witnessed[candidate] != null ? PerShareScaleProof.OtherFiling
                 : Sibling(candidate) != null ? PerShareScaleProof.SameLine
@@ -355,6 +357,14 @@ public static class PerShareScale
             && IsMinorUnitOf(verdict.InFiledUnit, w.Value)
             && !IsExplainedBySplit(w, candidate, splitDates)
             && !CountsDifferBy(MinorUnitScale, candidate, w)
+            && (
+                candidate.Fault != PerShareScaleFault.UnscaledCopy
+                || verdict.Proof == PerShareScaleProof.LeftAsFiled
+                || w.Copy != PerShareScaleCopy.SameReport
+                    && w.BeforeUnit == null
+                    && !CountsDifferBy(candidate.Scale, candidate, w)
+                    && !CountsDifferBy(candidate.Scale + MinorUnitScale, candidate, w)
+            )
         );
         return witness == null ? verdict : verdict with { Unit = proof, UnitWitness = witness };
     }
@@ -448,34 +458,151 @@ public static class PerShareScale
     /// <summary>A figure in pence or cents, in the currency its unit names.</summary>
     internal static decimal InMainUnit(decimal value) => WithoutScale(value, MinorUnitScale);
 
-    // xBRL-JSON shows neither a scale nor the printed text, so nothing in the report itself is in doubt and only another
-    // filing's figure raises the question. A million is no ratio a consolidation reaches; a thousand is, so there the two
-    // filings also have to count the same shares.
-    private static PerShareScaleVerdict JudgeCopy(
-        PerShareScaleCandidate candidate,
-        bool isConfirmed,
+    private sealed record Difference(
+        PerShareScaleCandidate Candidate,
+        int Scale,
+        PerShareScaleWitness Witness,
+        bool Split,
+        bool DifferentCounts
+    );
+
+    // JSON has no printed scale. Only a live comparison can put another period in doubt.
+    // Rebuild every possible factor from filed values, never from a previous verdict's scale.
+    private static IReadOnlyList<PerShareScaleVerdict> JudgeCopies(
+        IReadOnlyCollection<PerShareScaleCandidate> report,
         IReadOnlyCollection<DateOnly> splitDates
     )
     {
-        var against = candidate
-            .Witnesses.Where(w =>
-                Contradicts(candidate.Value, candidate.Scale, w)
-                && !IsExplainedBySplit(w, candidate, splitDates)
+        var differences = (
+            from candidate in report
+            where !ConfirmedCopy(candidate)
+            from scale in MisfiledScales
+            from witness in candidate.Witnesses
+            where Contradicts(candidate.Value, scale, witness)
+            select new Difference(
+                candidate,
+                scale,
+                witness,
+                IsExplainedBySplit(witness, candidate, splitDates),
+                CountsDifferBy(scale, candidate, witness)
+            )
+        ).ToList();
+        var seeds = differences.Where(d => !d.Split && !d.DifferentCounts).ToList();
+        var verdicts = report
+            .Select(candidate =>
+                JudgeCopy(
+                    candidate,
+                    differences.Where(d => ReferenceEquals(d.Candidate, candidate)).ToList(),
+                    seeds,
+                    splitDates
+                )
             )
             .ToList();
-        if (isConfirmed || against.Count == 0)
-            return new(candidate, PerShareScaleProof.LeftAsFiled, null);
-        var proof = against.FirstOrDefault(w =>
-            candidate.Scale > GroupScale
-            || candidate.WeightedShares is > 0
-                && w.WeightedShares is > 0
-                && IsNear(candidate.WeightedShares.Value / w.WeightedShares.Value, 1m)
+        return verdicts
+            .Select(verdict => SettlePair(verdict, verdicts))
+            .Select(verdict =>
+                // A period relying on its cents proof must still have it after pairing.
+                verdict.Candidate.Fault == PerShareScaleFault.UnscaledCopy
+                && IsStatedInMinorUnit(verdict)
+                && verdict.Unit == PerShareUnitProof.None
+                    ? new PerShareScaleVerdict(verdict.Candidate, PerShareScaleProof.None, null)
+                    : verdict
+            )
+            .ToList();
+    }
+
+    private static bool ConfirmedCopy(PerShareScaleCandidate candidate) =>
+        IsConfirmed(candidate)
+        || candidate.OwnRatio is { } ratio && IsNear(ratio, 1m)
+        || candidate.Witnesses.Any(w =>
+            w.Copy == PerShareScaleCopy.SameReport && w.InFiledUnit == candidate.Value
         );
-        return new(
-            candidate,
-            proof == null ? PerShareScaleProof.None : PerShareScaleProof.OtherFiling,
-            proof
-        );
+
+    private static PerShareScaleVerdict JudgeCopy(
+        PerShareScaleCandidate candidate,
+        List<Difference> direct,
+        List<Difference> seeds,
+        IReadOnlyCollection<DateOnly> splitDates
+    )
+    {
+        var filed = new PerShareScaleVerdict(candidate, PerShareScaleProof.LeftAsFiled, null);
+        if (ConfirmedCopy(candidate) || direct.Count > 0 && direct.All(d => d.Split))
+            return filed with
+            {
+                Candidate = candidate with { Fault = PerShareScaleFault.MinorUnit },
+            };
+
+        var scales = seeds
+            .Where(d =>
+                d.Candidate.Tag == candidate.Tag
+                && d.Candidate.Unit == candidate.Unit
+                && Math.Abs((double)candidate.Value) * Math.Sqrt((double)Factor(d.Scale))
+                    > Math.Abs((double)d.Candidate.Value)
+            )
+            .Select(d => d.Scale)
+            .Distinct()
+            .ToList();
+        if (scales.Count == 0 && candidate.Fault != PerShareScaleFault.UnscaledCopy)
+            return JudgeUnit(filed, splitDates);
+
+        // A missing former witness is no confirmation. Zero records that no single scale is known.
+        var doubtful = candidate with
+        {
+            Fault = PerShareScaleFault.UnscaledCopy,
+            Scale = scales.Count == 1 ? scales[0] : 0,
+            Product = PerShareScaleProduct.Silent,
+        };
+        var withheld = new PerShareScaleVerdict(doubtful, PerShareScaleProof.None, null);
+        if (
+            direct.Any(d => !d.Split && d.DifferentCounts)
+            || candidate.OwnRatio is { } own
+                && MisfiledScales.Any(scale =>
+                    !scales.Contains(scale)
+                    && (IsNear(own, Factor(scale)) || IsNear(own, Factor(scale + MinorUnitScale)))
+                )
+        )
+            return withheld;
+
+        var proofs = new List<PerShareScaleVerdict>();
+        foreach (var scale in scales)
+        {
+            var product =
+                candidate.OwnRatio == null && candidate.Scale == scale
+                    ? candidate.Product
+                    : Product(candidate.OwnRatio, scale);
+            var scaled = doubtful with { Scale = scale, Product = product };
+            var against = direct
+                .Where(d => d.Scale == scale && !d.Split && !d.DifferentCounts)
+                .Select(d => d.Witness)
+                .ToList();
+            var witness = against.FirstOrDefault(w =>
+                scale > GroupScale
+                || candidate.WeightedShares is > 0
+                    && w.WeightedShares is > 0
+                    && IsNear(candidate.WeightedShares.Value / w.WeightedShares.Value, 1m)
+            );
+            var combined =
+                candidate.OwnRatio is { } ratio && IsNear(ratio, Factor(scale + MinorUnitScale));
+            if (witness == null && product != PerShareScaleProduct.RefutesScale && !combined)
+                continue;
+            var proof =
+                witness == null ? PerShareScaleProof.OwnProduct : PerShareScaleProof.OtherFiling;
+            var verdict = JudgeUnit(
+                new(scaled, proof, witness ?? against.FirstOrDefault()),
+                splitDates
+            );
+            // The product alone cannot prove both steps, even if a paired line counts in cents.
+            if (combined && verdict.UnitWitness == null)
+                return withheld;
+            proofs.Add(verdict);
+        }
+
+        // A year in cents can sit beside one mis-scaled by a thousand. Give its paired line a
+        // chance to supply the exact digits before deciding whether the unit proof survives.
+        var minor = new PerShareScaleVerdict(doubtful, PerShareScaleProof.LeftAsFiled, null);
+        if (IsStatedInMinorUnit(minor))
+            proofs.Add(JudgeUnit(minor, splitDates));
+        return proofs.Count == 1 ? proofs[0] : withheld;
     }
 
     /// <summary>True when one figure is what the other states, a thousand or a million times larger.</summary>
@@ -655,7 +782,10 @@ public enum PerShareScaleFault
     /// <summary>With a separator that groups three digits, as a figure in the thousands also has: 3,841.</summary>
     GroupAfterDigits,
 
-    /// <summary>In an xBRL-JSON report, which states no scale, a thousand or a million times another filing's.</summary>
+    /// <summary>
+    /// In an xBRL-JSON report, which states no scale, a thousand or a million times another filing's, or on the scale of
+    /// another period of its line that is.
+    /// </summary>
     UnscaledCopy,
 
     /// <summary>With no sign of a wrong scale, but perhaps in pence under a unit of pounds: 16.9 for 0.169.</summary>
