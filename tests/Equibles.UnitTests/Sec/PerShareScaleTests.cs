@@ -650,7 +650,8 @@ public class PerShareScaleTests
             .Where(fact => fact.Tag == EsefPerShareReport.BasicEps)
             .OrderByDescending(fact => fact.PeriodEnd)
             .ToArray();
-        return [
+        return
+        [
             Copy(
                 line[0].Value,
                 line[0].PeriodEnd.Year,

@@ -358,7 +358,10 @@ public class PerShareScaleGate
                 {
                     // A unit proof rejected by the full pair must not reopen an otherwise
                     // complete JSON document each time an unrelated filing is read.
-                    var slot = Slot.Of(row.ToFact()) with { Accession = document.AccessionNumber };
+                    var slot = Slot.Of(row.ToFact()) with
+                    {
+                        Accession = document.AccessionNumber,
+                    };
                     if (
                         verdict.Candidate.Fault != PerShareScaleFault.UnscaledCopy
                         || verdict.Candidate.Witnesses.Any(w =>
