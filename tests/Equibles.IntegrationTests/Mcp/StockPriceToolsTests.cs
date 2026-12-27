@@ -392,7 +392,12 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
             (thursday.AddDays(1), filler, 0),
             (tuesday, 452.35m, 1_000)
         );
-        var pair = new LatestCloseSessions(stock.Presentation.Listing.Id, "XLON", tuesday, thursday);
+        var pair = new LatestCloseSessions(
+            stock.Presentation.Listing.Id,
+            "XLON",
+            tuesday,
+            thursday
+        );
 
         (await Sut().GetLatestClosingPrices(["XLON:BP"]))
             .Should()

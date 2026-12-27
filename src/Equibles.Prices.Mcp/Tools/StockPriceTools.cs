@@ -520,14 +520,19 @@ public class StockPriceTools
                     .Where(pair =>
                         pair.Previous is { } previous
                         && pair.Latest.DayNumber - previous.DayNumber > 1
-                        && venueCalendars.GetValueOrDefault(pair.ListingId)?.Next(previous, pair.Latest)
-                            == pair.Latest
+                        && venueCalendars
+                            .GetValueOrDefault(pair.ListingId)
+                            ?.Next(previous, pair.Latest) == pair.Latest
                     )
-                    .Select(pair => (pair.ListingId, pair.Previous.Value, pair.Latest))
+                    .Select(p => (p.ListingId, p.Previous.GetValueOrDefault(), p.Latest))
                     .ToList();
-                var intervening = windows.Count == 0
-                    ? []
-                    : await _priceRepository.GetBetweenSessions(windows).AsNoTracking().ToListAsync();
+                var intervening =
+                    windows.Count == 0
+                        ? []
+                        : await _priceRepository
+                            .GetBetweenSessions(windows)
+                            .AsNoTracking()
+                            .ToListAsync();
                 var between = intervening.ToLookup(row => row.EquityListingId);
                 var reportedGaps = new List<string>();
                 var splitsByIssuer = new IssuerSplitIndex(batchSplits);
@@ -562,7 +567,7 @@ public class StockPriceTools
                         continue;
                     EquityDailyStockPrice price = selection.Price;
                     EquityDailyStockPrice previous = selection.Previous;
-                    var (cutoff, comparableWindow, rangeWindow) = yearByTicker[ticker];
+                    var (cutoff, basis, rangeWindow) = yearByTicker[ticker];
                     var rowSymbol =
                         listing.Venue == null && listing.Retired == null ? ticker : listing.Symbol;
                     if (listing.Venue != null)
@@ -581,7 +586,7 @@ public class StockPriceTools
                         missing != null || previous == null
                             ? null
                             : listing.Venue == null
-                                ? DayChangeBasis(price, previous, comparableWindow.SplitBoundaryDate)
+                                ? DayChangeBasis(price, previous, basis.SplitBoundaryDate)
                                 : venueCalendars
                                     .GetValueOrDefault(listing.Venue.Id)
                                     ?.Basis(
@@ -589,12 +594,12 @@ public class StockPriceTools
                                         previous.Close,
                                         price.Date,
                                         between[listing.Venue.Id],
-                                        comparableWindow.Start
+                                        basis.Start
                                     );
                     changeAcrossSplit |=
                         previousClose == null
                         && previous != null
-                        && comparableWindow.SplitBoundaryDate is { } boundary
+                        && basis.SplitBoundaryDate is { } boundary
                         && previous.Date < boundary;
                     var changeCell = "—";
                     var changePctCell = "—";
