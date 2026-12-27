@@ -108,7 +108,8 @@ public class NCenPerShareReader(
         return issuers
             .GetListings()
             .Where(line =>
-                line.MarketCountryCode == "US"
+                line.Active
+                && line.MarketCountryCode == "US"
                 && (line.Ticker == literal || line.Ticker == dashed)
             );
     }
@@ -122,7 +123,9 @@ public class NCenPerShareReader(
         var lines = await issuers
             .GetListings()
             .Where(line =>
-                line.Security.EquityIssuerId == issuerId && line.MarketCountryCode == "US"
+                line.Active
+                && line.Security.EquityIssuerId == issuerId
+                && line.MarketCountryCode == "US"
             )
             .Select(line => new
             {
@@ -185,34 +188,6 @@ public class NCenPerShareReader(
         CancellationToken cancellationToken
     )
     {
-        var reports = filings
-            .GetByIssuerId(issuerId)
-            .Where(filing => accessionNumbers.Contains(filing.AccessionNumber));
-        if (profile != null && profile.SeriesId != "")
-        {
-            var seriesId = profile.SeriesId;
-            if (string.IsNullOrWhiteSpace(seriesId))
-                return [];
-            return await NCenFilingRepository.ReadValues(
-                filings.ReportedFunds(reports).Where(fund => fund.SeriesId == seriesId),
-                cancellationToken
-            );
-        }
-
-        // An empty directory id represents a standalone fund only for an unambiguous owner.
-        var owned = await series
-            .GetAll()
-            .Where(fund => fund.EquityIssuerId == issuerId)
-            .Select(fund => new { fund.Id, fund.SeriesId })
-            .Take(2)
-            .ToListAsync(cancellationToken);
-        if (
-            owned.Count > 1
-            || owned.Any(fund => fund.SeriesId != "")
-            || profile != null && owned.SingleOrDefault()?.Id != profile.Id
-        )
-            return [];
-
         var issuer = await issuers
             .GetAll()
             .Where(owner => owner.Id == issuerId)
@@ -220,21 +195,72 @@ public class NCenPerShareReader(
             .SingleOrDefaultAsync(cancellationToken);
         if (issuer == null)
             return [];
-        var ciks = issuer.SecondaryCiks.Append(issuer.Cik)
+
+        // Projection bypasses the entity's getter for a database NULL secondary CIK list.
+        var ciks = (issuer.SecondaryCiks ?? [])
+            .Append(issuer.Cik)
             .Select(CikNormalizer.Canonicalize)
             .Where(cik => cik != null)
-            .Distinct()
-            .ToArray();
+            .ToHashSet(StringComparer.Ordinal);
+        if (ciks.Count == 0)
+            return [];
 
-        // The quarterly registrant type can disagree with the primary XML. The latter identifies N-2.
-        var standalone = filings
-            .ReportedFunds(reports.Where(filing => filing.InvestmentCompanyType == "N-2"))
-            .Where(fund =>
-                fund.SeriesId == null
-                && fund.RegistrantReport.Funds.Count == 1
-                && ciks.Contains(fund.RegistrantReport.RegistrantCik)
-                && fund.RegistrantCik == fund.RegistrantReport.RegistrantCik
-            );
-        return await NCenFilingRepository.ReadValues(standalone, cancellationToken);
+        var reports = filings
+            .GetByIssuerId(issuerId)
+            .Where(filing => accessionNumbers.Contains(filing.AccessionNumber));
+        IQueryable<NCenFundReport> funds;
+        if (profile != null && profile.SeriesId != "")
+        {
+            var seriesId = profile.SeriesId;
+            if (string.IsNullOrWhiteSpace(seriesId))
+                return [];
+            funds = filings.ReportedFunds(reports).Where(fund => fund.SeriesId == seriesId);
+        }
+        else
+        {
+            // An empty directory id represents a standalone fund only for an unambiguous owner.
+            var owned = await series
+                .GetAll()
+                .Where(fund => fund.EquityIssuerId == issuerId)
+                .Select(fund => new { fund.Id, fund.SeriesId })
+                .Take(2)
+                .ToListAsync(cancellationToken);
+            if (
+                owned.Count > 1
+                || owned.Any(fund => fund.SeriesId != "")
+                || profile != null && owned.SingleOrDefault()?.Id != profile.Id
+            )
+                return [];
+
+            // The quarterly registrant type can disagree with the primary XML. The latter identifies N-2.
+            funds = filings
+                .ReportedFunds(reports.Where(filing => filing.InvestmentCompanyType == "N-2"))
+                .Where(fund => fund.SeriesId == null && fund.RegistrantReport.Funds.Count == 1);
+        }
+
+        var rows = await funds
+            .Select(fund => new
+            {
+                fund.AccessionNumber,
+                fund.RegistrantCik,
+                ReportCik = fund.RegistrantReport.RegistrantCik,
+                fund.NavPerShare,
+                fund.MarketPricePerShare,
+            })
+            .ToListAsync(cancellationToken);
+        var values = new Dictionary<string, NCenPerShareValues>(StringComparer.Ordinal);
+        foreach (var group in rows.GroupBy(row => row.AccessionNumber))
+        {
+            if (group.Count() != 1)
+                continue;
+            var row = group.Single();
+            var cik = CikNormalizer.Canonicalize(row.ReportCik);
+            if (ciks.Contains(cik) && CikNormalizer.Canonicalize(row.RegistrantCik) == cik)
+                values.Add(
+                    group.Key,
+                    new NCenPerShareValues(row.NavPerShare, row.MarketPricePerShare)
+                );
+        }
+        return values;
     }
 }
