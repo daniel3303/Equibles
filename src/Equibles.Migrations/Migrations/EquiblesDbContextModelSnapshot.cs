@@ -9953,6 +9953,9 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)");
 
+                    b.Property<string>("IncomePresentation")
+                        .HasColumnType("jsonb");
+
                     b.Property<DateTime?>("NextAttemptAt")
                         .HasColumnType("timestamp with time zone");
 
