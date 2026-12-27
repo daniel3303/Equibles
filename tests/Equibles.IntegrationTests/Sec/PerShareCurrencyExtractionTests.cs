@@ -9,6 +9,7 @@ using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
 using Microsoft.EntityFrameworkCore;
 using NSubstitute;
@@ -210,12 +211,61 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
         (await Stored(report)).Should().Equal($"{Eps} 2025 0.79 {stored}");
     }
 
+    [Fact]
+    public async Task Due_StoredRowsLeaveTheCurrencyInDoubt_PicksThoseReportsOnce()
+    {
+        var leftover = await Seed(2025, Report().Build(Lei, "EUR", "AED"));
+        await Extract(leftover);
+        await Store(leftover, Eps, 2025, 0.79m, "AED/shares", FinancialFactSource.CompanyFacts);
+        // This report holds only a restated row; the next year's states the same amount in kroner.
+        var restated = await Seed(
+            2023,
+            new EsefPerShareReport()
+                .Money("Revenue", 2023, "6")
+                .PerShare(Eps, 2023, "20,90")
+                .Build(Lei)
+        );
+        var kroner = await Seed(
+            2024,
+            new EsefPerShareReport()
+                .Money("Revenue", 2024, "6")
+                .PerShare(Eps, 2023, "20,90")
+                .Build(Lei, "DKK")
+        );
+        var clean = await Seed(
+            2022,
+            new EsefPerShareReport()
+                .Money("Revenue", 2022, "6")
+                .PerShare(Eps, 2022, "1,10")
+                .Build(Lei)
+        );
+        var reports = new[] { leftover, restated, kroner, clean };
+        foreach (var report in reports.Skip(1))
+            await Extract(report);
+
+        // Extract stamps what it read, so nothing is due until the reports are as an earlier version left them.
+        (await Due())
+            .Should()
+            .BeEmpty();
+        foreach (var report in reports)
+            report.XbrlFactsVersion = XbrlFactExtractionService.PerShareCurrencyVersion - 1;
+        await DbContext.SaveChangesAsync();
+        (await Due()).Should().BeEquivalentTo([leftover.Id, restated.Id, kroner.Id]);
+    }
+
     // Basic earnings of 0.79 per share, printed without a currency.
     private static EsefPerShareReport Report() =>
         new EsefPerShareReport()
             .Money("Revenue", 2025, "6")
             .Text("Basic")
             .PerShare(Eps, 2025, "0,79");
+
+    private Task<List<Guid>> Due() =>
+        PerShareCurrencyReplay.Due(
+            DbContext,
+            new DocumentRepository(DbContext).GetLiveDocuments(),
+            CancellationToken.None
+        );
 
     private static Task<string> Excerpt(string name) =>
         System.IO.File.ReadAllTextAsync(

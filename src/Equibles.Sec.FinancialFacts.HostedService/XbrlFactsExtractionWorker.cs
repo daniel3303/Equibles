@@ -36,6 +36,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     // until a scan succeeds.
     private List<Guid> _perShareScaleReplay;
     private List<Guid> _jsonPerShareReplay;
+    private List<Guid> _perShareCurrencyReplay;
 
     protected override string WorkerName => "XBRL facts extraction";
     protected override TimeSpan SleepInterval { get; }
@@ -78,7 +79,11 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         if ((await gate.IssuersDue(1, [], stoppingToken)).Count > 0)
             return null;
         await ScanPerShareScaleReplay(stoppingToken);
-        if (_perShareScaleReplay is { Count: > 0 } || _jsonPerShareReplay is { Count: > 0 })
+        if (
+            _perShareScaleReplay is { Count: > 0 }
+            || _jsonPerShareReplay is { Count: > 0 }
+            || _perShareCurrencyReplay is { Count: > 0 }
+        )
             return null;
         return await base.ReadLastCycleCompletion(stoppingToken);
     }
@@ -100,11 +105,15 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 .JsonLines(db, live)
                 .Select(d => d.Id)
                 .ToListAsync(stoppingToken);
+            _perShareCurrencyReplay = await PerShareCurrencyReplay.Due(db, live, stoppingToken);
             _perShareScaleReplay = await PerShareScaleReplay.Due(db, live, stoppingToken);
             Logger.LogInformation(
                 "Selected {Count} European reports for per-share replay at version {Version}.",
-                _perShareScaleReplay.Union(_jsonPerShareReplay).Count(),
-                XbrlFactExtractionService.JsonPerShareReplayVersion
+                _perShareScaleReplay
+                    .Union(_jsonPerShareReplay)
+                    .Union(_perShareCurrencyReplay)
+                    .Count(),
+                XbrlFactExtractionService.CurrentVersion
             );
         }
         catch (Exception ex)
@@ -207,7 +216,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     registrations,
                     db.Set<FinancialFact>(),
                     _perShareScaleReplay,
-                    json
+                    json,
+                    _perShareCurrencyReplay
                 )
                 .OrderByDescending(d => d.ReportingDate)
                 .Take(batchSize)
@@ -315,7 +325,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         IQueryable<IssuerSecurityRegistration> registrations,
         IQueryable<FinancialFact> facts,
         IReadOnlyCollection<Guid> perShareScaleReplay = null,
-        IQueryable<Guid> jsonPerShareReplay = null
+        IQueryable<Guid> jsonPerShareReplay = null,
+        IReadOnlyCollection<Guid> perShareCurrencyReplay = null
     ) =>
         SelectDueDocuments(
             documents.GetLiveDocuments().Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
@@ -323,7 +334,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             registrations,
             facts,
             perShareScaleReplay,
-            jsonPerShareReplay
+            jsonPerShareReplay,
+            perShareCurrencyReplay
         );
 
     internal static IQueryable<Document> SelectDueDocuments(
@@ -332,10 +344,12 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         IQueryable<IssuerSecurityRegistration> registrations,
         IQueryable<FinancialFact> facts,
         IReadOnlyCollection<Guid> perShareScaleReplay = null,
-        IQueryable<Guid> jsonPerShareReplay = null
+        IQueryable<Guid> jsonPerShareReplay = null,
+        IReadOnlyCollection<Guid> perShareCurrencyReplay = null
     )
     {
         var perShareScale = perShareScaleReplay?.ToList() ?? [];
+        var perShareCurrency = perShareCurrencyReplay?.ToList() ?? [];
         var checkJson = jsonPerShareReplay != null;
         var filedSince = XbrlFactExtractionService.TargetedReplayFiledSince;
         var coverNameFiledSince = XbrlFactExtractionService.CoverNameReplayFiledSince;
@@ -511,6 +525,15 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 && perShareScale.Contains(d.Id)
             )
             || (checkJson && jsonPerShareReplay.Contains(d.Id))
+            // The European reports whose stored rows leave the currency of a per-share figure in doubt, once each.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.PerShareCurrencyVersion
+                && (
+                    d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                    || d.XbrlFactsAttemptVersion < XbrlFactExtractionService.PerShareCurrencyVersion
+                )
+                && perShareCurrency.Contains(d.Id)
+            )
             || checkpoints.Any(s =>
                 s.EquityIssuerId == d.EquityIssuerId
                 && s.CalendarEvidenceFingerprint != null

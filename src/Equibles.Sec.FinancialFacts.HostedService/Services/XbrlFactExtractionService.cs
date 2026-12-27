@@ -131,7 +131,8 @@ public class XbrlFactExtractionService
     // Version 25: judge all periods of a disputed JSON per-share line from the retained report.
     // Version 26: a European report's per-share figure leaves its filed currency on what the page prints or, for
     // earnings, on the report's own money (PerShareCurrency), and the row an earlier read stored in the currency it
-    // does not take is removed whatever its source.
+    // does not take is removed whatever its source. The replay is the European reports whose stored rows leave that
+    // currency in doubt (PerShareCurrencyReplay).
     public const int CurrentVersion = 26;
 
     /// <summary>The version from which a read settles a per-share figure's currency on what the page prints.</summary>

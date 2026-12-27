@@ -90,14 +90,39 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         Due(report, picked).Should().Be(due);
     }
 
-    private static bool Due(Document report, bool picked) =>
+    // Every representation joins the currency replay, one an earlier version gave up on included.
+    [Theory]
+    [InlineData(XbrlType.InlineIxbrl)]
+    [InlineData(XbrlType.JsonXbrl)]
+    public void SelectDueDocuments_PerShareCurrencyReplay_ReadsTheListedReportsOnce(XbrlType type)
+    {
+        var report = Filing(
+            XbrlFactExtractionService.PerShareCurrencyVersion - 1,
+            "EsefAnnualReport",
+            "2022-03-31"
+        );
+        report.XbrlType = type;
+        report.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        report.XbrlFactsAttemptVersion = report.XbrlFactsVersion;
+
+        Due(report, picked: false).Should().BeFalse();
+        Due(report, picked: false, currency: true).Should().BeTrue();
+        report.XbrlFactsAttemptVersion = XbrlFactExtractionService.PerShareCurrencyVersion;
+        Due(report, picked: false, currency: true).Should().BeFalse();
+        report.XbrlFactsAttempts = 0;
+        report.XbrlFactsVersion = XbrlFactExtractionService.PerShareCurrencyVersion;
+        Due(report, picked: false, currency: true).Should().BeFalse();
+    }
+
+    private static bool Due(Document report, bool picked, bool currency = false) =>
         XbrlFactsExtractionWorker
             .SelectDueDocuments(
                 new[] { report }.AsQueryable(),
                 Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
                 Array.Empty<IssuerSecurityRegistration>().AsQueryable(),
                 Array.Empty<FinancialFact>().AsQueryable(),
-                picked ? [report.Id] : []
+                picked ? [report.Id] : [],
+                perShareCurrencyReplay: currency ? [report.Id] : []
             )
             .Any();
 

@@ -173,6 +173,9 @@ public partial class PerShareScaleGateTests
     public async Task Replay_InterruptedJsonRead_DoesNotStampOrSpendAnAttempt(bool cancel)
     {
         var json = await PreviousJsonRead();
+        // Its money is in euros like the figure, so only the disputed line asks for a read.
+        await StoreConcept("Revenue");
+        await Store(json, 2025, 1m, FinancialFactSource.FilingXbrl, "Revenue", "EUR");
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var files = Substitute.For<IFileManager>();
         files
@@ -263,6 +266,50 @@ public partial class PerShareScaleGateTests
         await DbContext.SaveChangesAsync();
 
         (await JsonDue()).Should().BeEmpty();
+    }
+
+    // Other lanes compare the copies of one report, filed weeks apart in different registers, so one pass has to
+    // settle them all, whatever other reports stand between them.
+    [Fact]
+    public async Task Replay_CopiesOfOneReportInAnotherCurrency_AreAllCleanedInOnePass()
+    {
+        string Envelope(int year) =>
+            new EsefPerShareReport()
+                .Money("Revenue", year, "6")
+                .PerShare(Eps, year, "0,79")
+                .Build(Lei, "EUR", "AED");
+        var reports = new List<Document>
+        {
+            await Seed(2025, Envelope(2025)),
+            await Seed(2024, Envelope(2024)),
+            await Seed(2025, Envelope(2025), edition: 1),
+        };
+        // The other year's report was filed between the two copies.
+        reports[1].ReportingDate = new DateOnly(2026, 6, 30);
+        reports[2].ReportingDate = new DateOnly(2026, 8, 31);
+        await DbContext.SaveChangesAsync();
+        foreach (var report in reports)
+        {
+            await Extract(report);
+            await Store(
+                report,
+                report.ReportingForDate.Year,
+                0.79m,
+                FinancialFactSource.CompanyFacts,
+                unit: "AED/shares"
+            );
+            report.XbrlFactsVersion = XbrlFactExtractionService.PerShareCurrencyVersion - 1;
+        }
+        await DbContext.SaveChangesAsync();
+        await using var reader = Fixture.CreateDbContext();
+
+        await Worker(reader, StoredFiles()).Run();
+
+        foreach (var report in reports)
+        {
+            (await Facts(report)).Should().ContainSingle().Which.Unit.Should().Be("EUR/shares");
+            (await ReadVersion(report)).Should().Be(XbrlFactExtractionService.CurrentVersion);
+        }
     }
 
     private Task<List<Guid>> JsonDue() =>
