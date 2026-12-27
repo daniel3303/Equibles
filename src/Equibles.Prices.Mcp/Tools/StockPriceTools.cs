@@ -981,8 +981,7 @@ public class StockPriceTools
             if (calendars.TryGetValue(pair, out var calendar))
                 result[pair.ListingId] = calendar;
             else if (
-                EquityMarketCatalog.ByMarketIdentifierCode(pair.MarketIdentifierCode)
-                is { } market
+                EquityMarketCatalog.ByMarketIdentifierCode(pair.MarketIdentifierCode) is { } market
             )
                 result[pair.ListingId] = new VenueSessionCalendar(market.IsRegularTradingDay);
         }
