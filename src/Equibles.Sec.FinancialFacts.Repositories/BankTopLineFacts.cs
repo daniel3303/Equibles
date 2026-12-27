@@ -65,6 +65,8 @@ public static class BankTopLineFacts
         )
         {
             var (folded, priority) = Fold(revenue, revenuePriority, totals);
+            if (Proof.Sums.Count > 0)
+                priority[BankTopLine.ConceptId] = int.MaxValue;
             var facts = BankFeeYears.Replace(
                 folded,
                 priority,
@@ -103,9 +105,14 @@ public static class BankTopLineFacts
                 .Where(sum => Proof.For(sum)?.Value != sum.Value)
                 .ToList();
             var years = sums.Select(f => f.FiscalYear).ToHashSet();
+            // The first proven quarter can be the year's only revenue. A year already
+            // shown exclusively under a different tag still keeps its own basis.
             var proven = Proof
                 .Sums.Where(sum =>
-                    years.Contains(sum.FiscalYear)
+                    (
+                        years.Contains(sum.FiscalYear)
+                        || !facts.Exists(f => f.FiscalYear == sum.FiscalYear)
+                    )
                     && !sums.Exists(f =>
                         (f.AccessionNumber, f.PeriodStart, f.PeriodEnd)
                         == (sum.AccessionNumber, sum.PeriodStart, sum.PeriodEnd)

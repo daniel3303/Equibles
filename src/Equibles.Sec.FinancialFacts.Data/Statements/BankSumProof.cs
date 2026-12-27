@@ -111,6 +111,9 @@ public sealed class BankSumProof
                 proven.Add(found);
         }
         proven.AddRange(FourthQuarters(evidence, proven));
+        // A split-tag quarter proves only its own span, never a fourth quarter in the
+        // corroborating report's block.
+        proven.AddRange(BankSplitQuarter.Prove(evidence));
         return proven.Count == 0 && evidence.GrossColumns.Count == 0
             ? None
             : new(

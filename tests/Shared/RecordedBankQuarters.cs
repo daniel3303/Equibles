@@ -70,6 +70,13 @@ public static class RecordedBankQuarters
             AccessionNumber = cells[0],
         };
 
+    /// <summary>A quarterly report closes on the split the annual report independently confirms.</summary>
+    public const string SplitQuarter = """
+        0000000001-11-000001 10-Q 2011-08-08 2011-04-01 2011-06-30 2011 Q2 NONII=3559 GROSS=18181 IE=4456 AFTER=11107 PROV2=2618 COST=10383 PRETAX=4283 NI=2615 TAX=1668
+        0000000001-12-000002 10-Q 2012-08-07 2011-04-01 2011-06-30 2011 Q2 NONII=3558 GROSS=18181 IE=4456 AFTER=11107 PROV2=2618 COST=10382 PRETAX=4283 NI=2615 TAX=1668
+        0000000001-13-000003 10-K 2013-03-13 2011-04-01 2011-06-30 2011 Q2 NII=13725 GROSS=18181 PROV2=2618 PRETAX=4283 NI=2615
+        """;
+
     /// <summary>Zions' 2011: the 10-K for 2012 moves income between interest and other income, quarter by quarter.</summary>
     public const string Zions = """
         0001193125-11-216704 10-Q 2011-08-09 2011-03-31 2011-06-30 2011 Q2 NII=416172 NONII=128349 GROSS=558666 IE=142494 AFTER=414842 COST=416256 TAX=54325 PROFIT=72610 NI=72875 DOMESTIC=126935 PROV=1330 PROV2=-574 IMPAIRMENT=5158

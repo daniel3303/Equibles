@@ -85,8 +85,10 @@ public class FinancialFactComparisonReader
             && !stocks.Any(stock =>
                 annual.Annual(stock.Id, annualMetric.GetValueOrDefault())?.Count > 0
             );
+        var foldsRevenue = BankTopLine.IsRevenue(conceptRefs);
         if (
             noOwnConcepts
+            && !foldsRevenue
             && !DepreciationTotal.IsFamily(conceptRefs)
             && !AnchoredStandIns
                 .ForAll(conceptRefs)
@@ -103,7 +105,6 @@ public class FinancialFactComparisonReader
         var stockIds = stocks.Select(s => s.Id).ToList();
         // The revenue alias also loads a bank's net interest and noninterest income,
         // which stand in for a missing or partial revenue line (BankTopLine).
-        var foldsRevenue = BankTopLine.IsRevenue(conceptRefs);
         var bankComponentIds = foldsRevenue
             ? await _concepts.ResolveBankTopLineComponentIds()
             : (
@@ -395,8 +396,20 @@ public class FinancialFactComparisonReader
                 .Where(item => item.Fact != null)
                 .ToDictionary(item => item.StockId, item => item.Fact);
             // A period alone never shows the bank's other lines, which can prove or refuse its sum: one read for them all.
-            var banks = best.Where(entry => entry.Value.FinancialConceptId == BankTopLine.ConceptId)
-                .Select(entry => entry.Key)
+            // The two parts can be tagged in separate reports. Such an issuer has no
+            // initial pick at all, but its filings can still prove the exact quarter.
+            var banks = facts
+                .Where(f => bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId))
+                .Select(f => f.EquityIssuerId)
+                .Intersect(
+                    facts
+                        .Where(f => bankComponentIds.NoninterestIncome.Contains(f.FinancialConceptId))
+                        .Select(f => f.EquityIssuerId)
+                )
+                .Where(id =>
+                    !best.TryGetValue(id, out var fact)
+                    || fact.FinancialConceptId == BankTopLine.ConceptId
+                )
                 .ToList();
             if (banks.Count > 0)
             {
@@ -411,7 +424,15 @@ public class FinancialFactComparisonReader
                         [.. bankComponentIds.NoninterestIncome.SelectMany(id => parts[id])],
                         []
                     ).With(proofs.GetValueOrDefault(stockId, BankSumProof.None));
-                    if (bank.Confirm(best[stockId]) is { } confirmed)
+                    var candidate = best.GetValueOrDefault(stockId)
+                        ?? FinancialFactSeriesShaper.PickBestFact(
+                            bank.Proof.Sums.Where(f =>
+                                f.FiscalYear == year && f.FiscalPeriod == period
+                            ),
+                            conceptPriority,
+                            units: unitsByIssuer.GetValueOrDefault(stockId)
+                        );
+                    if (bank.Confirm(candidate) is { } confirmed)
                         best[stockId] = confirmed;
                     else
                         best.Remove(stockId);

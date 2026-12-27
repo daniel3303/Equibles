@@ -432,7 +432,32 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             .Contain("$1,040,600,000");
     }
 
-    private async Task SeedRecorded(string ticker, string rows)
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SplitQuarter_OnlyAfterCorroboration_AllReadersAgree(bool hasRevenueTag)
+    {
+        await SeedRecorded("BANK", RecordedBankQuarters.SplitQuarter, hasRevenueTag);
+        var tools = StatementSut();
+        var before = await tools.GetFinancialStatement("BANK", "income", 2011, "Q2", "2013-03-12");
+        before.Should().NotContain("| Revenue | $17,283,000 |");
+        const string shown = "$17,283,000";
+        foreach (var day in new[] { "2013-03-13", "2013-03-14" })
+        {
+            var statement = await tools.GetFinancialStatement("BANK", "income", 2011, "Q2", day);
+            statement.Should().Contain($"| Revenue | {shown} |");
+        }
+
+        (await Series("BANK", 2011))["Q2"].Should().Be(shown);
+        (await FactsSut().CompareFinancialFact(["BANK"], "revenue", 2011, "Q2"))
+            .Should()
+            .Contain(shown);
+        (await FactsSut().GetFinancialFact("BANK", "revenue", asOriginallyReported: true))
+            .Should()
+            .NotContain(shown);
+    }
+
+    private async Task SeedRecorded(string ticker, string rows, bool hasRevenueTag = true)
     {
         var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
             Id: Guid.NewGuid(),
@@ -440,7 +465,8 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             Name: $"{ticker} Bancorp"
         );
         DbContext.Set<EquityIssuer>().Add(stock);
-        Concept("Revenues");
+        if (hasRevenueTag)
+            Concept("Revenues");
         var concepts = new Dictionary<string, FinancialConcept>();
         foreach (var (tag, fact) in RecordedBankQuarters.Read(rows))
         {

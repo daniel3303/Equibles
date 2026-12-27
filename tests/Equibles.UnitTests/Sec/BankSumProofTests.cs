@@ -45,6 +45,63 @@ public class BankSumProofTests
             .Confirm(selected);
     }
 
+    [Fact]
+    public void SplitQuarter_RequiresIndependentSupportAndCitesTheClosingReport()
+    {
+        var facts = RecordedBankQuarters.Read(RecordedBankQuarters.SplitQuarter);
+        var before = facts.FindAll(f => f.Fact.FiledDate < new DateOnly(2013, 3, 13));
+        BankSumProof.Of(before).Sums.Should().BeEmpty();
+
+        var shown = BankSumProof.Of(facts.AsEnumerable().Reverse()).Sums.Should().ContainSingle().Which;
+        shown.Value.Should().Be(17_283_000m);
+        shown.AccessionNumber.Should().Be("0000000001-12-000002");
+        shown.AsFirstFiled.Should().BeFalse();
+    }
+
+    [Fact]
+    public void SplitQuarter_EachIndependentLineIsRequiredAtItsExactAmount()
+    {
+        var facts = RecordedBankQuarters.Read(RecordedBankQuarters.SplitQuarter)
+            .FindAll(f => f.Fact.FiledDate.Year != 2011);
+        BankSumProof.Of(facts).Sums.Should().ContainSingle();
+        foreach (var line in facts)
+        {
+            var without = facts.Where(f => !ReferenceEquals(f.Fact, line.Fact));
+            BankSumProof.Of(without).Sums.Should().BeEmpty(line.Tag);
+            line.Fact.Value++;
+            BankSumProof.Of(facts).Sums.Should().BeEmpty(line.Tag);
+            line.Fact.Value--;
+        }
+    }
+
+    [Theory]
+    [InlineData(0, "NII=13726")]
+    [InlineData(-1, "GROSS=18180")]
+    [InlineData(1, "PRETAX=4282")]
+    [InlineData(1, "NI=2614")]
+    [InlineData(-1, "NONII=3559")]
+    public void SplitQuarter_CompetingColumnVetoesTheSplit(int shift, string change)
+    {
+        var facts = RecordedBankQuarters.Read(RecordedBankQuarters.SplitQuarter);
+        var later = RecordedBankQuarters.Read(
+            $"0000000001-13-000004 10-K/A 2013-03-15 2011-04-01 2011-06-30 2011 Q2 {change}"
+        );
+        later.Single().Fact.PeriodEnd = later.Single().Fact.PeriodEnd.AddDays(shift);
+        BankSumProof.Of(facts.Concat(later)).Sums.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void SplitQuarter_ShiftedDatesCanCorroborateButCannotSupplyTheMissingTag()
+    {
+        var facts = RecordedBankQuarters.Read(RecordedBankQuarters.SplitQuarter);
+        var other = facts.FindAll(f => f.Fact.FiledDate.Year == 2013);
+        foreach (var (_, fact) in other)
+            fact.PeriodStart = fact.PeriodStart.AddDays(-1);
+        BankSumProof.Of(facts).Sums.Should().BeEmpty();
+        facts.AddRange(RecordedBankQuarters.Read(RecordedBankQuarters.SplitQuarter));
+        BankSumProof.Of(facts).Sums.Single().Value.Should().Be(17_283_000m);
+    }
+
     [Theory]
     [InlineData(nameof(RecordedBankQuarters.Zions), "2011-01-01", 557_999, "0000109380-13-000081")]
     [InlineData(nameof(RecordedBankQuarters.Zions), "2011-04-01", 544_521, "0000109380-13-000081")]

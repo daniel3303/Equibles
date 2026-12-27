@@ -29,7 +29,7 @@ public static class BankRevenueSeries
         CancellationToken cancellationToken = default
     )
     {
-        if (!bank.StatesBothParts)
+        if (!bank.StatesBothParts && bank.Proof.Sums.Count == 0)
             return [];
 
         FinancialConceptAliases.TryResolve(BankTopLine.RevenueAlias, out var refs);

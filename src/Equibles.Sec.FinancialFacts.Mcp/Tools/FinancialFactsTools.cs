@@ -254,8 +254,11 @@ public class FinancialFactsTools
                 // tags its capex as payments for capital improvements has no concept of the alias.
                 var noOwnConcepts =
                     conceptPriority.Count == 0 && (statedAnnual == null || statedAnnual.Count == 0);
+                // A bank can report its whole top line through the two components alone.
+                var readsRevenue = BankTopLine.IsRevenue(conceptRefs);
                 if (
                     noOwnConcepts
+                    && !readsRevenue
                     && standIns.Count == 0
                     && !DepreciationTotal.IsFamily(conceptRefs)
                 )
@@ -309,14 +312,12 @@ public class FinancialFactsTools
                     );
                     (facts, conceptPriority) = history.Fold(facts, conceptPriority);
                 }
-                if (noOwnConcepts && facts.Count == 0)
-                    return NothingIngested();
                 // The alias's rows as filed, before any reading below replaces one.
                 var filedFacts = facts;
                 var revenueTotals = ComparableRevenueTotals.None;
                 var withheld = WithheldBankRevenue.None;
                 BankTopLineFacts.Components bank = null;
-                if (BankTopLine.IsRevenue(conceptRefs))
+                if (readsRevenue)
                 {
                     revenueTotals = await RevenueTotalFacts.LoadAlias(
                         _revenueTotalsOptIn,
@@ -341,6 +342,8 @@ public class FinancialFactsTools
                     if (!asOriginallyReported && formFilter == null)
                         (facts, withheld) = bank.WithoutContradicted(facts, withheld);
                 }
+                if (noOwnConcepts && facts.Count == 0)
+                    return NothingIngested();
                 // The operating-expenses and total-costs lines continue through a filer's
                 // operating costs where its history proves them one line (OperatingCostsContinuation).
                 var claimableAlias = OperatingCostsContinuation.ClaimableAlias(conceptRefs);
