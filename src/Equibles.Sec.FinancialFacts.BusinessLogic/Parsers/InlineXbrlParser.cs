@@ -1379,7 +1379,8 @@ public partial class InlineXbrlParser
         Dictionary<string, string> units,
         Dictionary<string, string> namespaces,
         out ParsedXbrlFact fact,
-        out UnreadableXbrlFigure unreadable
+        out UnreadableXbrlFigure unreadable,
+        bool readPrintedUnit = true
     )
     {
         fact = null;
@@ -1444,7 +1445,9 @@ public partial class InlineXbrlParser
             FiledFormatIsRegistered = formatIsRegistered,
             LoneGroup = loneGroup,
             PrintedUnit =
-                context.Dimensions.Count == 0 && PerShareScale.Judges(taxonomy, tag, unit)
+                readPrintedUnit
+                && context.Dimensions.Count == 0
+                && PerShareScale.Judges(taxonomy, tag, unit)
                     ? PrintedPerShareUnitReader.Read(element, tag, unit)
                     : PrintedPerShareUnit.None,
             EarlierReadValue = earlierReadValue,

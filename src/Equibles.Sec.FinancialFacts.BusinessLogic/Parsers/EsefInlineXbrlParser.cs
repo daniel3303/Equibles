@@ -28,7 +28,23 @@ public static class EsefInlineXbrlParser
     public static PrintedMoneyScaleReading JudgePrintedMoneyScale(
         string html,
         CancellationToken cancellationToken
+    ) => new InlineXbrlParser().JudgePrintedMoneyScale(CheckedMarkup(html), cancellationToken);
+
+    public static PrintedPerShareReading ObservePerShare(
+        string html,
+        string issuerLei,
+        CancellationToken cancellationToken
     )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return new InlineXbrlParser().ObservePerShare(
+            CheckedMarkup(html),
+            issuerLei,
+            cancellationToken
+        );
+    }
+
+    private static string CheckedMarkup(string html)
     {
         if (html?.StartsWith('\uFEFF') == true)
             html = html[1..];
@@ -36,7 +52,7 @@ public static class EsefInlineXbrlParser
             throw new InvalidDataException(
                 "The report is empty or its namespace bindings are ambiguous."
             );
-        return new InlineXbrlParser().JudgePrintedMoneyScale(html, cancellationToken);
+        return html;
     }
 
     private static InlineXbrlParseResult Read(string html)

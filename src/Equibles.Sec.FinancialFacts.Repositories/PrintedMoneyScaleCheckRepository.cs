@@ -13,12 +13,7 @@ public class PrintedMoneyScaleCheckRepository : BaseRepository<PrintedMoneyScale
     public IQueryable<PrintedMoneyScaleCheck> GetByDocumentId(Guid documentId) =>
         GetAll().Where(check => check.DocumentId == documentId);
 
-    /// <summary>
-    /// European inline reports whose present content this rule version has not settled. An SEC filing or an xBRL-JSON
-    /// copy is never one. A report over the size limit or past the time limit is settled; another failure is tried again
-    /// up to the ceiling.
-    /// </summary>
-    public IQueryable<Document> GetPending(int ruleVersion) =>
+    private IQueryable<Document> Eligible() =>
         DbContext
             .Set<Document>()
             .Where(document =>
@@ -29,7 +24,17 @@ public class PrintedMoneyScaleCheckRepository : BaseRepository<PrintedMoneyScale
                 && document.XbrlStatus == XbrlCaptureStatus.Captured
                 && (document.XbrlType == null || document.XbrlType == XbrlType.InlineIxbrl)
                 && document.XbrlContentId != null
-                && !DbContext
+            );
+
+    /// <summary>
+    /// European inline reports whose present content this rule version has not settled. An SEC filing or an xBRL-JSON
+    /// copy is never one. A report over the size limit or past the time limit is settled; another failure is tried again
+    /// up to the ceiling.
+    /// </summary>
+    public IQueryable<Document> GetPending(int ruleVersion) =>
+        Eligible()
+            .Where(document =>
+                !DbContext
                     .Set<PrintedMoneyScaleCheck>()
                     .Any(check =>
                         check.DocumentId == document.Id
@@ -44,26 +49,83 @@ public class PrintedMoneyScaleCheckRepository : BaseRepository<PrintedMoneyScale
                     )
             );
 
+    public IQueryable<PrintedMoneyScaleCheck> PendingPerShare(int moneyVersion, int version)
+    {
+        var eligible = Eligible();
+        return GetAll()
+            .Where(check =>
+                check.RuleVersion >= moneyVersion
+                && check.Verdict != PrintedMoneyScaleVerdict.NotJudged
+                && eligible.Any(document =>
+                    document.Id == check.DocumentId && document.XbrlContentId == check.XbrlContentId
+                )
+                && (
+                    check.PerShareContentId != check.XbrlContentId
+                    || check.PerShareVersion == null
+                    || check.PerShareVersion < version
+                    || (
+                        check.PerShareVersion == version
+                        && check.PerShare == null
+                        && check.PerShareAttempts < PrintedMoneyScaleCheck.MaxAttempts
+                    )
+                )
+            );
+    }
+
     /// <summary>
-    /// The pending reports: those of <paramref name="first"/> before the rest, each group newest first. One that failed
-    /// goes behind them all, or a few unreadable reports would hold every batch.
+    /// Both checks share one selection. A recorded failure belongs only to its own content and rule.
     /// </summary>
-    public IQueryable<Document> GetOrderedPending(int ruleVersion, IReadOnlyCollection<Guid> first)
+    public IQueryable<PrintedScaleWork> GetOrderedPending(
+        int ruleVersion,
+        IReadOnlyCollection<Guid> first,
+        int? perShareVersion = null
+    )
     {
         var ids = first.ToList();
-        return GetPending(ruleVersion)
-            .OrderBy(document =>
-                DbContext
-                    .Set<PrintedMoneyScaleCheck>()
-                    .Any(check =>
+        var checks = GetAll();
+        var pending = GetPending(ruleVersion)
+            .Select(document => new
+            {
+                document.Id,
+                ContentId = document.XbrlContentId.Value,
+                document.ReportingDate,
+                PerShare = false,
+                Attempts = checks.Any(check =>
                         check.DocumentId == document.Id
                         && check.RuleVersion >= ruleVersion
                         && check.XbrlContentId == document.XbrlContentId
                     )
-            )
-            .ThenByDescending(document => ids.Contains(document.Id))
-            .ThenByDescending(document => document.ReportingDate)
-            .ThenBy(document => document.Id);
+                        ? 1
+                        : 0,
+            });
+        if (perShareVersion is { } version)
+        {
+            var shares = PendingPerShare(ruleVersion, version)
+                .Select(check => new
+                {
+                    Id = check.DocumentId,
+                    ContentId = check.XbrlContentId,
+                    check.Document.ReportingDate,
+                    PerShare = true,
+                    Attempts =
+                        check.PerShareContentId == check.XbrlContentId
+                        && check.PerShareVersion == version
+                            ? check.PerShareAttempts
+                            : 0,
+                });
+            pending = pending.Concat(shares);
+        }
+        return pending
+            .OrderBy(item => item.Attempts > 0)
+            .ThenBy(item => item.PerShare)
+            .ThenByDescending(item => !item.PerShare && ids.Contains(item.Id))
+            .ThenByDescending(item => item.ReportingDate)
+            .ThenBy(item => item.Id)
+            .Select(item => new PrintedScaleWork(
+                item.Id,
+                item.ContentId,
+                item.PerShare ? item.Attempts + 1 : null
+            ));
     }
 
     /// <summary>The IFRS concept of total assets, which nearly every report states once per date.</summary>
@@ -92,3 +154,6 @@ public class PrintedMoneyScaleCheckRepository : BaseRepository<PrintedMoneyScale
             );
     }
 }
+
+/// <summary>Null attempt selects money. Otherwise the attempt is the proposed per-share claim.</summary>
+public sealed record PrintedScaleWork(Guid DocumentId, Guid ContentId, int? PerShareAttempt);

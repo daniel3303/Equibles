@@ -170,7 +170,7 @@ public static class PerShareScale
     // The digits printed less the scale are then exactly the decimal places the figure claims, and the printed number is
     // too small to be the figure itself. The places alone prove nothing: INPRO files 1,0148 with a scale of 3 and a
     // precision of 1.
-    private static bool IsPrintedInTheScale(ParsedXbrlFact fact) =>
+    internal static bool IsPrintedInTheScale(ParsedXbrlFact fact) =>
         fact.FiledScale is > 0 and var scale
         && fact.Decimals is >= 1 and var claimed
         && fact.Value.Scale - scale == claimed
