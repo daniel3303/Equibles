@@ -46,6 +46,11 @@ public static class CommonEquityReferenceRules
             OnCollision = EquityReferenceCollision.KeepSurvivor,
             RecordRemaps = false,
         },
+        new("EquityListingFundSymbolStart")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+            RecordRemaps = false,
+        },
         new("EquityListingFormerSymbol")
         {
             OnCollision = EquityReferenceCollision.KeepSurvivor,

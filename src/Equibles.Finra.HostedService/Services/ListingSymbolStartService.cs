@@ -28,6 +28,7 @@ public class ListingSymbolStartService
     private readonly ShortInterestRepository _shortInterest;
     private readonly OffExchangeVolumeRepository _offExchangeVolumes;
     private readonly FinraImportPartitionRepository _partitions;
+    private readonly ReusedFundSymbolService _fundSymbols;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ListingSymbolStartService> _logger;
 
@@ -39,6 +40,7 @@ public class ListingSymbolStartService
         ShortInterestRepository shortInterest,
         OffExchangeVolumeRepository offExchangeVolumes,
         FinraImportPartitionRepository partitions,
+        ReusedFundSymbolService fundSymbols,
         TimeProvider timeProvider,
         ILogger<ListingSymbolStartService> logger
     )
@@ -50,6 +52,7 @@ public class ListingSymbolStartService
         _shortInterest = shortInterest;
         _offExchangeVolumes = offExchangeVolumes;
         _partitions = partitions;
+        _fundSymbols = fundSymbols;
         _timeProvider = timeProvider;
         _logger = logger;
     }
@@ -256,7 +259,10 @@ public class ListingSymbolStartService
         }
 
         await _starts.SaveChanges();
-        foreach (var row in held)
+        // A fund's rows from before its start can still move to the company they belong to; withdrawn
+        // here first, they would be lost to it.
+        var waiting = await _fundSymbols.LoadWaiting(cancellationToken);
+        foreach (var row in held.Where(row => !waiting.Contains((row.EquityListingId, row.Ticker))))
             await Withdraw(row, cancellationToken);
         await _starts.SaveChanges();
         await transaction.CommitAsync(cancellationToken);
@@ -337,32 +343,12 @@ public class ListingSymbolStartService
         if (start.WithdrawnFrom is not { } withdrawnFrom)
             return;
 
-        // Short interest needs none: its import re-fetches every stored date's missing listings.
-        // A weekly partition is keyed by its week's first day, which may fall before the first
-        // withdrawn date; the import reads only the weeks FINRA still publishes.
-        var through = start.StartsOn.AddDays(-1);
-        var reopened = 0;
-        foreach (
-            var (dataset, from) in new[]
-            {
-                (ShortVolumeImportService.Dataset, withdrawnFrom),
-                (OffExchangeVolumeImportService.Dataset, withdrawnFrom.AddDays(-6)),
-            }
-        )
-        {
-            foreach (
-                var prefix in new[]
-                {
-                    FinraImportScope.ListingUniversePrefix,
-                    FinraImportScope.ListingFilterPrefix,
-                }
-            )
-            {
-                reopened += await _partitions
-                    .GetRangeByScopePrefix(dataset, prefix, from, through)
-                    .ExecuteDeleteAsync(cancellationToken);
-            }
-        }
+        var reopened = await SymbolStartPartitions.Reopen(
+            _partitions,
+            withdrawnFrom,
+            start.StartsOn.AddDays(-1),
+            cancellationToken
+        );
         _logger.LogInformation(
             "Symbol start {StartsOn} of {Ticker} on listing {ListingId} lifted; reopened {Count} daily and weekly partitions from {WithdrawnFrom}",
             start.StartsOn,

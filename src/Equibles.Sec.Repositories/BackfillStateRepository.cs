@@ -22,6 +22,19 @@ public class BackfillStateRepository : BaseRepository<BackfillState>
         );
 
     /// <summary>
+    /// Keeps the earlier of the stored frontier and this one, adding the row when it is missing; safe
+    /// against another process doing the same.
+    /// </summary>
+    public Task LowerFloor(string name, DateTime floor, CancellationToken cancellationToken) =>
+        DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            INSERT INTO "BackfillState" AS state ("Name", "Floor") VALUES ({name}, {floor})
+            ON CONFLICT ("Name") DO UPDATE SET "Floor" = LEAST(state."Floor", EXCLUDED."Floor")
+            """,
+            cancellationToken
+        );
+
+    /// <summary>
     /// Stores a worker's round over the one the caller loaded. False, with nothing written, when
     /// another run has taken the row since.
     /// </summary>

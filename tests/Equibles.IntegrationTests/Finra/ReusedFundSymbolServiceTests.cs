@@ -1,0 +1,486 @@
+using Equibles.CommonStocks.Data.Models;
+using Equibles.Finra.Data.Models;
+using Equibles.Finra.HostedService.Services;
+using Equibles.IntegrationTests.Helpers;
+using Equibles.Sec.Data.Models;
+using Microsoft.EntityFrameworkCore;
+using Xunit;
+using static Equibles.IntegrationTests.Finra.FundSymbolSeed;
+
+namespace Equibles.IntegrationTests.Finra;
+
+/// <summary>
+/// The rows a fund listing carries from the company that used its ticker first: which move to that
+/// company, which go, and what keeps the pass from touching any.
+/// </summary>
+[Collection(ParadeDbCollection.Name)]
+public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
+{
+    private static readonly DateOnly FirstTradedOn = new(2024, 6, 3);
+    private static readonly DateOnly StartsOn = new(2024, 5, 4);
+    private static readonly DateOnly InSpan = new(2019, 6, 3);
+    private static readonly DateOnly LastCovered = new(2020, 7, 30);
+    private static readonly DateOnly Uncovered = new(2020, 7, 31);
+    private static readonly DateOnly OwnDate = new(2024, 6, 10);
+
+    private EquityListing _fund;
+    private EquityListing _earlier;
+
+    public static TheoryData<Table> Tables => [.. Enum.GetValues<Table>()];
+
+    private async Task Seed(bool archiveRead = true, bool earlierCompany = true)
+    {
+        _fund = Fund(DbContext, FirstTradedOn);
+        if (earlierCompany)
+            _earlier = EarlierCompany(DbContext);
+        Settled(DbContext, new(2019, 3, 1), new(2020, 6, 30));
+        if (archiveRead)
+            ArchiveRead(DbContext);
+        await Save();
+    }
+
+    private async Task Save()
+    {
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+    }
+
+    private async Task Run(bool acts = true, int times = 1)
+    {
+        for (var run = 0; run < times; run++)
+        {
+            await using var db = Fixture.CreateDbContext();
+            await Service(db, acts).Refresh(CancellationToken.None);
+        }
+    }
+
+    private async Task<EquityListingFundSymbolStart> Start() =>
+        await DbContext
+            .Set<EquityListingFundSymbolStart>()
+            .AsNoTracking()
+            .SingleOrDefaultAsync(row => row.EquityListingId == _fund.Id);
+
+    [Theory]
+    [MemberData(nameof(Tables))]
+    public async Task Refresh_OneEarlierCompanyProven_MovesItsRowsAndWithdrawsTheRest(Table table)
+    {
+        await Seed();
+        Row(DbContext, table, _fund.Id, InSpan, 7);
+        Row(DbContext, table, _fund.Id, LastCovered, 8);
+        Row(DbContext, table, _fund.Id, Uncovered, 9);
+        Row(DbContext, table, _fund.Id, OwnDate, 10);
+        // The listing's own history under the symbol it traded as before.
+        Row(DbContext, table, _fund.Id, InSpan.AddDays(1), 11, "OLDF");
+        await Save();
+        var before = await Fingerprint(DbContext);
+
+        await Run();
+
+        (await Fingerprint(DbContext)).Should().Be(before, "a start waits for a second refresh");
+        var recorded = await Start();
+        recorded.FirstTradedOn.Should().Be(FirstTradedOn);
+        recorded.StartsOn.Should().Be(StartsOn);
+        recorded.ConfirmedAt.Should().BeNull();
+
+        await Run();
+
+        (await Rows(DbContext, table))
+            .Should()
+            .BeEquivalentTo([
+                (_earlier.Id, Ticker, InSpan, 7L),
+                (_earlier.Id, Ticker, LastCovered, 8L),
+                (_fund.Id, Ticker, OwnDate, 10L),
+                (_fund.Id, "OLDF", InSpan.AddDays(1), 11L),
+            ]);
+        var acted = await Start();
+        acted.ConfirmedAt.Should().NotBeNull();
+        acted.WithdrawnFrom.Should().Be(InSpan);
+        acted.MovedRows.Should().Be(2);
+        acted.WithdrawnRows.Should().Be(1);
+
+        var after = await Fingerprint(DbContext);
+        await Run();
+
+        (await Fingerprint(DbContext)).Should().Be(after, "a repeated pass has nothing to do");
+        (await Start()).Should().BeEquivalentTo(acted);
+    }
+
+    [Theory]
+    [MemberData(nameof(Tables))]
+    public async Task Refresh_EarlierCompanyHasARowForTheDate_KeepsItsRowAndDropsTheFunds(
+        Table table
+    )
+    {
+        await Seed();
+        Row(DbContext, table, _fund.Id, InSpan, 7);
+        Row(DbContext, table, _earlier.Id, InSpan, 7);
+        Row(DbContext, table, _fund.Id, InSpan.AddDays(1), 8);
+        Row(DbContext, table, _earlier.Id, InSpan.AddDays(1), 80);
+        await Save();
+
+        await Run(times: 2);
+
+        (await Rows(DbContext, table))
+            .Should()
+            .BeEquivalentTo([
+                (_earlier.Id, Ticker, InSpan, 7L),
+                (_earlier.Id, Ticker, InSpan.AddDays(1), 80L),
+            ]);
+        var start = await Start();
+        start.MovedRows.Should().Be(0);
+        start.WithdrawnRows.Should().Be(0);
+        start.IdenticalCollisions.Should().Be(1);
+        start.ConflictingCollisions.Should().Be(1);
+    }
+
+    [Theory]
+    [MemberData(nameof(Tables))]
+    public async Task Refresh_EarlierNumberUnknown_WithdrawsTheEarlyRows(Table table)
+    {
+        await Seed(earlierCompany: false);
+        Row(DbContext, table, _fund.Id, InSpan, 7);
+        Row(DbContext, table, _fund.Id, OwnDate, 10);
+        await Save();
+
+        await Run(times: 2);
+
+        (await Rows(DbContext, table)).Should().Equal((_fund.Id, Ticker, OwnDate, 10L));
+        (await Start()).WithdrawnRows.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(Table.DailyShortVolume, 1)]
+    [InlineData(Table.ShortInterest, 1)]
+    [InlineData(Table.FailToDeliver, 1)]
+    [InlineData(Table.OffExchangeVolume, 7)]
+    public async Task Refresh_RowsAtTheStart_CountFromTheirLastDay(Table table, int daysCovered)
+    {
+        await Seed(earlierCompany: false);
+        var firstOwn = StartsOn.AddDays(1 - daysCovered);
+        Row(DbContext, table, _fund.Id, firstOwn.AddDays(-1));
+        Row(DbContext, table, _fund.Id, firstOwn);
+        await Save();
+
+        await Run(times: 2);
+
+        (await Rows(DbContext, table)).Select(row => row.Date).Should().Equal(firstOwn);
+    }
+
+    [Theory]
+    [MemberData(nameof(Tables))]
+    public async Task Refresh_ArchiveNotReadThrough_ChangesNoRow(Table table)
+    {
+        await Seed(archiveRead: false);
+        Row(DbContext, table, _fund.Id, InSpan);
+        await Save();
+        var before = await Fingerprint(DbContext);
+
+        await Run(times: 3);
+
+        (await Fingerprint(DbContext)).Should().Be(before);
+        (await Start()).ConfirmedAt.Should().NotBeNull();
+    }
+
+    [Theory]
+    [MemberData(nameof(Tables))]
+    public async Task Refresh_FirstPriceChanges_WaitsForAnotherRefreshAgain(Table table)
+    {
+        await Seed();
+        Row(DbContext, table, _fund.Id, InSpan);
+        await Save();
+        await Run();
+        Price(DbContext, _fund.Id, FirstTradedOn.AddDays(-10));
+        await Save();
+        var before = await Fingerprint(DbContext);
+
+        await Run();
+
+        (await Fingerprint(DbContext)).Should().Be(before);
+        var moved = await Start();
+        moved.FirstTradedOn.Should().Be(FirstTradedOn.AddDays(-10));
+        moved.ConfirmedAt.Should().BeNull();
+
+        await Run();
+
+        (await Rows(DbContext, table)).Select(row => row.Listing).Should().Equal(_earlier.Id);
+    }
+
+    [Theory]
+    [MemberData(nameof(Tables))]
+    public async Task Refresh_AWriteFails_LeavesTheListingUnchanged(Table table)
+    {
+        await Seed();
+        foreach (var each in Enum.GetValues<Table>())
+        {
+            Row(DbContext, each, _fund.Id, InSpan, 7);
+            Row(DbContext, each, _fund.Id, Uncovered, 9);
+        }
+        await Save();
+        await Run();
+        var before = await Fingerprint(DbContext);
+        await DbContext.Database.ExecuteSqlRawAsync(
+            $"""
+            CREATE FUNCTION refuse_test_delete() RETURNS trigger LANGUAGE plpgsql AS
+                'BEGIN RAISE EXCEPTION ''interrupted''; END';
+            CREATE TRIGGER refuse_test_delete BEFORE DELETE ON "{table}"
+                FOR EACH ROW EXECUTE FUNCTION refuse_test_delete();
+            """
+        );
+        try
+        {
+            await FluentActions.Awaiting(() => Run()).Should().ThrowAsync<Exception>();
+        }
+        finally
+        {
+            await DbContext.Database.ExecuteSqlRawAsync(
+                "DROP FUNCTION refuse_test_delete() CASCADE"
+            );
+        }
+
+        (await Fingerprint(DbContext)).Should().Be(before);
+        (await Start()).WithdrawnFrom.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Refresh_ANumberSettledOnBothSidesOfTheStart_LeavesTheListingAlone()
+    {
+        await Seed();
+        Settled(DbContext, StartsOn.AddDays(-200), StartsOn, "987654109");
+        Row(DbContext, Table.ShortInterest, _fund.Id, InSpan);
+        await Save();
+        var before = await Fingerprint(DbContext);
+
+        await Run(times: 3);
+
+        (await Fingerprint(DbContext)).Should().Be(before);
+    }
+
+    [Fact]
+    public async Task Refresh_NotAnInvestmentCompanyOrHistoryIncomplete_RecordsNoStart()
+    {
+        await Seed();
+        await DbContext
+            .Set<EquityListing>()
+            .Where(listing => listing.Id == _fund.Id)
+            .ExecuteUpdateAsync(set => set.SetProperty(row => row.PriceHistoryBackfilled, false));
+        await Run();
+        (await Start()).Should().BeNull();
+
+        await DbContext
+            .Set<EquityListing>()
+            .Where(listing => listing.Id == _fund.Id)
+            .ExecuteUpdateAsync(set => set.SetProperty(row => row.PriceHistoryBackfilled, true));
+        await DbContext
+            .Set<EquityIssuer>()
+            .IgnoreAutoIncludes()
+            .Where(issuer => issuer.Name == "Sample Fund Trust")
+            .ExecuteUpdateAsync(set => set.SetProperty(row => row.EntityType, "operating"));
+        await Run();
+        (await Start()).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Refresh_RetiredFund_StillGetsItsStart()
+    {
+        await Seed();
+        await DbContext
+            .Set<EquityListing>()
+            .Where(listing => listing.Id == _fund.Id)
+            .ExecuteUpdateAsync(set => set.SetProperty(row => row.Active, false));
+
+        await Run();
+
+        (await Start()).StartsOn.Should().Be(StartsOn);
+    }
+
+    // A symbol start on the fund's listing that already withdrew rows and still rests on its evidence.
+    private async Task SeedCoverPageStart()
+    {
+        DbContext.Add(
+            new EquityListingSymbolStart
+            {
+                EquityListingId = _fund.Id,
+                Ticker = Ticker,
+                StartsOn = FirstTradedOn,
+                EarlierHolderFrom = new DateOnly(2019, 3, 4),
+                EarlierHolderThrough = new DateOnly(2020, 6, 30),
+                WithdrawnFrom = new DateOnly(2019, 3, 4),
+                EvidenceSource = ListingSymbolStartService.EvidenceSource,
+            }
+        );
+        DbContext.Add(
+            new EquityIssuerTickerEvidence
+            {
+                EquityIssuerId = await DbContext
+                    .Set<EquityListing>()
+                    .Where(listing => listing.Id == _earlier.Id)
+                    .Select(listing => listing.Security.EquityIssuerId)
+                    .SingleAsync(),
+                Ticker = Ticker,
+                FiledDate = new DateOnly(2019, 8, 1),
+                SourceDocumentId = Guid.NewGuid(),
+                AccessionNumber = "0000970002-19-000001",
+            }
+        );
+        Row(DbContext, Table.DailyShortVolume, _fund.Id, InSpan, 7);
+        Row(DbContext, Table.DailyShortVolume, _fund.Id, StartsOn.AddDays(16), 8);
+        Row(DbContext, Table.DailyShortVolume, _fund.Id, OwnDate, 10);
+        await Save();
+    }
+
+    private async Task RefreshSymbolStarts(bool acts)
+    {
+        await using var db = Fixture.CreateDbContext();
+        await SymbolStarts(db, acts).Refresh(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task SymbolStarts_FundStartNotActedOn_WithdrawNothingUntilItIs()
+    {
+        await Seed();
+        await SeedCoverPageStart();
+        await Run();
+        await RefreshSymbolStarts(acts: true);
+        (await Rows(DbContext, Table.DailyShortVolume))
+            .Should()
+            .HaveCount(3, "an unconfirmed fund start still has rows to move");
+
+        // Confirmed, but the pass that should have acted failed.
+        await DbContext
+            .Set<EquityListingFundSymbolStart>()
+            .ExecuteUpdateAsync(set => set.SetProperty(row => row.ConfirmedAt, DateTime.UtcNow));
+        await RefreshSymbolStarts(acts: true);
+        (await Rows(DbContext, Table.DailyShortVolume)).Should().HaveCount(3);
+
+        await Run();
+        await RefreshSymbolStarts(acts: true);
+
+        (await Rows(DbContext, Table.DailyShortVolume))
+            .Should()
+            .BeEquivalentTo([(_earlier.Id, Ticker, InSpan, 7L), (_fund.Id, Ticker, OwnDate, 10L)]);
+    }
+
+    [Fact]
+    public async Task SymbolStarts_ArchiveNotReadThrough_WithdrawNothing()
+    {
+        await Seed(archiveRead: false);
+        await SeedCoverPageStart();
+        await Run(times: 2);
+
+        await RefreshSymbolStarts(acts: true);
+
+        (await Rows(DbContext, Table.DailyShortVolume)).Should().HaveCount(3);
+    }
+
+    [Fact]
+    public async Task SettingOff_OnlyTheNewTableChangesAndSymbolStartsWithdrawAsBefore()
+    {
+        await Seed();
+        foreach (var table in Enum.GetValues<Table>().Except([Table.DailyShortVolume]))
+        {
+            Row(DbContext, table, _fund.Id, InSpan, 7);
+            Row(DbContext, table, _fund.Id, Uncovered, 9);
+        }
+        await SeedCoverPageStart();
+        var before = await Fingerprint(DbContext);
+
+        await Run(acts: false, times: 3);
+
+        (await Fingerprint(DbContext)).Should().Be(before);
+        var start = await Start();
+        start.ConfirmedAt.Should().NotBeNull();
+        start.WithdrawnFrom.Should().BeNull();
+        start.MovedRows.Should().Be(0);
+
+        await RefreshSymbolStarts(acts: false);
+
+        (await Rows(DbContext, Table.DailyShortVolume))
+            .Should()
+            .Equal((_fund.Id, Ticker, OwnDate, 10L));
+        (await Rows(DbContext, Table.ShortInterest)).Should().BeEmpty();
+        (await Rows(DbContext, Table.FailToDeliver)).Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task SettingOff_StartWithDatesToReopen_KeepsItsValueUntilTheyCanBe()
+    {
+        await Seed();
+        Row(DbContext, Table.DailyShortVolume, _fund.Id, InSpan);
+        await Save();
+        await Run(times: 2);
+        var acted = await Start();
+        Price(DbContext, _fund.Id, new DateOnly(2018, 1, 2));
+        await Save();
+        var before = await Fingerprint(DbContext);
+
+        await Run(acts: false, times: 2);
+
+        (await Start()).Should().BeEquivalentTo(acted);
+        (await Fingerprint(DbContext)).Should().Be(before);
+
+        await Run();
+        (await Start()).FirstTradedOn.Should().Be(new DateOnly(2018, 1, 2));
+    }
+
+    [Fact]
+    public async Task Refresh_StartMovesEarlierOrLifts_ReopensOnlyTheDatesThatAreTheFundsAgain()
+    {
+        await Seed();
+        Row(DbContext, Table.DailyShortVolume, _fund.Id, InSpan);
+        await Save();
+        await Run(times: 2);
+        var partitions = new[] { InSpan, new DateOnly(2023, 3, 6), new DateOnly(2024, 5, 6) };
+        foreach (
+            var dataset in new[]
+            {
+                ShortVolumeImportService.Dataset,
+                OffExchangeVolumeImportService.Dataset,
+            }
+        )
+        foreach (var date in partitions)
+            DbContext.Add(
+                new FinraImportPartition
+                {
+                    Dataset = dataset,
+                    ScopeKey = FinraImportScope.ListingUniversePrefix + "test",
+                    PartitionDate = date,
+                    ImportedAt = DateTime.UtcNow,
+                }
+            );
+        // The new start is 1 January 2023.
+        Price(DbContext, _fund.Id, new DateOnly(2023, 1, 31));
+        await Save();
+
+        await Run();
+
+        (await Partitions()).Should().Equal(InSpan, InSpan, partitions[2], partitions[2]);
+        (await ReplayFrom()).Should().Be(new DateTime(2023, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        await DbContext
+            .Set<EquityListing>()
+            .Where(listing => listing.Id == _fund.Id)
+            .ExecuteUpdateAsync(set => set.SetProperty(row => row.IsReferenceListed, false));
+        await Run();
+
+        (await Start()).Should().BeNull();
+        (await Partitions()).Should().Equal(partitions[2], partitions[2]);
+        (await ReplayFrom()).Should().Be(new DateTime(2019, 6, 1, 0, 0, 0, DateTimeKind.Utc));
+        (await Rows(DbContext, Table.DailyShortVolume))
+            .Should()
+            .OnlyContain(row => row.Listing == _earlier.Id, "a moved row stays where it is");
+    }
+
+    private Task<List<DateOnly>> Partitions() =>
+        DbContext
+            .Set<FinraImportPartition>()
+            .OrderBy(row => row.PartitionDate)
+            .Select(row => row.PartitionDate)
+            .ToListAsync();
+
+    private Task<DateTime?> ReplayFrom() =>
+        DbContext
+            .Set<BackfillState>()
+            .Where(state => state.Name == "Ftd.SkippedTicker:" + Ticker)
+            .Select(state => state.Floor)
+            .SingleAsync();
+}

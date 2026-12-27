@@ -1571,37 +1571,12 @@ public class FtdImportService
         await stateRepo.SaveChanges();
     }
 
-    // The frontier is stored as the swept file's own timestamp so the cursor round-trips
-    // through BackfillState's DateTime column: the month at midnight, plus a day for the
-    // second-half ("b") file so the two halves of one month stay ordered.
-    internal static DateTime FrontierOf(string fileName)
-    {
-        var yearMonth = fileName["cnsfails".Length..];
-        var month = DateTime.ParseExact(
-            yearMonth[..6],
-            "yyyyMM",
-            CultureInfo.InvariantCulture,
-            DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal
-        );
-        return yearMonth[6] == 'b' ? month.AddDays(1) : month;
-    }
+    internal static DateTime FrontierOf(string fileName) => FailsArchive.FrontierOf(fileName);
 
-    internal static string FileNameOf(DateTime frontier)
-    {
-        var half = frontier.Day > 1 ? "b" : "a";
-        return $"cnsfails{frontier:yyyyMM}{half}.zip";
-    }
+    internal static string FileNameOf(DateTime frontier) => FailsArchive.FileNameOf(frontier);
 
-    /// <summary>
-    /// Whether a sweep whose frontier is <paramref name="frontier"/> read the whole archive: only
-    /// files the SEC may not have published yet are left. A frontier no file name matches says nothing.
-    /// </summary>
-    internal static bool IsArchiveReadThrough(DateTime frontier)
-    {
-        var fileNames = GetFileNames(OldestAvailableDate);
-        var index = fileNames.IndexOf(FileNameOf(frontier));
-        return index >= 0 && fileNames.Skip(index + 1).All(IsRecentFtdFile);
-    }
+    internal static bool IsArchiveReadThrough(DateTime frontier) =>
+        FailsArchive.IsReadThrough(frontier);
 
     internal static bool SweepHasBacklog(IReadOnlyList<string> requested, string lastCompleted) =>
         requested.Count == AliasSweepFilesPerCycle
@@ -1613,13 +1588,13 @@ public class FtdImportService
 
     internal const string ListedCusipSweepCursorName = "Ftd.ListedCusipSweepV3";
 
-    internal const string ListedCusipSettlementCursorName = "Ftd.ListedCusipSettlementSweep";
+    internal const string ListedCusipSettlementCursorName = FailsArchive.SettlementSweepCursorName;
 
     // V2 replays the archive once more for secondary directory lines (second share classes,
     // preferreds), which the listed map first admitted after V1 completed.
     internal const string ListedRecordSweepCursorName = "Ftd.ListedRecordSweepV2";
 
-    private const string SkippedTickerPrefix = "Ftd.SkippedTicker:";
+    private const string SkippedTickerPrefix = FailsArchive.SkippedTickerPrefix;
 
     // Twelve fortnightly files ≈ six months per bounded cycle. The worker requests a
     // short continuation while a full batch remains, yielding between bursts instead of
@@ -2986,6 +2961,11 @@ public class FtdImportService
         using var scope = _scopeFactory.CreateScope();
         var mappings = await SingleUsListings(scope, tickerMap.Values, cancellationToken);
         var grouped = new Dictionary<(Guid ListingId, DateOnly Date), FailToDeliver>();
+        // The archive goes back years before a fund listed under its symbol: those rows belong to the
+        // symbol's earlier user, and only the sweeps that date its numbers read them.
+        var fundStarts = await scope
+            .ServiceProvider.GetRequiredService<TickerMapService>()
+            .LoadFundSymbolStarts(cancellationToken);
 
         var strippedAliases = BuildListedStrippedAliases(tickerMap.Keys, exactOnlyTickers);
         // A ticker can map to an issuer that has no single native US listing - the directory lists it
@@ -3010,6 +2990,18 @@ public class FtdImportService
                 skippedRecords++;
                 continue;
             }
+
+            if (
+                !fundStarts.Admits(
+                    new EquityListingReference(
+                        listingId,
+                        listing.CommonStockId,
+                        listing.ListedTicker
+                    ),
+                    record.SettlementDate
+                )
+            )
+                continue;
 
             var key = (listingId, record.SettlementDate);
             grouped[key] = new FailToDeliver
@@ -3286,9 +3278,7 @@ public class FtdImportService
         };
     }
 
-    // Oldest FTD file available on SEC EDGAR is cnsfails201706b.zip (second half of June 2017).
-    // Some individual files within the range may 404 (handled gracefully above).
-    private static readonly DateOnly OldestAvailableDate = new(2017, 6, 1);
+    private static readonly DateOnly OldestAvailableDate = FailsArchive.OldestFileDate;
 
     /// <summary>
     /// Replays the prior calendar month so late identity corrections can be applied from
@@ -3313,37 +3303,11 @@ public class FtdImportService
         return recheckStart < minimumMonth ? minimumMonth : recheckStart;
     }
 
-    /// <summary>
-    /// Generates FTD file names from a start date to now.
-    /// Format: cnsfails{YYYYMM}{a|b}.zip (a = first half, b = second half)
-    /// </summary>
     internal static List<string> GetFileNames(DateOnly startDate) =>
-        GetFileNames(startDate, DateOnly.FromDateTime(DateTime.UtcNow));
+        FailsArchive.GetFileNames(startDate);
 
-    private static List<string> GetFileNames(DateOnly startDate, DateOnly asOf)
-    {
-        var fileNames = new List<string>();
-
-        if (startDate < OldestAvailableDate)
-            startDate = OldestAvailableDate;
-
-        var current = new DateOnly(startDate.Year, startDate.Month, 1);
-
-        while (current <= asOf)
-        {
-            var yearMonth = current.ToString("yyyyMM", CultureInfo.InvariantCulture);
-
-            // The 'a' file for June 2017 doesn't exist — only 'b' is available
-            if (current != OldestAvailableDate)
-                fileNames.Add($"cnsfails{yearMonth}a.zip");
-
-            fileNames.Add($"cnsfails{yearMonth}b.zip");
-
-            current = current.AddMonths(1);
-        }
-
-        return fileNames;
-    }
+    private static List<string> GetFileNames(DateOnly startDate, DateOnly asOf) =>
+        FailsArchive.GetFileNames(startDate, asOf);
 
     /// <summary>
     /// Returns only archive months that were already outside the SEC's 45-day publication
@@ -3363,24 +3327,5 @@ public class FtdImportService
             .ToList();
     }
 
-    /// <summary>
-    /// Returns true if the FTD file is for a month within the last 2 months (404 is expected — SEC has 45 days to publish).
-    /// </summary>
-    internal static bool IsRecentFtdFile(string fileName)
-    {
-        // Format: cnsfails{YYYYMM}{a|b}.zip — "cnsfails" is 8 chars
-        if (
-            fileName.Length >= 17
-            && int.TryParse(fileName.AsSpan(8, 4), out var year)
-            && year is >= 1 and <= 9999
-            && int.TryParse(fileName.AsSpan(12, 2), out var month)
-            && month is >= 1 and <= 12
-        )
-        {
-            var fileMonth = new DateOnly(year, month, 1);
-            var twoMonthsAgo = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(-2);
-            return fileMonth >= twoMonthsAgo;
-        }
-        return false;
-    }
+    internal static bool IsRecentFtdFile(string fileName) => FailsArchive.IsRecentFile(fileName);
 }

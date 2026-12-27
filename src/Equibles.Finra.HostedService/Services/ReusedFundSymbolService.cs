@@ -1,0 +1,494 @@
+using Equibles.CommonStocks.Data.Helpers;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.Core.AutoWiring;
+using Equibles.Core.Configuration;
+using Equibles.Finra.Data.Models;
+using Equibles.Finra.HostedService.Contracts;
+using Equibles.Finra.HostedService.Models;
+using Equibles.Finra.Repositories;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.Repositories;
+using Microsoft.EntityFrameworkCore;
+
+namespace Equibles.Finra.HostedService.Services;
+
+/// <summary>
+/// Takes the rows a fund listing carries from the company that used its ticker before it off that
+/// listing. The FINRA and fails-to-deliver imports map today's symbols onto every historical file, so
+/// a fund is filed the history of its ticker's earlier user, often a company the database does not
+/// know. The fund's first stored price says where its own history starts. Earlier rows move to the
+/// earlier company's listing when the fails archive proves which one held the symbol on their date,
+/// and are withdrawn otherwise (<see cref="FundSymbolStartRule"/>).
+/// </summary>
+[Service]
+public class ReusedFundSymbolService
+{
+    private readonly EquiblesFinancialDbContext _dbContext;
+    private readonly EquityIssuerRepository _issuers;
+    private readonly BackfillStateRepository _backfillStates;
+    private readonly FinraImportPartitionRepository _partitions;
+    private readonly TimeProvider _timeProvider;
+    private readonly ILogger<ReusedFundSymbolService> _logger;
+    private readonly bool _acts;
+    private readonly IReadOnlyList<IEarlySymbolRows> _datasets;
+
+    public ReusedFundSymbolService(
+        EquiblesFinancialDbContext dbContext,
+        EquityIssuerRepository issuers,
+        BackfillStateRepository backfillStates,
+        FinraImportPartitionRepository partitions,
+        TimeProvider timeProvider,
+        IOptions<WorkerOptions> workerOptions,
+        ILogger<ReusedFundSymbolService> logger
+    )
+    {
+        _dbContext = dbContext;
+        _issuers = issuers;
+        _backfillStates = backfillStates;
+        _partitions = partitions;
+        _timeProvider = timeProvider;
+        _logger = logger;
+        _acts = workerOptions.Value.ReconcileReusedFundSymbols;
+        _datasets =
+        [
+            new EarlySymbolRows<DailyShortVolume>(
+                dbContext,
+                "daily short-volume",
+                nameof(DailyShortVolume.Date),
+                1,
+                (left, right) =>
+                    left.ShortVolume == right.ShortVolume
+                    && left.ShortExemptVolume == right.ShortExemptVolume
+                    && left.TotalVolume == right.TotalVolume
+                    && left.Market == right.Market
+            ),
+            new EarlySymbolRows<ShortInterest>(
+                dbContext,
+                "short-interest",
+                nameof(ShortInterest.SettlementDate),
+                1,
+                (left, right) =>
+                    left.CurrentShortPosition == right.CurrentShortPosition
+                    && left.PreviousShortPosition == right.PreviousShortPosition
+                    && left.ChangeInShortPosition == right.ChangeInShortPosition
+                    && left.AverageDailyVolume == right.AverageDailyVolume
+                    && left.DaysToCover == right.DaysToCover
+                    // Null says the flag was not read when the row was stored, not that it differs.
+                    && (
+                        left.SplitInCycle == null
+                        || right.SplitInCycle == null
+                        || left.SplitInCycle == right.SplitInCycle
+                    )
+            ),
+            new EarlySymbolRows<OffExchangeVolume>(
+                dbContext,
+                "weekly off-exchange",
+                nameof(OffExchangeVolume.WeekStartDate),
+                7,
+                (left, right) =>
+                    left.AtsVolume == right.AtsVolume
+                    && left.AtsTradeCount == right.AtsTradeCount
+                    && left.NonAtsOtcVolume == right.NonAtsOtcVolume
+                    && left.NonAtsOtcTradeCount == right.NonAtsOtcTradeCount
+            ),
+            new EarlySymbolRows<FailToDeliver>(
+                dbContext,
+                "fails-to-deliver",
+                nameof(FailToDeliver.SettlementDate),
+                1,
+                (left, right) => left.Quantity == right.Quantity && left.Price == right.Price
+            ),
+        ];
+    }
+
+    /// <summary>
+    /// Re-derives every fund start, then moves or withdraws the rows dated before each confirmed one.
+    /// With <see cref="WorkerOptions.ReconcileReusedFundSymbols"/> off, only the starts are written and
+    /// the rest is logged.
+    /// </summary>
+    /// <returns>The number of fund listings with a recorded start.</returns>
+    public async Task<int> Refresh(CancellationToken cancellationToken)
+    {
+        var recorded = await RefreshStarts(cancellationToken);
+        await ReconcileRows(cancellationToken);
+        return recorded;
+    }
+
+    /// <summary>
+    /// The fund starts whose earlier rows may still move, so no other rule may withdraw them first:
+    /// unconfirmed, waiting for the fails archive, or left by a pass that failed. None while the
+    /// setting is off.
+    /// </summary>
+    public async Task<IReadOnlySet<(Guid EquityListingId, string Ticker)>> LoadWaiting(
+        CancellationToken cancellationToken
+    )
+    {
+        if (!_acts)
+            return new HashSet<(Guid, string)>();
+        var starts = await _dbContext
+            .Set<EquityListingFundSymbolStart>()
+            .Select(start => new
+            {
+                start.EquityListingId,
+                start.Ticker,
+                start.ConfirmedAt,
+            })
+            .ToListAsync(cancellationToken);
+        var archiveRead = await FailsArchive.IsSettlementSweepComplete(
+            _dbContext,
+            cancellationToken
+        );
+        var waiting = starts
+            .Where(start => !archiveRead || start.ConfirmedAt == null)
+            .Select(start => (start.EquityListingId, start.Ticker))
+            .ToHashSet();
+        if (archiveRead)
+            waiting.UnionWith(
+                (await LoadActingWithEarlyRows(cancellationToken)).WithEarlyRows.Select(Key)
+            );
+        return waiting;
+    }
+
+    private static (Guid EquityListingId, string Ticker) Key(EquityListingFundSymbolStart start) =>
+        (start.EquityListingId, start.Ticker);
+
+    private async Task<int> RefreshStarts(CancellationToken cancellationToken)
+    {
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var found = (
+            await ReusedSymbolClaims
+                .QueryFundFirstTradingDays(_dbContext)
+                .ToListAsync(cancellationToken)
+        ).ToDictionary(day => (day.EquityListingId, day.Ticker), day => day.FirstTradedOn);
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(
+            cancellationToken
+        );
+        var stored = await _dbContext
+            .Set<EquityListingFundSymbolStart>()
+            .ToListAsync(cancellationToken);
+        foreach (var start in stored)
+        {
+            if (!found.Remove(Key(start), out var firstTradedOn))
+            {
+                if (await ReturnDates(start, null, cancellationToken))
+                    _dbContext.Remove(start);
+                continue;
+            }
+            if (start.FirstTradedOn == firstTradedOn)
+            {
+                start.ConfirmedAt ??= now;
+                continue;
+            }
+            var startsOn = FundSymbolStartRule.StartsOn(firstTradedOn);
+            if (!await ReturnDates(start, startsOn, cancellationToken))
+                continue;
+            start.FirstTradedOn = firstTradedOn;
+            start.StartsOn = startsOn;
+            start.RecordedAt = now;
+            start.ConfirmedAt = null;
+        }
+        foreach (var ((listingId, ticker), firstTradedOn) in found)
+            _dbContext.Add(
+                new EquityListingFundSymbolStart
+                {
+                    EquityListingId = listingId,
+                    Ticker = ticker,
+                    FirstTradedOn = firstTradedOn,
+                    StartsOn = FundSymbolStartRule.StartsOn(firstTradedOn),
+                    RecordedAt = now,
+                }
+            );
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        _dbContext.ChangeTracker.Clear();
+        return stored.Count + found.Count;
+    }
+
+    // The dates from the new start, or from the first withdrawn one when the start goes, are the
+    // fund's own again, but sit under complete import markers. Rows already moved stay where they are.
+    // False while the setting is off and there are dates to reopen: the start then keeps its old value
+    // until it can be done, since the old value alone says which dates those are.
+    private async Task<bool> ReturnDates(
+        EquityListingFundSymbolStart start,
+        DateOnly? newStartsOn,
+        CancellationToken cancellationToken
+    )
+    {
+        if (start.WithdrawnFrom is not { } from)
+            return true;
+        if (newStartsOn > from)
+            from = newStartsOn.Value;
+        var through = start.StartsOn.AddDays(-1);
+        if (from > through)
+            return true;
+        if (!_acts)
+            return false;
+
+        var reopened = await SymbolStartPartitions.Reopen(
+            _partitions,
+            from,
+            through,
+            cancellationToken
+        );
+        await _backfillStates.LowerFloor(
+            FailsArchive.SkippedTickerPrefix + start.Ticker,
+            FailsArchive.FrontierOf(FailsArchive.GetFileNames(from)[0]),
+            cancellationToken
+        );
+        _logger.LogInformation(
+            "Fund start {StartsOn} of {Ticker} on listing {ListingId} moved or lifted; reopened {Count} daily and weekly partitions and the fails archive from {From}",
+            start.StartsOn,
+            start.Ticker,
+            start.EquityListingId,
+            reopened,
+            from
+        );
+        return true;
+    }
+
+    private async Task ReconcileRows(CancellationToken cancellationToken)
+    {
+        var recorded = await _dbContext
+            .Set<EquityListingFundSymbolStart>()
+            .CountAsync(cancellationToken);
+        var confirmed = await _dbContext
+            .Set<EquityListingFundSymbolStart>()
+            .CountAsync(start => start.ConfirmedAt != null, cancellationToken);
+        var (acting, withEarlyRows) = await LoadActingWithEarlyRows(cancellationToken);
+        var archiveRead = await FailsArchive.IsSettlementSweepComplete(
+            _dbContext,
+            cancellationToken
+        );
+        var totals = new EarlySymbolRowCounts();
+        var changed = 0;
+        foreach (var start in archiveRead ? withEarlyRows : [])
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var datasets = _acts
+                ? await Act(start, cancellationToken)
+                : await Preview(start, cancellationToken);
+            if (datasets.Count == 0)
+                continue;
+            changed++;
+            foreach (var counts in datasets)
+            {
+                Log(start, counts);
+                totals = Sum(totals, counts);
+            }
+        }
+        _logger.LogInformation(
+            "Reused fund symbols ({Mode}): {Listings} listings with early rows, {Early} early rows, {Moved} moved, {Withdrawn} withdrawn, {Identical} identical and {Conflicting} conflicting collisions, {Excluded} excluded, {HullOnly} movable by a single hull only; {Contradicted} listings contradicted, {Waiting} waiting for the fails archive, {Unconfirmed} unconfirmed",
+            _acts ? "done" : "would do",
+            changed,
+            totals.Early,
+            totals.Moved,
+            totals.Withdrawn,
+            totals.IdenticalCollisions,
+            totals.ConflictingCollisions,
+            totals.Excluded,
+            totals.MovableByHullOnly,
+            confirmed - acting,
+            archiveRead ? 0 : acting,
+            recorded - confirmed
+        );
+    }
+
+    private async Task<(
+        int Acting,
+        List<EquityListingFundSymbolStart> WithEarlyRows
+    )> LoadActingWithEarlyRows(CancellationToken cancellationToken)
+    {
+        var acting = await FundSymbolStarts.LoadActing(_dbContext, cancellationToken);
+        var early = new HashSet<(Guid, string)>();
+        foreach (var dataset in _datasets)
+            early.UnionWith(await dataset.WithEarlyRows(cancellationToken));
+        return (acting.Count, acting.Where(start => early.Contains(Key(start))).ToList());
+    }
+
+    private async Task<List<EarlySymbolRowCounts>> Preview(
+        EquityListingFundSymbolStart start,
+        CancellationToken cancellationToken
+    ) =>
+        await Plan(start, cancellationToken) is { } plan
+            ? await Reconcile(plan, write: false, cancellationToken)
+            : [];
+
+    // The directory lock keeps the earlier company's listings still, the CUSIP identity lock its
+    // numbers, and the issuer rows the writers that hold only those; taken in the order every writer
+    // of several takes them. Everything the move rests on is read again under them.
+    private async Task<List<EarlySymbolRowCounts>> Act(
+        EquityListingFundSymbolStart start,
+        CancellationToken cancellationToken
+    )
+    {
+        _dbContext.ChangeTracker.Clear();
+        await using var transaction = await _issuers.BeginDirectoryIdentityHold(cancellationToken);
+        await _issuers.BeginCusipIdentityWrite(cancellationToken);
+        var current = await _dbContext
+            .Set<EquityListingFundSymbolStart>()
+            .SingleOrDefaultAsync(
+                row =>
+                    row.EquityListingId == start.EquityListingId
+                    && row.Ticker == start.Ticker
+                    && row.ConfirmedAt != null,
+                cancellationToken
+            );
+        if (
+            current == null
+            || !await FailsArchive.IsSettlementSweepComplete(_dbContext, cancellationToken)
+            || await Plan(current, cancellationToken) is not { } plan
+        )
+            return [];
+        List<Guid> issuerIds = [plan.FundIssuerId];
+        if (plan.EarlierIssuerId is { } earlierIssuerId)
+            issuerIds.Add(earlierIssuerId);
+        await _issuers.LockIssuersForNoKeyUpdate(issuerIds, cancellationToken);
+
+        var datasets = await Reconcile(plan, write: true, cancellationToken);
+        var total = datasets.Aggregate(new EarlySymbolRowCounts(), Sum);
+        if (total.Early > 0)
+        {
+            if (!(current.WithdrawnFrom <= total.FirstEarlyOn))
+                current.WithdrawnFrom = total.FirstEarlyOn;
+            current.MovedRows = total.Moved;
+            current.WithdrawnRows = total.Withdrawn;
+            current.IdenticalCollisions = total.IdenticalCollisions;
+            current.ConflictingCollisions = total.ConflictingCollisions;
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+        await transaction.CommitAsync(cancellationToken);
+        return datasets;
+    }
+
+    // Null when the start no longer stands: the listing stopped qualifying, its first price changed,
+    // or a number's settlement dates contradict it.
+    private async Task<FundSymbolRowPlan> Plan(
+        EquityListingFundSymbolStart start,
+        CancellationToken cancellationToken
+    )
+    {
+        var fund = await ReusedSymbolClaims
+            .QueryFundFirstTradingDays(_dbContext)
+            .SingleOrDefaultAsync(
+                day =>
+                    day.EquityListingId == start.EquityListingId
+                    && day.Ticker == start.Ticker
+                    && day.FirstTradedOn == start.FirstTradedOn,
+                cancellationToken
+            );
+        if (fund == null)
+            return null;
+        var symbol = TickerNormalizer.ArchiveSymbol(start.Ticker);
+        var spans = await _dbContext
+            .Set<FailToDeliverCusipSpan>()
+            .AsNoTracking()
+            .Where(span => span.Symbol == symbol)
+            .ToListAsync(cancellationToken);
+        if (FundSymbolStartRule.IsContradicted(start.StartsOn, spans))
+            return null;
+
+        var earlierSpans = FundSymbolStartRule.EarlierSpans(start.StartsOn, spans);
+        var earlierIssuerId = FundSymbolStartRule.EarlierIssuer(
+            fund.EquityIssuerId,
+            earlierSpans,
+            await LoadIssuersByCusip(earlierSpans, cancellationToken)
+        );
+        Guid? targetListingId = null;
+        if (earlierIssuerId is { } issuerId)
+        {
+            var listings = await _dbContext
+                .Set<EquityListing>()
+                .Where(listing =>
+                    listing.MarketCountryCode == "US" && listing.Security.EquityIssuerId == issuerId
+                )
+                .Select(listing => new { listing.Id, listing.Ticker })
+                .ToListAsync(cancellationToken);
+            targetListingId = FundSymbolStartRule.TargetListing(
+                start.Ticker,
+                listings.Select(listing => (listing.Id, listing.Ticker))
+            );
+        }
+        return new FundSymbolRowPlan(
+            start.EquityListingId,
+            fund.EquityIssuerId,
+            start.Ticker,
+            start.StartsOn,
+            earlierIssuerId,
+            targetListingId,
+            earlierSpans
+        );
+    }
+
+    private async Task<ILookup<string, Guid>> LoadIssuersByCusip(
+        IEnumerable<FailToDeliverCusipSpan> spans,
+        CancellationToken cancellationToken
+    )
+    {
+        var cusips = spans.Select(span => span.Cusip).Distinct().ToList();
+        var claims = await _dbContext
+            .Set<EquitySecurity>()
+            .Where(security => security.Cusip != null && cusips.Contains(security.Cusip.ToUpper()))
+            .Select(security => new { Cusip = security.Cusip.ToUpper(), security.EquityIssuerId })
+            .Concat(
+                _dbContext
+                    .Set<EquityIssuerCusipAlias>()
+                    .Where(alias => cusips.Contains(alias.Cusip.ToUpper()))
+                    .Select(alias => new { Cusip = alias.Cusip.ToUpper(), alias.EquityIssuerId })
+            )
+            .ToListAsync(cancellationToken);
+        return claims.ToLookup(
+            claim => claim.Cusip,
+            claim => claim.EquityIssuerId,
+            StringComparer.Ordinal
+        );
+    }
+
+    private async Task<List<EarlySymbolRowCounts>> Reconcile(
+        FundSymbolRowPlan plan,
+        bool write,
+        CancellationToken cancellationToken
+    )
+    {
+        var datasets = new List<EarlySymbolRowCounts>();
+        foreach (var dataset in _datasets)
+            datasets.Add(await dataset.Reconcile(plan, write, cancellationToken));
+        return datasets;
+    }
+
+    private void Log(EquityListingFundSymbolStart start, EarlySymbolRowCounts counts) =>
+        _logger.LogInformation(
+            "Reused fund symbol {Ticker} on listing {ListingId} before {StartsOn} ({Mode}), {Dataset}: {Early} early rows, {Moved} moved, {Withdrawn} withdrawn, {Identical} identical and {Conflicting} conflicting collisions, {Excluded} excluded, {HullOnly} movable by a single hull only",
+            start.Ticker,
+            start.EquityListingId,
+            start.StartsOn,
+            _acts ? "done" : "would do",
+            counts.Dataset,
+            counts.Early,
+            counts.Moved,
+            counts.Withdrawn,
+            counts.IdenticalCollisions,
+            counts.ConflictingCollisions,
+            counts.Excluded,
+            counts.MovableByHullOnly
+        );
+
+    private static EarlySymbolRowCounts Sum(
+        EarlySymbolRowCounts left,
+        EarlySymbolRowCounts right
+    ) =>
+        new()
+        {
+            Early = left.Early + right.Early,
+            Moved = left.Moved + right.Moved,
+            Withdrawn = left.Withdrawn + right.Withdrawn,
+            IdenticalCollisions = left.IdenticalCollisions + right.IdenticalCollisions,
+            ConflictingCollisions = left.ConflictingCollisions + right.ConflictingCollisions,
+            Excluded = left.Excluded + right.Excluded,
+            MovableByHullOnly = left.MovableByHullOnly + right.MovableByHullOnly,
+            FirstEarlyOn =
+                left.FirstEarlyOn is { } first && !(right.FirstEarlyOn < first)
+                    ? first
+                    : right.FirstEarlyOn,
+        };
+}
