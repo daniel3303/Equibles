@@ -12,7 +12,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 public static class PerShareScale
 {
     /// <summary>Recorded with each refusal; raise it when a verdict can change on the same filings.</summary>
-    public const int Version = 4;
+    public const int Version = 3;
 
     private const string IfrsPrefix = "ifrs-full";
     private const string PerShareSuffix = "/shares";
@@ -192,11 +192,10 @@ public static class PerShareScale
         ParsedXbrlFact candidate,
         IEnumerable<ParsedXbrlFact> filing,
         int? suspectScale = null
-    ) => Product(OwnRatio(candidate, filing), suspectScale ?? SuspectScale(candidate));
-
-    private static PerShareScaleProduct Product(decimal? ownRatio, int scale) =>
-        ownRatio is not { } ratio ? PerShareScaleProduct.Silent
-        : IsNear(ratio, Factor(scale)) ? PerShareScaleProduct.RefutesScale
+    ) =>
+        OwnRatio(candidate, filing) is not { } ratio ? PerShareScaleProduct.Silent
+        : IsNear(ratio, Factor(suspectScale ?? SuspectScale(candidate)))
+            ? PerShareScaleProduct.RefutesScale
         : IsNear(ratio, 1m) ? PerShareScaleProduct.ConfirmsFigure
         : PerShareScaleProduct.Silent;
 
@@ -261,52 +260,6 @@ public static class PerShareScale
     }
 
     /// <summary>
-    /// An xBRL-JSON report's candidates, with the other periods of a line another filing contradicts put in doubt at the
-    /// same scale: the report shows no scale of its own, and one line is written out in one way. A period that stands
-    /// nearer to the contradicted figure's corrected size is not on that scale, so it is left alone.
-    /// </summary>
-    public static IReadOnlyList<PerShareScaleCandidate> DoubtSiblingCopies(
-        IReadOnlyCollection<PerShareScaleCandidate> report,
-        IReadOnlyCollection<DateOnly> splitDates
-    )
-    {
-        var contradicted = report
-            .Where(candidate => IsContradicted(candidate, splitDates))
-            .ToList();
-        return report
-            .Select(candidate =>
-                candidate.Fault == PerShareScaleFault.MinorUnit
-                && contradicted.FirstOrDefault(other => IsOnTheScaleOf(candidate, other))
-                    is { } sibling
-                    ? candidate with
-                    {
-                        Fault = PerShareScaleFault.UnscaledCopy,
-                        Scale = sibling.Scale,
-                        Product = Product(candidate.OwnRatio, sibling.Scale),
-                    }
-                    : candidate
-            )
-            .ToList();
-    }
-
-    private static bool IsContradicted(
-        PerShareScaleCandidate candidate,
-        IReadOnlyCollection<DateOnly> splitDates
-    ) =>
-        candidate.Fault == PerShareScaleFault.UnscaledCopy
-        && !IsConfirmed(candidate)
-        && Contradictions(candidate, splitDates).Count > 0;
-
-    private static bool IsOnTheScaleOf(
-        PerShareScaleCandidate candidate,
-        PerShareScaleCandidate contradicted
-    ) =>
-        candidate.Tag == contradicted.Tag
-        && candidate.Unit == contradicted.Unit
-        && Math.Abs((double)candidate.Value) * Math.Sqrt((double)Factor(contradicted.Scale))
-            > Math.Abs((double)contradicted.Value);
-
-    /// <summary>
     /// Judges one filing's candidates together. Another filing stating the figure without the scale proves it, unless a
     /// share split or consolidation, stored or visible in the weighted-average counts, could explain the difference.
     /// A line so proven for one period proves the same concept's other periods filed with the same scale. The filing's
@@ -339,18 +292,7 @@ public static class PerShareScale
             if (candidate.Fault == PerShareScaleFault.MinorUnit)
                 return new(candidate, PerShareScaleProof.LeftAsFiled, null);
             if (candidate.Fault == PerShareScaleFault.UnscaledCopy)
-                return JudgeCopy(
-                    candidate,
-                    confirmed.Contains(candidate),
-                    candidates.Where(other =>
-                        !ReferenceEquals(other, candidate)
-                        && other.Tag == candidate.Tag
-                        && other.Unit == candidate.Unit
-                        && other.Scale == candidate.Scale
-                        && IsContradicted(other, splitDates)
-                    ),
-                    splitDates
-                );
+                return JudgeCopy(candidate, confirmed.Contains(candidate), splitDates);
             var proof =
                 witnessed[candidate] != null ? PerShareScaleProof.OtherFiling
                 : Sibling(candidate) != null ? PerShareScaleProof.SameLine
@@ -507,66 +449,34 @@ public static class PerShareScale
     internal static decimal InMainUnit(decimal value) => WithoutScale(value, MinorUnitScale);
 
     // xBRL-JSON shows neither a scale nor the printed text, so nothing in the report itself is in doubt and only another
-    // filing's figure raises the question, for the period it states and for the others of that line. The report's own
-    // profit and share count then settle a period as they settle an inline one. They raise no doubt by themselves: a
-    // report whose money is a thousand times too small has the same product beside a right figure.
+    // filing's figure raises the question. A million is no ratio a consolidation reaches; a thousand is, so there the two
+    // filings also have to count the same shares.
     private static PerShareScaleVerdict JudgeCopy(
         PerShareScaleCandidate candidate,
         bool isConfirmed,
-        IEnumerable<PerShareScaleCandidate> contradictedSiblings,
         IReadOnlyCollection<DateOnly> splitDates
     )
     {
-        if (isConfirmed)
-            return new(candidate, PerShareScaleProof.LeftAsFiled, null);
-        var against = Contradictions(candidate, splitDates);
-        var siblings = contradictedSiblings.ToList();
-        if (against.Count == 0 && siblings.Count == 0)
-            return new(candidate, PerShareScaleProof.LeftAsFiled, null);
-        if (CopyProof(candidate, against) is { } witness)
-            return new(candidate, PerShareScaleProof.OtherFiling, witness);
-        if (candidate.Product == PerShareScaleProduct.RefutesScale)
-            return new(candidate, PerShareScaleProof.OwnProduct, against.FirstOrDefault());
-        // However a year is proven, its line is: a year left withheld beside a corrected one would have nothing against it
-        // the next time it is judged.
-        var line = siblings
-            .Select(other =>
-                Contradictions(other, splitDates) is var others
-                && other.Product == PerShareScaleProduct.RefutesScale
-                    ? others[0]
-                    : CopyProof(other, others)
-            )
-            .FirstOrDefault(proof => proof != null);
-        return new(
-            candidate,
-            line == null ? PerShareScaleProof.None : PerShareScaleProof.SameLine,
-            line
-        );
-    }
-
-    private static List<PerShareScaleWitness> Contradictions(
-        PerShareScaleCandidate candidate,
-        IReadOnlyCollection<DateOnly> splitDates
-    ) =>
-        candidate
+        var against = candidate
             .Witnesses.Where(w =>
                 Contradicts(candidate.Value, candidate.Scale, w)
                 && !IsExplainedBySplit(w, candidate, splitDates)
             )
             .ToList();
-
-    // A million is no ratio a consolidation reaches; a thousand is, so there the two filings also have to count the same
-    // shares.
-    private static PerShareScaleWitness CopyProof(
-        PerShareScaleCandidate candidate,
-        List<PerShareScaleWitness> against
-    ) =>
-        against.FirstOrDefault(w =>
+        if (isConfirmed || against.Count == 0)
+            return new(candidate, PerShareScaleProof.LeftAsFiled, null);
+        var proof = against.FirstOrDefault(w =>
             candidate.Scale > GroupScale
             || candidate.WeightedShares is > 0
                 && w.WeightedShares is > 0
                 && IsNear(candidate.WeightedShares.Value / w.WeightedShares.Value, 1m)
         );
+        return new(
+            candidate,
+            proof == null ? PerShareScaleProof.None : PerShareScaleProof.OtherFiling,
+            proof
+        );
+    }
 
     /// <summary>True when one figure is what the other states, a thousand or a million times larger.</summary>
     public static bool IsScaledCopyOf(decimal larger, decimal smaller) =>
@@ -745,10 +655,7 @@ public enum PerShareScaleFault
     /// <summary>With a separator that groups three digits, as a figure in the thousands also has: 3,841.</summary>
     GroupAfterDigits,
 
-    /// <summary>
-    /// In an xBRL-JSON report, which states no scale, a thousand or a million times another filing's, or on the scale of
-    /// another period of its line that is.
-    /// </summary>
+    /// <summary>In an xBRL-JSON report, which states no scale, a thousand or a million times another filing's.</summary>
     UnscaledCopy,
 
     /// <summary>With no sign of a wrong scale, but perhaps in pence under a unit of pounds: 16.9 for 0.169.</summary>
