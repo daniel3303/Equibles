@@ -335,7 +335,7 @@ public class FinancialFactComparisonReader
             // sources win before the alias's primary tag, then latest filing and
             // accession provide stable amendment ordering (Postgres has no
             // implicit row order).
-            var picks = facts
+            var best = facts
                 .GroupBy(f => f.EquityIssuerId)
                 .Select(g =>
                 {
@@ -375,41 +375,37 @@ public class FinancialFactComparisonReader
                         priority,
                         g.Where(f => operatingCosts.Ids.Contains(f.FinancialConceptId)).ToList()
                     );
-                    FinancialFact contradicted = null;
                     var selected = FinancialFactSeriesShaper.PickBestFact(
                         candidates,
                         priority,
                         units: unitsByIssuer.GetValueOrDefault(g.Key)
                     );
-                    if (selected?.FinancialConceptId == BankTopLine.ConceptId)
-                    {
-                        var confirmed = FiledBankRevenue.Confirm(
-                            selected,
-                            g,
-                            bankComponentIds.NetInterestIncome.Single(),
-                            bankComponentIds.NoninterestIncome.Single()
-                        );
-                        contradicted = confirmed == null ? selected : null;
-                        selected = confirmed;
-                    }
-                    else if (filedTotals != null)
+                    if (selected?.FinancialConceptId != BankTopLine.ConceptId && filedTotals != null)
                         selected = filedTotals.ForSelection(selected);
-                    return (StockId: g.Key, Fact: selected, Contradicted: contradicted);
+                    return (StockId: g.Key, Fact: selected);
                 })
-                .ToList();
-            var best = picks
                 .Where(item => item.Fact != null)
                 .ToDictionary(item => item.StockId, item => item.Fact);
-            // A quarter alone shows a changed part, never the filer's other lines that can prove the sum.
-            foreach (var (stockId, _, contradicted) in picks.Where(item => item.Contradicted != null))
+            // A period alone never shows the bank's other lines, which can prove or refuse its sum: one read for them all.
+            var banks = best.Where(entry => entry.Value.FinancialConceptId == BankTopLine.ConceptId)
+                .Select(entry => entry.Key)
+                .ToList();
+            if (banks.Count > 0)
             {
-                var bank = await BankTopLineFacts.Load(
-                    _financialFactRepository,
-                    _financialConceptRepository,
-                    stockId
-                );
-                if (bank.Confirm(contradicted) is { } proven)
-                    best[stockId] = proven;
+                var proofs = await BankTopLineFacts.LoadProofs(_financialFactRepository, banks);
+                foreach (var stockId in banks)
+                {
+                    var parts = facts.Where(f => f.EquityIssuerId == stockId).ToLookup(f => f.FinancialConceptId);
+                    var bank = new BankTopLineFacts.Components(
+                        [.. bankComponentIds.NetInterestIncome.SelectMany(id => parts[id])],
+                        [.. bankComponentIds.NoninterestIncome.SelectMany(id => parts[id])],
+                        []
+                    ).With(proofs.GetValueOrDefault(stockId, BankSumProof.None));
+                    if (bank.Confirm(best[stockId]) is { } confirmed)
+                        best[stockId] = confirmed;
+                    else
+                        best.Remove(stockId);
+                }
             }
             if (foldsRevenue && period == SecFiscalPeriod.FullYear)
                 best = await WithLaterReports(best, conceptPriority.Keys.ToList(), conceptsById);

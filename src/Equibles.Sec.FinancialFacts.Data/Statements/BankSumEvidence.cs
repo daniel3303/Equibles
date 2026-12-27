@@ -5,7 +5,8 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 
 /// <summary>
 /// The lines of a bank's income statement as its filings state them, each filing's column of one span read by itself.
-/// A line a filing states twice at different amounts is unread, and a proof that needs it fails.
+/// A line a filing states twice at different amounts is unread, and a proof that needs it fails. A net interest tag that
+/// the column's own arithmetic shows to hold interest before interest expense is read as that line.
 /// </summary>
 internal sealed class BankSumEvidence
 {
@@ -32,8 +33,14 @@ internal sealed class BankSumEvidence
     public static readonly string[] SecuritiesGains =
     [
         "TradingGainsLosses",
+        "TradingActivityGainsAndLossesNet",
         "AvailableForSaleSecuritiesGrossRealizedGainLossNet",
     ];
+
+    /// <summary>
+    /// Gains and losses on foreclosed property, which a filing can show among its costs and outside their total.
+    /// </summary>
+    public const string PropertyGains = "GainsLossesOnSalesOfOtherRealEstate";
 
     /// <summary>Noninterest income split in three, signed as filed, by a filing that states no total of it.</summary>
     public static readonly string[] NoninterestParts =
@@ -64,6 +71,7 @@ internal sealed class BankSumEvidence
         Tax,
         DomesticPretax,
         ForeignPretax,
+        PropertyGains,
         .. Provision,
         .. SecuritiesGains,
         .. NoninterestParts,
@@ -73,7 +81,8 @@ internal sealed class BankSumEvidence
 
     private readonly Dictionary<Column, Dictionary<string, List<FinancialFact>>> _columns;
 
-    public BankSumEvidence(IEnumerable<(string Tag, FinancialFact Fact)> facts) =>
+    public BankSumEvidence(IEnumerable<(string Tag, FinancialFact Fact)> facts)
+    {
         _columns = facts
             .Where(f => FiledBankRevenue.IsFiled(f.Fact))
             .GroupBy(f => new Column(f.Fact))
@@ -82,6 +91,43 @@ internal sealed class BankSumEvidence
                 column =>
                     column.GroupBy(f => f.Tag).ToDictionary(tag => tag.Key, tag => tag.Select(f => f.Fact).ToList())
             );
+        var proven = Columns.Where(TagsGrossAsNet).ToList();
+        // Another filing that tags the very figure for the period tags the same line, with or without the arithmetic.
+        GrossColumns = Columns
+            .Where(c =>
+                proven.Exists(gross =>
+                    gross == c
+                    || gross.Period.IsSamePeriodAs(c.Period)
+                        && Amount(gross, NetInterest) == Amount(c, NetInterest)
+                )
+            )
+            .ToHashSet();
+        foreach (var column in GrossColumns)
+            if (_columns[column].Remove(NetInterest, out var gross))
+                _columns[column].TryAdd(GrossInterest, gross);
+    }
+
+    /// <summary>
+    /// The columns whose net interest tag holds interest income before interest expense: Washington Federal's 10-K for
+    /// 2011 tags 663.560 million that, less 269.101 million of interest expense, is the 214.550 million after provision
+    /// plus the 179.909 million provision.
+    /// </summary>
+    public IReadOnlySet<Column> GrossColumns { get; }
+
+    // Every stated provision is asked, since the figure is known not to be net by any of them. One that makes the tag
+    // net after all, or an interest income stated apart from it, leaves the tag as filed.
+    private bool TagsGrossAsNet(Column column)
+    {
+        if (
+            Amount(column, NetInterest) is not { } tagged
+            || Amount(column, InterestExpense) is not (> 0m and var expense)
+            || Amount(column, AfterProvision) is not { } after
+            || States(column, GrossInterest) && Amount(column, GrossInterest) != tagged
+        )
+            return false;
+        var provisions = Facts(column, Provision).ConvertAll(f => f.Value);
+        return provisions.Contains(tagged - expense - after) && !provisions.Contains(tagged - after);
+    }
 
     /// <summary>One filing's statement of one span.</summary>
     public readonly record struct Column(

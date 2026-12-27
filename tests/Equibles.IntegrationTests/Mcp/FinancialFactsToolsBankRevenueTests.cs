@@ -547,6 +547,12 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
     [InlineData(nameof(RecordedBankQuarters.Synovus), 2011, "Q3", "$361,995,000", "10-Q", "2012-11-09")]
     [InlineData(nameof(RecordedBankQuarters.Synovus), 2011, "Q4", "$300,625,000", "Derived", "2014-02-28")]
     [InlineData(nameof(RecordedBankQuarters.WashingtonFederal), 2010, "Q3", "$104,439,000", "10-Q", "2010-08-06")]
+    [InlineData(nameof(RecordedBankQuarters.WashingtonFederal), 2010, "FY", "$514,889,000", "10-K", "2010-11-16")]
+    [InlineData(nameof(RecordedBankQuarters.WashingtonFederal), 2011, "FY", "$442,872,000", "10-K", "2013-11-26")]
+    [InlineData(nameof(RecordedBankQuarters.WashingtonFederal), 2011, "Q2", "$114,066,000", "10-Q", "2011-05-10")]
+    [InlineData(nameof(RecordedBankQuarters.StBancorpTwoYears), 2012, "Q3", "$48,541,000", "10-K", "2014-02-21")]
+    [InlineData(nameof(RecordedBankQuarters.StBancorpTwoYears), 2012, "Q4", "$45,856,000", "10-K", "2014-02-21")]
+    [InlineData(nameof(RecordedBankQuarters.StBancorpTwoYears), 2013, "Q4", "$46,966,000", "10-K", "2014-02-21")]
     [InlineData(nameof(RecordedBankQuarters.WilsonBank), 2020, "Q1", null, null, null)]
     public async Task Tools_ALaterReportMovesOnePart_ShowTheSumOnlyWhereItsFilingsProveIt(
         string filings,

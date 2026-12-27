@@ -8,7 +8,9 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// The quarters whose bank sum the filings prove although a later one states another figure for one part of it. A
 /// changed part alone does not change the total: Zions' 10-K for 2012 moves 4.232 million of a quarter from interest
 /// to other income and earns the same 544.521 million. Each later filing that moves a part needs one proof, all of the
-/// same kind; without it the quarter stays contradicted (<see cref="FiledBankRevenue.Confirm"/>).
+/// same kind; without it the quarter stays contradicted (<see cref="FiledBankRevenue.Confirm"/>). A filing that tags
+/// interest income before interest expense as net states no sum at all: the sum is a sound pair's that its own
+/// arithmetic agrees with, or the total its own statement closes on.
 /// <para>
 /// A proof reads exact figures of whole columns, never rounded ones, and only filings the caller holds, so a reader of
 /// an earlier day sees no proof filed after it.
@@ -16,7 +18,7 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// </summary>
 public sealed class BankSumProof
 {
-    public static readonly BankSumProof None = new([]);
+    public static readonly BankSumProof None = new([], [], new HashSet<Column>());
 
     // Fewer shared lines, or one quarter alone, can agree by chance.
     private const int MinSharedLines = 4;
@@ -36,7 +38,31 @@ public sealed class BankSumProof
         .. Earnings,
     ];
 
-    private BankSumProof(List<FinancialFact> sums) => Sums = sums;
+    private readonly IReadOnlySet<Column> _gross;
+
+    private BankSumProof(
+        List<FinancialFact> sums,
+        List<FinancialFact> refused,
+        IReadOnlySet<Column> gross
+    )
+    {
+        Sums = sums;
+        Refused = refused;
+        _gross = gross;
+    }
+
+    /// <summary>
+    /// One figure for each period of which no sum may be shown or worked out: a filing tags its net interest income
+    /// wrong, and nothing filed proves the sum. It only marks the period.
+    /// </summary>
+    public IReadOnlyList<FinancialFact> Refused { get; }
+
+    /// <summary>Whether a filed net interest figure is interest income before interest expense.</summary>
+    public bool HoldsGrossInterest(FinancialFact netInterest) =>
+        _gross.Count > 0 && FiledBankRevenue.IsFiled(netInterest) && _gross.Contains(new(netInterest));
+
+    public bool Refuses(FinancialFact selected) =>
+        Refused.Any(f => RevenuePeriod.Of(f).IsSamePeriodAs(RevenuePeriod.Of(selected)));
 
     /// <summary>The us-gaap tags whose facts <see cref="Of"/> takes.</summary>
     public static IReadOnlyList<string> EvidenceTags => Tags;
@@ -52,47 +78,36 @@ public sealed class BankSumProof
             ?.Restamped(selected.FiscalYear, selected.FiscalPeriod);
     }
 
-    /// <summary>
-    /// Whether some quarter's later filing moves a part of its sum, which is when the evidence is worth reading.
-    /// </summary>
-    public static bool IsNeeded(
-        IReadOnlyCollection<FinancialFact> netInterestIncome,
-        IReadOnlyCollection<FinancialFact> noninterestIncome
-    )
-    {
-        var parts = netInterestIncome.Concat(noninterestIncome).ToList();
-        return netInterestIncome.Count > 0
-            && noninterestIncome.Count > 0
-            && BankTopLine
-                .Sums(netInterestIncome, noninterestIncome)
-                .Where(sum => RevenuePeriod.Of(sum).Days <= FiscalPeriodSpanDays.MaxQuarter)
-                .DistinctBy(RevenuePeriod.Of)
-                .Any(sum =>
-                    FiledBankRevenue.Confirm(
-                        sum,
-                        parts,
-                        netInterestIncome.First().FinancialConceptId,
-                        noninterestIncome.First().FinancialConceptId
-                    ) == null
-                );
-    }
-
     /// <param name="facts">The issuer's consolidated flows under <see cref="EvidenceTags"/>, each with its tag.</param>
     public static BankSumProof Of(IEnumerable<(string Tag, FinancialFact Fact)> facts)
     {
         var evidence = new BankSumEvidence(facts);
-        var pairs = evidence.Columns.Where(c => c.IsQuarter && IsPair(evidence, c)).ToList();
+        var periods = evidence
+            .Columns.Where(c => evidence.GrossColumns.Contains(c) || c.IsQuarter && IsPair(evidence, c))
+            .Select(c => c.Period)
+            .Distinct()
+            .ToList();
         var proven = new List<(Column Column, decimal Total)>();
-        foreach (var period in pairs.Select(c => c.Period).Distinct())
-            if (
-                Prove(evidence, period) is { } proof
-                && !proven.Exists(p => p.Column.Period.IsSamePeriodAs(proof.Column.Period))
+        var refused = new List<FinancialFact>();
+        foreach (var period in periods)
+        {
+            var (proof, isRefused) = Prove(evidence, period);
+            if (isRefused)
+                refused.Add(Stated(evidence, Filings(evidence, period).First(evidence.GrossColumns.Contains), 0m));
+            else if (
+                proof is { } found
+                && !proven.Exists(p => p.Column.Period.IsSamePeriodAs(found.Column.Period))
             )
-                proven.Add(proof);
+                proven.Add(found);
+        }
         proven.AddRange(FourthQuarters(evidence, proven));
-        return proven.Count == 0
+        return proven.Count == 0 && evidence.GrossColumns.Count == 0
             ? None
-            : new(proven.ConvertAll(proof => Stated(evidence, proof.Column, proof.Total)));
+            : new(
+                proven.ConvertAll(proof => Stated(evidence, proof.Column, proof.Total)),
+                refused,
+                evidence.GrossColumns
+            );
     }
 
     private static bool IsPair(BankSumEvidence evidence, Column column) =>
@@ -105,7 +120,8 @@ public sealed class BankSumProof
     private static List<Column> Filings(BankSumEvidence evidence, RevenuePeriod period) =>
         evidence
             .Columns.Where(c =>
-                c.Period.IsSamePeriodAs(period) && evidence.States(c, NetInterest, Noninterest)
+                c.Period.IsSamePeriodAs(period)
+                && (evidence.States(c, NetInterest, Noninterest) || evidence.GrossColumns.Contains(c))
             )
             .OrderBy(c => c.Rank)
             .ThenByDescending(c => c.Filed)
@@ -114,7 +130,11 @@ public sealed class BankSumProof
             .ToList();
 
     private static bool Moves(BankSumEvidence evidence, Column later, Column pair) =>
-        Moves(evidence, later, pair, NetInterest) || Moves(evidence, later, pair, Noninterest);
+        Moves(evidence, later, pair, NetInterest)
+        || Moves(evidence, later, pair, Noninterest)
+        // The arithmetic is exact, so what it leaves of a wrong tag has to be the pair's figure.
+        || evidence.GrossColumns.Contains(later)
+            && NetOf(evidence, later) != evidence.Amount(pair, NetInterest);
 
     private static bool Moves(BankSumEvidence evidence, Column later, Column pair, string part) =>
         evidence.States(later, part)
@@ -123,30 +143,43 @@ public sealed class BankSumProof
             && FiledBankRevenue.SameWithinRounding(amount, evidence.Amount(pair, part).Value)
         );
 
-    private static (Column Column, decimal Total)? Prove(BankSumEvidence evidence, RevenuePeriod period)
+    private static ((Column Column, decimal Total)? Proof, bool IsRefused) Prove(
+        BankSumEvidence evidence,
+        RevenuePeriod period
+    )
     {
         var filings = Filings(evidence, period);
+        var gross = filings.FindIndex(evidence.GrossColumns.Contains);
         var at = filings.FindIndex(c => IsPair(evidence, c));
+        if (at < 0)
+            // No filing states a sound pair, so only the wrongly tagged filing's own statement can close on one total.
+            return
+                Closed(evidence, filings[gross]) is { } closed
+                && filings[..gross].TrueForAll(c =>
+                    !evidence.States(c, Noninterest)
+                    || evidence.Amount(c, Noninterest) == evidence.Amount(filings[gross], Noninterest)
+                    || Closed(evidence, c) == closed
+                )
+                ? ((filings[gross], closed), false)
+                : (null, true);
+
         var (pair, above) = (filings[at], filings[..at]);
         var moving = above.FindAll(c => Moves(evidence, c, pair));
         if (moving.Count == 0)
-            return null;
-        if (HoldsGrossInterest(evidence, pair))
-            return OriginalOf(evidence, pair, above, filings[(at + 1)..]) is { } original
-                ? (original, Sum(evidence, original))
-                : null;
-
-        // A filing that dates the period otherwise proves nothing of this span.
-        if (moving.Exists(c => c.Period != pair.Period))
-            return null;
+            return (null, false);
         var total = Sum(evidence, pair);
-        if (moving.TrueForAll(c => Reclassified(evidence, c) == total))
-            return (moving[0], total);
-        return
-            moving.TrueForAll(c => IsIsolatedSlip(evidence, c, pair))
-            || moving.TrueForAll(c => IsMisdatedBlock(evidence, c, pair))
-            ? (pair, total)
-            : null;
+        // A filing that dates the period otherwise proves nothing of this span.
+        if (moving.TrueForAll(c => c.Period == pair.Period))
+        {
+            if (moving.TrueForAll(c => Closed(evidence, c) == total))
+                return ((moving[0], total), false);
+            if (
+                moving.TrueForAll(c => IsIsolatedSlip(evidence, c, pair))
+                || moving.TrueForAll(c => IsMisdatedBlock(evidence, c, pair))
+            )
+                return ((pair, total), false);
+        }
+        return (null, gross >= 0);
     }
 
     // A quarter without a provision tags none.
@@ -165,12 +198,8 @@ public sealed class BankSumProof
                 .Select(route => route.Value),
         ];
 
-    /// <summary>
-    /// The total a filing earns on both sides of its own income statement, with a part of it shown on another line:
-    /// S&amp;T's 10-K for 2017 leaves 3.617 million of securities gains out of the noninterest income it tags. The
-    /// income and the pre-tax income, costs and provision have to be one exact figure, every line signed as filed.
-    /// </summary>
-    private static decimal? Reclassified(BankSumEvidence evidence, Column column)
+    // The column's net interest income: as tagged, where every route agrees, or by both routes where it tags none.
+    private static decimal? NetOf(BankSumEvidence evidence, Column column)
     {
         var routes = NetInterestRoutes(evidence, column);
         decimal? net = evidence.States(column, NetInterest)
@@ -178,20 +207,38 @@ public sealed class BankSumProof
             : routes.Count == 2
                 ? routes[0]
                 : null;
-        if (net == null || routes.Exists(route => route != net))
-            return null;
-        // Gains are added only beside a tagged total that both routes leave them out of.
-        var noninterest = evidence.States(column, Noninterest)
-            ? routes.Count == 2
-                ? evidence.Amount(column, Noninterest) + evidence.Amount(column, SecuritiesGains)
-                : null
-            : Split(evidence, column);
-        var income = net + noninterest;
+        return routes.Exists(route => route != net) ? null : net;
+    }
+
+    /// <summary>
+    /// The total a filing's income statement closes on: its income is, to the last digit, its pre-tax income, costs and
+    /// provision, every line signed as filed. Two lines can stand beside a total and each has one place. Securities
+    /// gains are income (S&amp;T's 10-K for 2017 leaves 3.617 million out of the noninterest income it tags); gains
+    /// on foreclosed property lower costs and never touch income. A line the total already holds closes it without.
+    /// </summary>
+    private static decimal? Closed(BankSumEvidence evidence, Column column)
+    {
         var spent =
             PretaxOf(evidence, column)
             + evidence.Amount(column, Costs)
             + evidence.Amount(column, Provision);
-        return income != null && income == spent ? income : null;
+        if (NetOf(evidence, column) is not { } net || spent == null)
+            return null;
+        if (!evidence.States(column, Noninterest))
+            return net + Split(evidence, column) == spent ? spent : null;
+        if (
+            NetInterestRoutes(evidence, column).Count != 2
+            || evidence.Amount(column, Noninterest) is not { } noninterest
+        )
+            return null;
+        var income = net + noninterest;
+        if (evidence.States(column, SecuritiesGains))
+            return income == spent || income + evidence.Amount(column, SecuritiesGains) == spent
+                ? spent
+                : null;
+        return income == spent || income == spent - evidence.Amount(column, PropertyGains)
+            ? income
+            : null;
     }
 
     private static decimal? Split(BankSumEvidence evidence, Column column)
@@ -354,44 +401,6 @@ public sealed class BankSumProof
         }
     }
 
-    // The filing's own arithmetic shows its net interest tag to hold interest income before interest expense.
-    private static bool HoldsGrossInterest(BankSumEvidence evidence, Column column) =>
-        evidence.Amount(column, InterestExpense) is > 0m and var expense
-        && evidence.Amount(column, NetInterest) - expense is { } net
-        && net == evidence.Amount(column, AfterProvision) + evidence.Amount(column, Provision);
-
-    // Washington Federal's 10-Q for June 2011 tags the prior year's quarter with gross interest. The pair first filed
-    // stands only whole, where both its routes prove it and a later annual report repeats its net interest income.
-    private static Column? OriginalOf(
-        BankSumEvidence evidence,
-        Column gross,
-        List<Column> above,
-        List<Column> below
-    )
-    {
-        var original = below.FirstOrDefault(c =>
-            IsPair(evidence, c) && !HoldsGrossInterest(evidence, c)
-        );
-        if (original.Accession == null)
-            return null;
-        var net = evidence.Amount(original, NetInterest);
-        return
-            original.Period == gross.Period
-            && NetInterestRoutes(evidence, original) is { Count: 2 } routes
-            && routes.TrueForAll(route => route == net)
-            && evidence.Amount(original, Noninterest) == evidence.Amount(gross, Noninterest)
-            && !above.Exists(c => Moves(evidence, c, original))
-            && above.Exists(c =>
-                c.Period == original.Period
-                && FinancialFactSourcePriority.IsAnnualPeriodicForm(c.Form)
-                && evidence.Amount(c, NetInterest) == net
-                && NetInterestRoutes(evidence, c) is { Count: > 0 } confirming
-                && confirming.TrueForAll(route => route == net)
-            )
-            ? original
-            : null;
-    }
-
     // An annual report that proves its reclassified quarters can state a fourth the same way, which no report states
     // as a pair. It is taken as printed where the year less the other three quarters agrees within rounding.
     private static List<(Column Column, decimal Total)> FourthQuarters(
@@ -406,9 +415,9 @@ public sealed class BankSumProof
                 continue;
             var fourth = block.Quarters[3];
             if (
-                fourths.Exists(p => p.Column.Period.IsSamePeriodAs(fourth.Period))
+                proven.Concat(fourths).Any(p => p.Column.Period.IsSamePeriodAs(fourth.Period))
                 || Filings(evidence, fourth.Period).Exists(c => IsPair(evidence, c))
-                || Reclassified(evidence, fourth) is not { } total
+                || Closed(evidence, fourth) is not { } total
                 || TotalOf(block.Year.Period) - block.Quarters[..3].Sum(q => TotalOf(q.Period))
                     is not { } remainder
                 || !FiledBankRevenue.SameWithinRounding(remainder, total)

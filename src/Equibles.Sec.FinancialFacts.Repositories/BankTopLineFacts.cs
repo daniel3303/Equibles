@@ -21,13 +21,26 @@ public static class BankTopLineFacts
         /// <summary>Whether the issuer states both parts of the sum, so that revenue can read it at all.</summary>
         public bool StatesBothParts => NetInterestIncome.Count > 0 && NoninterestIncome.Count > 0;
 
-        /// <summary>The quarters the filings prove although a later one contradicts a part of them.</summary>
-        public BankSumProof Proof { get; init; } = BankSumProof.None;
+        /// <summary>What the filings' other lines prove of the sums.</summary>
+        public BankSumProof Proof { get; private init; } = BankSumProof.None;
+
+        /// <summary>
+        /// The same parts with what the filings prove of them. A net interest figure that holds interest before
+        /// interest expense leaves every reading: no sum, first filed or later, may count it.
+        /// </summary>
+        public Components With(BankSumProof proof) =>
+            this with
+            {
+                NetInterestIncome = NetInterestIncome.FindAll(f => !proof.HoldsGrossInterest(f)),
+                Proof = proof,
+            };
 
         /// <summary>Confirm a sum against the component filings behind the series, or by what else they prove.</summary>
         public FinancialFact Confirm(FinancialFact selected) =>
             selected?.FinancialConceptId != BankTopLine.ConceptId
                 ? selected
+                : Proof.Refuses(selected)
+                    ? null
                 : Proof.For(selected)
                     ?? FiledBankRevenue.Confirm(
                         selected,
@@ -99,10 +112,11 @@ public static class BankTopLineFacts
                     )
                 )
                 .ToList();
-            if (contradicted.Count == 0 && proven.Count == 0)
+            var refused = Proof.Refused.Where(sum => years.Contains(sum.FiscalYear)).ToList();
+            if (contradicted.Count == 0 && proven.Count == 0 && refused.Count == 0)
                 return (facts, withheld);
             // Only an unproven period leaves an empty place to guard.
-            withheld = withheld.And(contradicted.Where(sum => Proof.For(sum) == null));
+            withheld = withheld.And([.. contradicted.Where(sum => Proof.For(sum) == null), .. refused]);
             var left = contradicted.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
             return ([.. facts.Where(f => !left.Contains(f)), .. proven], withheld);
         }
@@ -195,27 +209,26 @@ public static class BankTopLineFacts
                     )
                     .ToListAsync(cancellationToken);
         var components = new Components(Of(parts[0]), Of(parts[1]), Of(parts[2]));
-        // Few filers have such a quarter, so only they pay for the read of their other lines.
-        return BankSumProof.IsNeeded(components.NetInterestIncome, components.NoninterestIncome)
-            ? components with
-            {
-                Proof = await LoadProof(financialFactRepository, issuerId, cancellationToken),
-            }
-            : components;
+        // Only a bank states both parts, so no other filer pays for the read of its other lines.
+        if (!components.StatesBothParts)
+            return components;
+        var proofs = await LoadProofs(financialFactRepository, [issuerId], cancellationToken);
+        return components.With(proofs.GetValueOrDefault(issuerId, BankSumProof.None));
 
         List<FinancialFact> Of(HashSet<(FactTaxonomy, string)> part) =>
             facts.Where(f => part.Contains(pairById[f.FinancialConceptId])).ToList();
     }
 
-    private static async Task<BankSumProof> LoadProof(
+    /// <summary>What the banks' filings prove of their sums, read once for all of them.</summary>
+    public static async Task<Dictionary<Guid, BankSumProof>> LoadProofs(
         FinancialFactRepository financialFactRepository,
-        Guid issuerId,
-        CancellationToken cancellationToken
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken = default
     )
     {
         var tags = BankSumProof.EvidenceTags;
         var facts = await financialFactRepository
-            .GetConsolidatedByIssuerId(issuerId)
+            .GetConsolidatedByIssuerIds(issuerIds)
             .AsNoTracking()
             .Where(f =>
                 f.PeriodType == FactPeriodType.Duration
@@ -224,7 +237,9 @@ public static class BankTopLineFacts
             )
             .Select(f => new { f.FinancialConcept.Tag, Fact = f })
             .ToListAsync(cancellationToken);
-        return BankSumProof.Of(facts.Select(f => (f.Tag, f.Fact)));
+        return facts
+            .GroupBy(f => f.Fact.EquityIssuerId)
+            .ToDictionary(own => own.Key, own => BankSumProof.Of(own.Select(f => (f.Tag, f.Fact))));
     }
 
     // In the order of Components.
