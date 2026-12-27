@@ -87,9 +87,11 @@ public static class FilingVintage
         var end = quarters[2].PeriodEnd;
         if (
             end.DayNumber - year.PeriodStart.DayNumber
-                is < FiscalPeriodSpanDays.MinNineMonths or > FiscalPeriodSpanDays.MaxNineMonths
+                is < FiscalPeriodSpanDays.MinNineMonths
+                    or > FiscalPeriodSpanDays.MaxNineMonths
             || year.PeriodEnd.DayNumber - end.DayNumber - 1
-                is < FiscalPeriodSpanDays.MinQuarter or > FiscalPeriodSpanDays.MaxQuarter
+                is < FiscalPeriodSpanDays.MinQuarter
+                    or > FiscalPeriodSpanDays.MaxQuarter
         )
             return null;
 
@@ -134,7 +136,8 @@ public static class FilingVintage
             if (
                 quarter.PeriodStart != start
                 || quarter.PeriodEnd.DayNumber - start.DayNumber
-                    is < FiscalPeriodSpanDays.MinQuarter or > FiscalPeriodSpanDays.MaxQuarter
+                    is < FiscalPeriodSpanDays.MinQuarter
+                        or > FiscalPeriodSpanDays.MaxQuarter
                 || quarter.FiledDate <= year.FiledDate
                 || quarter.FiledDate > repeated.FiledDate
                 || AsFiledCumulative(versions, start, quarter.PeriodEnd, year.FiledDate)
@@ -150,7 +153,8 @@ public static class FilingVintage
         }
 
         // Best breaks ties for display. A tied filing cannot independently prove the subtraction.
-        return evidence.TrueForAll(UniquePeriodicVersion)
+        return
+            evidence.TrueForAll(UniquePeriodicVersion)
             && canCorrect(evidence)
             && !Refuses(year, [original, .. quarters], all)
             ? repeated
