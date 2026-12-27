@@ -53,16 +53,16 @@ public sealed record FiledRevenueTotals(
     {
         if (issuerIds.Count == 0)
             return None;
-        var (byId, revenueIds, evidenceIds) = await RevenueTotalFacts.ResolveConcepts(
+        var (byId, revenueLines, evidenceLines) = await RevenueTotalFacts.ResolveConcepts(
             concepts,
             cancellationToken
         );
-        if (revenueIds.Count < 2)
+        if (revenueLines.Count < 2)
             return None;
         var history = held == null
-            ? await RevenueTotalFacts.LoadHistory(facts, issuerIds, revenueIds, cancellationToken)
+            ? await RevenueTotalFacts.LoadHistory(facts, issuerIds, revenueLines, cancellationToken)
             : held.Where(f =>
-                f.PeriodType == FactPeriodType.Duration && revenueIds.Contains(f.FinancialConceptId)
+                f.PeriodType == FactPeriodType.Duration && revenueLines.Exists(line => line.Id == f.FinancialConceptId)
             ).ToList();
         // A joint filing has one statement per issuer. An accession with conflicting
         // form or filing date cannot establish which report supplied the arithmetic.
@@ -90,7 +90,7 @@ public sealed record FiledRevenueTotals(
         var filings = sources.Values.Where(f => issuers.Contains(f.EquityIssuerId))
             .Select(f => new RevenueFiling(f.EquityIssuerId, f.AccessionNumber, f.Unit, f.PeriodStart, f.PeriodEnd))
             .ToList();
-        var evidence = (await RevenueTotalFacts.LoadEvidence(facts, filings, evidenceIds, cancellationToken))
+        var evidence = (await RevenueTotalFacts.LoadEvidence(facts, filings, evidenceLines, cancellationToken))
             .Where(f =>
                 RevenueFiling.TryOf(f, out var filing)
                 && sources.TryGetValue((filing.IssuerId, filing.AccessionNumber), out var source)

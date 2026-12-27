@@ -226,20 +226,23 @@ public static class BankTopLineFacts
         CancellationToken cancellationToken = default
     )
     {
-        var tags = BankSumProof.EvidenceTags;
+        // The lines are named to the read, which then plans none of its checks on other lines.
+        var lines = await financialFactRepository.ResolveUsGaap(
+            BankSumProof.EvidenceTags,
+            cancellationToken
+        );
+        var tagById = lines.ToDictionary(line => line.Id, line => line.Tag);
         var facts = await financialFactRepository
-            .GetConsolidatedByIssuerIds(issuerIds)
+            .GetConsolidatedByIssuerIds(issuerIds, lines)
             .AsNoTracking()
-            .Where(f =>
-                f.PeriodType == FactPeriodType.Duration
-                && f.FinancialConcept.Taxonomy == FactTaxonomy.UsGaap
-                && tags.Contains(f.FinancialConcept.Tag)
-            )
-            .Select(f => new { f.FinancialConcept.Tag, Fact = f })
+            .Where(f => f.PeriodType == FactPeriodType.Duration)
             .ToListAsync(cancellationToken);
         return facts
-            .GroupBy(f => f.Fact.EquityIssuerId)
-            .ToDictionary(own => own.Key, own => BankSumProof.Of(own.Select(f => (f.Tag, f.Fact))));
+            .GroupBy(f => f.EquityIssuerId)
+            .ToDictionary(
+                own => own.Key,
+                own => BankSumProof.Of(own.Select(f => (tagById[f.FinancialConceptId], f)))
+            );
     }
 
     // In the order of Components.

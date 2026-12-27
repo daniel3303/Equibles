@@ -95,7 +95,7 @@ public static class RevenueTotalFacts
         var evidence = await LoadEvidence(
             financialFactRepository,
             readings.Select(filing => filing.Key).ToList(),
-            proven.EvidenceIds,
+            proven.Evidence,
             cancellationToken
         );
         var asked = RevenueTotalProof.StatementsToAsk(
@@ -119,7 +119,7 @@ public static class RevenueTotalFacts
         RevenueTotals Totals,
         List<FinancialFact> History,
         Dictionary<Guid, (FactTaxonomy Taxonomy, string Tag)> Concepts,
-        List<Guid> EvidenceIds
+        List<ConceptKey> Evidence
     );
 
     // Null where no total is proven.
@@ -134,14 +134,14 @@ public static class RevenueTotalFacts
         if (optIn == null || issuerIds.Count == 0)
             return null;
 
-        var (concepts, revenueIds, evidenceIds) = await ResolveConcepts(
+        var (concepts, revenueLines, evidenceLines) = await ResolveConcepts(
             financialConceptRepository,
             cancellationToken
         );
         var history = await LoadHistory(
             financialFactRepository,
             issuerIds,
-            revenueIds,
+            revenueLines,
             cancellationToken
         );
         var competing = RevenueTotalProof.Competing(history);
@@ -153,7 +153,7 @@ public static class RevenueTotalFacts
             await LoadEvidence(
                 financialFactRepository,
                 competing.Select(filing => filing.Key).ToList(),
-                evidenceIds,
+                evidenceLines,
                 cancellationToken
             ),
             concepts
@@ -176,14 +176,14 @@ public static class RevenueTotalFacts
                 totals,
                 history.Where(f => issuers.Contains(f.EquityIssuerId)).ToList(),
                 concepts,
-                evidenceIds
+                evidenceLines
             );
     }
 
     internal static async Task<(
         Dictionary<Guid, (FactTaxonomy Taxonomy, string Tag)> Concepts,
-        List<Guid> RevenueIds,
-        List<Guid> EvidenceIds
+        List<ConceptKey> RevenueLines,
+        List<ConceptKey> EvidenceLines
     )> ResolveConcepts(
         FinancialConceptRepository financialConceptRepository,
         CancellationToken cancellationToken
@@ -204,43 +204,42 @@ public static class RevenueTotalFacts
         )
             .Where(c => pairs.Contains((c.Taxonomy, c.Tag)))
             .ToDictionary(c => c.Id, c => (c.Taxonomy, c.Tag));
-        return (
-            concepts,
-            concepts.Where(c => revenuePairs.Contains(c.Value)).Select(c => c.Key).ToList(),
-            concepts.Where(c => evidencePairs.Contains(c.Value)).Select(c => c.Key).ToList()
-        );
+        return (concepts, Lines(revenuePairs), Lines(evidencePairs));
+
+        List<ConceptKey> Lines(HashSet<(FactTaxonomy, string)> wanted) =>
+            concepts
+                .Where(c => wanted.Contains(c.Value))
+                .Select(c => new ConceptKey(c.Key, c.Value.Taxonomy, c.Value.Tag))
+                .ToList();
     }
 
     internal static Task<List<FinancialFact>> LoadHistory(
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<Guid> issuerIds,
-        IReadOnlyCollection<Guid> revenueIds,
+        IReadOnlyCollection<ConceptKey> revenueLines,
         CancellationToken cancellationToken
     ) =>
         financialFactRepository
-            .GetConsolidatedByIssuerIds(issuerIds)
+            .GetConsolidatedByIssuerIds(issuerIds, revenueLines)
             // Read only: a caller reading many issuers in one scope would otherwise hold every fact tracked.
             .AsNoTracking()
-            .Where(f =>
-                revenueIds.Contains(f.FinancialConceptId) && f.PeriodType == FactPeriodType.Duration
-            )
+            .Where(f => f.PeriodType == FactPeriodType.Duration)
             .ToListAsync(cancellationToken);
 
     internal static Task<List<FinancialFact>> LoadEvidence(
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<RevenueFiling> filings,
-        IReadOnlyCollection<Guid> evidenceIds,
+        IReadOnlyCollection<ConceptKey> evidenceLines,
         CancellationToken cancellationToken
     )
     {
         var issuers = filings.Select(filing => filing.IssuerId).Distinct().ToList();
         var accessions = filings.Select(filing => filing.AccessionNumber).Distinct().ToList();
         return financialFactRepository
-            .GetConsolidatedByIssuerIds(issuers)
+            .GetConsolidatedByIssuerIds(issuers, evidenceLines)
             .AsNoTracking()
             .Where(f =>
-                evidenceIds.Contains(f.FinancialConceptId)
-                && f.PeriodType == FactPeriodType.Duration
+                f.PeriodType == FactPeriodType.Duration
                 && accessions.Contains(f.AccessionNumber)
             )
             .ToListAsync(cancellationToken);
