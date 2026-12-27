@@ -36,7 +36,6 @@ public static class BankFeeYears
         if (filed.Exists(HasItsOwnBasis))
             return facts;
 
-        var periods = filed.ToLookup(f => Filing(f).Period);
         var years = FlowFactRows.Pick(facts, priority, false, null)
             .Where(FiledBankRevenue.IsFiled)
             .GroupBy(f => f.FiscalYear)
@@ -52,7 +51,7 @@ public static class BankFeeYears
                     IsShownAsFee: annual.EquallyRanked.Any(fees.IsLine),
                     IsProven: !annual.IsWithheld
                         && year.All(row =>
-                            fees.IsLine(row) ? fees.AreInside(periods[Filing(row).Period], row) : IsSum(row)
+                            fees.IsLine(row) ? fees.AreInside(filed, row) : IsSum(row)
                         )
                 );
             })

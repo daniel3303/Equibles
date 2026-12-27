@@ -27,13 +27,14 @@ internal sealed class BankFeeLines(
 
     /// <summary>
     /// True when some filing states the line for the period inside its own noninterest income, beside its net
-    /// interest income. A later filing that repeats the line without them takes nothing back.
+    /// interest income. A later filing that repeats the line without them, or dates it a day apart, takes nothing back.
     /// </summary>
-    /// <param name="period">Every filed revenue figure of the shown line's exact period.</param>
-    public bool AreInside(IEnumerable<FinancialFact> period, FinancialFact shown) =>
+    /// <param name="filed">The filer's revenue figures as filed.</param>
+    public bool AreInside(IReadOnlyCollection<FinancialFact> filed, FinancialFact shown) =>
         shown.Value > 0m
-        && period.Any(line =>
+        && filed.Any(line =>
             IsLine(line)
+            && RevenuePeriod.Of(line).IsSamePeriodAs(RevenuePeriod.Of(shown))
             && line.Value > 0m
             && _interest[Key(line)].Distinct().ToList() is [> 0m]
             && _other[Key(line)].Distinct().ToList() is [var amount]

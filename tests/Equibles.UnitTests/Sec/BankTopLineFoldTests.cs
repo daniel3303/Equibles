@@ -278,11 +278,75 @@ public class BankTopLineFoldTests
         (confirmed?.Value).Should().Be(confirms ? stated + 55_116_000m : null);
     }
 
+    // Zions' second quarter of 2011: its own 10-Q starts it on March 31 and the next year's on April 1, both with
+    // 416.172 + 128.349, and a later 10-K restates the April figure of one part. The older dating is the same quarter,
+    // so it cannot bring the figure back. A span that starts a week off, or belongs to another year, is not.
+    [Theory]
+    [InlineData(-1, 0, false)]
+    [InlineData(1, 0, false)]
+    [InlineData(-7, 0, true)]
+    [InlineData(-1, -1, true)]
+    public void WithoutContradicted_TheSameQuarterDatedADayOff_SharesTheContradiction(
+        int days,
+        int years,
+        bool stays
+    )
+    {
+        FinancialFact Dated(FinancialFact fact)
+        {
+            fact.PeriodStart = fact.PeriodStart.AddDays(days).AddYears(years);
+            fact.PeriodEnd = fact.PeriodEnd.AddYears(years);
+            fact.FiscalYear += years;
+            fact.FiledDate = fact.FiledDate.AddYears(-1);
+            fact.AccessionNumber = Q1Filing;
+            return fact;
+        }
+        var restated = Q2(NetInterest, 411.940m);
+        restated.FiledDate = restated.FiledDate.AddYears(1);
+        restated.AccessionNumber = AnnualFiling;
+        var bank = new BankTopLineFacts.Components(
+            [Q2(NetInterest, 416.172m), Dated(Q2(NetInterest, 416.172m)), restated],
+            [Q2(Noninterest, 128.349m), Dated(Q2(Noninterest, 128.349m))],
+            []
+        );
+        var (sums, _) = bank.Fold([], RevenuePriority, RevenueTotals.None);
+        sums.Should().HaveCount(2);
+
+        bank.WithoutContradicted(sums, WithheldBankRevenue.None)
+            .Facts.Select(f => f.AccessionNumber)
+            .Should()
+            .Equal(stays ? [Q1Filing] : []);
+    }
+
+    // A worked-out figure for a quarter the filings contradict is the displaced one again.
     [Fact]
-    public void WithheldFee_ALaterReportRepeatsOnlyTheFee_StaysWithheld()
+    public void Confirm_AWorkedOutSum_FallsOnlyWithTheFiguresFiledForItsPeriod()
+    {
+        var restated = Q2(NetInterest, 411.940m);
+        restated.FiledDate = restated.FiledDate.AddYears(1);
+        restated.AccessionNumber = AnnualFiling;
+        List<FinancialFact> facts = [Q2(NetInterest, 416.172m), Q2(Noninterest, 128.349m)];
+        var workedOut = Q2(BankTopLine.ConceptId, 544.521m);
+        workedOut.Form = null;
+        workedOut.AccessionNumber = null;
+        FinancialFact Confirm() =>
+            FiledBankRevenue.Confirm(workedOut, facts, NetInterest, Noninterest);
+
+        Confirm().Should().BeSameAs(workedOut);
+        facts.Add(restated);
+        Confirm().Should().BeNull();
+        facts.RemoveAt(1);
+        Confirm().Should().BeSameAs(workedOut);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void WithheldFee_ALaterReportRepeatsOnlyTheFee_StaysWithheld(int days)
     {
         var fee = Q1(ContractRevenue, 1.794m);
         var repeated = Q1(ContractRevenue, 1.794m);
+        repeated.PeriodStart = repeated.PeriodStart.AddDays(days);
         repeated.FiledDate = repeated.FiledDate.AddYears(1);
         repeated.AccessionNumber = AnnualFiling;
 

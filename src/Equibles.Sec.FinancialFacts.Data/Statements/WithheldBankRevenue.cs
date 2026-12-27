@@ -40,7 +40,7 @@ public sealed class WithheldBankRevenue
             .Select(year => year.Key)
             .ToHashSet();
         var withheld = new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
-        foreach (var span in filed.GroupBy(f => new RevenuePeriod(f.EquityIssuerId, f.Unit, f.PeriodStart, f.PeriodEnd)))
+        foreach (var span in filed.GroupBy(RevenuePeriod.Of))
         {
             if (
                 span.Key.Days >= FiscalPeriodSpanDays.MinAnnual
@@ -59,7 +59,7 @@ public sealed class WithheldBankRevenue
                     .ThenByDescending(f => f.FiledDate)
                     .ThenByDescending(f => f.AccessionNumber, StringComparer.Ordinal)
                     .First();
-                if (lines.IsLine(shown) && lines.AreInside(span, shown))
+                if (lines.IsLine(shown) && lines.AreInside(filed, shown))
                     withheld.UnionWith(span.Where(lines.IsLine));
             }
         }

@@ -8,7 +8,9 @@ public static class FiledBankRevenue
     /// <summary>
     /// The sum of the newest authoritative report that states both components, or null when a report ranked above
     /// it changes either one beyond rounding. A later report may repeat just one component, rounded more coarsely,
-    /// so <paramref name="selected"/> names the period and never the amount.
+    /// so <paramref name="selected"/> names the period and never the amount. Reports that date the period a day
+    /// apart speak of one period, while both components of a sum always come from one report's own dates. A
+    /// worked-out sum stands unless the reports contradict the figure they state for its period.
     /// </summary>
     public static FinancialFact Confirm(
         FinancialFact selected,
@@ -17,27 +19,24 @@ public static class FiledBankRevenue
         Guid otherId
     )
     {
-        if (
-            selected?.FinancialConceptId != BankTopLine.ConceptId
-            || StatementQuarterDerivation.IsDerived(selected)
-        )
+        if (selected?.FinancialConceptId != BankTopLine.ConceptId)
             return selected;
+        var workedOut = StatementQuarterDerivation.IsDerived(selected) ? selected : null;
         if (interestId == otherId || !CurrencyUnits.IsCurrency(selected.Unit))
-            return null;
+            return workedOut;
 
+        var period = RevenuePeriod.Of(selected);
         var filings = facts
             .Where(f =>
                 (f.FinancialConceptId == interestId || f.FinancialConceptId == otherId)
-                && f.EquityIssuerId == selected.EquityIssuerId
-                && f.PeriodStart == selected.PeriodStart
-                && f.PeriodEnd == selected.PeriodEnd
-                && f.Unit == selected.Unit
+                && RevenuePeriod.Of(f).IsSamePeriodAs(period)
                 && IsFiled(f)
             )
-            .GroupBy(f => (f.AccessionNumber, f.FiledDate, f.Form))
-            .OrderBy(g => FinancialFactSourcePriority.Rank(g.Key.Form, selected.PeriodStart, selected.PeriodEnd))
+            .GroupBy(f => (f.AccessionNumber, f.FiledDate, f.Form, f.PeriodStart, f.PeriodEnd))
+            .OrderBy(g => FinancialFactSourcePriority.Rank(g.Key.Form, g.Key.PeriodStart, g.Key.PeriodEnd))
             .ThenByDescending(g => g.Key.FiledDate)
-            .ThenByDescending(g => g.Key.AccessionNumber, StringComparer.Ordinal);
+            .ThenByDescending(g => g.Key.AccessionNumber, StringComparer.Ordinal)
+            .ThenByDescending(g => (g.Key.PeriodStart, g.Key.PeriodEnd));
 
         decimal? latestInterest = null;
         decimal? latestOther = null;
@@ -56,11 +55,12 @@ public static class FiledBankRevenue
                 || !SameWithinRounding(fees.Value, latestOther.Value)
             )
                 return null;
-            return BankTopLine
-                .PickForPeriod(null, net, fees)
-                ?.Restamped(selected.FiscalYear, selected.FiscalPeriod);
+            return workedOut
+                ?? BankTopLine
+                    .PickForPeriod(null, net, fees)
+                    ?.Restamped(selected.FiscalYear, selected.FiscalPeriod);
         }
-        return null;
+        return workedOut;
     }
 
     /// <summary>

@@ -21,16 +21,20 @@ public static class BankTopLineFacts
         /// <summary>Whether the issuer states both parts of the sum, so that revenue can read it at all.</summary>
         public bool StatesBothParts => NetInterestIncome.Count > 0 && NoninterestIncome.Count > 0;
 
-        /// <summary>Confirm a reported sum against the component filings behind the series.</summary>
+        /// <summary>The quarters the filings prove although a later one contradicts a part of them.</summary>
+        public BankSumProof Proof { get; init; } = BankSumProof.None;
+
+        /// <summary>Confirm a sum against the component filings behind the series, or by what else they prove.</summary>
         public FinancialFact Confirm(FinancialFact selected) =>
             selected?.FinancialConceptId != BankTopLine.ConceptId
                 ? selected
-                : FiledBankRevenue.Confirm(
-                    selected,
-                    NetInterestIncome.Concat(NoninterestIncome),
-                    NetInterestIncome.FirstOrDefault()?.FinancialConceptId ?? Guid.Empty,
-                    NoninterestIncome.FirstOrDefault()?.FinancialConceptId ?? Guid.Empty
-                );
+                : Proof.For(selected)
+                    ?? FiledBankRevenue.Confirm(
+                        selected,
+                        NetInterestIncome.Concat(NoninterestIncome),
+                        NetInterestIncome.FirstOrDefault()?.FinancialConceptId ?? Guid.Empty,
+                        NoninterestIncome.FirstOrDefault()?.FinancialConceptId ?? Guid.Empty
+                    );
 
         /// <summary>
         /// The revenue series' own selection, shared by every reader of it: the fold, with the sums in the years that
@@ -69,25 +73,38 @@ public static class BankTopLineFacts
         }
 
         /// <summary>
-        /// A history without the sums of a period whose newest filing a later component contradicts, each held back
-        /// from derivation too: the figures around it still add up to the superseded amount. Where the newest holds,
-        /// the versions before it stay: a restated year is still read as first filed.
+        /// A history in which a period a later filing contradicts shows the sum its filings prove all the same
+        /// (<see cref="BankSumProof"/>), or none. An unproven one is held back from derivation too: the figures
+        /// around it still add up to the superseded amount. Where the newest filing holds, the versions before it
+        /// stay: a restated year is still read as first filed.
         /// </summary>
         public (List<FinancialFact> Facts, WithheldBankRevenue Withheld) WithoutContradicted(
             List<FinancialFact> facts,
             WithheldBankRevenue withheld
         )
         {
-            var contradicted = facts
-                .Where(f => f.FinancialConceptId == BankTopLine.ConceptId)
-                .GroupBy(f => (f.EquityIssuerId, f.Unit, f.PeriodStart, f.PeriodEnd))
-                .Where(period => Confirm(period.First()) == null)
+            var sums = facts.FindAll(f => f.FinancialConceptId == BankTopLine.ConceptId);
+            var contradicted = sums.GroupBy(f => (f.EquityIssuerId, f.Unit, f.PeriodStart, f.PeriodEnd))
+                .Where(period => Confirm(period.First()) is not { } sum || Proof.For(sum) != null)
                 .SelectMany(period => period)
+                .Where(sum => Proof.For(sum)?.Value != sum.Value)
                 .ToList();
-            if (contradicted.Count == 0)
+            var years = sums.Select(f => f.FiscalYear).ToHashSet();
+            var proven = Proof
+                .Sums.Where(sum =>
+                    years.Contains(sum.FiscalYear)
+                    && !sums.Exists(f =>
+                        (f.AccessionNumber, f.PeriodStart, f.PeriodEnd)
+                        == (sum.AccessionNumber, sum.PeriodStart, sum.PeriodEnd)
+                    )
+                )
+                .ToList();
+            if (contradicted.Count == 0 && proven.Count == 0)
                 return (facts, withheld);
-            withheld = withheld.And(contradicted);
-            return (withheld.Without(facts), withheld);
+            // Only an unproven period leaves an empty place to guard.
+            withheld = withheld.And(contradicted.Where(sum => Proof.For(sum) == null));
+            var left = contradicted.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
+            return ([.. facts.Where(f => !left.Contains(f)), .. proven], withheld);
         }
 
         /// <summary>
@@ -177,10 +194,37 @@ public static class BankTopLineFacts
                         concepts.Where(c => pairById.ContainsKey(c.Id)).ToList()
                     )
                     .ToListAsync(cancellationToken);
-        return new Components(Of(parts[0]), Of(parts[1]), Of(parts[2]));
+        var components = new Components(Of(parts[0]), Of(parts[1]), Of(parts[2]));
+        // Few filers have such a quarter, so only they pay for the read of their other lines.
+        return BankSumProof.IsNeeded(components.NetInterestIncome, components.NoninterestIncome)
+            ? components with
+            {
+                Proof = await LoadProof(financialFactRepository, issuerId, cancellationToken),
+            }
+            : components;
 
         List<FinancialFact> Of(HashSet<(FactTaxonomy, string)> part) =>
             facts.Where(f => part.Contains(pairById[f.FinancialConceptId])).ToList();
+    }
+
+    private static async Task<BankSumProof> LoadProof(
+        FinancialFactRepository financialFactRepository,
+        Guid issuerId,
+        CancellationToken cancellationToken
+    )
+    {
+        var tags = BankSumProof.EvidenceTags;
+        var facts = await financialFactRepository
+            .GetConsolidatedByIssuerId(issuerId)
+            .AsNoTracking()
+            .Where(f =>
+                f.PeriodType == FactPeriodType.Duration
+                && f.FinancialConcept.Taxonomy == FactTaxonomy.UsGaap
+                && tags.Contains(f.FinancialConcept.Tag)
+            )
+            .Select(f => new { f.FinancialConcept.Tag, Fact = f })
+            .ToListAsync(cancellationToken);
+        return BankSumProof.Of(facts.Select(f => (f.Tag, f.Fact)));
     }
 
     // In the order of Components.

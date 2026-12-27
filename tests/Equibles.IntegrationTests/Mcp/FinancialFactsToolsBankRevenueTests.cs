@@ -9,6 +9,7 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
+using Equibles.TestSupport;
 
 namespace Equibles.IntegrationTests.Mcp;
 
@@ -401,18 +402,6 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         statement.Should().Contain($"| Revenue | {shown}");
     }
 
-    // Recorded rows of SEC company facts, amounts in thousands: accession, form, filed, start, end, fiscal year,
-    // fiscal period, then each tag the filing states for that exact span.
-    private static readonly Dictionary<string, string> RecordedTags = new()
-    {
-        ["NII"] = "InterestIncomeExpenseNet",
-        ["NONII"] = "NoninterestIncome",
-        ["IE"] = "InterestExpense",
-        ["IEO"] = "InterestExpenseOperating",
-        ["REV"] = "Revenues",
-        ["FEE"] = "RevenueFromContractWithCustomerExcludingAssessedTax",
-    };
-
     private async Task SeedRecorded(string ticker, string rows)
     {
         var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
@@ -421,34 +410,15 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             Name: $"{ticker} Bancorp"
         );
         DbContext.Set<EquityIssuer>().Add(stock);
-        var concepts = RecordedTags.ToDictionary(tag => tag.Key, tag => Concept(tag.Value));
-        foreach (var row in rows.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        Concept("Revenues");
+        var concepts = new Dictionary<string, FinancialConcept>();
+        foreach (var (tag, fact) in RecordedBankQuarters.Read(rows))
         {
-            var cells = row.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            foreach (var figure in cells[7..].Select(cell => cell.Split('=')))
-                DbContext
-                    .Set<FinancialFact>()
-                    .Add(
-                        new FinancialFact
-                        {
-                            Id = Guid.NewGuid(),
-                            EquityIssuerId = stock.Id,
-                            FinancialConceptId = concepts[figure[0]].Id,
-                            Unit = "USD",
-                            PeriodType = FactPeriodType.Duration,
-                            PeriodStart = DateOnly.Parse(cells[3]),
-                            PeriodEnd = DateOnly.Parse(cells[4]),
-                            Value = decimal.Parse(figure[1]) * 1_000m,
-                            FiscalYear = int.Parse(cells[5]),
-                            FiscalPeriod =
-                                cells[6] == "FY"
-                                    ? SecFiscalPeriod.FullYear
-                                    : Enum.Parse<SecFiscalPeriod>(cells[6]),
-                            Form = DocumentType.FromDisplayName(cells[1]),
-                            FiledDate = DateOnly.Parse(cells[2]),
-                            AccessionNumber = cells[0],
-                        }
-                    );
+            if (!concepts.TryGetValue(tag, out var concept))
+                concepts[tag] = concept = tag == "Revenues" ? DbContext.Set<FinancialConcept>().Local.Single(c => c.Tag == tag) : Concept(tag);
+            fact.EquityIssuerId = stock.Id;
+            fact.FinancialConceptId = concept.Id;
+            DbContext.Set<FinancialFact>().Add(fact);
         }
         await DbContext.SaveChangesAsync();
     }
@@ -557,6 +527,62 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         );
 
         (await Series("WAFD", 2010)).Keys.Should().BeEquivalentTo("Q1", "Q2");
+    }
+
+    // Each quarter's later report moves one part of the sum. Where its filings prove the sum all the same, every tool
+    // shows it: from the report that proves it on its own lines, or as first filed where the later figure is a slip,
+    // another year's column or interest income before interest expense.
+    [Theory]
+    [InlineData(nameof(RecordedBankQuarters.Zions), 2011, "Q1", "$557,999,000", "10-K", "2013-02-28")]
+    [InlineData(nameof(RecordedBankQuarters.Zions), 2011, "Q2", "$544,521,000", "10-K", "2013-02-28")]
+    [InlineData(nameof(RecordedBankQuarters.Zions), 2011, "Q3", "$591,637,000", "10-K", "2013-02-28")]
+    [InlineData(nameof(RecordedBankQuarters.Zions), 2011, "Q4", "$560,212,000", "10-K", "2013-02-28")]
+    [InlineData(nameof(RecordedBankQuarters.StBancorp), 2017, "Q1", "$66,874,000", "10-K", "2018-03-01")]
+    [InlineData(nameof(RecordedBankQuarters.StBancorp), 2017, "Q2", "$72,835,000", "10-K", "2018-03-01")]
+    [InlineData(nameof(RecordedBankQuarters.StBancorp), 2017, "Q4", "$70,478,000", "10-K", "2018-03-01")]
+    [InlineData(nameof(RecordedBankQuarters.Cvb), 2012, "Q2", "$65,252,000", "10-Q", "2012-08-09")]
+    [InlineData(nameof(RecordedBankQuarters.Cvb), 2012, "Q4", "$61,373,000", "Derived", "2014-03-03")]
+    [InlineData(nameof(RecordedBankQuarters.Synovus), 2011, "Q1", "$301,598,000", "10-Q", "2012-05-10")]
+    [InlineData(nameof(RecordedBankQuarters.Synovus), 2011, "Q2", "$298,810,000", "10-Q", "2012-08-09")]
+    [InlineData(nameof(RecordedBankQuarters.Synovus), 2011, "Q3", "$361,995,000", "10-Q", "2012-11-09")]
+    [InlineData(nameof(RecordedBankQuarters.Synovus), 2011, "Q4", "$300,625,000", "Derived", "2014-02-28")]
+    [InlineData(nameof(RecordedBankQuarters.WashingtonFederal), 2010, "Q3", "$104,439,000", "10-Q", "2010-08-06")]
+    [InlineData(nameof(RecordedBankQuarters.WilsonBank), 2020, "Q1", null, null, null)]
+    public async Task Tools_ALaterReportMovesOnePart_ShowTheSumOnlyWhereItsFilingsProveIt(
+        string filings,
+        int year,
+        string period,
+        string shown,
+        string form,
+        string filed
+    )
+    {
+        var rows = (string)typeof(RecordedBankQuarters).GetField(filings).GetRawConstantValue();
+        await SeedRecorded("BANK", rows);
+
+        var series = (await FactsSut().GetFinancialFact("BANK", "revenue", maxResults: 200))
+            .Split('\n')
+            .SingleOrDefault(line => line.Contains($"| {year} | {period} |"));
+        var statement = await StatementRevenue("BANK", year, period);
+        var compared = await FactsSut().CompareFinancialFact(["BANK"], "revenue", year, period);
+
+        if (shown == null)
+        {
+            series.Should().BeNull();
+            (statement + compared).Should().NotContain("| $");
+            return;
+        }
+        if (form == "Derived")
+        {
+            series.Should().Contain($"| {shown} (derived) |").And.Contain(filed);
+            statement.Should().Contain($"| {shown} | USD | Derived quarter |");
+            return;
+        }
+        series.Should().Contain($"| {shown} | USD | {form} | {filed} |");
+        statement.Should().Contain($"| {shown} | USD | Reported |").And.Contain($"| {form} | {filed} |");
+        // A comparison reads one period of a company; a fourth quarter only a 10-K proves is not among its facts.
+        if (period != "Q4")
+            compared.Should().Contain(shown);
     }
 
     // Webster tags contract revenue inside its noninterest income for 2016 to 2021 and a total equal to the sum from
