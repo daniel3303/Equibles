@@ -46,6 +46,8 @@ public class ChunkReplayService(
 
     private const int PageSize = 100;
 
+    private const string AwaitsEmbeddings = "replaced documents await embeddings";
+
     private readonly ChunkReplayOptions _options = options.Value;
 
     public async Task<ChunkReplayCycle> Replay(
@@ -66,8 +68,7 @@ public class ChunkReplayService(
         var room = await FindRoom(cycle.AwaitingEmbedding, cancellationToken);
         if (room.Hold != null)
         {
-            cycle.Hold = room.Hold;
-            return cycle;
+            return await End(room.Hold);
         }
 
         var failuresInARow = 0;
@@ -90,9 +91,9 @@ public class ChunkReplayService(
                 foreach (var documentId in pending)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    cycle.Hold = await FindHold(cycle, room, chunkAllowance, failuresInARow);
-                    if (cycle.Hold != null)
-                        return cycle;
+                    var hold = await FindHold(cycle, room, chunkAllowance, failuresInARow);
+                    if (hold != null)
+                        return await End(hold);
 
                     cycle.Form = form.Value;
                     failuresInARow = await ReplayDocument(documentId, cycle, cancellationToken)
@@ -107,6 +108,21 @@ public class ChunkReplayService(
         }
         return cycle;
 
+        // A passage that can never be embedded keeps its document marked for good, so the age of the
+        // oldest mark tells such a hold from an ordinary wait.
+        async Task<ChunkReplayCycle> End(string hold)
+        {
+            cycle.Hold = hold;
+            if (hold == AwaitsEmbeddings)
+                cycle.OldestAwaitingSince = await documentRepository
+                    .GetAwaitingChunkReplayEmbedding()
+                    .MinAsync(
+                        document => document.ChunkReplayAwaitingEmbeddingAt,
+                        cancellationToken
+                    );
+            return cycle;
+        }
+
         // Each bound is looked at before a document, so a cycle passes it by one document at most.
         async Task<string> FindHold(
             ChunkReplayCycle soFar,
@@ -116,7 +132,7 @@ public class ChunkReplayService(
         ) =>
             soFar.ChunksWritten >= allowance ? "hourly pace"
             : soFar.ChunksWritten >= given.Chunks ? "embedding backlog"
-            : soFar.Replaced.Count >= given.Documents ? "replaced documents await embeddings"
+            : soFar.Replaced.Count >= given.Documents ? AwaitsEmbeddings
             : soFar.PassagesCompared >= _options.MaxPassagesPerCycle ? "passages compared"
             : failures == MaxConsecutiveFailures ? "failures in a row"
             : await NewTextWaits(cancellationToken) ? "new text waits to be chunked"
@@ -175,12 +191,26 @@ public class ChunkReplayService(
     private Task<bool> NewTextWaits(CancellationToken cancellationToken) =>
         documentRepository.GetPendingChunkDocumentIds(archive: false).AnyAsync(cancellationToken);
 
+    // A hold that cannot answer holds: it may stand for something that needs what a replacement uses.
+    // Its failure is nobody else's, so it neither fails the document at hand nor the cycle.
     private async Task<string> FindHostHold(CancellationToken cancellationToken)
     {
         foreach (var hold in holds)
         {
-            if (await hold.Reason(cancellationToken) is { } reason)
-                return reason;
+            try
+            {
+                if (await hold.Reason(cancellationToken) is { } reason)
+                    return reason;
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(
+                    ex,
+                    "The chunk replay writes nothing: {HoldType} could not say whether it holds",
+                    hold.GetType().Name
+                );
+                return "a host hold could not answer";
+            }
         }
         return null;
     }
@@ -226,7 +256,7 @@ public class ChunkReplayService(
 
         var documents = _options.MaxDocumentsAwaitingEmbedding - awaitingEmbedding;
         if (documents <= 0)
-            return new Room("replaced documents await embeddings");
+            return new Room(AwaitsEmbeddings);
 
         // From the embedding lane's own frontier: without a floor this reads every chunk ever written.
         var state = await backfillStateRepository.GetByName(DocumentManager.EmbeddingCursorName);
@@ -242,6 +272,12 @@ public class ChunkReplayService(
             : new Room("embedding backlog");
     }
 
+    private sealed class Attempt
+    {
+        /// <summary>From here on an exception does not tell whether the document was written.</summary>
+        public bool CommitSent { get; set; }
+    }
+
     // False when the document failed or was refused; it then keeps the passages it had.
     private async Task<bool> ReplayDocument(
         Guid documentId,
@@ -249,6 +285,7 @@ public class ChunkReplayService(
         CancellationToken cancellationToken
     )
     {
+        var attempt = new Attempt();
         try
         {
             var document = await documentRepository.GetWithContent(documentId, cancellationToken);
@@ -273,7 +310,7 @@ public class ChunkReplayService(
             if (stored.Count == 0)
             {
                 documentRepository.ClearChangeTracker();
-                await Settle(documentId, contentId, null, false, cycle, cancellationToken);
+                await Settle(documentId, contentId, null, false, cycle, attempt, cancellationToken);
                 return true;
             }
 
@@ -302,7 +339,27 @@ public class ChunkReplayService(
                 return true;
             }
 
-            await Settle(documentId, contentId, comparison, replaces, cycle, cancellationToken);
+            await Settle(
+                documentId,
+                contentId,
+                comparison,
+                replaces,
+                cycle,
+                attempt,
+                cancellationToken
+            );
+            return true;
+        }
+        catch (Exception ex) when (attempt.CommitSent && !cancellationToken.IsCancellationRequested)
+        {
+            // The document is either written and marked or still selected. Going on would admit more on
+            // a count that may lack it; the next cycle reads the marks again.
+            logger.LogWarning(
+                ex,
+                "The outcome of committing document {DocumentId} is unknown; the chunk replay ends its cycle",
+                documentId
+            );
+            cycle.Hold = "the outcome of a commit is unknown";
             return true;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
@@ -327,6 +384,7 @@ public class ChunkReplayService(
         ChunkComparison comparison,
         bool replaces,
         ChunkReplayCycle cycle,
+        Attempt attempt,
         CancellationToken cancellationToken
     )
     {
@@ -357,6 +415,7 @@ public class ChunkReplayService(
             if (!hasPassages)
             {
                 await documentProcessor.KeepChunks(document, Document.CurrentChunkerVersion);
+                attempt.CommitSent = true;
                 await transaction.CommitAsync(cancellationToken);
                 cycle.WithoutPassages++;
                 return;
@@ -382,6 +441,7 @@ public class ChunkReplayService(
                 document,
                 differs ? Document.OtherCutsChunkerVersion : Document.CurrentChunkerVersion
             );
+        attempt.CommitSent = true;
         await transaction.CommitAsync(cancellationToken);
 
         if (!replaces)

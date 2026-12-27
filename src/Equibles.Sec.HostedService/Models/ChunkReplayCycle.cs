@@ -36,6 +36,11 @@ public class ChunkReplayCycle
     /// <summary>Replaced documents, of this cycle and earlier ones, that still await embeddings.</summary>
     public int AwaitingEmbedding { get; set; }
 
+    /// <summary>
+    /// When the longest waiting of them was replaced; set only while their number holds the cycle.
+    /// </summary>
+    public DateTime? OldestAwaitingSince { get; set; }
+
     /// <summary>Documents another writer held or changed meanwhile.</summary>
     public List<Guid> LeftToOthers { get; } = [];
 

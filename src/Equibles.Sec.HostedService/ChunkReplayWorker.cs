@@ -70,7 +70,7 @@ public class ChunkReplayWorker : BaseScraperWorker
                 + "{ChunksWritten} chunks written, {Completed} documents fully embedded; "
                 + "locked ms {LockMedian}/{LockP95}/{LockWorst}, "
                 + "embedded after s {EmbedMedian}/{EmbedP95}/{EmbedWorst} (median/p95/worst); "
-                + "{AwaitingEmbedding} awaiting embeddings; hold: {Hold}",
+                + "{AwaitingEmbedding} awaiting embeddings; hold: {Hold}, oldest awaiting since {OldestAwaitingSince}",
             cycle.Compared,
             cycle.PassagesCompared,
             cycle.Form ?? "none",
@@ -91,7 +91,8 @@ public class ChunkReplayWorker : BaseScraperWorker
             Percentile(waits, 0.95),
             Percentile(waits, 1),
             cycle.AwaitingEmbedding,
-            cycle.Hold ?? "none"
+            cycle.Hold ?? "none",
+            cycle.OldestAwaitingSince
         );
     }
 

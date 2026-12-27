@@ -748,6 +748,7 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
 
         cycle.Compared.Should().Be(0);
         cycle.Hold.Should().Be("replaced documents await embeddings");
+        cycle.OldestAwaitingSince.Should().Be(Now);
         (await Reload(waiting.Id)).ChunkReplayAwaitingEmbeddingAt.Should().Be(Now);
     }
 
@@ -762,12 +763,90 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
 
         var cycle = await Service(context).Replay(Plenty, CancellationToken.None);
 
-        cycle.Failed.Should().Be(1);
+        cycle.Hold.Should().Be("the outcome of a commit is unknown");
         cycle.AwaitingEmbedding.Should().Be(0);
         (await Chunks(document.Id)).Select(chunk => chunk.Id).Should().Equal(old);
         var stored = await Reload(document.Id);
         stored.ChunkReplayAwaitingEmbeddingAt.Should().BeNull();
+        stored.ChunkReplayFailedAt.Should().BeNull();
         stored.ChunkerVersion.Should().Be(0);
+        (await Service().Replay(Plenty, CancellationToken.None))
+            .Replaced.Should()
+            .Equal(document.Id);
+    }
+
+    // The server commits the replacement that takes the last place and the answer is lost.
+    [Fact]
+    public async Task Replay_CommitWhoseAnswerIsLost_EndsTheCycleAndCountsInTheNext()
+    {
+        _options.MaxDocumentsAwaitingEmbedding = 2;
+        await Seed(new DateOnly(2026, 5, 1));
+        (await Service().Replay(1, CancellationToken.None)).Replaced.Should().ContainSingle();
+        _now = Now.AddHours(1);
+        var last = await Seed(new DateOnly(2025, 5, 1));
+        var beyond = await Seed(new DateOnly(2024, 5, 1));
+        await using var context = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(new CommitAnswerLost())
+        );
+
+        var cycle = await Service(context).Replay(Plenty, CancellationToken.None);
+
+        cycle.Compared.Should().Be(1);
+        cycle.Failed.Should().Be(0);
+        cycle.Hold.Should().Be("the outcome of a commit is unknown");
+        var written = await Reload(last.Id);
+        written.ChunkerVersion.Should().Be(Document.CurrentChunkerVersion);
+        written.ChunkReplayAwaitingEmbeddingAt.Should().Be(_now);
+        written.ChunkReplayFailedAt.Should().BeNull();
+        var untouched = await Reload(beyond.Id);
+        untouched.ChunkerVersion.Should().Be(0);
+        untouched.ChunkReplayFailedAt.Should().BeNull();
+
+        var next = await Service().Replay(Plenty, CancellationToken.None);
+        next.AwaitingEmbedding.Should().Be(2);
+        next.Compared.Should().Be(0);
+        next.Hold.Should().Be("replaced documents await embeddings");
+        next.OldestAwaitingSince.Should().Be(Now);
+
+        await EmbedAll();
+        (await Service().Replay(Plenty, CancellationToken.None)).Replaced.Should().Equal(beyond.Id);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Replay_HostHoldThatCannotAnswer_WritesNothingAndFailsNoDocument(
+        bool duringTheCycle
+    )
+    {
+        var document = await Seed();
+        var old = (await Chunks(document.Id)).Select(chunk => chunk.Id).ToList();
+        var broken = !duringTheCycle;
+        var hold = Substitute.For<IChunkReplayHold>();
+        hold.Reason(Arg.Any<CancellationToken>())
+            .Returns(_ => broken ? throw new IOException("Down.") : (string)null);
+        _holds.Add(hold);
+        _files
+            .GetContent(Arg.Any<File>())
+            .Returns(_ =>
+            {
+                broken = true;
+                return Encoding.UTF8.GetBytes(Text);
+            });
+
+        var cycle = await Service().Replay(Plenty, CancellationToken.None);
+
+        cycle.Compared.Should().Be(duringTheCycle ? 1 : 0);
+        cycle.Failed.Should().Be(0);
+        cycle.Hold.Should().Be("a host hold could not answer");
+        Levels().Should().Equal(LogLevel.Error);
+        (await Chunks(document.Id)).Select(chunk => chunk.Id).Should().Equal(old);
+        (await Reload(document.Id)).ChunkReplayFailedAt.Should().BeNull();
+
+        _holds.Clear();
+        (await Service().Replay(Plenty, CancellationToken.None))
+            .Replaced.Should()
+            .Equal(document.Id);
     }
 
     [Theory]
@@ -1128,6 +1207,15 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
             }
             return result;
         }
+    }
+
+    private sealed class CommitAnswerLost : DbTransactionInterceptor
+    {
+        public override Task TransactionCommittedAsync(
+            DbTransaction transaction,
+            TransactionEndEventData eventData,
+            CancellationToken cancellationToken = default
+        ) => throw new IOException("The connection is gone.");
     }
 
     private sealed class CommitRefused : DbTransactionInterceptor
