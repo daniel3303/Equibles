@@ -24,7 +24,7 @@ Pull the latest Equibles code, rebuild your containers, and let database migrati
 
    The command replaces the containers, runs the `migrate` service, which applies the new version's database migrations, and starts the new `web`, `mcp`, and `worker` once it has succeeded. There is no time limit on it: most upgrades take seconds, but one that rebuilds a large table or index can take more than an hour, and the portal is offline until it ends.
 
-   To keep the previous version running during a long migration, migrate as a step of its own before replacing it:
+   To keep the previous version running during a long migration, migrate as a step of its own before replacing it. First make sure that the previous version is not still migrating from its own start: `docker compose ps` must show `web` as `(healthy)`, which it turns only once its migrations have ended. While it says `(health: starting)` or `(unhealthy)`, wait. Then run:
 
    ```bash
    docker compose build

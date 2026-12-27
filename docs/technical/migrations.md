@@ -48,7 +48,7 @@ dotnet ef migrations add <Name> \
 
 | Setting | Default | Description |
 |---|---|---|
-| `DatabaseMigrations__ApplyOnStartup` | `true` | Whether the Web host migrates at startup. The compose file sets `false`; the host then only looks for pending migrations and exits with a message naming the first when it finds any. |
+| `DatabaseMigrations__ApplyOnStartup` | `true` | Whether the Web host migrates at startup. The compose file sets `false`; the host then only looks for pending migrations and exits with a message naming them when it finds any. |
 | `DatabaseMigrations__CommandTimeoutSeconds` | none with `--migrate`, `3600` at Web startup | How long one statement may run; `0` is no limit. In the compose file it is `MIGRATION_COMMAND_TIMEOUT_SECONDS`. |
 
 What a run does, in order:
@@ -56,7 +56,7 @@ What a run does, in order:
 - Takes a PostgreSQL advisory lock on a connection of its own and keeps it to the end, so two migrators never run at once. The second waits, then finds nothing pending. EF's own lock on its history table ends with each transaction, and leaves out statements marked `suppressTransaction`.
 - Ends the database sessions of an interrupted migrator. PostgreSQL finishes a running statement after its client is gone, and a retry must not run it a second time beside the first.
 - Refuses a database whose `pg_search` is newer than the image's, naming the image to use.
-- Drops an index that a pending migration builds with `Npgsql:CreatedConcurrently` when it already exists: an interrupted concurrent build leaves it behind, and the migration would fail on the taken name.
+- Looks for indexes that a pending migration builds with `Npgsql:CreatedConcurrently` and that already exist, since the migration would fail on the taken name. An invalid one that nobody is building is what an interrupted build leaves behind, and is dropped. One that another session is building, or that is valid, is never dropped: the run stops with a message naming the index and the migration.
 - Applies the pending migrations, logging each as it starts and ends, and then gives new columns their planner statistics.
 
 A lost connection to a server that is starting is retried for a minute. Any other failure ends the run; run it again and it resumes at the first migration not recorded.
@@ -105,6 +105,8 @@ Without this, `OptionType=NULL` rows wouldn't conflict with each other, and the 
 ## Migration history
 
 The snapshot is the source of truth for the entire EF model. New migrations should never edit existing migration files — instead, add a new `<timestamp>_<Name>` migration that adjusts the schema and re-generates the snapshot.
+
+The one exception is an edit that leaves the resulting schema identical and only makes a retry safe: a new migration cannot help there, because the failing one blocks every migration after it, and installs that applied it never run it again. `AddHoldingValueSourceAndPendingIndex` and `AddFinancialFactSource` were edited this way, from `AddColumn` to `ADD COLUMN IF NOT EXISTS` with the same type and default.
 
 `Migrations/EquiblesDbContextModelSnapshot.cs` and `<Name>.Designer.cs` are generated. Hand edits get overwritten on the next `dotnet ef migrations add`.
 

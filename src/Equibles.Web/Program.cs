@@ -237,11 +237,12 @@ public partial class Program
         if (pending.Count == 0)
             return true;
         app.Logger.LogCritical(
-            "The database is {Count} migration(s) behind this build, the first being {Migration}, and this "
-                + "host is set not to apply them (DatabaseMigrations__ApplyOnStartup=false). Run "
-                + "`docker compose up -d --build`, which runs the migrate service before the web service.",
+            "The database is {Count} migration(s) behind this build, and this host is set not to apply "
+                + "them (DatabaseMigrations__ApplyOnStartup=false). Run "
+                + "`docker compose up -d --build`, which runs the migrate service before the web service. "
+                + "Pending: {Migrations}.",
             pending.Count,
-            pending[0]
+            string.Join(", ", pending)
         );
         return false;
     }

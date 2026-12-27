@@ -15,6 +15,11 @@ namespace Equibles.IntegrationTests.Web;
 public class MigrateOnlyRunTests(OutdatedDatabaseFixture databases)
     : IClassFixture<OutdatedDatabaseFixture>
 {
+    private const string LaterPending = "20261213144835_IndexNportPositionsByIsinWithoutCusip";
+    private const string FirstPendingIndex = "IX_Document_TradingPlansRead";
+    private const string BuildFirstPendingIndex =
+        $"CREATE INDEX CONCURRENTLY \"{FirstPendingIndex}\" ON \"Document\" "
+        + "(\"DocumentType\", \"TradingPlansVersion\", \"ReportingDate\")";
     private const string Waiting = "Another migrator is working on this database";
     private const string NothingPending = "The database has no pending migrations.";
 
@@ -122,7 +127,103 @@ public class MigrateOnlyRunTests(OutdatedDatabaseFixture databases)
         (await retry.WaitForExit()).Should().Be(0, retry.Output);
         retry.Output.Should().Contain("that an interrupted migrator left running");
         (await InvalidIndexes(database)).Should().Be(0);
+        (await ValidIndexes(database, FirstPendingIndex)).Should().Be(1);
         await AssertUpToDate(database);
+    }
+
+    [Fact]
+    public async Task Migrate_WhileAReleaseWithoutTheLockBuildsTheIndex_StopsAndTheIndexSurvives()
+    {
+        var database = await databases.Copy();
+        await using var writer = await HoldUpIndexBuilds(database);
+        var olderRelease = OutdatedDatabaseFixture.Execute(database, BuildFirstPendingIndex);
+        await WaitForInvalidIndex(database);
+
+        await using var early = WebHostProcess.Migrate(database, FreePort());
+        (await early.WaitForExit()).Should().Be(1, early.Output);
+        early
+            .Output.Should()
+            .Contain($"Another session is building index {FirstPendingIndex}")
+            .And.NotContain("Dropping index");
+        (await RunningIndexBuilds(database)).Should().Be(1);
+        await writer.DisposeAsync();
+        await olderRelease;
+        (await ValidIndexes(database, FirstPendingIndex)).Should().Be(1);
+
+        // The older release records its migration, and the next run leaves both alone.
+        await OutdatedDatabaseFixture.Execute(
+            database,
+            $"INSERT INTO \"__EFMigrationsHistory\" VALUES ('{OutdatedDatabaseFixture.FirstPending}', '10.0.0')"
+        );
+        await using var later = WebHostProcess.Migrate(database, FreePort());
+        (await later.WaitForExit()).Should().Be(0, later.Output);
+        later.Output.Should().NotContain("Dropping index");
+        (await ValidIndexes(database, FirstPendingIndex)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Migrate_ValidIndexOfAnUnrecordedMigration_StopsAndKeepsIt()
+    {
+        var database = await databases.Copy();
+        await OutdatedDatabaseFixture.Execute(database, BuildFirstPendingIndex);
+
+        await using var migrator = WebHostProcess.Migrate(database, FreePort());
+
+        (await migrator.WaitForExit()).Should().Be(1, migrator.Output);
+        migrator
+            .Output.Should()
+            .Contain($"Index {FirstPendingIndex} is complete")
+            .And.Contain(
+                $"migration {OutdatedDatabaseFixture.FirstPending}, which creates it, is not recorded"
+            )
+            .And.Contain($"DROP INDEX CONCURRENTLY \"{FirstPendingIndex}\";");
+        (await ValidIndexes(database, FirstPendingIndex)).Should().Be(1);
+        (await AppliedMigrations(database))
+            .Should()
+            .NotContain(OutdatedDatabaseFixture.FirstPending);
+    }
+
+    [Fact]
+    public async Task Migrate_IndexThatTurnsValidWhileItWaitsForTheTable_StopsAndKeepsIt()
+    {
+        var database = await databases.Copy();
+        await OutdatedDatabaseFixture.Execute(database, BuildFirstPendingIndex);
+        await SetValid(database, FirstPendingIndex, false);
+        // What a build holds on its table, without showing up as one in the progress view.
+        await using var builder = new NpgsqlConnection(database);
+        await builder.OpenAsync();
+        await using var hold = new NpgsqlCommand(
+            "BEGIN; LOCK TABLE \"Document\" IN SHARE UPDATE EXCLUSIVE MODE;",
+            builder
+        );
+        await hold.ExecuteNonQueryAsync();
+
+        await using var migrator = WebHostProcess.Migrate(database, FreePort());
+        await migrator.WaitForOutput("Waiting for another session to finish");
+        await SetValid(database, FirstPendingIndex, true);
+        await builder.DisposeAsync();
+
+        (await migrator.WaitForExit()).Should().Be(1, migrator.Output);
+        migrator.Output.Should().Contain($"Index {FirstPendingIndex} is complete");
+        (await ValidIndexes(database, FirstPendingIndex)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Migrate_LeftoverARunSetAsideAndDidNotDrop_IsDropped()
+    {
+        var database = await databases.Copy();
+        await OutdatedDatabaseFixture.Execute(database, BuildFirstPendingIndex);
+        await SetValid(database, FirstPendingIndex, false);
+        await OutdatedDatabaseFixture.Execute(
+            database,
+            $"ALTER INDEX \"{FirstPendingIndex}\" RENAME TO \"{FirstPendingIndex}_inv\""
+        );
+
+        await using var migrator = WebHostProcess.Migrate(database, FreePort());
+
+        (await migrator.WaitForExit()).Should().Be(0, migrator.Output);
+        (await InvalidIndexes(database)).Should().Be(0);
+        (await ValidIndexes(database, FirstPendingIndex)).Should().Be(1);
     }
 
     [Fact]
@@ -165,6 +266,7 @@ public class MigrateOnlyRunTests(OutdatedDatabaseFixture databases)
         web.Output.Should()
             .Contain("migration(s) behind this build")
             .And.Contain(OutdatedDatabaseFixture.FirstPending)
+            .And.Contain(LaterPending)
             .And.Contain("docker compose up -d --build");
         (await AppliedMigrations(database))
             .Should()
@@ -266,6 +368,18 @@ public class MigrateOnlyRunTests(OutdatedDatabaseFixture databases)
 
     private static Task<long> InvalidIndexes(string database) =>
         Count(database, "SELECT count(*) FROM pg_index WHERE NOT indisvalid");
+
+    private static Task<long> ValidIndexes(string database, string name) =>
+        Count(
+            database,
+            $"SELECT count(*) FROM pg_index WHERE indexrelid = to_regclass('\"{name}\"') AND indisvalid"
+        );
+
+    private static Task SetValid(string database, string name, bool valid) =>
+        OutdatedDatabaseFixture.Execute(
+            database,
+            $"UPDATE pg_index SET indisvalid = {valid} WHERE indexrelid = to_regclass('\"{name}\"')"
+        );
 
     private static Task<long> RunningIndexBuilds(string database) =>
         Count(
