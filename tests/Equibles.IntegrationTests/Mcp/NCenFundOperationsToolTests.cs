@@ -127,6 +127,37 @@ public class NCenFundOperationsToolTests : IDisposable
     }
 
     [Fact]
+    public async Task GetFundNcenReports_PerShareValues_ShowStatedOnesAndNeverAZero()
+    {
+        EquityIssuer stock = SeedStock();
+        var stated = MakeFiling(stock.Id, "stated", new DateOnly(2025, 1, 15));
+        var silent = MakeFiling(stock.Id, "silent", new DateOnly(2024, 1, 15));
+        var unpublished = MakeFiling(stock.Id, "unpublished", new DateOnly(2026, 1, 15));
+        _dbContext.AddRange(stated, silent, unpublished);
+        _dbContext.Add(
+            Report("stated", new NCenFundReport { NavPerShare = 20m, MarketPricePerShare = 17m })
+        );
+        _dbContext.Add(Report("silent", new NCenFundReport { NavPerShare = 21.5m }));
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _tools.GetFundNcenReports("MXF");
+
+        result.Should().Contain("| $20.00 | $17.00 | -15.00% |");
+        result.Should().Contain("| $21.50 | not stated | not stated |");
+        result.Should().Contain("| not available | not available | not available |");
+        result.Should().Contain("as stated at the fund's fiscal year end in its annual SEC report");
+    }
+
+    private static NCenRegistrantReport Report(string accession, NCenFundReport fund)
+    {
+        var report = new NCenRegistrantReport { AccessionNumber = accession };
+        fund.RegistrantReportId = report.Id;
+        fund.AccessionNumber = accession;
+        report.Funds.Add(fund);
+        return report;
+    }
+
+    [Fact]
     public async Task GetFundNcenReports_RespectsMaxResults()
     {
         EquityIssuer stock = SeedStock();

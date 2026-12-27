@@ -14,11 +14,12 @@ Name a fund by its ticker or use an exact profile id, SEC series id, or verified
 - "Who is the custodian and auditor for SPY?"
 - "What service providers does VOO use?"
 - "Show me the operational filings for the Mexico Fund (MXF)."
+- "How has the Mexico Fund's discount to NAV changed from year to year?"
 
 The assistant calls the `GetFundNcenReports` tool with that identifier and returns up to 10 annual reports by default (ask for more or fewer), newest first.
 
 ## What you should see
 
-For each N-CEN report, you see the fund's classification (for example N-1A open-end or N-2 closed-end), Investment Company Act file number, reporting period, and first/last-filing flags. The answer then separates the newest filing's named service providers from an exact filed-name timeline across the returned reports, so a changed or omitted adviser, custodian, transfer agent, administrator, auditor, or underwriter remains visible.
+For each N-CEN report, you see the fund's classification (for example N-1A open-end or N-2 closed-end), Investment Company Act file number, reporting period, and first/last-filing flags. A closed-end fund's report also shows the net asset value (NAV) and market price per share it states for its fiscal year end, and the premium or discount to NAV they imply; other reports say "not stated". The answer then separates the newest filing's named service providers from an exact filed-name timeline across the returned reports, so a changed or omitted adviser, custodian, transfer agent, administrator, auditor, or underwriter remains visible.
 
 If the identifier resolves but the reply has no report, read the coverage note in the answer. N-CEN is filed at registrant level and this dataset currently ingests it through tracked issuer feeds, so a series inside an untracked multi-series trust can resolve while its registrant-level report remains unavailable. Operating companies are outside the N-CEN filing regime. Try a tracked listed fund such as MXF to confirm the data is flowing.

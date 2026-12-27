@@ -6,6 +6,8 @@ using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Services;
+using Equibles.Sec.Repositories;
+using Equibles.Sec.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -83,7 +85,10 @@ public class NCenDataSetImportServiceTests : IAsyncLifetime
         ledger
             .Select(row => (row.Year, row.Quarter, row.ReportCount, row.ParserVersion))
             .Should()
-            .Equal((2018, 3, 3, 1), (2026, 3, 6, 1));
+            .Equal(
+                (2018, 3, 3, NCenDataSetImportService.ParserVersion),
+                (2026, 3, 6, NCenDataSetImportService.ParserVersion)
+            );
         var ishares = await verify
             .Set<NCenRegistrantReport>()
             .SingleAsync(report => report.AccessionNumber == "0001004726-26-005736");
@@ -188,6 +193,78 @@ public class NCenDataSetImportServiceTests : IAsyncLifetime
             .ParserVersion.Should()
             .Be(NCenDataSetImportService.ParserVersion);
         (await verify.Set<NCenRegistrantReport>().CountAsync()).Should().Be(6);
+    }
+
+    [Fact]
+    public async Task QuarterReadBeforeThePerShareValues_IsReadAgainOnceAndKeepsThem()
+    {
+        const string pioneer = "0000940400-26-026182";
+        List(
+            "2026q3_ncen.zip",
+            Archive(
+                "2026q3",
+                rewrite: (table, line) =>
+                    [
+                        table == "FUND_REPORTED_INFO" && line.StartsWith(pioneer)
+                            ? WithPerShareValues(line, nav: "12.34", price: "11.05")
+                            : line,
+                    ]
+            )
+        );
+        await Sut().ImportPending(4, CancellationToken.None);
+        await using (var older = _fixture.CreateDbContext())
+        {
+            await older
+                .Set<NCenFundReport>()
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(fund => fund.NavPerShare, (decimal?)null)
+                        .SetProperty(fund => fund.MarketPricePerShare, (decimal?)null)
+                );
+            await older
+                .Set<NCenDataSetImport>()
+                .ExecuteUpdateAsync(set => set.SetProperty(row => row.ParserVersion, 1));
+        }
+
+        await Sut().ImportPending(4, CancellationToken.None);
+        await Sut().ImportPending(4, CancellationToken.None);
+
+        await _edgar.Received(2).DownloadStream(Folder + "2026q3_ncen.zip");
+        await using var verify = _fixture.CreateDbContext();
+        (await verify.Set<NCenRegistrantReport>().CountAsync()).Should().Be(6);
+        var values = await new NCenFilingRepository(verify).GetPerShareValues(
+            [pioneer, "0001004726-26-005736", "0000910472-26-011642"],
+            "S000029069"
+        );
+        // The caller's series picks its fund out of a trust; a trust without it answers nothing.
+        values
+            .Should()
+            .BeEquivalentTo(
+                new Dictionary<string, NCenPerShareValues>
+                {
+                    [pioneer] = new(12.34m, 11.05m),
+                    ["0000910472-26-011642"] = new(null, null),
+                }
+            );
+        values[pioneer].PremiumOrDiscountPercent.Should().Be(-10.45m);
+    }
+
+    private static string WithPerShareValues(string line, string nav, string price)
+    {
+        var header = File.ReadLines(
+                Path.Combine(
+                    AppContext.BaseDirectory,
+                    "TestAssets",
+                    "NCen",
+                    "2026q3",
+                    "FUND_REPORTED_INFO.tsv"
+                )
+            )
+            .First()
+            .Split('\t');
+        var fields = line.Split('\t');
+        fields[Array.IndexOf(header, "NAV_PER_SHARE")] = nav;
+        fields[Array.IndexOf(header, "MARKET_PRICE_PER_SHARE")] = price;
+        return string.Join('\t', fields);
     }
 
     [Fact]
