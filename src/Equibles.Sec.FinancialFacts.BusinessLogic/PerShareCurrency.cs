@@ -11,6 +11,11 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 /// figure takes it only when no listing of the issuer trades in the stated currency, since a dividend
 /// can be declared in a listing's currency.
 /// </summary>
+/// <remarks>
+/// A filed currency that a report for another period states its money in is never replaced: a report can tag its money
+/// wrong and its per-share figures right (Schouw &amp; Co.'s FY2024 interim reports: kroner EPS beside money tagged in
+/// euros). It proves nothing more, since a company can change its reporting currency.
+/// </remarks>
 public static class PerShareCurrency
 {
     private const string PerShareSuffix = "/shares";
@@ -42,12 +47,14 @@ public static class PerShareCurrency
     /// figures as filed, and the figures left in another currency as an earlier rule restated them.
     /// A figure the report also states in <paramref name="currency"/> is a translation (BEWI's FY2025 EPS in
     /// euros and kroner) and stays as filed, so two values never compete for one slot.
-    /// <paramref name="listingCurrencies"/> holds the trading currencies of the issuer's listings.
+    /// <paramref name="listingCurrencies"/> holds the trading currencies of the issuer's listings,
+    /// <paramref name="otherReportCurrencies"/> the money currencies of its reports for other periods.
     /// </summary>
     public static (List<ParsedXbrlFact> Facts, List<ParsedXbrlFact> Superseded) Correct(
         IReadOnlyList<ParsedXbrlFact> facts,
         string currency,
-        IReadOnlySet<string> listingCurrencies
+        IReadOnlySet<string> listingCurrencies,
+        IReadOnlySet<string> otherReportCurrencies
     )
     {
         var target = currency + PerShareSuffix;
@@ -60,7 +67,11 @@ public static class PerShareCurrency
             .ToList();
         var restated = foreign
             .Where(f =>
-                IsEarningsPerShare(f) || !listingCurrencies.Contains(ForeignCurrency(f, currency))
+                !otherReportCurrencies.Contains(ForeignCurrency(f, currency))
+                && (
+                    IsEarningsPerShare(f)
+                    || !listingCurrencies.Contains(ForeignCurrency(f, currency))
+                )
             )
             .ToHashSet<ParsedXbrlFact>(ReferenceEqualityComparer.Instance);
         return (

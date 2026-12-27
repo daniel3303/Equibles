@@ -81,6 +81,28 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
             .Equal($"{Paid} 2023 0.274 EUR/shares", $"{Paid} 2023 0.29 AED/shares");
     }
 
+    // The company reported in euros for 2024 and in dollars for 2025. What another report uses never becomes the
+    // currency of a figure; it only shields a filed one.
+    [Theory]
+    [InlineData("AED", "USD/shares")]
+    [InlineData("EUR", "EUR/shares")]
+    public async Task Extract_ReportingCurrencyChangedBetweenYears_OnlyShieldsTheFiledOne(
+        string filed,
+        string stored
+    )
+    {
+        var earlier = await Seed(
+            2024,
+            new EsefPerShareReport().Money("Revenue", 2024, "5").Build(Lei)
+        );
+        var report = await Seed(2025, Report().Build(Lei, "USD", filed));
+        await Extract(earlier);
+
+        await ExtractTwice(report);
+
+        (await Stored(report)).Should().Equal($"{Eps} 2025 0.79 {stored}");
+    }
+
     // Basic earnings of 0.79 per share, printed without a currency.
     private static EsefPerShareReport Report() =>
         new EsefPerShareReport()

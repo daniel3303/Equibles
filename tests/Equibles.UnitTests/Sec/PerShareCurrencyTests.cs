@@ -10,6 +10,7 @@ namespace Equibles.UnitTests.Sec;
 public class PerShareCurrencyTests
 {
     private static readonly HashSet<string> NoListings = [];
+    private static readonly HashSet<string> NoOtherReports = [];
 
     [Fact]
     public void Correct_EarningsPerShareInAnUnusedCurrency_TakesTheReportCurrency()
@@ -18,7 +19,12 @@ public class PerShareCurrencyTests
         var facts = new List<ParsedXbrlFact> { Fact("Revenue", "EUR", 6125000000m), eps };
 
         var currency = PerShareCurrency.ReportCurrency(facts);
-        var (corrected, superseded) = PerShareCurrency.Correct(facts, currency, NoListings);
+        var (corrected, superseded) = PerShareCurrency.Correct(
+            facts,
+            currency,
+            NoListings,
+            NoOtherReports
+        );
 
         currency.Should().Be("EUR");
         corrected[1].Unit.Should().Be("EUR/shares");
@@ -38,7 +44,12 @@ public class PerShareCurrencyTests
             Fact("BasicEarningsLossPerShareFromContinuingOperations", "NOK/shares", 0.88m),
         };
 
-        var (corrected, superseded) = PerShareCurrency.Correct(facts, "EUR", NoListings);
+        var (corrected, superseded) = PerShareCurrency.Correct(
+            facts,
+            "EUR",
+            NoListings,
+            NoOtherReports
+        );
 
         corrected
             .Select(f => (f.Unit, f.Value))
@@ -56,7 +67,12 @@ public class PerShareCurrencyTests
             Fact("BasicEarningsLossPerShareFromContinuingOperations", "GBP/shares", 1.2m),
         };
 
-        var (corrected, _) = PerShareCurrency.Correct(facts, "EUR", new HashSet<string> { "GBP" });
+        var (corrected, _) = PerShareCurrency.Correct(
+            facts,
+            "EUR",
+            new HashSet<string> { "GBP" },
+            NoOtherReports
+        );
 
         corrected[1].Unit.Should().Be("EUR/shares");
     }
@@ -79,7 +95,8 @@ public class PerShareCurrencyTests
         var (corrected, superseded) = PerShareCurrency.Correct(
             facts,
             "EUR",
-            new HashSet<string> { listingCurrency }
+            new HashSet<string> { listingCurrency },
+            NoOtherReports
         );
 
         corrected[1].Unit.Should().Be(stored);
@@ -89,6 +106,31 @@ public class PerShareCurrencyTests
             .ContainSingle()
             .Which.Unit.Should()
             .Be(stored == "GBP/shares" ? "EUR/shares" : "GBP/shares");
+    }
+
+    // The report tags its money in euros and its per-share figures in the kroner its other reports use.
+    [Theory]
+    [InlineData("DKK", "DKK/shares")]
+    [InlineData("SEK", "EUR/shares")]
+    public void Correct_FiledCurrencyIsAnotherReportsMoney_StaysAsFiled(
+        string otherReport,
+        string expected
+    )
+    {
+        var facts = new List<ParsedXbrlFact>
+        {
+            Fact("Revenue", "EUR", 100m),
+            Fact("BasicEarningsLossPerShare", "DKK/shares", 16.99m),
+        };
+
+        var (corrected, _) = PerShareCurrency.Correct(
+            facts,
+            "EUR",
+            NoListings,
+            new HashSet<string> { otherReport }
+        );
+
+        corrected[1].Unit.Should().Be(expected);
     }
 
     [Fact]

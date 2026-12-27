@@ -767,7 +767,16 @@ public class XbrlFactExtractionService
                 .Distinct()
                 .ToListAsync(cancellationToken)
         ).ToHashSet(StringComparer.Ordinal);
-        var (facts, superseded) = PerShareCurrency.Correct(parsed, currency, listingCurrencies);
+        var (facts, superseded) = PerShareCurrency.Correct(
+            parsed,
+            currency,
+            listingCurrencies,
+            await PerShareCurrencyEvidence.OtherReportCurrencies(
+                scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
+                document,
+                cancellationToken
+            )
+        );
         var restated = facts.Count(f => f.HasRestatedUnit);
         if (restated > 0)
             _logger.LogWarning(
