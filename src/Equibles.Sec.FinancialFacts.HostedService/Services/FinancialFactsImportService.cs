@@ -506,9 +506,7 @@ public class FinancialFactsImportService
                 publication
                 ?? scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
             await using var lease =
-                publication == null
-                    ? await _refusalGate.Hold(stock.Id, cancellationToken)
-                    : null;
+                publication == null ? await _refusalGate.Hold(stock.Id, cancellationToken) : null;
             var stored = await db.Set<FinancialFact>()
                 .Where(f =>
                     f.EquityIssuerId == stock.Id
@@ -601,9 +599,7 @@ public class FinancialFactsImportService
         async Task<int> Publish(EquiblesFinancialDbContext publication)
         {
             await using var hold =
-                publication == null
-                    ? await _refusalGate.Hold(stock.Id, cancellationToken)
-                    : null;
+                publication == null ? await _refusalGate.Hold(stock.Id, cancellationToken) : null;
             var quality = await _refusalGate.JudgeCompanyFacts(
                 stock.Id,
                 built,
