@@ -176,6 +176,14 @@ public partial class PerShareScaleGateTests
         // Its money is in euros like the figure, so only the disputed line asks for a read.
         await StoreConcept("Revenue");
         await Store(json, 2025, 1m, FinancialFactSource.FilingXbrl, "Revenue", "EUR");
+        await DbContext
+            .Set<FinancialFact>()
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(
+                    f => f.CreationTime,
+                    new DateTime(2026, 9, 1, 0, 0, 0, DateTimeKind.Utc)
+                )
+            );
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var files = Substitute.For<IFileManager>();
         files

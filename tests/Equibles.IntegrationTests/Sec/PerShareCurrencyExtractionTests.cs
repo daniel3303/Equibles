@@ -244,6 +244,7 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
         var reports = new[] { leftover, restated, kroner, clean };
         foreach (var report in reports.Skip(1))
             await Extract(report);
+        await StoredBeforeAnyRestatement();
 
         // Extract stamps what it read, so nothing is due until the reports are as an earlier version left them.
         (await Due())
@@ -253,6 +254,57 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
             report.XbrlFactsVersion = XbrlFactExtractionService.PerShareCurrencyVersion - 1;
         await DbContext.SaveChangesAsync();
         (await Due()).Should().BeEquivalentTo([leftover.Id, restated.Id, kroner.Id]);
+    }
+
+    // The old rule restated the dividend in euros and no other report repeats the amount, so nothing the store holds
+    // contradicts it. The page prints US dollars.
+    [Fact]
+    public async Task Due_OnlyTraceIsTheRestatedRow_PicksTheReport()
+    {
+        var report = await Seed(2024, await Excerpt("atalaya-2024"), lei: "549300QNQPXVRXGXOX56");
+        await Extract(report);
+        await DbContext
+            .Set<FinancialFact>()
+            .Where(f => f.Unit == "USD/shares")
+            .ExecuteUpdateAsync(s => s.SetProperty(f => f.Unit, "EUR/shares"));
+        report.XbrlFactsVersion = XbrlFactExtractionService.PerShareCurrencyVersion - 1;
+        await DbContext.SaveChangesAsync();
+
+        (await Due()).Should().Equal(report.Id);
+        await ExtractTwice(report);
+
+        (await Stored(report)).Should().OnlyContain(row => row.EndsWith("USD/shares"));
+    }
+
+    // A filer's own line is money per share like any other: it joins the replay, and its xBRL-JSON copy follows it.
+    [Fact]
+    public async Task Extract_FilersOwnPerShareConcept_IsReplayedAndFollowedByTheJsonCopy()
+    {
+        var report = await Seed(
+            2025,
+            OwnConcept(
+                new EsefPerShareReport()
+                    .Money("Revenue", 2025, "6")
+                    .Text("Dividend per share, EUR")
+                    .PerShare(Paid, 2025, "0,29")
+                    .Build(Lei, "EUR", "AED")
+            )
+        );
+        var json = await Seed(
+            2025,
+            OwnConcept(Json(Lei, Paid, 2025, "0.29", "AED")),
+            XbrlType.JsonXbrl
+        );
+        await Extract(json);
+        (await Stored(json)).Should().Equal("abc:DividendPerShare 2025 0.29 AED/shares");
+        await StoredBeforeAnyRestatement();
+        (await Due()).Should().Equal(json.Id);
+
+        await Extract(report);
+        await Extract(json);
+
+        (await Stored(report)).Should().Equal("abc:DividendPerShare 2025 0.29 EUR/shares");
+        (await Stored(json)).Should().Equal("abc:DividendPerShare 2025 0.29 EUR/shares");
     }
 
     // Two currencies filed for one line, both printed in a third. Restating both would leave one figure of two.
@@ -421,6 +473,27 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
             .Money("Revenue", 2025, "6")
             .Text("Basic")
             .PerShare(Eps, 2025, "0,79");
+
+    // The filer's own dividend line instead of the standard one.
+    private static string OwnConcept(string envelope) =>
+        envelope
+            .Replace($"ifrs-full:{Paid}", "abc:DividendPerShare")
+            .Replace("<html ", "<html xmlns:abc=\"http://www.example.com/2025\" ")
+            .Replace(
+                "\"namespaces\": {",
+                "\"namespaces\": { \"abc\": \"http://www.example.com/2025\","
+            );
+
+    // Rows this old were never restated, so only their currency can bring a report back.
+    private Task StoredBeforeAnyRestatement() =>
+        DbContext
+            .Set<FinancialFact>()
+            .ExecuteUpdateAsync(s =>
+                s.SetProperty(
+                    f => f.CreationTime,
+                    new DateTime(2026, 9, 1, 0, 0, 0, DateTimeKind.Utc)
+                )
+            );
 
     private async Task WaitForIssuerLock()
     {
