@@ -444,13 +444,6 @@ public class XbrlFactExtractionService
         }
 
         LogUnreadableFigures(document, unreadable);
-        List<ParsedXbrlFact> supersededPerShare = [];
-        if (esef)
-            (parsed, supersededPerShare) = await CorrectPerShareCurrency(
-                document,
-                parsed,
-                cancellationToken
-            );
 
         // Ask whether Company Facts covers the accession only when the filing has a consolidated
         // standard fact it could fill; most documents have none to offer.
@@ -509,8 +502,20 @@ public class XbrlFactExtractionService
         await using var reportLock = esef
             ? await _refusalGate.HoldEsef(document, _trackingContext, cancellationToken)
             : null;
+        List<ParsedXbrlFact> supersededPerShare = [];
         if (esef)
+        {
+            // The other files of the report decide with this one, so what they stored is read only once none of them
+            // can still be writing.
+            (parsed, supersededPerShare) = await CorrectPerShareCurrency(
+                document,
+                parsed,
+                cancellationToken
+            );
+            persistable = CollapseToNaturalKey(SelectPersistable(parsed, document));
+            await QueueJsonCopies(document, supersededPerShare, cancellationToken);
             await WithdrawUnreadable(document, unreadable, parsed, cancellationToken);
+        }
         if (persistable.Count == 0)
             return 0;
         var conceptIds = await ResolveConcepts(persistable, cancellationToken);
@@ -880,10 +885,21 @@ public class XbrlFactExtractionService
                 )
                 .ExecuteDeleteAsync(cancellationToken);
         }
-        // An xBRL-JSON copy takes its currency from what this report came to, so one that still stores a currency
-        // decided against here is read once more. It is never the one that sends another back.
-        if (document.XbrlType == XbrlType.JsonXbrl)
+    }
+
+    // An xBRL-JSON copy has no page and takes its currency from what this file came to, so one holding a figure in a
+    // currency decided against here has to be read again. It is sent back before this file's first write: a read stopped
+    // half way then leaves a needless read behind and never a copy nothing selects any more.
+    private async Task QueueJsonCopies(
+        Document document,
+        IReadOnlyCollection<ParsedXbrlFact> superseded,
+        CancellationToken cancellationToken
+    )
+    {
+        if (superseded.Count == 0 || document.XbrlType == XbrlType.JsonXbrl)
             return;
+        using var scope = _scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         var copies = await PerShareCurrencyEvidence
             .Copies(dbContext, document)
             .Where(copy =>
@@ -893,42 +909,27 @@ public class XbrlFactExtractionService
             .ToListAsync(cancellationToken);
         if (copies.Count == 0)
             return;
-        var units = keys.Select(key => key.Unit).Distinct().ToList();
-        var copied = await dbContext
-            .Set<FinancialFact>()
-            .Where(f => copies.Contains(f.DocumentId.Value) && units.Contains(f.Unit))
-            .Select(f => new
-            {
-                f.DocumentId,
-                Key = new
-                {
-                    f.FinancialConceptId,
-                    f.Unit,
-                    f.PeriodStart,
-                    f.PeriodEnd,
-                    f.DimensionsKey,
-                },
-            })
-            .ToListAsync(cancellationToken);
-        var reread = copied
-            .Where(f =>
-                keys.Contains(
-                    (
-                        f.Key.FinancialConceptId,
-                        f.Key.Unit,
-                        f.Key.PeriodStart,
-                        f.Key.PeriodEnd,
-                        f.Key.DimensionsKey
-                    )
-                )
+        var figures = superseded
+            .Select(figure =>
+                (PerShareCurrencyEvidence.FigureKey.Of(figure), PerShareCurrency.Of(figure))
             )
-            .Select(f => f.DocumentId.Value)
+            .ToHashSet();
+        var holding = (
+            await PerShareCurrencyEvidence.Figures(
+                dbContext,
+                document.EquityIssuerId,
+                copies,
+                cancellationToken
+            )
+        )
+            .Where(row => figures.Contains((row.Key, row.Currency)))
+            .Select(row => row.DocumentId)
             .Distinct()
             .ToList();
-        if (reread.Count > 0)
+        if (holding.Count > 0)
             await dbContext
                 .Set<Document>()
-                .Where(copy => reread.Contains(copy.Id))
+                .Where(copy => holding.Contains(copy.Id))
                 .ExecuteUpdateAsync(
                     setters =>
                         setters

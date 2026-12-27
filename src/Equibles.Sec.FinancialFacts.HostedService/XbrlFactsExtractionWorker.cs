@@ -185,6 +185,11 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     private async Task DrainDocuments(CancellationToken stoppingToken)
     {
         var batchSize = Math.Max(1, _options.BatchSize);
+        // Set once the queue is drained: only the European reports another file sent back while it was. A report that
+        // failed keeps its other attempts for later cycles, and one comes round here a single time, so two files that
+        // keep sending each other back never hold the cycle.
+        var onlySentBack = false;
+        var sentBackRead = new List<Guid>();
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -210,7 +215,20 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     )
                     .Select(d => d.Id)
                 : null;
-            var batch = await SelectDueDocuments(
+            var due = onlySentBack
+                ? documentRepository
+                    .GetLiveDocuments()
+                    .Where(d =>
+                        d.XbrlStatus == XbrlCaptureStatus.Captured
+                        && (
+                            d.DocumentType == DocumentType.EsefAnnualReport
+                            || d.DocumentType == DocumentType.EsefReport
+                        )
+                        && d.XbrlFactsVersion == 0
+                        && d.XbrlFactsAttempts == 0
+                        && !sentBackRead.Contains(d.Id)
+                    )
+                : SelectDueDocuments(
                     documentRepository,
                     checkpoints,
                     registrations,
@@ -218,13 +236,20 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     _perShareScaleReplay,
                     json,
                     _perShareCurrencyReplay
-                )
-                .OrderByDescending(d => d.ReportingDate)
+                );
+            var batch = await due.OrderByDescending(d => d.ReportingDate)
                 .Take(batchSize)
                 .ToListAsync(stoppingToken);
 
             if (batch.Count == 0)
-                return;
+            {
+                if (onlySentBack)
+                    return;
+                onlySentBack = true;
+                continue;
+            }
+            if (onlySentBack)
+                sentBackRead.AddRange(batch.Select(d => d.Id));
 
             var stockIds = batch.Select(d => d.EquityIssuerId).Distinct().ToArray();
             var fingerprints = await checkpoints
@@ -310,7 +335,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             // A partial batch means the queue is drained; a full one means
             // there is more backlog — keep draining within this cycle.
             if (batch.Count < batchSize)
-                return;
+                onlySentBack = true;
         }
     }
 

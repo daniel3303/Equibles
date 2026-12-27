@@ -312,6 +312,56 @@ public partial class PerShareScaleGateTests
         }
     }
 
+    // Both files fit in one batch and the copy comes first, so it is sent back once the queue is already drained.
+    [Fact]
+    public async Task Replay_JsonCopyReadBeforeItsInlineFileInOneBatch_EndsThePassInTheSameState()
+    {
+        const string dividend = EsefPerShareReport.Dividend;
+        var inline = await Seed(
+            2025,
+            new EsefPerShareReport()
+                .Money("Revenue", 2025, "6")
+                .Text("Dividend per share, EUR")
+                .PerShare(dividend, 2025, "0,29")
+                .Build(Lei, "EUR", "AED")
+        );
+        var json = await Seed(
+            2025,
+            Json(2025, "0.29", profit: 6)
+                .Replace($"ifrs-full:{Eps}", $"ifrs-full:{dividend}")
+                .Replace("iso4217:EUR/xbrli:shares", "iso4217:AED/xbrli:shares"),
+            XbrlType.JsonXbrl
+        );
+        json.ReportingDate = inline.ReportingDate.AddDays(1);
+        await StoreConcept(dividend);
+        foreach (var report in new[] { inline, json })
+        {
+            await Store(
+                report,
+                2025,
+                0.29m,
+                FinancialFactSource.CompanyFacts,
+                dividend,
+                "AED/shares"
+            );
+            report.XbrlFactsVersion = XbrlFactExtractionService.PerShareCurrencyVersion - 1;
+        }
+        await DbContext.SaveChangesAsync();
+        await using var reader = Fixture.CreateDbContext();
+
+        await Worker(reader, StoredFiles(), batchSize: 10).Run();
+
+        foreach (var report in new[] { inline, json })
+        {
+            (await Facts(report, dividend))
+                .Should()
+                .ContainSingle()
+                .Which.Unit.Should()
+                .Be("EUR/shares");
+            (await ReadVersion(report)).Should().Be(XbrlFactExtractionService.CurrentVersion);
+        }
+    }
+
     private Task<List<Guid>> JsonDue() =>
         PerShareScaleReplay
             .JsonLines(DbContext, new DocumentRepository(DbContext).GetLiveDocuments())
@@ -325,7 +375,11 @@ public partial class PerShareScaleGateTests
         return files;
     }
 
-    private ReplayWorker Worker(EquiblesFinancialDbContext reader, IFileManager files)
+    private ReplayWorker Worker(
+        EquiblesFinancialDbContext reader,
+        IFileManager files,
+        int batchSize = 1
+    )
     {
         var scope = ServiceScopeSubstitute.Create(
             (typeof(EquiblesFinancialDbContext), reader),
@@ -347,16 +401,17 @@ public partial class PerShareScaleGateTests
                 (typeof(DocumentRepository), new DocumentRepository(DbContext)),
                 (typeof(XbrlFactExtractionService), service),
                 (typeof(BalanceSheetRefusalGate), gate)
-            )
+            ),
+            batchSize
         );
     }
 
-    private sealed class ReplayWorker(IServiceScopeFactory scope)
+    private sealed class ReplayWorker(IServiceScopeFactory scope, int batchSize)
         : XbrlFactsExtractionWorker(
             NullLogger<XbrlFactsExtractionWorker>(),
             scope,
             new ErrorReporter(scope, NullLogger<ErrorReporter>()),
-            Options.Create(new XbrlFactsExtractionOptions { BatchSize = 1 })
+            Options.Create(new XbrlFactsExtractionOptions { BatchSize = batchSize })
         )
     {
         public Task Run(CancellationToken token = default) => DoWork(token);

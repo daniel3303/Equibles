@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Globalization;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
@@ -12,6 +13,7 @@ using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using NSubstitute;
 using Xunit;
 using File = Equibles.Media.Data.Models.File;
@@ -332,12 +334,164 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
             .Equal(scale == null ? [12m] : Array.Empty<decimal>());
     }
 
+    // The earlier report states its money in kroner and, translated, in euros. Its kroner still shield the filed one.
+    [Fact]
+    public async Task Extract_AnotherReportStatesMoneyInTwoCurrencies_EachShieldsTheFiledOne()
+    {
+        var earlier = await Seed(
+            2024,
+            new EsefPerShareReport().Money("Revenue", 2024, "5").Build(Lei)
+        );
+        await Extract(earlier);
+        await Store(earlier, "Revenue", 2024, 37m, "DKK", FinancialFactSource.FilingXbrl);
+        var report = await Seed(2025, Report().Build(Lei, "EUR", "DKK"));
+
+        await ExtractTwice(report);
+
+        (await Stored(report)).Should().Equal($"{Eps} 2025 0.79 DKK/shares");
+    }
+
+    // The worker stops right after this file's old row went. The copy that still holds the wrong currency has nothing
+    // left to be found by, so it must have been sent back before.
+    [Fact]
+    public async Task Extract_StoppedAfterTheOldRowWent_HasAlreadySentTheJsonCopyBack()
+    {
+        var report = await Seed(2025, await Excerpt("heijmans-2025"), lei: "724500OUE3PCA809DZ79");
+        var json = await Seed(
+            2025,
+            Json("724500OUE3PCA809DZ79", Proposed, 2025, "2370000.0", "AED"),
+            XbrlType.JsonXbrl,
+            "724500OUE3PCA809DZ79"
+        );
+        await StoreConcept(Proposed);
+        foreach (var file in new[] { report, json })
+            await Store(
+                file,
+                Proposed,
+                2025,
+                2_370_000m,
+                "AED/shares",
+                FinancialFactSource.CompanyFacts
+            );
+        json.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        await DbContext.SaveChangesAsync();
+
+        try
+        {
+            await Extract(report, new StopAfterDeleting("AED/shares"));
+        }
+        catch (IOException)
+        {
+            // The stop itself.
+        }
+        await DbContext.Entry(json).ReloadAsync();
+
+        (await Stored(report)).Should().BeEmpty();
+        json.XbrlFactsVersion.Should().Be(0);
+    }
+
+    // The inline file is still being written when the copy is read. What the copy knew before it waited is out of date.
+    [Fact]
+    public async Task Extract_JsonCopyReadWhileTheInlineFileIsWritten_TakesWhatThatFileCameTo()
+    {
+        var report = await Seed(2025, Report().Build(Lei));
+        report.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        await StoreConcept(Paid);
+        var json = await Seed(2025, Json(Lei, Paid, 2025, "0.29", "AED"), XbrlType.JsonXbrl);
+        await using var context = Fixture.CreateDbContext();
+        var gate = new BalanceSheetRefusalGate(
+            ServiceScopeSubstitute.Create((typeof(EquiblesFinancialDbContext), context)),
+            NullLogger<BalanceSheetRefusalGate>()
+        );
+        Task read;
+        await using (await gate.HoldEsef(report, null, CancellationToken.None))
+        {
+            read = Task.Run(() => ExtractAlone(json));
+            await WaitForIssuerLock();
+            await Store(report, Paid, 2025, 0.29m, "EUR/shares", FinancialFactSource.FilingXbrl);
+        }
+        await read;
+
+        (await Stored(json)).Should().Equal($"{Paid} 2025 0.29 EUR/shares");
+    }
+
     // Basic earnings of 0.79 per share, printed without a currency.
     private static EsefPerShareReport Report() =>
         new EsefPerShareReport()
             .Money("Revenue", 2025, "6")
             .Text("Basic")
             .PerShare(Eps, 2025, "0,79");
+
+    private async Task WaitForIssuerLock()
+    {
+        await using var watcher = Fixture.CreateDbContext();
+        for (var attempt = 0; attempt < 300; attempt++)
+        {
+            var waiting = await watcher
+                .Database.SqlQueryRaw<int>(
+                    "SELECT count(*)::int AS \"Value\" FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                )
+                .SingleAsync();
+            if (waiting > 0)
+                return;
+            await Task.Delay(100);
+        }
+        throw new TimeoutException("The copy never waited for the issuer.");
+    }
+
+    // A context of its own: the test's own one is writing meanwhile.
+    private async Task ExtractAlone(Document document)
+    {
+        await using var own = Fixture.CreateDbContext();
+        await Service(own)
+            .Extract(
+                await own.Set<Document>()
+                    .Include(d => d.Issuer)
+                    .Include(d => d.XbrlContent)
+                        .ThenInclude(f => f.FileContent)
+                    .SingleAsync(d => d.Id == document.Id),
+                CancellationToken.None
+            );
+    }
+
+    // Fails the first command after the one that deleted a fact stored in this unit.
+    private sealed class StopAfterDeleting(string unit) : DbCommandInterceptor
+    {
+        private bool _deleted;
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Check(command);
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Check(command);
+            return ValueTask.FromResult(result);
+        }
+
+        private void Check(DbCommand command)
+        {
+            if (_deleted)
+                throw new IOException("stopped");
+            _deleted =
+                command.CommandText.Contains(
+                    "DELETE FROM \"FinancialFact\"",
+                    StringComparison.Ordinal
+                ) && command.Parameters.Cast<DbParameter>().Any(p => unit.Equals(p.Value));
+        }
+    }
 
     private Task<List<Guid>> Due() =>
         PerShareCurrencyReplay.Due(
@@ -364,10 +518,14 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
         (await Rows(document)).Should().Equal(once);
     }
 
-    private async Task Extract(Document document)
+    private async Task Extract(Document document, IInterceptor interceptor = null)
     {
         await DbContext.Entry(document).ReloadAsync();
-        await using var context = Fixture.CreateDbContext();
+        await using var context = Fixture.CreateDbContext(options =>
+        {
+            if (interceptor != null)
+                options.AddInterceptors(interceptor);
+        });
         await Service(context).Extract(document, CancellationToken.None);
         if (document.XbrlType != XbrlType.JsonXbrl)
         {
