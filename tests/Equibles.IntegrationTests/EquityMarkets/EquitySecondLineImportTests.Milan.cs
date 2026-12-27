@@ -113,7 +113,8 @@ public partial class EquitySecondLineImportTests
             SourceUrl = new Uri($"https://live.euronext.com/en/product/equities/{ThreeD}-{mic}"),
         };
 
-    private sealed class MilanRows(List<EquityMarketDirectoryRow> rows) : IEquityMarketDirectorySource
+    private sealed class MilanRows(List<EquityMarketDirectoryRow> rows)
+        : IEquityMarketDirectorySource
     {
         public string SourceKey => "euronext";
 
