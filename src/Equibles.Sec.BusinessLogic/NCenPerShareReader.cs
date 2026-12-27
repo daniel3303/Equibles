@@ -40,6 +40,9 @@ public class NCenPerShareReader(
         CancellationToken cancellationToken = default
     )
     {
+        if (string.IsNullOrWhiteSpace(identifier))
+            return [];
+
         var matches = await series
             .ResolveIdentifier(identifier)
             .Take(2)
@@ -205,9 +208,21 @@ public class NCenPerShareReader(
         if (ciks.Count == 0)
             return [];
 
+        if (profile != null && profile.EquityIssuerId == null)
+        {
+            // A class from the SEC directory may identify a trust outside the tracked issuer feed.
+            var registrant = CikNormalizer.Canonicalize(profile.RegistrantCik);
+            if (!ciks.Contains(registrant))
+                return [];
+            ciks = [registrant];
+        }
+
         var reports = filings
             .GetByIssuerId(issuerId)
-            .Where(filing => accessionNumbers.Contains(filing.AccessionNumber));
+            .Where(filing =>
+                filing.ReportEndingPeriod != default
+                && accessionNumbers.Contains(filing.AccessionNumber)
+            );
         IQueryable<NCenFundReport> funds;
         if (profile != null && profile.SeriesId != "")
         {
@@ -235,7 +250,11 @@ public class NCenPerShareReader(
             // The quarterly registrant type can disagree with the primary XML. The latter identifies N-2.
             funds = filings
                 .ReportedFunds(reports.Where(filing => filing.InvestmentCompanyType == "N-2"))
-                .Where(fund => fund.SeriesId == null && fund.RegistrantReport.Funds.Count == 1);
+                .Where(fund =>
+                    fund.SeriesId == null
+                    && fund.RegistrantReport.Funds.Count == 1
+                    && (fund.RegistrantReport.TotalSeries ?? 0) <= 1
+                );
         }
 
         var rows = await funds

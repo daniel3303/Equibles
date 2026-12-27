@@ -168,13 +168,27 @@ public class NCenDataSetParserTests
         fund.RefusedPerShareValues.Should().Be(0);
     }
 
+    [Fact]
+    public void Parse_PerShareValues_AcceptsFractionAndThousandsGroups()
+    {
+        var fund = ClosedEndFund(nav: ".4", price: "1,234.56");
+
+        fund.NavPerShare.Should().Be(0.4m);
+        fund.MarketPricePerShare.Should().Be(1234.56m);
+        fund.RefusedPerShareValues.Should().Be(0);
+    }
+
     [Theory]
     [InlineData("-4.10", 1)]
+    [InlineData("12,34", 1)]
+    [InlineData("1,,234", 1)]
+    [InlineData("42-", 1)]
+    [InlineData("79228162514264337593543950336", 1)]
     [InlineData("0.00", 1)]
     [InlineData("twelve", 1)]
     [InlineData("N/A", 0)]
     [InlineData("", 0)]
-    public void Parse_PerShareValueNotAboveZero_IsNullAndOnlyAFiledOneIsRefused(
+    public void Parse_InvalidPerShareValue_OnlyCountsAFiledAmount(
         string price,
         int refused
     )
@@ -184,6 +198,16 @@ public class NCenDataSetParserTests
         fund.NavPerShare.Should().Be(12.34m);
         fund.MarketPricePerShare.Should().BeNull();
         fund.RefusedPerShareValues.Should().Be(refused);
+    }
+
+    [Fact]
+    public void Parse_InvalidPair_CountsEachRefusedAmount()
+    {
+        var fund = ClosedEndFund(nav: "12,34", price: "-1");
+
+        fund.NavPerShare.Should().BeNull();
+        fund.MarketPricePerShare.Should().BeNull();
+        fund.RefusedPerShareValues.Should().Be(2);
     }
 
     [Fact]
