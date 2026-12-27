@@ -259,6 +259,8 @@ public class FinancialFactsImportService
             && !await HasSupersededFilingFills(stock, parsed, cancellationToken)
         )
         {
+            await RefreshTransitionForms(stock, parsed, cancellationToken);
+
             // Nothing filed since the last successful sync — record the check
             // and skip the (expensive) re-upsert of the full history. Still re-source the share
             // count: an already-ingested cover-page fact may post-date the stale price-feed figure
@@ -544,6 +546,96 @@ public class FinancialFactsImportService
         );
     }
 
+    // The filing date stays put when a form becomes recognizable or its document
+    // arrives. Neither event warrants replaying the issuer's history.
+    private async Task RefreshTransitionForms(
+        EquityIssuer stock,
+        List<ParsedFact> parsed,
+        CancellationToken cancellationToken
+    )
+    {
+        var transitions = parsed
+            .Where(p => SecForms.ForEdgarForm(p.Form)?.Family == SecFormFamily.Transition)
+            .ToList();
+        if (transitions.Count == 0)
+            return;
+
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var accessions = transitions.Select(p => p.Accession).Distinct().ToList();
+        var documents = await LoadDocumentsByAccession(stock, cancellationToken, accessions);
+        var conceptIds = await ReadConceptIds(
+            scope.ServiceProvider,
+            parsed.Select(p => (p.Taxonomy, p.Tag)).ToHashSet(),
+            cancellationToken
+        );
+        var incoming = transitions
+            .Select(p => BuildFact(stock, p, conceptIds, documents))
+            .Where(f => f != null)
+            .ToLookup(NaturalKey);
+        var keys = incoming.Select(group => group.Key).ToList();
+        if (keys.Count == 0)
+            return;
+
+        var concepts = keys.Select(k => k.FinancialConceptId).Distinct().ToList();
+        var units = keys.Select(k => k.Unit).Distinct().ToList();
+        var starts = keys.Select(k => k.PeriodStart).Distinct().ToList();
+        var ends = keys.Select(k => k.PeriodEnd).Distinct().ToList();
+        var linked = incoming
+            .Where(group => group.Any(f => f.DocumentId != null))
+            .Select(group => group.Key.AccessionNumber)
+            .Distinct()
+            .ToList();
+        await using var lease = await _refusalGate.Hold(stock.Id, cancellationToken);
+        var stored = await db.Set<FinancialFact>()
+            .Where(f =>
+                f.EquityIssuerId == stock.Id
+                && f.Source == FinancialFactSource.CompanyFacts
+                && f.DimensionsKey == ""
+                && concepts.Contains(f.FinancialConceptId)
+                && units.Contains(f.Unit)
+                && starts.Contains(f.PeriodStart)
+                && ends.Contains(f.PeriodEnd)
+                && accessions.Contains(f.AccessionNumber)
+                && (
+                    f.Form == DocumentType.Other
+                    || (f.DocumentId == null && linked.Contains(f.AccessionNumber))
+                )
+            )
+            .ToListAsync(cancellationToken);
+        static bool CanRefresh(FinancialFact row, FinancialFact fact) =>
+            row.Form == DocumentType.Other
+            || (row.Form == fact.Form && row.DocumentId == null && fact.DocumentId != null);
+        if (!stored.Any(row => incoming[NaturalKey(row)].Any(f => CanRefresh(row, f))))
+            return;
+
+        // A periodic filing, a balance-sheet refusal or a later observation on this
+        // key can disqualify an apparent match. Judge the entire incoming set first.
+        var built = parsed
+            .Select(p => BuildFact(stock, p, conceptIds, documents))
+            .Where(f => f != null)
+            .ToList();
+        var quality = await _refusalGate.JudgeCompanyFacts(
+            stock.Id,
+            built,
+            conceptIds,
+            cancellationToken,
+            recordDecisions: false
+        );
+        var accepted = CollapseToNaturalKey(quality.Accepted.ToList())
+            .Where(f => IsTransition(f.Form))
+            .ToDictionary(NaturalKey);
+        foreach (var row in stored)
+        {
+            if (accepted.TryGetValue(NaturalKey(row), out var fact) && CanRefresh(row, fact))
+            {
+                row.Form = fact.Form;
+                row.DocumentId = fact.DocumentId;
+            }
+        }
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
     private async Task PersistFacts(
         EquityIssuer stock,
         List<ParsedFact> parsed,
@@ -751,23 +843,25 @@ public class FinancialFactsImportService
             )
             .RunAsync(cancellationToken);
 
-        var conceptRepository =
-            scope.ServiceProvider.GetRequiredService<FinancialConceptRepository>();
-        var taxonomies = pairs.Select(p => p.Taxonomy).Distinct().ToList();
-        var tags = pairs.Select(p => p.Tag).Distinct().ToList();
+        return await ReadConceptIds(scope.ServiceProvider, pairs, cancellationToken);
+    }
 
-        var rows = await conceptRepository
-            .GetMatching(taxonomies, tags)
-            .Select(c => new
-            {
-                c.Taxonomy,
-                c.Tag,
-                c.Id,
-            })
-            .ToListAsync(cancellationToken);
-
-        return rows.Where(r => pairs.Contains((r.Taxonomy, r.Tag)))
-            .ToDictionary(r => (r.Taxonomy, r.Tag), r => r.Id);
+    private static async Task<Dictionary<(FactTaxonomy, string), Guid>> ReadConceptIds(
+        IServiceProvider services,
+        HashSet<(FactTaxonomy Taxonomy, string Tag)> pairs,
+        CancellationToken cancellationToken
+    )
+    {
+        var concepts = await services
+            .GetRequiredService<FinancialConceptRepository>()
+            .Resolve(
+                pairs.Select(p => p.Taxonomy).Distinct().ToList(),
+                pairs.Select(p => p.Tag).Distinct().ToList(),
+                cancellationToken
+            );
+        return concepts
+            .Where(c => pairs.Contains((c.Taxonomy, c.Tag)))
+            .ToDictionary(c => (c.Taxonomy, c.Tag), c => c.Id);
     }
 
     private static (
@@ -808,47 +902,54 @@ public class FinancialFactsImportService
         return (pairs, concepts);
     }
 
-    private async Task<Dictionary<string, FilingDocumentContext>> LoadDocumentsByAccession(
+    private async Task<Dictionary<string, FilingDocumentContext[]>> LoadDocumentsByAccession(
         EquityIssuer stock,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        List<string> accessions = null
     )
     {
         using var scope = _scopeFactory.CreateScope();
-        var documentRepository = scope.ServiceProvider.GetRequiredService<DocumentRepository>();
-
-        var rows = await documentRepository
+        var documents = scope
+            .ServiceProvider.GetRequiredService<DocumentRepository>()
             .GetLiveDocuments()
-            .Where(d => d.EquityIssuerId == stock.Id && d.AccessionNumber != null)
+            .Where(d => d.EquityIssuerId == stock.Id && d.AccessionNumber != null);
+        if (accessions != null)
+            documents = documents.Where(d => accessions.Contains(d.AccessionNumber));
+
+        var rows = await documents
             .Select(d => new
             {
-                d.Id,
                 d.AccessionNumber,
-                d.ReportingForDate,
-                d.DocumentType,
+                Filing = new FilingDocumentContext(d.Id, d.ReportingForDate, d.DocumentType),
             })
             .ToListAsync(cancellationToken);
-
-        var map = new Dictionary<string, FilingDocumentContext>();
-        foreach (var row in rows)
-            map[row.AccessionNumber] = new FilingDocumentContext(
-                row.Id,
-                row.ReportingForDate,
-                row.DocumentType
-            );
-        return map;
+        return rows.GroupBy(row => row.AccessionNumber)
+            .ToDictionary(g => g.Key, g => g.Select(row => row.Filing).ToArray());
     }
+
+    private static bool IsTransition(DocumentType type) =>
+        SecForms.Find(type)?.Family == SecFormFamily.Transition;
 
     private static FinancialFact BuildFact(
         EquityIssuer stock,
         ParsedFact p,
         Dictionary<(FactTaxonomy, string), Guid> conceptIds,
-        Dictionary<string, FilingDocumentContext> documents
+        Dictionary<string, FilingDocumentContext[]> documents
     )
     {
         if (!conceptIds.TryGetValue((p.Taxonomy, p.Tag), out var conceptId))
             return null;
 
-        documents.TryGetValue(p.Accession, out var document);
+        // SEC also reports forms outside the catalog. Keep the existing fallback
+        // for these instead of creating unregistered types from the wire spelling.
+        var form = DocumentType.FromDisplayName(p.Form) ?? DocumentType.Other;
+        // An ordinary report under the same accession cannot supply a transition's link
+        // or reset its fiscal year. An amendment must point to its own form, too.
+        var document = documents
+            .GetValueOrDefault(p.Accession)
+            ?.LastOrDefault(d =>
+                IsTransition(form) ? d.DocumentType == form : !IsTransition(d.DocumentType)
+            );
         var fiscalIdentity = ValidateAgainstFilingDocumentPeriod(stock, p, document);
 
         return new FinancialFact
@@ -863,10 +964,7 @@ public class FinancialFactsImportService
             Value = p.Value,
             FiscalYear = fiscalIdentity.Year,
             FiscalPeriod = fiscalIdentity.Period,
-            // SEC emits many form strings outside the known DocumentTypes
-            // (485BPOS, 424B4, …); fold them into Other rather than
-            // fabricating untracked DocumentType instances.
-            Form = DocumentType.FromDisplayName(p.Form) ?? DocumentType.Other,
+            Form = form,
             FiledDate = p.Filed,
             AccessionNumber = p.Accession,
             Frame = p.Frame,

@@ -32,6 +32,10 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasForeignKey(row => row.EquityIssuerId)
                 .OnDelete(DeleteBehavior.Restrict);
             b.Property(e => e.DocumentType).HasConversion(docTypeConversion);
+            // Stored here because every supported server can create it from the model; the migration
+            // makes it virtual from PostgreSQL 18, which reads the same and rewrites no table.
+            b.Property(e => e.StatedReportingForDate)
+                .HasComputedColumnSql(Document.StatedPeriodSql, stored: true);
             b.HasIndex(e => new { e.CreationTime, e.Id })
                 .HasDatabaseName("IX_Document_PendingChunking")
                 .HasFilter("\"ChunkedAt\" IS NULL")
