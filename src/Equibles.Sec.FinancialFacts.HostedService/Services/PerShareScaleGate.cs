@@ -68,7 +68,11 @@ public class PerShareScaleGate
         var facts = fills.Select(fill => fill.Fact).ToList();
         if (document.DocumentType?.IsEsef() != true)
             return facts;
-        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
         var issuerId = document.EquityIssuerId;
         var judged = fills.Where(fill => PerShareScale.Judges(fill.Filed)).ToList();
         var recorded = await Recorded(dbContext, issuerId, cancellationToken);
@@ -228,7 +232,11 @@ public class PerShareScaleGate
     {
         if (document.DocumentType?.IsEsef() != true)
             return;
-        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
         var issuerId = document.EquityIssuerId;
         // An indirect settlement can erase the sole replay trigger before a restart. Leave the
         // whole JSON document for its own read, including a change to following an inline copy.
@@ -512,7 +520,11 @@ public class PerShareScaleGate
     {
         if (document.DocumentType?.IsEsef() != true)
             return new Dictionary<Slot, decimal>();
-        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
         var concepts = await PerShareScaleReplay.PerShareConcepts(dbContext, cancellationToken);
         return (await StoredFigures(dbContext, document, concepts, cancellationToken)).ToDictionary(
             Slot.Of,

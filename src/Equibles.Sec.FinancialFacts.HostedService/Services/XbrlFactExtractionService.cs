@@ -464,7 +464,8 @@ public class XbrlFactExtractionService
             : CollapseToNaturalKey(periodicTotals, unanimousOnly: true);
         // Keep the ordinary precision-only replay early. When observed, include it in
         // the same publication as any extension or cover figures from this filing.
-        var observePrecision = precision.Count > 0
+        var observePrecision =
+            precision.Count > 0
             && writer.Policy is { } participant
             && precision.Any(f => participant.Includes(f.Taxonomy.ToString(), f.Tag));
         if (!observePrecision && precision.Count > 0)
@@ -528,18 +529,19 @@ public class XbrlFactExtractionService
                     TryResolveConcept(figure.Fact, out var taxonomy, out var tag)
                     && policy.Includes(taxonomy.ToString(), tag)
                 ),
-            db => Publish(
-                document,
-                observePrecision ? precision : [],
-                parsed,
-                persistable,
-                figures,
-                supersededPerShare,
-                calendar,
-                periodicFill,
-                db,
-                cancellationToken
-            ),
+            db =>
+                Publish(
+                    document,
+                    observePrecision ? precision : [],
+                    parsed,
+                    persistable,
+                    figures,
+                    supersededPerShare,
+                    calendar,
+                    periodicFill,
+                    db,
+                    cancellationToken
+                ),
             cancellationToken
         );
         // Deferral deliberately retains the facts that could be placed.
@@ -564,7 +566,12 @@ public class XbrlFactExtractionService
         var stock = document.Issuer;
         var esef = document.DocumentType?.IsEsef() == true;
         await using var reportLock = esef
-            ? await _refusalGate.HoldEsef(document, _trackingContext, cancellationToken, publication)
+            ? await _refusalGate.HoldEsef(
+                document,
+                _trackingContext,
+                cancellationToken,
+                publication
+            )
             : null;
         if (precision.Count > 0)
             await TakeCoveredTotalsPrecision(document, precision, cancellationToken, publication);
@@ -665,18 +672,24 @@ public class XbrlFactExtractionService
             await BatchPersister.Persist(
                 group.ToList(),
                 _insertBatchSize,
-                items => FlushFacts(
-                    items,
-                    true,
-                    publication,
-                    cancellationToken,
-                    refreshFiscalIdentity: group.Key
-                )
+                items =>
+                    FlushFacts(
+                        items,
+                        true,
+                        publication,
+                        cancellationToken,
+                        refreshFiscalIdentity: group.Key
+                    )
             );
         }
 
         if (hadFills)
-            await _perShareScaleGate.LiftProven(document, storedPerShare, cancellationToken, publication);
+            await _perShareScaleGate.LiftProven(
+                document,
+                storedPerShare,
+                cancellationToken,
+                publication
+            );
 
         // The unit is part of the natural key, so the corrected rows land beside the ones an earlier read
         // stored under the filed currency; those go only once their replacement is stored.
@@ -706,7 +719,12 @@ public class XbrlFactExtractionService
             && await HasCompanyFactsCoverage(document, cancellationToken, publication)
         )
         {
-            await WithdrawPeriodicFills(document, coverCounts: false, cancellationToken, publication);
+            await WithdrawPeriodicFills(
+                document,
+                coverCounts: false,
+                cancellationToken,
+                publication
+            );
             withdrawnFills = consolidatedFills.Count - filledCovers;
         }
         if (
@@ -714,7 +732,12 @@ public class XbrlFactExtractionService
             && await CompanyFactsStatesCoverCount(document, cancellationToken, publication)
         )
         {
-            await WithdrawPeriodicFills(document, coverCounts: true, cancellationToken, publication);
+            await WithdrawPeriodicFills(
+                document,
+                coverCounts: true,
+                cancellationToken,
+                publication
+            );
             withdrawnFills += filledCovers;
         }
 
@@ -756,7 +779,11 @@ public class XbrlFactExtractionService
         EquiblesFinancialDbContext publication = null
     )
     {
-        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
         var companyFacts = dbContext
             .Set<FinancialFact>()
             .Where(f =>
@@ -786,7 +813,11 @@ public class XbrlFactExtractionService
         EquiblesFinancialDbContext publication = null
     )
     {
-        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
         return await ConsolidatedCoverCounts(dbContext.Set<FinancialFact>())
             .AnyAsync(
                 f =>
@@ -887,7 +918,11 @@ public class XbrlFactExtractionService
             .ToList();
         if (keys.Count == 0)
             return;
-        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
         foreach (var key in keys)
         {
             await dbContext
@@ -913,7 +948,11 @@ public class XbrlFactExtractionService
         EquiblesFinancialDbContext publication
     )
     {
-        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
         await dbContext
             .Set<FinancialFact>()
             .Where(f =>
@@ -1306,7 +1345,11 @@ public class XbrlFactExtractionService
             .Select(pair => new FinancialConcept { Taxonomy = pair.Item1, Tag = pair.Item2 })
             .ToList();
 
-        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
 
         // Raw XBRL carries no labels, so this path only ever needs the concept
         // rows to exist — it has nothing to write. DO NOTHING (rather than a
@@ -1321,9 +1364,10 @@ public class XbrlFactExtractionService
             .NoUpdate()
             .RunAsync(cancellationToken);
 
-        var conceptRepository = publication == null
-            ? scope.ServiceProvider.GetRequiredService<FinancialConceptRepository>()
-            : new FinancialConceptRepository(publication);
+        var conceptRepository =
+            publication == null
+                ? scope.ServiceProvider.GetRequiredService<FinancialConceptRepository>()
+                : new FinancialConceptRepository(publication);
         var taxonomies = pairs.Select(p => p.Item1).Distinct().ToList();
         var tags = pairs.Select(p => p.Item2).Distinct().ToList();
 
@@ -1954,7 +1998,11 @@ public class XbrlFactExtractionService
         var reported = totals.ToDictionary(c =>
             (c.Taxonomy, c.Tag, c.Fact.Unit, c.Fact.PeriodStart, c.Fact.PeriodEnd)
         );
-        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
         var totalsOfFiling = dbContext
             .Set<FinancialFact>()
             .Where(f =>
@@ -2014,7 +2062,11 @@ public class XbrlFactExtractionService
         bool refreshFiscalIdentity = true
     )
     {
-        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
 
         var upsert = dbContext
             .Set<FinancialFact>()
@@ -2093,7 +2145,11 @@ public class XbrlFactExtractionService
         EquiblesFinancialDbContext publication
     )
     {
-        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
         await new FinancialDimensionSetWriter(
             new FinancialDimensionSetRepository(dbContext)
         ).AddMissing(dimensionsByKey, cancellationToken);

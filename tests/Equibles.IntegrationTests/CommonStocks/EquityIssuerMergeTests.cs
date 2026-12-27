@@ -456,17 +456,23 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var token = limit.Token;
         var fail = true;
-        var observer = new FactWriteObserver(async (db, ct) =>
-        {
-            db.Should().BeSameAs(DbContext);
-            (await db.Set<FinancialFact>().SingleAsync(ct)).EquityIssuerId.Should().Be(survivor.Id);
-            (await db.Set<EquityIssuer>().AnyAsync(i => i.Id == retired, ct)).Should().BeFalse();
-            await db.Set<EquityIssuer>()
-                .Where(i => i.Id == survivor.Id)
-                .ExecuteUpdateAsync(set => set.SetProperty(i => i.Name, "Reconciled"), ct);
-            if (fail)
-                throw new InvalidOperationException("Reconciliation failed");
-        });
+        var observer = new FactWriteObserver(
+            async (db, ct) =>
+            {
+                db.Should().BeSameAs(DbContext);
+                (await db.Set<FinancialFact>().SingleAsync(ct))
+                    .EquityIssuerId.Should()
+                    .Be(survivor.Id);
+                (await db.Set<EquityIssuer>().AnyAsync(i => i.Id == retired, ct))
+                    .Should()
+                    .BeFalse();
+                await db.Set<EquityIssuer>()
+                    .Where(i => i.Id == survivor.Id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(i => i.Name, "Reconciled"), ct);
+                if (fail)
+                    throw new InvalidOperationException("Reconciliation failed");
+            }
+        );
         var manager = new EquityIssuerMergeManager(
             DbContext,
             new EquityIssuerRepository(DbContext),
@@ -488,20 +494,31 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         await Assert.ThrowsAsync<InvalidOperationException>(() => merge.WaitAsync(token));
         observer.Locks.Should().Equal(ordered);
         (await other.Set<FinancialFact>().CountAsync(f => f.EquityIssuerId == retired, token))
-            .Should().Be(2);
+            .Should()
+            .Be(2);
         (await other.Set<EquityIssuerMerge>().AnyAsync(token)).Should().BeFalse();
         (await other.Set<EquityIssuer>().SingleAsync(i => i.Id == survivor.Id, token))
-            .Name.Should().Be(survivor.Name);
+            .Name.Should()
+            .Be(survivor.Name);
 
         fail = false;
         (await manager.Merge(Request(retired, survivor.Id, evidence.Id, false), token))
-            .Executed.Should().BeFalse();
-        (await manager.Merge(Request(retired, retired, evidence.Id), token)).IsClean.Should().BeFalse();
+            .Executed.Should()
+            .BeFalse();
+        (await manager.Merge(Request(retired, retired, evidence.Id), token))
+            .IsClean.Should()
+            .BeFalse();
         observer.Publications.Should().Be(1);
         (await manager.Merge(request, token)).Executed.Should().BeTrue();
         observer.Publications.Should().Be(2);
-        (await other.Set<EquityIssuer>().AsNoTracking().SingleAsync(i => i.Id == survivor.Id, token))
-            .Name.Should().Be("Reconciled");
+        (
+            await other
+                .Set<EquityIssuer>()
+                .AsNoTracking()
+                .SingleAsync(i => i.Id == survivor.Id, token)
+        )
+            .Name.Should()
+            .Be("Reconciled");
     }
 
     [Fact]

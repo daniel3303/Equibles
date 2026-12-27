@@ -121,11 +121,15 @@ public class FinancialFactsImportTransitionTests(ParadeDbFixture fixture) : IAsy
         await db.SaveChangesAsync();
 
         var observed = new List<DocumentType>();
-        var observer = new FactWriteObserver(async (writer, token) =>
-        {
-            observed.AddRange(await writer.Set<FinancialFact>().Select(f => f.Form).ToListAsync(token));
-            throw new InvalidOperationException("Reconciliation failed");
-        });
+        var observer = new FactWriteObserver(
+            async (writer, token) =>
+            {
+                observed.AddRange(
+                    await writer.Set<FinancialFact>().Select(f => f.Form).ToListAsync(token)
+                );
+                throw new InvalidOperationException("Reconciliation failed");
+            }
+        );
         await using var services = Services(fixture)
             .AddSingleton<IFinancialFactWritePolicy>(observer)
             .BuildServiceProvider();
@@ -141,7 +145,8 @@ public class FinancialFactsImportTransitionTests(ParadeDbFixture fixture) : IAsy
         observer.Publications.Should().Be(1);
         observed.Select(form => form.Value).Should().Equal("TenKT", "TenKT", "TenKT");
         (await db.Set<FinancialFact>().AsNoTracking().ToListAsync())
-            .Should().OnlyContain(f => f.Form == DocumentType.Other);
+            .Should()
+            .OnlyContain(f => f.Form == DocumentType.Other);
         (await db.Set<FinancialFactsSyncStatus>().SingleAsync()).ImportAttempts.Should().Be(1);
     }
 

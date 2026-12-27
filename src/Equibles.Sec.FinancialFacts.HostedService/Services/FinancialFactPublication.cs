@@ -9,8 +9,7 @@ internal sealed class FinancialFactPublication(IServiceScopeFactory scopes) : IA
     private AsyncServiceScope? _scope;
     private IServiceProvider Services => (_scope ??= scopes.CreateAsyncScope()).ServiceProvider;
 
-    internal IFinancialFactWritePolicy Policy =>
-        Services.GetService<IFinancialFactWritePolicy>();
+    internal IFinancialFactWritePolicy Policy => Services.GetService<IFinancialFactWritePolicy>();
 
     public ValueTask DisposeAsync() => _scope?.DisposeAsync() ?? ValueTask.CompletedTask;
 
@@ -60,20 +59,25 @@ internal sealed class FinancialFactPublication(IServiceScopeFactory scopes) : IA
             return await Publish(db, policy);
 
         var first = true;
-        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async _ =>
-        {
-            if (first)
-            {
-                first = false;
-                return await Attempt(db, policy);
-            }
-            // A failed attempt can leave tracked rows and scoped host state behind.
-            await using var retry = scopes.CreateAsyncScope();
-            return await Attempt(
-                retry.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
-                retry.ServiceProvider.GetRequiredService<IFinancialFactWritePolicy>()
+        return await db
+            .Database.CreateExecutionStrategy()
+            .ExecuteAsync(
+                async _ =>
+                {
+                    if (first)
+                    {
+                        first = false;
+                        return await Attempt(db, policy);
+                    }
+                    // A failed attempt can leave tracked rows and scoped host state behind.
+                    await using var retry = scopes.CreateAsyncScope();
+                    return await Attempt(
+                        retry.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
+                        retry.ServiceProvider.GetRequiredService<IFinancialFactWritePolicy>()
+                    );
+                },
+                cancellationToken
             );
-        }, cancellationToken);
 
         async Task<T> Attempt(
             EquiblesFinancialDbContext context,
@@ -112,11 +116,18 @@ internal sealed class FinancialFactPublication(IServiceScopeFactory scopes) : IA
         if (db.Database.CurrentTransaction != null)
             return write();
 
-        return db.Database.CreateExecutionStrategy().ExecuteAsync(async _ =>
-        {
-            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-            await write();
-            await transaction.CommitAsync(cancellationToken);
-        }, cancellationToken);
+        return db
+            .Database.CreateExecutionStrategy()
+            .ExecuteAsync(
+                async _ =>
+                {
+                    await using var transaction = await db.Database.BeginTransactionAsync(
+                        cancellationToken
+                    );
+                    await write();
+                    await transaction.CommitAsync(cancellationToken);
+                },
+                cancellationToken
+            );
     }
 }

@@ -9,12 +9,12 @@ internal sealed class FactWriteObserver(
 {
     internal List<Guid> Locks { get; } = [];
     internal int Publications { get; private set; }
-    internal TaskCompletionSource Waiting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource Waiting { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Guid _transaction;
     private EquiblesFinancialDbContext _writer;
 
-    public bool Includes(string taxonomy, string tag) =>
-        tag is "ProfitLoss" or "NetIncomeLoss";
+    public bool Includes(string taxonomy, string tag) => tag is "ProfitLoss" or "NetIncomeLoss";
 
     public async Task LockIssuer(
         EquiblesFinancialDbContext db,

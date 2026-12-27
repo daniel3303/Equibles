@@ -16,7 +16,11 @@ public interface IFinancialFactWritePolicy
     /// Acquire a transaction lock only. Called in ascending order for every affected issuer,
     /// before the writer changes rows. Defer dependent reads until all locks are held.
     /// </summary>
-    Task LockIssuer(EquiblesFinancialDbContext db, Guid issuerId, CancellationToken cancellationToken);
+    Task LockIssuer(
+        EquiblesFinancialDbContext db,
+        Guid issuerId,
+        CancellationToken cancellationToken
+    );
 
     /// <summary>
     /// Reconcile and save dependent rows before commit. Reread the full affected issuers,

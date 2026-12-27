@@ -503,10 +503,12 @@ public class FinancialFactsImportService
         async Task<int> Refresh(EquiblesFinancialDbContext publication)
         {
             var db =
-                publication ?? scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-            await using var lease = publication == null
-                ? await _refusalGate.Hold(stock.Id, cancellationToken)
-                : null;
+                publication
+                ?? scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+            await using var lease =
+                publication == null
+                    ? await _refusalGate.Hold(stock.Id, cancellationToken)
+                    : null;
             var stored = await db.Set<FinancialFact>()
                 .Where(f =>
                     f.EquityIssuerId == stock.Id
@@ -588,13 +590,7 @@ public class FinancialFactsImportService
         // A payload containing only revenue can still withdraw a profit fill under an
         // emitted accession. The predicate cannot be narrowed to the incoming concepts.
         await using var writer = new FinancialFactPublication(_scopeFactory);
-        var count = await writer.Run(
-            _refusalGate,
-            stock.Id,
-            _ => true,
-            Publish,
-            cancellationToken
-        );
+        var count = await writer.Run(_refusalGate, stock.Id, _ => true, Publish, cancellationToken);
         _logger.LogInformation(
             "Imported {Count} financial facts for {Ticker} (CIK {Cik})",
             count,
@@ -604,9 +600,10 @@ public class FinancialFactsImportService
 
         async Task<int> Publish(EquiblesFinancialDbContext publication)
         {
-            await using var hold = publication == null
-                ? await _refusalGate.Hold(stock.Id, cancellationToken)
-                : null;
+            await using var hold =
+                publication == null
+                    ? await _refusalGate.Hold(stock.Id, cancellationToken)
+                    : null;
             var quality = await _refusalGate.JudgeCompanyFacts(
                 stock.Id,
                 built,
@@ -972,7 +969,11 @@ public class FinancialFactsImportService
         EquiblesFinancialDbContext publication
     )
     {
-        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
 
         await dbContext
             .Set<FinancialFact>()
@@ -1050,7 +1051,11 @@ public class FinancialFactsImportService
         var accessions = rejected.Select(f => f.AccessionNumber).Distinct().ToList();
         var conceptIds = rejected.Select(f => f.FinancialConceptId).Distinct().ToList();
 
-        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
         var candidates = await dbContext
             .Set<FinancialFact>()
             .Where(f =>
@@ -1131,7 +1136,11 @@ public class FinancialFactsImportService
         EquiblesFinancialDbContext publication
     )
     {
-        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
         var deleted = await PeriodicFilingFills(dbContext, stock, emitted)
             .ExecuteDeleteAsync(cancellationToken);
         if (deleted > 0)

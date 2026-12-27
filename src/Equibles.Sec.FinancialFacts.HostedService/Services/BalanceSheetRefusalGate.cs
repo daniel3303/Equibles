@@ -161,7 +161,11 @@ public class BalanceSheetRefusalGate
         EquiblesFinancialDbContext publication = null
     )
     {
-        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
         var known = await Load(dbContext, issuerId, cancellationToken);
 
         // Company Facts states a filing's figures anew on every import, and stands in for a 10-Q or 10-K fill from the
@@ -272,7 +276,11 @@ public class BalanceSheetRefusalGate
         EquiblesFinancialDbContext publication
     )
     {
-        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
         var known = await Load(dbContext, issuerId, cancellationToken);
         var incoming = fills
             .Where(fact => IsBalance(fact) && known.Concepts.ContainsKey(fact.FinancialConceptId))

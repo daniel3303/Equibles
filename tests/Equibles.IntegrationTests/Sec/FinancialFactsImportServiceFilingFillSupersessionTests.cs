@@ -78,19 +78,21 @@ public class FinancialFactsImportServiceFilingFillSupersessionTests : IAsyncLife
                 )
             );
         var observed = new List<FinancialFact>();
-        var observer = new FactWriteObserver(async (db, token) =>
-        {
-            observed.AddRange(await db.Set<FinancialFact>().AsNoTracking().ToListAsync(token));
-            var dependent = new FinancialConcept
+        var observer = new FactWriteObserver(
+            async (db, token) =>
             {
-                Taxonomy = FactTaxonomy.Custom,
-                Tag = "example:Dependent",
-            };
-            db.Add(Fill(issuer, dependent, "DEPENDENT", DocumentType.TenQ, 10m));
-            await db.SaveChangesAsync(token);
-            if (fail)
-                throw new InvalidOperationException("Reconciliation failed");
-        });
+                observed.AddRange(await db.Set<FinancialFact>().AsNoTracking().ToListAsync(token));
+                var dependent = new FinancialConcept
+                {
+                    Taxonomy = FactTaxonomy.Custom,
+                    Tag = "example:Dependent",
+                };
+                db.Add(Fill(issuer, dependent, "DEPENDENT", DocumentType.TenQ, 10m));
+                await db.SaveChangesAsync(token);
+                if (fail)
+                    throw new InvalidOperationException("Reconciliation failed");
+            }
+        );
         await Sut(client, observer).Import(issuer, CancellationToken.None);
 
         observer.Locks.Should().Equal(issuer.Id);

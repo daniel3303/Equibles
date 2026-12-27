@@ -28,11 +28,13 @@ public class FinancialFactWriterTests
         while (root != null && !File.Exists(Path.Combine(root.FullName, "Equibles.sln")))
             root = root.Parent;
         var found = new List<string>();
-        foreach (var path in Directory.EnumerateFiles(
-            Path.Combine(root!.FullName, "src"),
-            "*.cs",
-            SearchOption.AllDirectories
-        ))
+        foreach (
+            var path in Directory.EnumerateFiles(
+                Path.Combine(root!.FullName, "src"),
+                "*.cs",
+                SearchOption.AllDirectories
+            )
+        )
         {
             if (
                 path.Split(Path.DirectorySeparatorChar)
@@ -48,7 +50,8 @@ public class FinancialFactWriterTests
             foreach (var method in methods)
             {
                 var body = Regex.Replace(method, @"(?m)^\s*//.*$", "");
-                var usesSource = Model.IsMatch(body)
+                var usesSource =
+                    Model.IsMatch(body)
                     || sources.Any(source => Regex.IsMatch(body, $@"\b{source}\s*[.(]"));
                 if (!Access.IsMatch(body) && !(usesSource && Mutation.IsMatch(body)))
                     continue;
@@ -57,46 +60,51 @@ public class FinancialFactWriterTests
             }
         }
 
-        found.Should().BeEquivalentTo(new[]
-        {
-            "FinancialFactsImportService.RefreshTransitionForms",
-            "FinancialFactsImportService.FlushFacts",
-            "FinancialFactsImportService.DeleteRejectedFacts",
-            "FinancialFactsImportService.PeriodicFilingFills",
-            "FinancialFactsImportService.DeleteSupersededFilingFills",
-            "XbrlFactExtractionService.RemoveSupersededPerShare",
-            "XbrlFactExtractionService.WithdrawPeriodicFills",
-            "XbrlFactExtractionService.TakeCoveredTotalsPrecision",
-            "XbrlFactExtractionService.FlushFacts",
-            "UnreadableFigureGate.Withdraw",
-            "UnreadableFigureGate.Record",
-            "PerShareScaleGate.CorrectEarlierReads",
-            "PerShareScaleGate.Write",
-            "PerShareScaleGate.SlotOf",
-            "PerShareScaleGate.Restore",
-            "EquityIssuerMergeManager.MergeCore",
-            // Instant balance concepts and their refusal ledger.
-            "BalanceSheetRefusalGate.Load",
-            "BalanceSheetRefusalGate.Apply",
-            "BalanceSheetRefusalGate.Restore",
-            // Concept metadata and anchors, never concept deletion.
-            "ConceptMetadataService.ApplyMetadata",
-            "EsefTaxonomyAnchorService.Store",
-            "FinancialFactsImportService.ResolveConcepts",
-            "XbrlFactExtractionService.ResolveConcepts",
-            // Raw reads for evidence, coverage and work selection.
-            "XbrlFactsExtractionWorker.DrainDocuments",
-            "XbrlFactExtractionService.HasCompanyFactsCoverage",
-            "XbrlFactExtractionService.CompanyFactsStatesCoverCount",
-            "BalanceSheetRefusalGate.IssuersDue",
-            "BalanceSheetRefusalGate.ConceptsRead",
-            "FinancialFactRepository.GetConcepts",
-            "FiscalCalendarEvidenceReader.Read",
-            "PerShareScaleGate.SettleJsonCopies",
-            "PerShareScaleGate.LoadEvidence",
-            "PerShareScaleReplay.PerShareConcepts",
-            "PerShareScaleReplay.PerShareFigures",
-            "PerShareScaleReplay.Due",
-        }, "new writers must participate in publication or explain their exclusion");
+        found
+            .Should()
+            .BeEquivalentTo(
+                new[]
+                {
+                    "FinancialFactsImportService.RefreshTransitionForms",
+                    "FinancialFactsImportService.FlushFacts",
+                    "FinancialFactsImportService.DeleteRejectedFacts",
+                    "FinancialFactsImportService.PeriodicFilingFills",
+                    "FinancialFactsImportService.DeleteSupersededFilingFills",
+                    "XbrlFactExtractionService.RemoveSupersededPerShare",
+                    "XbrlFactExtractionService.WithdrawPeriodicFills",
+                    "XbrlFactExtractionService.TakeCoveredTotalsPrecision",
+                    "XbrlFactExtractionService.FlushFacts",
+                    "UnreadableFigureGate.Withdraw",
+                    "UnreadableFigureGate.Record",
+                    "PerShareScaleGate.CorrectEarlierReads",
+                    "PerShareScaleGate.Write",
+                    "PerShareScaleGate.SlotOf",
+                    "PerShareScaleGate.Restore",
+                    "EquityIssuerMergeManager.MergeCore",
+                    // Instant balance concepts and their refusal ledger.
+                    "BalanceSheetRefusalGate.Load",
+                    "BalanceSheetRefusalGate.Apply",
+                    "BalanceSheetRefusalGate.Restore",
+                    // Concept metadata and anchors, never concept deletion.
+                    "ConceptMetadataService.ApplyMetadata",
+                    "EsefTaxonomyAnchorService.Store",
+                    "FinancialFactsImportService.ResolveConcepts",
+                    "XbrlFactExtractionService.ResolveConcepts",
+                    // Raw reads for evidence, coverage and work selection.
+                    "XbrlFactsExtractionWorker.DrainDocuments",
+                    "XbrlFactExtractionService.HasCompanyFactsCoverage",
+                    "XbrlFactExtractionService.CompanyFactsStatesCoverCount",
+                    "BalanceSheetRefusalGate.IssuersDue",
+                    "BalanceSheetRefusalGate.ConceptsRead",
+                    "FinancialFactRepository.GetConcepts",
+                    "FiscalCalendarEvidenceReader.Read",
+                    "PerShareScaleGate.SettleJsonCopies",
+                    "PerShareScaleGate.LoadEvidence",
+                    "PerShareScaleReplay.PerShareConcepts",
+                    "PerShareScaleReplay.PerShareFigures",
+                    "PerShareScaleReplay.Due",
+                },
+                "new writers must participate in publication or explain their exclusion"
+            );
     }
 }

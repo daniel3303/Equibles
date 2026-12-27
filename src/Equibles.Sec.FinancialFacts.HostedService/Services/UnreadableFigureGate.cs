@@ -73,7 +73,11 @@ public class UnreadableFigureGate
         EquiblesFinancialDbContext publication = null
     )
     {
-        using var scope = FinancialFactPublication.Open(_scopeFactory, publication, out var dbContext);
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
         var withdrawn = 0;
         await FinancialFactPublication.InTransaction(
             dbContext,
