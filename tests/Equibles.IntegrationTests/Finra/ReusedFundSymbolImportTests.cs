@@ -57,6 +57,7 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
                 FirstTradedOn = startsOn.AddDays(FundSymbolStartRule.GraceDays),
                 StartsOn = startsOn,
                 ConfirmedAt = DateTime.UtcNow,
+                ActingSince = DateTime.UtcNow,
                 WithdrawnFrom = withdrawnFrom,
             }
         );

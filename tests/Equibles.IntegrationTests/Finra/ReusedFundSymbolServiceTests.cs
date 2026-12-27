@@ -1,3 +1,4 @@
+using System.Globalization;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Finra.Data.Models;
 using Equibles.Finra.HostedService.Services;
@@ -83,6 +84,7 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
         recorded.FirstTradedOn.Should().Be(FirstTradedOn);
         recorded.StartsOn.Should().Be(StartsOn);
         recorded.ConfirmedAt.Should().BeNull();
+        recorded.ActingSince.Should().BeNull();
 
         await Run();
 
@@ -96,6 +98,7 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
             ]);
         var acted = await Start();
         acted.ConfirmedAt.Should().NotBeNull();
+        acted.ActingSince.Should().NotBeNull();
         acted.WithdrawnFrom.Should().Be(InSpan);
         acted.MovedRows.Should().Be(2);
         acted.WithdrawnRows.Should().Be(1);
@@ -246,20 +249,70 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
     }
 
     [Fact]
-    public async Task Refresh_ANumberSettledOnBothSidesOfTheStart_TakesNoRow()
+    public async Task Refresh_StartContradictedBeforeItActed_TakesNoRowAndReopensNothing()
     {
         await Seed();
         Settled(DbContext, StartsOn.AddDays(-200), StartsOn, "987654109");
         Row(DbContext, Table.ShortInterest, _fund.Id, InSpan);
+        ReadPartitions(StartsOn.AddDays(-210), StartsOn.AddDays(-1));
         await Save();
+        var before = await Fingerprint(DbContext);
 
+        await Run(acts: false, times: 2);
         await Run(times: 2);
-        var returned = await Fingerprint(DbContext);
-        await Run();
 
-        (await Rows(DbContext, Table.ShortInterest)).Should().Equal((_fund.Id, Ticker, InSpan, 5L));
-        (await Fingerprint(DbContext)).Should().Be(returned);
+        (await Fingerprint(DbContext)).Should().Be(before);
+        var start = await Start();
+        start.ConfirmedAt.Should().NotBeNull();
+        start.ActingSince.Should().BeNull();
+        start.ReturnedFrom.Should().BeNull();
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Refresh_StartThatNeverActedMovesEarlier_TakesTheNewValueAndReopensNothing(
+        bool acts
+    )
+    {
+        await Seed();
+        Row(DbContext, Table.DailyShortVolume, _fund.Id, InSpan);
+        await Save();
+        await Run(acts: false, times: 2);
+        (await Start()).ConfirmedAt.Should().NotBeNull();
+        DateOnly firstTradedOn = new(2023, 1, 31);
+        DateOnly startsOn = new(2023, 1, 1);
+        Price(DbContext, _fund.Id, firstTradedOn);
+        ReadPartitions(new DateOnly(2023, 3, 6), StartsOn.AddDays(-1));
+        await Save();
+        var before = await Fingerprint(DbContext);
+
+        await Run(acts);
+
+        (await Fingerprint(DbContext)).Should().Be(before);
+        var moved = await Start();
+        moved.FirstTradedOn.Should().Be(firstTradedOn);
+        moved.StartsOn.Should().Be(startsOn);
+        moved.ActingSince.Should().BeNull();
+
+        var logger = Substitute.For<ILogger<ReusedFundSymbolService>>();
+        await using (var db = Fixture.CreateDbContext())
+            await Service(db, acts: false, logger).Refresh(CancellationToken.None);
+        Logged(logger)
+            .Should()
+            .Contain(line =>
+                line.Contains(
+                    $"before {startsOn.ToString(CultureInfo.InvariantCulture)} (would do)"
+                ) && line.Contains("daily short-volume: 1 early rows, 1 moved")
+            );
+        (await Fingerprint(DbContext)).Should().Be(before);
+    }
+
+    private static List<string> Logged(ILogger logger) =>
+        logger
+            .ReceivedCalls()
+            .Select(call => call.GetArguments().ElementAtOrDefault(2)?.ToString() ?? "")
+            .ToList();
 
     [Fact]
     public async Task Refresh_NotAnInvestmentCompanyOrHistoryIncomplete_RecordsNoStart()
@@ -447,7 +500,10 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
 
         (await Partitions()).Should().Equal(InSpan, InSpan, partitions[2], partitions[2]);
         (await ReplayFrom()).Should().Be(new DateTime(2023, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        (await Start()).ActingSince.Should().BeNull();
 
+        // Confirmed, so it acts again and owes its dates when it goes.
+        await Run();
         await DbContext
             .Set<EquityListing>()
             .Where(listing => listing.Id == _fund.Id)
@@ -534,7 +590,9 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
         Price(DbContext, _fund.Id, FirstTradedOn.AddDays(-3));
         await Save();
         await Run();
-        (await Start()).ReturnedFrom.Should().BeNull("another start returns its own dates");
+        var changed = await Start();
+        changed.ReturnedFrom.Should().BeNull("another start returns its own dates");
+        changed.ActingSince.Should().BeNull();
     }
 
     [Fact]
@@ -569,13 +627,10 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
                 (_fund.Id, Ticker, InSpan, 7L),
                 (_earlier.Id, Ticker, InSpan.AddDays(1), 8L),
             ]);
-        logger
-            .ReceivedCalls()
-            .Select(call => call.GetArguments().ElementAtOrDefault(2)?.ToString())
+        Logged(logger)
             .Should()
             .Contain(line =>
-                line != null
-                && line.Contains("short-interest: 1 early rows, 1 moved")
+                line.Contains("short-interest: 1 early rows, 1 moved")
                 && line.Contains("1 excluded")
             );
     }

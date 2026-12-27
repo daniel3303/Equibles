@@ -29,6 +29,11 @@ public class EquityListingFundSymbolStart
     // Null until a later refresh found the same first trading day; nothing acts on the start before.
     public DateTime? ConfirmedAt { get; set; }
 
+    // When the start first guarded the imports and could take rows: set once, while
+    // WorkerOptions.ReconcileReusedFundSymbols is on, on a confirmed start nothing contradicts. Only a
+    // start that acted owes dates back. Cleared when FirstTradedOn changes.
+    public DateTime? ActingSince { get; set; }
+
     // The first date whose rows were moved or withdrawn, only ever earlier, so a start that moves
     // earlier or goes can have the dates after it read again.
     public DateOnly? WithdrawnFrom { get; set; }

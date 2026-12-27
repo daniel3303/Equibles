@@ -21,6 +21,7 @@ namespace Equibles.Migrations.Migrations
                     StartsOn = table.Column<DateOnly>(type: "date", nullable: false),
                     RecordedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
                     ConfirmedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
+                    ActingSince = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                     WithdrawnFrom = table.Column<DateOnly>(type: "date", nullable: true),
                     ReturnedFrom = table.Column<DateOnly>(type: "date", nullable: true),
                     MovedRows = table.Column<int>(type: "integer", nullable: false),

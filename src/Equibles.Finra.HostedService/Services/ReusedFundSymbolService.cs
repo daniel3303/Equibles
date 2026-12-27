@@ -191,11 +191,13 @@ public class ReusedFundSymbolService
             start.StartsOn = startsOn;
             start.RecordedAt = now;
             start.ConfirmedAt = null;
+            start.ActingSince = null;
             start.ReturnedFrom = null;
         }
         if (_acts)
-            await ReturnContradictedDates(
+            await ActOrReturnContradictedDates(
                 [.. stored.Where(start => start.ConfirmedAt != null && !lifted.Contains(start))],
+                now,
                 cancellationToken
             );
         foreach (var ((listingId, ticker), firstTradedOn) in found)
@@ -214,10 +216,11 @@ public class ReusedFundSymbolService
         _dbContext.ChangeTracker.Clear();
     }
 
-    // Dates that are the fund's own again sit under complete import markers. A start that moves earlier
-    // returns every date between the two, since the imports refused them all. One that goes returns
-    // those from the first withdrawn one: dates only the guard refused, which never had a stored row,
-    // stay unread. Rows already moved stay where they are.
+    // Dates that are the fund's own again sit under complete import markers. Only a start that acted
+    // owes any: no other refused a date or withdrew a row. One that moves earlier returns every date
+    // between the two, since the imports refused them all. One that goes returns those from the first
+    // withdrawn one: dates only the guard refused, which never had a stored row, stay unread. Rows
+    // already moved stay where they are.
     // False while the setting is off and there are dates to reopen: the start then keeps its old value
     // until it can be done, since the old value alone says which dates those are.
     private async Task<bool> ReturnDates(
@@ -226,11 +229,11 @@ public class ReusedFundSymbolService
         CancellationToken cancellationToken
     )
     {
-        // An unconfirmed start that never acted refused nothing.
-        var acted = start.ConfirmedAt != null || start.WithdrawnFrom != null;
-        if ((newStartsOn ?? start.WithdrawnFrom) is not { } from || !acted)
-            return true;
-        if (from >= start.StartsOn)
+        if (
+            start.ActingSince == null
+            || (newStartsOn ?? start.WithdrawnFrom) is not { } from
+            || from >= start.StartsOn
+        )
             return true;
         if (!_acts)
             return false;
@@ -239,21 +242,28 @@ public class ReusedFundSymbolService
         return true;
     }
 
-    // A contradicted start stops guarding, so the dates the contradicting numbers settled on are read
-    // again: once, and once more for the further stretch alone when an earlier span appears.
-    private async Task ReturnContradictedDates(
-        IReadOnlyCollection<EquityListingFundSymbolStart> starts,
+    // Marks the starts that act from now on. One contradicted after it acted stops guarding, so the
+    // dates the contradicting numbers settled on are read again: once, and once more for the further
+    // stretch alone when an earlier span appears.
+    private async Task ActOrReturnContradictedDates(
+        IReadOnlyCollection<EquityListingFundSymbolStart> confirmed,
+        DateTime now,
         CancellationToken cancellationToken
     )
     {
-        var spans = await FundSymbolStarts.LoadSpans(_dbContext, starts, cancellationToken);
-        foreach (var start in starts)
+        var spans = await FundSymbolStarts.LoadSpans(_dbContext, confirmed, cancellationToken);
+        foreach (var start in confirmed)
         {
             var from = FundSymbolStartRule.ContradictedFrom(
                 start.StartsOn,
                 spans[TickerNormalizer.ArchiveSymbol(start.Ticker)]
             );
-            if (from is not { } first || start.ReturnedFrom <= first)
+            if (from is not { } first)
+            {
+                start.ActingSince ??= now;
+                continue;
+            }
+            if (start.ActingSince == null || start.ReturnedFrom <= first)
                 continue;
             await Reopen(
                 start,
