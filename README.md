@@ -92,6 +92,7 @@ This starts:
 | Service | Port | Description |
 |---------|------|-------------|
 | **db** | 5432 | ParadeDB (PostgreSQL + pgvector + pg_search) |
+| **migrate** | — | Brings the database up to date, then exits; the services below start once it has succeeded |
 | **web** | 8080 | Web portal for browsing data |
 | **mcp** | 8081 | MCP server for AI assistants |
 | **worker** | — | Scrapers (SEC, FINRA, Congress, FRED, Bank of Canada, Statistics Canada, European Central Bank, Central Reserve Bank of Peru, Equibles account prices, CFTC, CBOE, USAspending, open.canada.ca contracts, FDA, FIRDS, European exchange directories) |
@@ -219,9 +220,9 @@ git pull
 dotnet build Equibles.sln
 ```
 
-Database migrations are applied automatically on startup. Review the [changelog](CHANGELOG.md) for notable changes before upgrading.
+Database migrations are applied automatically: with Docker Compose by the `migrate` service, which the other services wait for however long it takes (`docker compose logs -f migrate`), and from source by the web portal when it starts. See [Upgrade to the latest release](docs/guide/how-to-upgrade.md) for the details. Review the [changelog](CHANGELOG.md) for notable changes before upgrading.
 
-The `db` service runs a pinned ParadeDB image. A database created by a newer image cannot run on an older one (releases up to 1.6.1 ran `paradedb/paradedb:latest`), so the web service stops at startup and names the image to set as `PARADEDB_IMAGE` in `.env`. Set it and run the update command again; your data is untouched.
+The `db` service runs a pinned ParadeDB image. A database created by a newer image cannot run on an older one (releases up to 1.6.1 ran `paradedb/paradedb:latest`), so the `migrate` service stops and names the image to set as `PARADEDB_IMAGE` in `.env`. Set it and run the update command again; your data is untouched.
 
 ## Web Portal
 
